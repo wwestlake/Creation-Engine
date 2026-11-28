@@ -11,6 +11,8 @@
 #include <creation/frust/PluginRuntime.h>
 #include "node_system/node_library.h"
 
+namespace ce { struct Vertex; }
+
 namespace ce::engine
 {
 class World;
@@ -96,6 +98,20 @@ public:
     // editor is opened. Called whenever the active Game's combo list
     // changes (MainComponent's game-load call sites, InputBindingsPanel
     // after a save).
+    struct SpatialBindings {
+        std::function<std::string(double, double, double)> address;
+        std::function<std::string(const std::string&)> membership;
+        std::function<std::string(const std::string&, double, double, double, const std::string&)> create;
+        std::function<bool(const std::string&)> destroy;
+        std::function<bool(const std::string&, double, double, double)> transform;
+        std::function<bool(const std::string&, std::int64_t, const std::string&)> begin;
+        std::function<bool(const Vertex&)> vertex;
+        std::function<bool(std::int64_t)> index;
+        std::function<bool(bool)> finish;
+        std::function<bool(const std::string&, bool)> remove;
+    };
+    void setSpatialBindings(SpatialBindings bindings) { spatial_ = std::move(bindings); }
+
     struct GameplayBindings {
         std::function<std::string()> world, player, request, target;
         std::function<std::int64_t(const std::string&)> read;
@@ -121,6 +137,18 @@ private:
     static bool gameplayWrite(const char* key, std::int64_t value);
     static bool gameplayPublish(const char* key, std::int64_t value);
     static bool gameplaySubmit(const char* name, const char* target);
+    static const char* regionAt(double x, double y, double z);
+    static const char* entityRegion(const char* id);
+    static const char* createRuntimeEntity(const char* name, double x, double y, double z, const char* behavior);
+    static bool destroyRuntimeEntity(const char* id);
+    static bool moveRuntimeEntity(const char* id, double x, double y, double z);
+    static bool geometryBegin(const char* id, std::int64_t kind, const char* material);
+    static bool geometryVertex(double x, double y, double z, double nx, double ny, double nz, double u, double v);
+    static bool geometryIndex(std::int64_t index);
+    static bool geometryFinish(bool commit);
+    static bool geometryRemove(const char* id, bool collision);
+    SpatialBindings spatial_;
+
     GameplayBindings gameplay_;
 
     static std::int64_t currentTick();

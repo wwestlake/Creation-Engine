@@ -10,6 +10,8 @@
 
 namespace ce::engine { class World; }
 
+namespace ce::scene { struct GeneratedCollider; }
+
 namespace ce::physics
 {
 
@@ -66,6 +68,9 @@ public:
     // PhysicsWorld. Safe to call only once; asserts otherwise.
     void AttachToWorld(ce::engine::World& world);
     void ResetTimeline();
+    bool SetPosition(ce::engine::World& world, std::int64_t entity, float x, float y, float z);
+    bool ReplaceGeneratedCollision(ce::engine::World& world, std::int64_t entity,
+                                   const scene::GeneratedCollider* collision);
 
     // Disconnects registry callbacks and removes the registry context entry
     // before this PhysicsWorld is destroyed or moved to another World.

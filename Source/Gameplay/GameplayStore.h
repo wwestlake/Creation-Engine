@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameplayProtocol.h"
+#include "SpatialWorld.h"
 #include "DeveloperApi/DeveloperApi.h"
 #include <juce_data_structures/juce_data_structures.h>
 #include <map>
@@ -26,6 +27,7 @@ struct Checkpoint {
     juce::ValueTree state;
     std::map<juce::String, PlayerState> players;
     std::map<juce::String, std::int64_t> application;
+    RegionDocuments regions;
 };
 
 class GameplayStore final
@@ -35,6 +37,7 @@ public:
     bool Open(juce::String& error);
     bool Restore(Checkpoint& checkpoint, juce::String& error);
     bool ReadScene(const juce::String& scene, juce::ValueTree& state, juce::String& error) const;
+    bool ReadRegion(const juce::String& scene, Region region, juce::ValueTree& state, juce::String& error) const;
     bool Commit(const Checkpoint& checkpoint, juce::String& error);
 
     [[nodiscard]] const StoreSettings& Settings() const noexcept { return settings_; }
@@ -42,6 +45,7 @@ public:
     [[nodiscard]] developer::PersistenceMount InspectableMount() const;
 
 private:
+    bool ReadSceneRecord(const juce::String& id, juce::ValueTree& state, juce::String& error) const;
     StoreSettings settings_;
     std::shared_ptr<persistence::StorageProvider> provider_;
     std::shared_ptr<persistence::Session> session_;

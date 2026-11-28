@@ -6,6 +6,7 @@
 #include "engine/math.h"
 
 #include <chrono>
+#include <deque>
 #include <map>
 #include <set>
 
@@ -30,6 +31,7 @@ struct SessionPolicy {
     Authenticate authenticate;
     std::function<bool(const juce::String& player, const juce::String& entity)> relevant;
     std::function<bool(const juce::String& key, std::int64_t value)> persistentValue;
+    SpatialSettings spatial;
 };
 
 struct Input {
@@ -89,6 +91,9 @@ private:
         bool closeRequested = false, synchronize = true;
         Poses baselinePoses;
         std::vector<Request> requests;
+        std::deque<std::string> spatialOutput;
+        Clock::time_point spatialDeadline{};
+        std::uint64_t spatialGeneration = 0;
     };
 
     void Event(const Transport::Event& event);
@@ -102,12 +107,20 @@ private:
     bool ApplyRequest(const Client& client, const Request& request);
     void Publish(bool initialOnly = false);
     bool Send(ConnectionId id, Lane lane, const Message& message);
+    void DrainSpatialReplication();
+    bool QueueSpatialBaseline(Client& client, std::int64_t base, engine::Tick tick,
+                              const juce::String& controlled, const juce::ValueTree& document,
+                              const Poses& poses, const Message& application,
+                              const std::map<juce::String, Region>& membership);
     void Dispatch(const char* event, const juce::String& player, const juce::String& entity,
                   const juce::String& request = {}, const juce::String& target = {});
     bool SetApplication(const juce::String& key, std::int64_t value, bool replicate);
     std::int64_t GetApplication(const juce::String& key) const;
     juce::String ApplicationKey(const juce::String& key) const;
     void BindPlayers();
+    void BindSpatial();
+    void UpdateSpatial(bool waitForPreparation = false);
+    std::optional<engine::Vec3> PlayerAnchor(const juce::String& id) const;
     void AssignIdentities();
     juce::ValueTree Snapshot() const;
     void RestoreBodyMotion(const juce::ValueTree& document);
@@ -120,6 +133,10 @@ private:
     GameplayStore& store_;
     SessionPolicy policy_;
     Transport transport_;
+    std::unique_ptr<SpatialWorld> spatial_;
+    struct GeometryDraft { juce::String entity; std::int64_t kind; scene::GeometryData data; };
+    std::optional<GeometryDraft> draft_;
+    bool addedRuntimeEntities_ = false;
     std::map<ConnectionId, Client> clients_;
     std::vector<CharacterInput> characterInputs_;
     std::map<juce::String, PlayerState> players_;

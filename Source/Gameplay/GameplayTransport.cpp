@@ -1,6 +1,9 @@
 #include "GameplayTransport.h"
 
 #include <enet/enet.h>
+#if defined(_WIN32)
+#include <mswsock.h>
+#endif
 #include <map>
 
 namespace ce::gameplay
@@ -61,6 +64,19 @@ bool Transport::Listen(const juce::String& address, int port, int peers, juce::S
         error = "Could not bind the gameplay UDP listener.";
         return false;
     }
+#if defined(_WIN32)
+    // One UDP listener serves every peer. Let ENet time out the departing peer
+    // without surfacing its ICMP port reset through the shared Winsock socket.
+    BOOL reportPortUnreachable = FALSE;
+    DWORD bytesReturned = 0;
+    if (WSAIoctl(state_->host->socket, SIO_UDP_CONNRESET, &reportPortUnreachable, sizeof(reportPortUnreachable),
+                 nullptr, 0, &bytesReturned, nullptr, nullptr) == SOCKET_ERROR) {
+        error = "Could not configure gameplay UDP peer isolation (" + juce::String(WSAGetLastError()) + ").";
+        enet_host_destroy(state_->host);
+        state_->host = nullptr;
+        return false;
+    }
+#endif
     state_->Configure();
     return true;
 }

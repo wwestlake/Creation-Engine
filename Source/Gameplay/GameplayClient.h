@@ -39,7 +39,8 @@ private:
     using Clock = std::chrono::steady_clock;
     void Event(const Transport::Event& event);
     void Receive(Lane lane, const Message& message);
-    bool Synchronize(const Message& message);
+    bool Synchronize(const Message& message, std::size_t limit = maximumPacketBytes);
+    bool ReceiveSpatial(const Message& message);
     bool Update(const Message& message);
     bool ReadApplication(const Message& message);
     void RequestSynchronization();
@@ -58,5 +59,15 @@ private:
     Clock::time_point lastFrame_{}, lastResync_{}, connectDeadline_{};
     Poses baselinePoses_, poses_, previous_;
     Message application_, lastRequest_;
+    struct Assembly {
+        std::int64_t base, tick;
+        int count, next;
+        std::size_t bytes;
+        juce::String scene, entity;
+        std::map<juce::String, std::string> cells;
+        Clock::time_point deadline;
+    };
+    std::optional<Assembly> spatialAssembly_;
+    int lastSpatialParts_ = 0;
 };
 } // namespace ce::gameplay

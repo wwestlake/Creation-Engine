@@ -432,6 +432,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Scene/Components.h
     Source/Scene/EngineSceneSerializer.h
     Source/Scene/EngineSceneSerializer.cpp
+    Source/Scene/GeneratedGeometry.cpp
     Source/Scene/ObjectDefinitions.h
     Source/Scene/ObjectDefinitions.cpp
     Source/Scene/ObjectDefinitionNaming.h
@@ -800,6 +801,10 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayTransport.cpp
     Source/Gameplay/GameplayStore.cpp
     Source/Gameplay/WorldSession.cpp
+    Source/Gameplay/SpatialWorld.cpp
+    Source/Gameplay/SpatialBindings.cpp
+    Source/Gameplay/SpatialReplication.cpp
+    Source/Gameplay/SpatialClientSync.cpp
     Source/Gameplay/Replication.cpp
     Source/Gameplay/GameplayClient.cpp
 )
@@ -837,6 +842,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Assets/AssetPackStore.cpp
     Source/Scene/EngineSceneSerializer.h
     Source/Scene/EngineSceneSerializer.cpp
+    Source/Scene/GeneratedGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Frust/PodCatalog.cpp
     Source/Frust/PodCompiler.cpp
@@ -884,6 +890,10 @@ if(WIN32)
     creation_engine_stage_package_dlls(CreationEngineServer "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
 endif()
 
+add_executable(CreationEngineSpatialAddressSmoke tests/SpatialAddressSmoke.cpp)
+target_link_libraries(CreationEngineSpatialAddressSmoke PRIVATE engine_core)
+add_test(NAME creation_engine_spatial_address_smoke COMMAND CreationEngineSpatialAddressSmoke)
+
 add_test(NAME creation_engine_headless_ticks_smoke COMMAND CreationEngineServer --ticks 8)
 set_tests_properties(creation_engine_headless_ticks_smoke PROPERTIES PASS_REGULAR_EXPRESSION "completed 8 ticks" TIMEOUT 60)
 
@@ -915,6 +925,11 @@ if(Python3_Interpreter_FOUND)
             --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
     set_tests_properties(creation_engine_authoritative_gameplay PROPERTIES TIMEOUT 450 RUN_SERIAL TRUE)
 
+    add_test(NAME creation_engine_spatial_streaming
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
+            --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+    set_tests_properties(creation_engine_spatial_streaming PROPERTIES TIMEOUT 450 RUN_SERIAL TRUE)
+
     if(WIN32 OR DEFINED ENV{DISPLAY})
         add_test(NAME creation_engine_runtime_parity_desktop
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/RuntimeParityIntegration.py"
@@ -926,6 +941,11 @@ if(Python3_Interpreter_FOUND)
                 --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"
                 --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
         set_tests_properties(creation_engine_gameplay_desktop_clients PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+        add_test(NAME creation_engine_streamed_geometry_desktop
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
+                --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"
+                --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+        set_tests_properties(creation_engine_streamed_geometry_desktop PROPERTIES TIMEOUT 130 RUN_SERIAL TRUE)
     endif()
 endif()
 

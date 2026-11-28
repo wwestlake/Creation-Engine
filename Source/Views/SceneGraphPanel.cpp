@@ -103,7 +103,7 @@ void SceneGraphPanel::Refresh()
         auto& registry = world_.Registry();
         for (const auto entity : registry.storage<entt::entity>())
         {
-            if (registry.all_of<scene::SceneRoot>(entity))
+            if (!registry.valid(entity) || registry.all_of<scene::SceneRoot>(entity))
                 continue;
             signature ^= static_cast<std::uint64_t>(entt::to_integral(entity));
             signature *= 1099511628211ull;
@@ -129,7 +129,7 @@ void SceneGraphPanel::rebuild()
         auto& registry = world_.Registry();
         for (const auto entity : registry.storage<entt::entity>())
         {
-            if (registry.all_of<scene::SceneRoot>(entity))
+            if (!registry.valid(entity) || registry.all_of<scene::SceneRoot>(entity))
                 continue;
             Entry entry;
             entry.entity = entity;

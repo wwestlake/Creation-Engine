@@ -1,0 +1,71 @@
+manifest "{\"name\":\"spatial-fixture\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
+
+extern fn engine_current_object_entity() -> i64;
+extern fn engine_entity_find_by_name(name: String) -> i64;
+extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
+extern fn pod_get_variable_string(entity: i64, pod: String, key: String) -> String;
+extern fn pod_set_variable_string(entity: i64, pod: String, key: String, value: String) -> i64;
+extern fn engine_spatial_address(x: f64, y: f64, z: f64) -> String;
+extern fn engine_runtime_entity_create(name: String, x: f64, y: f64, z: f64, behavior: String) -> String;
+extern fn engine_runtime_entity_destroy(id: String) -> bool;
+extern fn engine_runtime_entity_move(id: String, x: f64, y: f64, z: f64) -> bool;
+extern fn engine_geometry_begin(id: String, kind: i64, material: String) -> bool;
+extern fn engine_geometry_vertex(x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f64, u: f64, v: f64) -> bool;
+extern fn engine_geometry_index(index: i64) -> bool;
+extern fn engine_geometry_finish(commit: bool) -> bool;
+extern fn engine_physics_set_linear_velocity(entity: i64, x: f64, y: f64, z: f64) -> i64;
+
+fn plane(id: String, kind: i64, extras: i64) -> bool = {
+    engine_geometry_begin(id, kind, "");
+    engine_geometry_vertex(-1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0);
+    engine_geometry_vertex(-1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 1.0);
+    engine_geometry_vertex(1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0);
+    engine_geometry_vertex(1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0);
+    let mut i = extras;
+    while i > 0 {
+        engine_geometry_vertex(0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0);
+        i = i - 1
+    };
+    engine_geometry_index(0);
+    engine_geometry_index(1);
+    engine_geometry_index(2);
+    engine_geometry_index(0);
+    engine_geometry_index(2);
+    engine_geometry_index(3);
+    engine_geometry_finish(true)
+}
+
+pub fn on_gameplay_request(tick: i64) -> i64 = {
+    let receiver = engine_current_object_entity();
+    let creator = engine_entity_find_by_name("Create");
+    if (receiver == creator) {
+        let address = engine_spatial_address(-5.5, 1.0, 1.0);
+        pod_set_variable_string(creator, "spatial", "address", address);
+        let id = engine_runtime_entity_create("generated-platform", -5.5, 0.9, 1.0, "");
+        pod_set_variable_string(creator, "spatial", "entity", id);
+        plane(id, 0, 1800);
+        plane(id, 1, 0);
+        engine_physics_set_linear_velocity(engine_entity_find_by_name("Probe"), 0.0, 6.0, 0.0);
+        tick
+    } else {
+        let id = pod_get_variable_string(creator, "spatial", "entity");
+        if (receiver == engine_entity_find_by_name("Replace")) {
+            plane(id, 0, 0);
+            plane(id, 1, 0);
+            tick
+        } else {
+            if (receiver == engine_entity_find_by_name("Move")) {
+                engine_runtime_entity_move(id, -2.0, 0.9, 1.0);
+                tick
+            } else {
+                if (receiver == engine_entity_find_by_name("Erase")) {
+                    engine_runtime_entity_destroy(id);
+                    tick
+                } else {
+                    engine_gameplay_publish_int("right", tick);
+                    tick
+                }
+            }
+        }
+    }
+}

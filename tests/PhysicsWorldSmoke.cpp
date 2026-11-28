@@ -1,5 +1,6 @@
 #include "Physics/PhysicsWorld.h"
 #include "Physics/PhysicsComponents.h"
+#include "Scene/GeneratedGeometry.h"
 
 #include "engine/core_components.h"
 #include "engine/world.h"
@@ -86,6 +87,35 @@ int main() {
     if (std::fabs(transform.position.x) > 0.01f || std::fabs(transform.position.z) > 0.01f) {
         Fail("sphere drifted horizontally with no lateral force ever applied -- unexpected.");
     }
+
+    // A generated convex body falls against the same authored ground.
+    const auto generated = world.Registry().create();
+    world.Registry().emplace<ce::engine::Transform>(generated).position = {2.0f, 4.0f, 0.0f};
+    auto data = std::make_shared<ce::scene::GeometryData>();
+    data->vertices = {
+        {{-0.4f, -0.4f, -0.4f}, {0, 1, 0}, {0, 0}},
+        {{ 0.4f, -0.4f, -0.4f}, {0, 1, 0}, {0, 0}},
+        {{ 0.0f, -0.4f,  0.4f}, {0, 1, 0}, {0, 0}},
+        {{ 0.0f,  0.4f,  0.0f}, {0, 1, 0}, {0, 0}}
+    };
+    data->indices = {0, 1, 2, 0, 3, 1, 1, 3, 2, 2, 3, 0};
+    const auto id = static_cast<std::int64_t>(entt::to_integral(generated));
+    const ce::scene::GeneratedCollider hull{data, ce::scene::GeneratedCollisionKind::dynamicConvex};
+    if (!physics.ReplaceGeneratedCollision(world, id, &hull)) Fail("generated convex geometry was rejected");
+    for (int frame = 0; frame < 120; ++frame) physics.Advance(world, 1.0f / 30.0f);
+    physics.InterpolateTransforms(world, 1.0f);
+    const auto height = world.Registry().get<ce::engine::Transform>(generated).position.y;
+    if (height < -0.1f || height > 0.8f) Fail("generated convex body did not settle on the authored ground");
+
+    auto invalid = std::make_shared<ce::scene::GeometryData>(*data);
+    invalid->indices[0] = 999;
+    const ce::scene::GeneratedCollider invalidHull{invalid, ce::scene::GeneratedCollisionKind::dynamicConvex};
+    if (physics.ReplaceGeneratedCollision(world, id, &invalidHull)
+        || world.Registry().get<ce::scene::GeneratedCollider>(generated).data != data)
+        Fail("invalid replacement modified the previous generated shape");
+    if (!physics.ReplaceGeneratedCollision(world, id, nullptr)
+        || world.Registry().any_of<ce::scene::GeneratedCollider, ce::physics::RigidBodyComponent>(generated))
+        Fail("generated shape removal left a body or geometry descriptor");
 
     std::printf("PhysicsWorldSmoke passed: sphere fell, collided (event fired), and settled at y=%.4f.\n",
                 transform.position.y);

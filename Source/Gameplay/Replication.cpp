@@ -25,7 +25,8 @@ void StripPrivateState(juce::ValueTree entity)
     for (int i = entity.getNumChildren() - 1; i >= 0; --i) {
         const auto type = entity.getChild(i).getType();
         if (type == juce::Identifier("ObjectState") || type == juce::Identifier("Behaviors")
-            || type == juce::Identifier("GameplayMotion") || type == juce::Identifier("CharacterInstance"))
+            || type == juce::Identifier("GameplayMotion") || type == juce::Identifier("CharacterInstance")
+            || type == juce::Identifier("GeneratedCollider"))
             entity.removeChild(i, nullptr);
     }
 }
@@ -76,7 +77,7 @@ void WorldSession::AssignIdentities()
     auto& registry = world_.Registry();
     std::set<juce::String> seen;
     for (const auto entity : registry.storage<entt::entity>()) {
-        if (registry.all_of<scene::SceneRoot>(entity)) continue;
+        if (!registry.valid(entity) || registry.all_of<scene::SceneRoot>(entity)) continue;
         auto& identity = registry.get_or_emplace<scene::InstanceId>(entity);
         if (!Identifier(identity.value, 128) || !seen.insert(identity.value).second) {
             identity.value = juce::Uuid().toString();
@@ -149,7 +150,7 @@ Poses WorldSession::CapturePoses() const
         const auto& registry = world_.Registry();
         const auto view = registry.view<const scene::InstanceId, const engine::Transform>();
         for (const auto entity : view) {
-            if (result.size() > maximumEntities) break;
+            if (!spatial_ && result.size() > maximumEntities) break;
             const auto* flags = registry.try_get<scene::SceneFlags>(entity);
             if (flags != nullptr && flags->editorOnly) continue;
             const auto& id = view.get<const scene::InstanceId>(entity).value;
@@ -168,6 +169,7 @@ Poses WorldSession::CapturePoses() const
 
 void WorldSession::Publish(bool initialOnly)
 {
+    if (spatial_) DrainSpatialReplication();
     const auto tick = world_.CurrentTick();
     if ((!initialOnly && tick % sendEveryTicks != 0) ||
         std::none_of(clients_.begin(), clients_.end(), [&](const auto& entry) {
@@ -175,6 +177,7 @@ void WorldSession::Publish(bool initialOnly)
         })) return;
     AssignIdentities();
     const auto all = CapturePoses();
+    const auto membership = spatial_ ? spatial_->ResidentMembership() : std::map<juce::String, Region>{};
     juce::ValueTree document;
     const auto wireTick = Message(static_cast<juce::int64>(tick));
     auto app = Object();
@@ -182,29 +185,41 @@ void WorldSession::Publish(bool initialOnly)
         app.getDynamicObject()->setProperty(key, juce::var(static_cast<juce::int64>(value)));
 
     for (auto& [id, client] : clients_) {
-        if (id == 0 || client.identity.playerId.isEmpty() || (initialOnly && !client.synchronize)) continue;
-        if (all.size() > maximumEntities) {
+        if (id == 0 || client.identity.playerId.isEmpty() || !client.spatialOutput.empty()
+            || (initialOnly && !client.synchronize)) continue;
+        if (!spatial_ && all.size() > maximumEntities) {
             ++syncFailures_;
             Deny(id, client, "world_too_large");
             continue;
         }
         const auto& player = players_.at(client.identity.playerId);
+        const auto wanted = spatial_ ? spatial_->Interest(PlayerAnchor(player.entityId)) : RegionSet{};
         Poses relevant;
         for (const auto& [entity, pose] : all) {
+            const auto where = membership.find(entity);
+            if (where != membership.end() && !wanted.contains(where->second) && player.entityId != entity) continue;
             if (!policy_.relevant || player.entityId == entity || policy_.relevant(client.identity.playerId, entity))
                 relevant.emplace(entity, pose);
+        }
+        if (relevant.size() > maximumEntities) {
+            ++syncFailures_;
+            Deny(id, client, "interest_too_large");
+            continue;
         }
         const bool structural = client.baselinePoses.size() != relevant.size() ||
             !std::equal(client.baselinePoses.begin(), client.baselinePoses.end(), relevant.begin(),
                 [](const auto& a, const auto& b) { return a.first == b.first; });
-        if (client.synchronize || client.baseline == 0 || structural || tick - client.baselineTick >= keyframeEveryTicks) {
+        const bool spatialChanged = spatial_ && client.spatialGeneration != spatial_->Generation();
+        if (client.synchronize || client.baseline == 0 || structural || spatialChanged || tick - client.baselineTick >= keyframeEveryTicks) {
             if (!document.isValid()) document = Snapshot();
             auto visible = document.createCopy();
             const auto entities = visible.getChildWithName("Entities");
             for (int i = entities.getNumChildren() - 1; i >= 0; --i) {
                 auto entry = entities.getChild(i);
                 const auto entity = entry.getProperty("instanceId").toString();
-                if ((!relevant.contains(entity) && entry.getChildWithName("Transform").isValid())
+                const auto where = membership.find(entity);
+                if ((where != membership.end() && !wanted.contains(where->second) && player.entityId != entity)
+                    || (!relevant.contains(entity) && entry.getChildWithName("Transform").isValid())
                     || (policy_.relevant && player.entityId != entity && !policy_.relevant(client.identity.playerId, entity))) {
                     auto mutableEntities = entities;
                     mutableEntities.removeChild(i, nullptr);
@@ -213,11 +228,13 @@ void WorldSession::Publish(bool initialOnly)
                 }
             }
             const auto baseline = nextBaseline_++;
-            const auto message = Object({{"type", "keyframe"}, {"base", Message(static_cast<juce::int64>(baseline))},
-                {"tick", wireTick}, {"scene", runner_.Scene().id},
-                {"entity", relevant.contains(player.entityId) ? player.entityId : juce::String{}},
-                {"document", visible.toXmlString()}, {"poses", EncodePoses(relevant)}, {"application", app}});
-            if (!Send(id, Lane::control, message)) {
+            const auto controlled = relevant.contains(player.entityId) ? player.entityId : juce::String{};
+            const bool started = spatial_ ? QueueSpatialBaseline(client, baseline, tick, controlled, visible, relevant, app, membership)
+                : Send(id, Lane::control, Object({{"type", "keyframe"},
+                    {"base", Message(static_cast<juce::int64>(baseline))}, {"tick", wireTick},
+                    {"scene", runner_.Scene().id}, {"entity", controlled}, {"document", visible.toXmlString()},
+                    {"poses", EncodePoses(relevant)}, {"application", app}}));
+            if (!started) {
                 ++syncFailures_;
                 Deny(id, client, "synchronization_failed");
                 continue;

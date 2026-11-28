@@ -1,0 +1,69 @@
+<CreationEngineScene>
+  <Entities>
+    <Entity id="1" instanceId="driver-a" name="Driver A" possessionPlayerSlotId="slot-a"><Transform posX="-6" posY="1" posZ="1" /></Entity>
+    <Entity id="2" instanceId="driver-b" name="Driver B" possessionPlayerSlotId="slot-b"><Transform posX="6" posY="1" posZ="1" /></Entity>
+    <Entity id="3" instanceId="left-marker" name="Create"><Transform posX="-6" posY="1" posZ="1" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="4" instanceId="replace-marker" name="Replace"><Transform posX="-6" posY="1" posZ="1" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="5" instanceId="move-marker" name="Move"><Transform posX="-6" posY="1" posZ="1" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="6" instanceId="erase-marker" name="Erase"><Transform posX="-6" posY="1" posZ="1" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="7" instanceId="right-marker" name="Right"><Transform posX="6" posY="1" posZ="1" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="8" instanceId="middle-marker" name="Middle"><Transform posX="-2" posY="1" posZ="1" /></Entity>
+    <Entity id="9" instanceId="zero-marker" name="Zero"><Transform posX="2" posY="1" posZ="1" /></Entity>
+    <Entity id="10" instanceId="physics-probe" name="Probe">
+      <Transform posX="-5.5" posY="0.52" posZ="1" />
+      <RigidBody motionType="2" mass="1" /><Collider shape="1" radius="0.5" />
+    </Entity>
+    <Entity id="11" instanceId="ground" name="Ground">
+      <Transform posX="-6" posY="0.1" posZ="1" />
+      <RigidBody motionType="0" /><Collider shape="0" halfExtentX="1.8" halfExtentY="0.1" halfExtentZ="1.8" />
+    </Entity>
+    <Entity id="100" instanceId="cold-0" name="Cold 0"><Transform posX="96" posY="1" posZ="1" /></Entity>
+    <Entity id="101" instanceId="cold-1" name="Cold 1"><Transform posX="100" posY="1" posZ="1" /></Entity>
+    <Entity id="102" instanceId="cold-2" name="Cold 2"><Transform posX="104" posY="1" posZ="1" /></Entity>
+    <Entity id="103" instanceId="cold-3" name="Cold 3"><Transform posX="108" posY="1" posZ="1" /></Entity>
+    <Entity id="104" instanceId="cold-4" name="Cold 4"><Transform posX="112" posY="1" posZ="1" /></Entity>
+    <Entity id="105" instanceId="cold-5" name="Cold 5"><Transform posX="116" posY="1" posZ="1" /></Entity>
+    <Entity id="106" instanceId="cold-6" name="Cold 6"><Transform posX="120" posY="1" posZ="1" /></Entity>
+    <Entity id="107" instanceId="cold-7" name="Cold 7"><Transform posX="124" posY="1" posZ="1" /></Entity>
+    <Entity id="108" instanceId="cold-8" name="Cold 8"><Transform posX="128" posY="1" posZ="1" /></Entity>
+    <Entity id="109" instanceId="cold-9" name="Cold 9"><Transform posX="132" posY="1" posZ="1" /></Entity>
+    <Entity id="110" instanceId="cold-10" name="Cold 10"><Transform posX="136" posY="1" posZ="1" /></Entity>
+    <Entity id="111" instanceId="cold-11" name="Cold 11"><Transform posX="140" posY="1" posZ="1" /></Entity>
+    <Entity id="112" instanceId="cold-12" name="Cold 12"><Transform posX="144" posY="1" posZ="1" /></Entity>
+    <Entity id="113" instanceId="cold-13" name="Cold 13"><Transform posX="148" posY="1" posZ="1" /></Entity>
+    <Entity id="114" instanceId="cold-14" name="Cold 14"><Transform posX="152" posY="1" posZ="1" /></Entity>
+    <Entity id="115" instanceId="cold-15" name="Cold 15"><Transform posX="156" posY="1" posZ="1" /></Entity>
+    <Entity id="116" instanceId="cold-16" name="Cold 16"><Transform posX="160" posY="1" posZ="1" /></Entity>
+    <Entity id="117" instanceId="cold-17" name="Cold 17"><Transform posX="164" posY="1" posZ="1" /></Entity>
+    <Entity id="118" instanceId="cold-18" name="Cold 18"><Transform posX="168" posY="1" posZ="1" /></Entity>
+    <Entity id="119" instanceId="cold-19" name="Cold 19"><Transform posX="172" posY="1" posZ="1" /></Entity>
+    <Entity id="120" instanceId="cold-20" name="Cold 20"><Transform posX="176" posY="1" posZ="1" /></Entity>
+    <Entity id="121" instanceId="cold-21" name="Cold 21"><Transform posX="180" posY="1" posZ="1" /></Entity>
+    <Entity id="122" instanceId="cold-22" name="Cold 22"><Transform posX="184" posY="1" posZ="1" /></Entity>
+    <Entity id="123" instanceId="cold-23" name="Cold 23"><Transform posX="188" posY="1" posZ="1" /></Entity>
+    <Entity id="124" instanceId="cold-24" name="Cold 24"><Transform posX="192" posY="1" posZ="1" /></Entity>
+    <Entity id="125" instanceId="cold-25" name="Cold 25"><Transform posX="196" posY="1" posZ="1" /></Entity>
+    <Entity id="126" instanceId="cold-26" name="Cold 26"><Transform posX="200" posY="1" posZ="1" /></Entity>
+    <Entity id="127" instanceId="cold-27" name="Cold 27"><Transform posX="204" posY="1" posZ="1" /></Entity>
+    <Entity id="128" instanceId="cold-28" name="Cold 28"><Transform posX="208" posY="1" posZ="1" /></Entity>
+    <Entity id="129" instanceId="cold-29" name="Cold 29"><Transform posX="212" posY="1" posZ="1" /></Entity>
+    <Entity id="130" instanceId="cold-30" name="Cold 30"><Transform posX="216" posY="1" posZ="1" /></Entity>
+    <Entity id="131" instanceId="cold-31" name="Cold 31"><Transform posX="220" posY="1" posZ="1" /></Entity>
+    <Entity id="132" instanceId="cold-32" name="Cold 32"><Transform posX="224" posY="1" posZ="1" /></Entity>
+    <Entity id="133" instanceId="cold-33" name="Cold 33"><Transform posX="228" posY="1" posZ="1" /></Entity>
+    <Entity id="134" instanceId="cold-34" name="Cold 34"><Transform posX="232" posY="1" posZ="1" /></Entity>
+    <Entity id="135" instanceId="cold-35" name="Cold 35"><Transform posX="236" posY="1" posZ="1" /></Entity>
+    <Entity id="136" instanceId="cold-36" name="Cold 36"><Transform posX="240" posY="1" posZ="1" /></Entity>
+    <Entity id="137" instanceId="cold-37" name="Cold 37"><Transform posX="244" posY="1" posZ="1" /></Entity>
+    <Entity id="138" instanceId="cold-38" name="Cold 38"><Transform posX="248" posY="1" posZ="1" /></Entity>
+    <Entity id="139" instanceId="cold-39" name="Cold 39"><Transform posX="252" posY="1" posZ="1" /></Entity>
+    <Entity id="140" instanceId="cold-40" name="Cold 40"><Transform posX="256" posY="1" posZ="1" /></Entity>
+    <Entity id="141" instanceId="cold-41" name="Cold 41"><Transform posX="260" posY="1" posZ="1" /></Entity>
+    <Entity id="142" instanceId="cold-42" name="Cold 42"><Transform posX="264" posY="1" posZ="1" /></Entity>
+    <Entity id="143" instanceId="cold-43" name="Cold 43"><Transform posX="268" posY="1" posZ="1" /></Entity>
+    <Entity id="144" instanceId="cold-44" name="Cold 44"><Transform posX="272" posY="1" posZ="1" /></Entity>
+    <Entity id="145" instanceId="cold-45" name="Cold 45"><Transform posX="276" posY="1" posZ="1" /></Entity>
+    <Entity id="146" instanceId="cold-46" name="Cold 46"><Transform posX="280" posY="1" posZ="1" /></Entity>
+    <Entity id="147" instanceId="cold-47" name="Cold 47"><Transform posX="284" posY="1" posZ="1" /></Entity>
+  </Entities>
+</CreationEngineScene>

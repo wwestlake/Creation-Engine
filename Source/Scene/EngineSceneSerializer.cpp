@@ -1,4 +1,5 @@
 #include "Scene/EngineSceneSerializer.h"
+#include "Scene/GeometryDocument.h"
 
 #include "Physics/PhysicsComponents.h"
 #include "Render/Scene/Material.h"
@@ -17,10 +18,20 @@ juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world)
     {
         // The Scene's own root entity is synthesized fresh on every load,
         // never persisted -- see SceneRoot's own header comment.
-        if (reg.all_of<SceneRoot>(entity)) continue;
+        if (!reg.valid(entity) || reg.all_of<SceneRoot>(entity)) continue;
 
         juce::ValueTree entityNode("Entity");
         entityNode.setProperty("id", static_cast<int64_t>(entity), nullptr);
+
+        if (reg.all_of<RuntimeCreated>(entity))
+            entityNode.setProperty("runtimeCreated", true, nullptr);
+        if (auto* surface = reg.try_get<GeneratedSurface>(entity); surface && surface->data)
+            entityNode.addChild(WriteGeometry("GeneratedSurface", *surface->data), -1, nullptr);
+        if (auto* collider = reg.try_get<GeneratedCollider>(entity); collider && collider->data) {
+            auto geometry = WriteGeometry("GeneratedCollider", *collider->data);
+            geometry.setProperty("kind", static_cast<int>(collider->kind), nullptr);
+            entityNode.addChild(geometry, -1, nullptr);
+        }
 
         if (auto* name = reg.try_get<Name>(entity))
             entityNode.setProperty("name", name->value, nullptr);
@@ -200,26 +211,51 @@ juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world)
 
 bool EngineSceneSerializer::restoreScene(ce::engine::World& world, const juce::ValueTree& state)
 {
-    if (! state.hasType("CreationEngineScene"))
-        return false;
+    return applyScene(world, state, true);
+}
 
+bool EngineSceneSerializer::appendScene(ce::engine::World& world, const juce::ValueTree& state)
+{
+    return applyScene(world, state, false);
+}
+
+bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::ValueTree& state, bool replace)
+{
+    if (!state.hasType("CreationEngineScene")) return false;
+    const auto entitiesNode = state.getChildWithName("Entities");
+    struct Prepared { Geometry surface, collider; GeneratedCollisionKind kind{}; };
+    std::vector<Prepared> generated(static_cast<std::size_t>(entitiesNode.getNumChildren()));
+    for (int i = 0; i < entitiesNode.getNumChildren(); ++i) {
+        const auto entity = entitiesNode.getChild(i);
+        const auto surface = entity.getChildWithName("GeneratedSurface");
+        const auto collision = entity.getChildWithName("GeneratedCollider");
+        auto& prepared = generated[static_cast<std::size_t>(i)];
+        juce::String error;
+        if (surface.isValid() && !(prepared.surface = ReadGeometry(surface, error))) return false;
+        if (collision.isValid()) {
+            const auto kind = static_cast<int>(collision.getProperty("kind", -1));
+            if (kind < 0 || kind > 1 || !(prepared.collider = ReadGeometry(collision, error))) return false;
+            prepared.kind = static_cast<GeneratedCollisionKind>(kind);
+        }
+    }
     std::lock_guard<std::mutex> lock(world.RegistryMutex());
     auto& reg = world.Registry();
-    reg.clear();
-
-    auto entitiesNode = state.getChildWithName("Entities");
-    if (! entitiesNode.isValid())
-        return true;
+    if (replace) reg.clear();
+    if (!entitiesNode.isValid()) return true;
 
     std::map<int64_t, entt::entity> idMap;
 
-    for (const auto entityNode : entitiesNode)
+    for (int i = 0; i < entitiesNode.getNumChildren(); ++i)
     {
-        if (! entityNode.hasType("Entity"))
-            continue;
+        const auto entityNode = entitiesNode.getChild(i);
+        if (!entityNode.hasType("Entity")) continue;
 
         int64_t savedId = entityNode.getProperty("id", -1);
         auto entity = reg.create();
+        auto& prepared = generated[static_cast<std::size_t>(i)];
+        if (prepared.surface) reg.emplace<GeneratedSurface>(entity, std::move(prepared.surface));
+        if (prepared.collider) reg.emplace<GeneratedCollider>(entity, std::move(prepared.collider), prepared.kind);
+        if (static_cast<bool>(entityNode.getProperty("runtimeCreated", false))) reg.emplace<RuntimeCreated>(entity);
         if (savedId >= 0)
             idMap[savedId] = entity;
 

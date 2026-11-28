@@ -1,4 +1,5 @@
 #include "Frust/EngineFrustHost.h"
+#include "Render/Scene/Vertex.h"
 #include <creation/frust/NodeLibraryLoader.h>
 
 #include <algorithm>
@@ -30,7 +31,10 @@ class EngineFrustHost::CallbackScope final
 public:
     explicit CallbackScope(EngineFrustHost& owner, std::int64_t entityId = -1)
         : host(owner), entity(entityId), previous(current) { current = this; }
-    ~CallbackScope() { current = previous; }
+    ~CallbackScope() {
+        if (isDraftOwner && host.spatial_.finish) host.spatial_.finish(false);
+        current = previous;
+    }
     CallbackScope(const CallbackScope&) = delete;
     CallbackScope& operator=(const CallbackScope&) = delete;
 
@@ -38,6 +42,8 @@ public:
     const std::int64_t entity;
     std::string variableValue, animationClip, gameId, sceneId;
     std::array<std::string, 4> gameplayText;
+    std::string address, membership, newEntity;
+    bool isDraftOwner = false;
     static thread_local CallbackScope* current;
 
 private:
@@ -62,6 +68,16 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_write_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayWrite));
     runtime.registerHostFunction("engine_gameplay_publish_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayPublish));
     runtime.registerHostFunction("engine_gameplay_submit", reinterpret_cast<void*>(&EngineFrustHost::gameplaySubmit));
+    runtime.registerHostFunction("engine_spatial_address", reinterpret_cast<void*>(&EngineFrustHost::regionAt));
+    runtime.registerHostFunction("engine_spatial_entity_region", reinterpret_cast<void*>(&EngineFrustHost::entityRegion));
+    runtime.registerHostFunction("engine_runtime_entity_create", reinterpret_cast<void*>(&EngineFrustHost::createRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_entity_destroy", reinterpret_cast<void*>(&EngineFrustHost::destroyRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_entity_move", reinterpret_cast<void*>(&EngineFrustHost::moveRuntimeEntity));
+    runtime.registerHostFunction("engine_geometry_begin", reinterpret_cast<void*>(&EngineFrustHost::geometryBegin));
+    runtime.registerHostFunction("engine_geometry_vertex", reinterpret_cast<void*>(&EngineFrustHost::geometryVertex));
+    runtime.registerHostFunction("engine_geometry_index", reinterpret_cast<void*>(&EngineFrustHost::geometryIndex));
+    runtime.registerHostFunction("engine_geometry_finish", reinterpret_cast<void*>(&EngineFrustHost::geometryFinish));
+    runtime.registerHostFunction("engine_geometry_remove", reinterpret_cast<void*>(&EngineFrustHost::geometryRemove));
     runtime.registerHostFunction("engine_current_tick", reinterpret_cast<void*>(&EngineFrustHost::currentTick));
     runtime.registerHostFunction("engine_runtime_is_server", reinterpret_cast<void*>(&EngineFrustHost::runtimeIsServer));
     runtime.registerHostFunction("engine_first_transform_entity", reinterpret_cast<void*>(&EngineFrustHost::firstTransformEntity));
@@ -477,6 +493,67 @@ void EngineFrustHost::gameplayEvent(std::int64_t recipient, const char* name, st
         const CallbackScope scope(*this, entityId);
         (void)hook(tick);
     }
+}
+
+const char* EngineFrustHost::regionAt(double x, double y, double z)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || !host->spatial_.address) return "";
+    return (CallbackScope::current->address = host->spatial_.address(x, y, z)).c_str();
+}
+const char* EngineFrustHost::entityRegion(const char* id)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || id == nullptr || !host->spatial_.membership) return "";
+    return (CallbackScope::current->membership = host->spatial_.membership(id)).c_str();
+}
+const char* EngineFrustHost::createRuntimeEntity(const char* name, double x, double y, double z, const char* behavior)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || name == nullptr || behavior == nullptr || !host->spatial_.create) return "";
+    return (CallbackScope::current->newEntity = host->spatial_.create(name, x, y, z, behavior)).c_str();
+}
+bool EngineFrustHost::destroyRuntimeEntity(const char* id)
+{
+    auto* host = callbackHost();
+    return host && id && host->spatial_.destroy && host->spatial_.destroy(id);
+}
+bool EngineFrustHost::moveRuntimeEntity(const char* id, double x, double y, double z)
+{
+    auto* host = callbackHost();
+    return host && id && host->spatial_.transform && host->spatial_.transform(id, x, y, z);
+}
+bool EngineFrustHost::geometryBegin(const char* id, std::int64_t kind, const char* material)
+{
+    auto* host = callbackHost();
+    if (!host || !id || !material || !host->spatial_.begin || !host->spatial_.begin(id, kind, material)) return false;
+    CallbackScope::current->isDraftOwner = true;
+    return true;
+}
+bool EngineFrustHost::geometryVertex(double x, double y, double z, double nx, double ny, double nz, double u, double v)
+{
+    auto* host = callbackHost();
+    return host && CallbackScope::current->isDraftOwner && host->spatial_.vertex && host->spatial_.vertex({
+        {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)},
+        {static_cast<float>(nx), static_cast<float>(ny), static_cast<float>(nz)},
+        {static_cast<float>(u), static_cast<float>(v)}});
+}
+bool EngineFrustHost::geometryIndex(std::int64_t index)
+{
+    auto* host = callbackHost();
+    return host && CallbackScope::current->isDraftOwner && host->spatial_.index && host->spatial_.index(index);
+}
+bool EngineFrustHost::geometryFinish(bool commit)
+{
+    auto* host = callbackHost();
+    if (!host || !CallbackScope::current->isDraftOwner || !host->spatial_.finish) return false;
+    CallbackScope::current->isDraftOwner = false;
+    return host->spatial_.finish(commit);
+}
+bool EngineFrustHost::geometryRemove(const char* id, bool collision)
+{
+    auto* host = callbackHost();
+    return host && id && host->spatial_.remove && host->spatial_.remove(id, collision);
 }
 
 std::int64_t EngineFrustHost::currentTick()

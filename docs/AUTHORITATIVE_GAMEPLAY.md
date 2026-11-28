@@ -1,5 +1,7 @@
 # Authoritative gameplay sessions
 
+See [spatial worlds and generated geometry](SPATIAL_WORLD.md) for streamed sessions, region persistence and geometry submission.
+
 `WorldSession` owns admission, validated input, player bindings, Jolt-backed movement, replication and checkpoints. It drives the common `RuntimeWorldRunner`. Run Client in the editor starts a local authority with direct input calls and no gameplay socket. A remote game window presents the dedicated server's state and submits input to it. Play in Editor retains its editor transport and runtime inspection.
 
 ## Starting a world
@@ -18,7 +20,7 @@ ENet v1.3.18 provides independent sequenced channels, connection liveness, fragm
 
 Reliable messages carry admission, control requests, acknowledgments and keyframes. Frequent movement signals and absolute state differences from the latest reliable keyframe use the unreliable sequenced channel. A lost frame can be replaced by the next frame without replaying each omission. Periodic keyframes and explicit resynchronization repair a missing baseline. A change in the relevant entity set sends a new keyframe. Clients interpolate the presented poses. Client packets carry neither a position to install nor a player identity after admission.
 
-The engine caps connections, inbound packet and queue sizes, packets handled per pump, per-peer inbound rate, requests per tick and entities per synchronization. The default scope replicates visible transforms, rotations, velocities and supported scene presentation components. Private object state and behavior references are removed from wire keyframes. A relevance callback can narrow a specific player's entity set. The wire protocol reports an oversized keyframe as a synchronization failure. The current synchronization unit is one scene and a keyframe must fit in a 64 KiB message.
+The engine caps connections, inbound packet and queue sizes, packets handled per pump, per-peer inbound rate, requests per tick and entities per synchronization. The default scope replicates visible transforms, rotations, velocities and supported scene presentation components. Private object state and behavior references are removed from wire keyframes. A relevance callback can narrow a specific player's entity set. The wire protocol reports an oversized keyframe as a synchronization failure. A conventional scene keyframe must fit in a 64 KiB message. Spatial sessions segment each player's interest view into bounded cell messages.
 
 The development identity implementation uses keyed SHA-256 challenge proofs. Gameplay datagrams remain unencrypted. Remote development across untrusted networks requires an authenticated encrypted tunnel. The native identity callback is pluggable. Gameplay identity is separate from Developer API loopback credentials.
 

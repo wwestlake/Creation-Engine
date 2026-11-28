@@ -98,8 +98,18 @@ bool GameClientContent::Start(developer::Source requested)
             if (provider.isEmpty()) provider = "memory";
             gameplayStore_ = std::make_unique<gameplay::GameplayStore>(
                 gameplay::StoreSettings{std::move(worldId), std::move(provider), environment("DJEHUTI_LOCAL_STORE"), 30});
+            gameplay::SessionPolicy policy;
+            const auto regionSize = environment("DJEHUTI_LOCAL_REGION_SIZE");
+            const auto radius = environment("DJEHUTI_LOCAL_STREAM_RADIUS");
+            if (regionSize.isNotEmpty()) {
+                if (!gameplay::ConfigureSpatialSettings(policy.spatial, regionSize, radius,
+                        environment("DJEHUTI_LOCAL_STREAM_SHAPE"))) {
+                    hud_.setText("Invalid spatial streaming settings.", juce::dontSendNotification);
+                    return false;
+                }
+            }
             authority_ = std::make_unique<gameplay::WorldSession>(world_, physicsWorld_, frustHost_,
-                                                                runtimeWorldRunner_, *gameplayStore_);
+                runtimeWorldRunner_, *gameplayStore_, std::move(policy));
         }
         if (!authority_->Start(std::move(source), std::move(scene), initialState_, prepare) || !authority_->AdmitLocal()) {
             authority_->Stop();

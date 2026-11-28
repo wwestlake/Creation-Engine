@@ -16,6 +16,11 @@ const CollectionKey scenes{{"gameplay"}, {"scenes"}};
 const CollectionKey players{{"gameplay"}, {"players"}};
 const CollectionKey application{{"gameplay"}, {"application"}};
 
+juce::String RegionRecordId(const juce::String& scene, Region region)
+{
+    return "region:" + juce::String(scene.getNumBytesAsUTF8()) + ":" + scene + ":" + RegionName(region);
+}
+
 RecordKey Key(const CollectionKey& collection, const juce::String& id)
 {
     return {collection, {id.toStdString()}};
@@ -113,8 +118,21 @@ bool GameplayStore::Open(juce::String& error)
 
 bool GameplayStore::ReadScene(const juce::String& scene, juce::ValueTree& state, juce::String& error) const
 {
+    return ReadSceneRecord(scene.isEmpty() ? "untitled" : scene, state, error);
+}
+
+bool GameplayStore::ReadRegion(const juce::String& scene, Region region, juce::ValueTree& state, juce::String& error) const
+{
+    if (!ReadSceneRecord(RegionRecordId(scene, region), state, error)) return false;
+    if (state.isValid()) return true;
+    error = "The committed region record is missing.";
+    return false;
+}
+
+bool GameplayStore::ReadSceneRecord(const juce::String& id, juce::ValueTree& state, juce::String& error) const
+{
     state = {};
-    auto record = session_->Get(Key(scenes, scene.isEmpty() ? "untitled" : scene));
+    auto record = session_->Get(Key(scenes, id));
     if (!record) return Error(error, record.Error());
     if (!record.Value()) return true;
     const auto& payload = record.Value()->data.binary;
@@ -184,6 +202,16 @@ bool GameplayStore::Commit(const Checkpoint& checkpoint, juce::String& error)
         {{"tick"}, static_cast<std::int64_t>(checkpoint.tick)}}, {}});
     add(Key(scenes, checkpoint.scene.isEmpty() ? "untitled" : checkpoint.scene),
         {{1}, {}, Binary(xml.begin(), xml.end())});
+    std::size_t regionBytes = 0;
+    for (const auto& [region, state] : checkpoint.regions) {
+        const auto bytes = state.toXmlString().toStdString();
+        regionBytes += bytes.size();
+        if (bytes.empty() || bytes.size() > 4 * 1024 * 1024 || regionBytes > 64 * 1024 * 1024) {
+            error = "The spatial checkpoint exceeds its transaction bounds.";
+            return false;
+        }
+        add(Key(scenes, RegionRecordId(checkpoint.scene, region)), {{1}, {}, Binary(bytes.begin(), bytes.end())});
+    }
     for (const auto& [id, player] : checkpoint.players)
         add(Key(players, id), {{1}, {{{"entity"}, player.entityId.toStdString()}, {{"slot"}, player.slotId.toStdString()}}, {}});
     for (const auto& [key, value] : checkpoint.application)

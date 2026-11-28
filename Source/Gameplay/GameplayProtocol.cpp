@@ -24,9 +24,9 @@ void Put(Message& message, const char* property, Message value)
     message.getDynamicObject()->setProperty(property, std::move(value));
 }
 
-std::optional<Message> Decode(std::string_view wire)
+std::optional<Message> Decode(std::string_view wire, std::size_t limit)
 {
-    if (wire.empty() || wire.size() > maximumPacketBytes || wire.find('\0') != std::string_view::npos)
+    if (wire.empty() || wire.size() > limit || wire.find('\0') != std::string_view::npos)
         return {};
     if (!juce::CharPointer_UTF8::isValidString(wire.data(), static_cast<int>(wire.size())))
         return {};

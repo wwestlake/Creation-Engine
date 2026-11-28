@@ -15,13 +15,15 @@ constexpr int maximumPlayers = 256;
 constexpr int maximumEntities = 512;
 constexpr int maximumRequestsPerTick = 4;
 constexpr int maximumEventsPerPump = 96;
+constexpr std::size_t maximumSpatialSyncBytes = 4 * 1024 * 1024;
+constexpr int maximumSpatialSyncParts = 360;
 
 using Message = juce::var;
 
 Message Object(std::initializer_list<std::pair<const char*, Message>> fields = {});
 Message Get(const Message& message, const char* property);
 void Put(Message& message, const char* property, Message value);
-std::optional<Message> Decode(std::string_view wire);
+std::optional<Message> Decode(std::string_view wire, std::size_t limit = maximumPacketBytes);
 std::string Encode(const Message& message);
 bool ExactFields(const Message& message, std::initializer_list<const char*> fields);
 std::optional<std::int64_t> Integer(const Message& value, std::int64_t low, std::int64_t high);
