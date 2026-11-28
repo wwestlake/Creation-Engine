@@ -298,7 +298,23 @@ endif()
 
 juce_generate_juce_header(CreationEngineEditor)
 
+set(creation_engine_game_ui_model
+    Source/GameUi/GameUiDefinition.cpp
+    Source/GameUi/GameUiLayout.cpp
+    Source/GameUi/GameUiRuntime.cpp
+)
+add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine_game_ui_model})
+target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
+target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core)
+add_test(NAME creation_engine_game_ui_smoke COMMAND CreationEngineGameUiSmoke)
+
 target_sources(CreationEngineEditor PRIVATE
+    ${creation_engine_game_ui_model}
+    Source/GameUi/GameUiDesktop.cpp
+    Source/GameUi/GameUiPlaneRenderer.cpp
+    Source/GameUi/GameUiSession.cpp
+    Source/GameUi/GameUiDemo.cpp
+    Source/GameUi/GameUiDesigner.cpp
     Source/Main.cpp
     Source/MainComponent.h
     Source/MainComponent.cpp
@@ -941,6 +957,11 @@ if(Python3_Interpreter_FOUND)
                 --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"
                 --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
         set_tests_properties(creation_engine_gameplay_desktop_clients PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+        add_test(NAME creation_engine_game_ui_desktop
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/GameUiIntegration.py"
+                --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"
+                --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+        set_tests_properties(creation_engine_game_ui_desktop PROPERTIES TIMEOUT 160 RUN_SERIAL TRUE)
         add_test(NAME creation_engine_streamed_geometry_desktop
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
                 --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"

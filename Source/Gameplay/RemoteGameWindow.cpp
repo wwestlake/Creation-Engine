@@ -1,6 +1,8 @@
 #include "RemoteGameWindow.h"
 
 #include "Input/InputActionSystem.h"
+#include "GameUi/GameUiSession.h"
+#include "DeveloperApi/DeveloperApi.h"
 #include "Interaction/EditorInteraction.h"
 #include "Render/ViewportComponent.h"
 #include "Scene/EngineSceneSerializer.h"
@@ -22,12 +24,28 @@ juce::String Option(const juce::ArgumentList& arguments, const char* name)
 class Content final : public juce::Component, private juce::Timer {
 public:
     Content(ClientSettings client, creation::assets::ProjectSession project, creation::suite::SuiteSettings suite,
-            const project::GameDocumentInfo& game, juce::File diagnosticFile)
-        : client_(std::move(client)), project_(std::move(project)), suite_(std::move(suite)), diagnosticFile_(std::move(diagnosticFile))
+            const project::GameDocumentInfo& game, juce::File diagnosticFile, bool demo)
+        : client_(std::move(client)), project_(std::move(project)), suite_(std::move(suite)), diagnosticFile_(std::move(diagnosticFile)), uiProject_(project_,game), demo_(demo)
     {
         if (project_.isValid()) input_.LoadForGame(project_, game, error_, "gameplay");
         addAndMakeVisible(viewport_);
         addAndMakeVisible(status_);
+        gameUi_.attach(viewport_,world_);
+        addAndMakeVisible(gameUi_.surface());
+        gameUi_.runtime().setRequest([this](const auto& action,const auto& target){return client_.Request(action,target);});
+        try {
+            auto config=developer::ReadSettings();
+            if (config.enabled) {
+                config.allowAuthored=false;
+                config.allowFixture=false;
+                developerApi_=std::make_unique<developer::DeveloperApi>(std::move(config),"client",
+                    JUCE_APPLICATION_VERSION_STRING,developerCommands_);
+                developerApi_->Start();
+            }
+        } catch (const developer::Failure& failure) {
+            error_=juce::String(failure.message);
+            developerApi_.reset();
+        }
         status_.setColour(juce::Label::textColourId, juce::Colours::white);
         status_.setColour(juce::Label::backgroundColourId, juce::Colour(0xc010141a));
         viewport_.SetPlaying(true);
@@ -40,23 +58,46 @@ public:
     {
         viewport_.setBounds(getLocalBounds());
         status_.setBounds(getLocalBounds().withHeight(30).reduced(8, 0));
+        gameUi_.surface().setBounds(getLocalBounds());
     }
 
 private:
+    developer::RuntimeOperations developerOperations()
+    {
+        using developer::Phase;
+        return {[this]{return client_.ConnectionState()==GameplayClient::State::active ? Phase::running : Phase::stopped;},
+            [this]{return static_cast<std::uint64_t>(client_.Tick());},
+            [](developer::Source){return false;},[]{},[]{return false;},[]{return false;},[]{},
+            [this]{return client_.Inspect();},[this]{return gameUi_.inspect();},
+            [this](const auto& command){return gameUi_.inject(command);}};
+    }
     void timerCallback() override
     {
         client_.Pump();
+        if (developerApi_) developerApi_->PumpOwner();
         if (diagnosticFile_ != juce::File{} && (++diagnosticFrame_ % 6 == 0)) {
             auto snapshot = client_.Inspect();
             Put(snapshot, "generatedMeshes", viewport_.GeneratedMeshCount());
+            Put(snapshot, "gameUi", gameUi_.inspect());
             diagnosticFile_.replaceWithText(Encode(snapshot));
         }
         using State = GameplayClient::State;
         if (client_.ConnectionState() != State::active) {
+            if (uiReady_) { gameUi_.clear(); uiReady_=false; }
             const auto reason = client_.Reason();
             status_.setText(error_.isNotEmpty() ? error_ : reason.isNotEmpty() ? reason : "Connecting to the world...",
                             juce::dontSendNotification);
             return;
+        }
+
+        if (!uiReady_) {
+            gameui::Definition ui;
+            if (demo_) ui=gameui::demonstration();
+            juce::String uiError;
+            if (demo_ || uiProject_.load(ui,uiError))
+                gameUi_.open(std::move(ui),[this](const auto& ref,auto& data){return uiProject_.resolve(ref,data);},demo_,uiError);
+            if (uiError.isNotEmpty()) juce::Logger::writeToLog(uiError);
+            uiReady_=true;
         }
 
         if (client_.Baseline() != installed_) {
@@ -92,7 +133,10 @@ private:
             viewport_.SetPossessedFeetPosition(feet);
             viewport_.SetDirectedCameraPose(target - forward * 5.0f + juce::Vector3D<float>(0.0f, 1.0f, 0.0f), target);
         }
-        const bool focused = juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
+        gameUi_.runtime().setPublished(client_.PublishedApplication());
+        gameUi_.update();
+        const bool focused = !gameUi_.surface().blocksGameplay()
+            && juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
         input_.PollOncePerFrame(focused);
         const auto level = [&](const char* action, int key) {
             return input_.Bindings().actions.isEmpty()
@@ -130,6 +174,11 @@ private:
     input::InputActionSystem input_;
     ViewportComponent viewport_{world_, interactions_, viewport_};
     juce::Label status_;
+    gameui::ProjectUi uiProject_;
+    gameui::Session gameUi_;
+    bool demo_ = false, uiReady_ = false;
+    developer::RuntimeCommands developerCommands_{developerOperations()};
+    std::unique_ptr<developer::DeveloperApi> developerApi_;
     std::int64_t installed_ = 0;
 };
 
@@ -179,6 +228,8 @@ std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& a
     const auto diagnostic = Option(arguments, "--client-output");
     const auto output = diagnostic.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(diagnostic);
     return std::make_unique<Window>(
-        std::make_unique<Content>(std::move(client), std::move(projectSession), std::move(suite), game, output));
+        std::make_unique<Content>(std::move(client),std::move(projectSession),std::move(suite),game,output,
+            arguments.containsOption("--ui-fixture")
+                && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_GAME_UI_FIXTURE",{})=="1"));
 }
 } // namespace ce::gameplay

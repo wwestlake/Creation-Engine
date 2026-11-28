@@ -34,6 +34,8 @@ constexpr Command commands[] = {
     {"runtime.step", Access::control, RuntimeAction::step},
     {"runtime.resume", Access::control, RuntimeAction::resume},
     {"runtime.stop", Access::control, RuntimeAction::stop},
+    {"ui.inspect", Access::read, RuntimeAction::uiInspect},
+    {"ui.input", Access::control, RuntimeAction::uiInput},
     {"persistence.info", Access::read, PersistenceAction::info},
     {"persistence.snapshot.open", Access::read, PersistenceAction::open},
     {"persistence.snapshot.inspect", Access::read, PersistenceAction::inspect},
@@ -116,6 +118,11 @@ Value Parameters(const Command& command, const Settings& settings)
                            : settings.allowFixture ? Choice({"fixture"}) : Choice({"authored"});
         return Struct({{"source", source}}, {"source"});
     }
+    if (command.action == Action{RuntimeAction::uiInput})
+        return Struct({{"action", Choice({"click","key","ray"})},
+            {"x", Type("number")}, {"y", Type("number")}, {"key", Type("string")},
+            {"ox", Type("number")}, {"oy", Type("number")}, {"oz", Type("number")},
+            {"dx", Type("number")}, {"dy", Type("number")}, {"dz", Type("number")}}, {"action"});
     if (command.action == Action{RuntimeAction::step})
         return Struct({{"ticks", Integer(1, maxStepTicks)}}, {"ticks"});
     if (const auto* action = std::get_if<PersistenceAction>(&command.action)) {
@@ -160,6 +167,8 @@ Value Parameters(const Command& command, const Settings& settings)
 
 Value ResultSchema(const Command& command)
 {
+    if (command.action == Action{RuntimeAction::uiInspect}) return Type("object");
+    if (command.action == Action{RuntimeAction::uiInput}) return Struct({{"handled",Type("boolean")}},{"handled"});
     if (std::holds_alternative<RuntimeAction>(command.action)) {
         auto result = Struct({{"session", Type("string")}, {"state", Choice({"stopped", "running", "paused"})},
                               {"tick", DecimalSchema()}, {"source", Choice({"", "authored", "fixture"})},
@@ -386,6 +395,8 @@ struct DeveloperApi::Impl {
         if (command.action == Action{RuntimeAction::start})
             return settings.allowAuthored || settings.allowFixture;
         const auto* storage = std::get_if<PersistenceAction>(&command.action);
+        if (command.action==Action{RuntimeAction::uiInspect} || command.action==Action{RuntimeAction::uiInput})
+            return runtime.SupportsUi();
         return !storage || persistence.Supports(*storage);
     }
 
@@ -477,8 +488,12 @@ struct DeveloperApi::Impl {
         try {
             if (const auto* command = std::get_if<RuntimeAction>(&job.command->action)) {
                 const auto source = Get(job.arguments, "source").toString() == "fixture" ? Source::fixture : Source::authored;
-                result = runtime.Execute(*command, source, static_cast<int>(Get(job.arguments, "ticks")));
-                Put(result, "executionMode", mode);
+                if (*command==RuntimeAction::uiInspect) result=runtime.InspectUi();
+                else if (*command==RuntimeAction::uiInput) result=Object({{"handled",runtime.InjectUi(job.arguments)}});
+                else {
+                    result = runtime.Execute(*command, source, static_cast<int>(Get(job.arguments, "ticks")));
+                    Put(result, "executionMode", mode);
+                }
             } else {
                 result = persistence.Execute(std::get<PersistenceAction>(job.command->action), job.access, job.arguments,
                                              job.deadline, job.stop ? job.stop->get_token() : std::stop_token{});

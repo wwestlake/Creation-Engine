@@ -1,0 +1,5 @@
+manifest "{\"name\":\"ui-fixture-probe\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
+extern fn engine_request_scene_transition(scene: String) -> i64;
+pub fn on_tick(tick: i64) -> i64 = {
+    if (tick == 90) { engine_request_scene_transition("Next Scene") } else { tick }
+}

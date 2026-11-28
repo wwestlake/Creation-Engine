@@ -2,6 +2,17 @@
 
 namespace ce::developer
 {
+Value RuntimeCommands::InspectUi() const
+{
+    if (!operations_.inspectUi) Reject("unsupported","This runtime has no game UI.",409);
+    return operations_.inspectUi();
+}
+bool RuntimeCommands::InjectUi(const Value& command) const
+{
+    if (!operations_.injectUi) Reject("unsupported","This runtime has no game UI input.",409);
+    return operations_.injectUi(command);
+}
+
 Value RuntimeCommands::Inspect() const
 {
     const auto state = operations_.phase();
@@ -62,6 +73,8 @@ Value RuntimeCommands::Execute(RuntimeAction action, Source source, int ticks)
                 failed("The Engine could not restore its stopped state.");
             break;
         case RuntimeAction::inspect:
+        case RuntimeAction::uiInspect:
+        case RuntimeAction::uiInput:
             break;
     }
     lastError_.clear();

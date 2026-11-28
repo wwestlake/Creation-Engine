@@ -1,0 +1,8 @@
+<CreationEngineScene>
+  <Entities>
+    <Entity id="1" instanceId="ui-anchor" name="UI anchor">
+      <Transform />
+      <Behaviors><Behavior podId="runtime-probe" /></Behaviors>
+    </Entity>
+  </Entities>
+</CreationEngineScene>

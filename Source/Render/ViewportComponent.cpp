@@ -1681,7 +1681,17 @@ void ViewportComponent::renderOpenGL() {
     }
     };
 
+    std::shared_ptr<const std::vector<gameui::WorldPanel>> uiPanels;
+    {
+        std::lock_guard lock(snapshotMutex_);
+        uiPanels=gameUiPanels_;
+    }
+    const auto drawUi=[&] {
+        if (uiPanels) gameUiRenderer_.draw(openGLContext_,camera_,*uiPanels);
+        gameUiTextureCount_.store(gameUiRenderer_.size(),std::memory_order_relaxed);
+    };
     drawMeshes(camera_, camera_.Position());
+    drawUi();
     drawVREditorCart(camera_);
     drawVRWands(camera_);
     drawVRTransformGizmo(camera_);
@@ -1700,6 +1710,7 @@ void ViewportComponent::renderOpenGL() {
             gridRenderer_.Draw();
         }
         drawMeshes(camera_, camera_.Position());
+        drawUi();
         drawVREditorCart(camera_);
         drawVRWands(camera_);
         drawVRTransformGizmo(camera_);
@@ -1734,7 +1745,16 @@ void ViewportComponent::tryInitializeOpenXR()
     std::cout << "[vr] OpenXR graphics session initialized." << std::endl;
 }
 
+void ViewportComponent::PublishGameUi(std::vector<gameui::WorldPanel> panels)
+{
+    std::lock_guard lock(snapshotMutex_);
+    if (panels.empty() && (!gameUiPanels_ || gameUiPanels_->empty())) return;
+    gameUiPanels_=std::make_shared<const std::vector<gameui::WorldPanel>>(std::move(panels));
+}
+
 void ViewportComponent::openGLContextClosing() {
+    gameUiRenderer_.release();
+    gameUiTextureCount_.store(0,std::memory_order_relaxed);
     generatedMeshes_.clear();
     generatedMeshCount_.store(0, std::memory_order_relaxed);
     generatedMaterial_->InvalidateCache();

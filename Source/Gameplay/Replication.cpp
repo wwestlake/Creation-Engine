@@ -167,6 +167,14 @@ Poses WorldSession::CapturePoses() const
     return result;
 }
 
+Message WorldSession::PublishedApplication() const
+{
+    auto application=Object();
+    for (const auto& [key,value] : published_)
+        application.getDynamicObject()->setProperty(key,juce::var(static_cast<juce::int64>(value)));
+    return application;
+}
+
 void WorldSession::Publish(bool initialOnly)
 {
     if (spatial_) DrainSpatialReplication();
@@ -180,9 +188,7 @@ void WorldSession::Publish(bool initialOnly)
     const auto membership = spatial_ ? spatial_->ResidentMembership() : std::map<juce::String, Region>{};
     juce::ValueTree document;
     const auto wireTick = Message(static_cast<juce::int64>(tick));
-    auto app = Object();
-    for (const auto& [key, value] : published_)
-        app.getDynamicObject()->setProperty(key, juce::var(static_cast<juce::int64>(value)));
+    const auto app=PublishedApplication();
 
     for (auto& [id, client] : clients_) {
         if (id == 0 || client.identity.playerId.isEmpty() || !client.spatialOutput.empty()

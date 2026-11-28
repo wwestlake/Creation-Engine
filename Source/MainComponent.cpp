@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "GameUi/GameUiDesigner.h"
 #include "Runtime/RuntimeDeveloperInspection.h"
 
 #include <algorithm>
@@ -43,6 +44,7 @@ constexpr juce::CommandID kOpenProjectBrowserCommand = 0x1009;
 constexpr int kViewPanelItemIdBase = 9000;
 constexpr int kViewResetLayoutItemId = 8999;
 constexpr int kHelpAboutItemId = 8998;
+constexpr int kGameUiDesignerItemId = 8999;
 constexpr int kViewVREditorItemId = 8997;
 constexpr int kFileOpenGameItemId = 8996;
 constexpr int kFileOpenSceneItemId = 8995;
@@ -558,6 +560,7 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
     if (topLevelMenuIndex == 3) // Game
     {
         menu.addCommandItem(&commandManager_, kRunGameClientCommand);
+        menu.addItem(kGameUiDesignerItemId,"Interface Designer...",projectSession_.isValid() && activeGame_.id.isNotEmpty());
         return menu;
     }
 
@@ -605,6 +608,20 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
             else if (id == "lighting") EnsureLightPanelOpen();
             else if (id == "materials") EnsureMaterialsPanelOpen();
             else dockManager_->activatePanel(id);
+        }
+        return;
+    }
+
+    if (menuItemID == kGameUiDesignerItemId) {
+        if (projectSession_.isValid() && activeGame_.id.isNotEmpty()) {
+            const auto identity=projectSession_.getProjectId()+"/"+activeGame_.id;
+            if (!uiDesigner_ || uiDesignerGame_!=identity) {
+                uiDesigner_=ce::gameui::openDesigner(projectSession_,activeGame_);
+                uiDesignerGame_=identity;
+            } else {
+                uiDesigner_->setVisible(true);
+                uiDesigner_->toFront(true);
+            }
         }
         return;
     }
@@ -1087,7 +1104,9 @@ ce::developer::RuntimeOperations MainComponent::RuntimeOperations()
             Put(diagnostics, "playing", isPlaying_);
             Put(diagnostics, "editorStatus", playbackStatus_);
             return diagnostics;
-        }
+        },
+        [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectUi(); },
+        [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectUi(command); }
     };
 }
 
