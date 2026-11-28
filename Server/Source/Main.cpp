@@ -136,6 +136,15 @@ int main(int argc, char* argv[]) {
                 return 2;
             }
         }
+        const auto regionSize = GameplayOption(args, "--region-size");
+        const auto streamRadius = GameplayOption(args, "--stream-radius");
+        if (args.containsOption("--region-size")) {
+            if (!ce::gameplay::ConfigureSpatialSettings(policy.spatial, regionSize, streamRadius,
+                    GameplayOption(args, "--stream-shape"))) {
+                std::cerr << "[server] Invalid spatial streaming settings." << std::endl;
+                return 2;
+            }
+        }
         if (remote) {
             const auto configFile = juce::File::getCurrentWorkingDirectory().getChildFile(GameplayOption(args, "--credentials"));
             policy.authenticate = ce::gameplay::DevelopmentIdentities(configFile, loadError);

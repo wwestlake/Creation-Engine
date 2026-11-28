@@ -22,8 +22,8 @@ juce::String Option(const juce::ArgumentList& arguments, const char* name)
 class Content final : public juce::Component, private juce::Timer {
 public:
     Content(ClientSettings client, creation::assets::ProjectSession project, creation::suite::SuiteSettings suite,
-            const project::GameDocumentInfo& game)
-        : client_(std::move(client)), project_(std::move(project)), suite_(std::move(suite))
+            const project::GameDocumentInfo& game, juce::File diagnosticFile)
+        : client_(std::move(client)), project_(std::move(project)), suite_(std::move(suite)), diagnosticFile_(std::move(diagnosticFile))
     {
         if (project_.isValid()) input_.LoadForGame(project_, game, error_, "gameplay");
         addAndMakeVisible(viewport_);
@@ -46,6 +46,11 @@ private:
     void timerCallback() override
     {
         client_.Pump();
+        if (diagnosticFile_ != juce::File{} && (++diagnosticFrame_ % 6 == 0)) {
+            auto snapshot = client_.Inspect();
+            Put(snapshot, "generatedMeshes", viewport_.GeneratedMeshCount());
+            diagnosticFile_.replaceWithText(Encode(snapshot));
+        }
         using State = GameplayClient::State;
         if (client_.ConnectionState() != State::active) {
             const auto reason = client_.Reason();
@@ -56,7 +61,11 @@ private:
 
         if (client_.Baseline() != installed_) {
             const auto& document = client_.Document();
-            scene::EngineSceneSerializer::restoreScene(world_, document);
+            if (!scene::EngineSceneSerializer::restoreScene(world_, document)) {
+                error_ = "Could not prepare the synchronized scene.";
+                client_.Disconnect();
+                return;
+            }
             if (project_.isValid()) viewport_.ResolveProjectAssets(project_, suite_);
             interactions_.select(entt::null);
             installed_ = client_.Baseline();
@@ -114,6 +123,8 @@ private:
     creation::assets::ProjectSession project_;
     creation::suite::SuiteSettings suite_;
     juce::String error_;
+    juce::File diagnosticFile_;
+    unsigned diagnosticFrame_ = 0;
     engine::World world_;
     interaction::EditorInteraction interactions_{world_};
     input::InputActionSystem input_;
@@ -165,7 +176,9 @@ std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& a
         if (found == games.end()) { error = "The authored game was not found."; return {}; }
         game = *found;
     }
+    const auto diagnostic = Option(arguments, "--client-output");
+    const auto output = diagnostic.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(diagnostic);
     return std::make_unique<Window>(
-        std::make_unique<Content>(std::move(client), std::move(projectSession), std::move(suite), game));
+        std::make_unique<Content>(std::move(client), std::move(projectSession), std::move(suite), game, output));
 }
 } // namespace ce::gameplay

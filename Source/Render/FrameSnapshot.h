@@ -6,6 +6,7 @@
 #include <vector>
 
 #include <JuceHeader.h>
+#include "Scene/GeneratedGeometry.h"
 
 namespace ce {
 class Mesh;
@@ -48,6 +49,7 @@ struct RenderableEntity {
     // snapshot-build time -- not once per render frame as before,
     // matching physics' own fixed-tick-not-render-tick cadence).
     std::vector<juce::Matrix3D<float>> boneMatrices;
+    scene::Geometry generated;
 };
 
 struct FrameSnapshot {

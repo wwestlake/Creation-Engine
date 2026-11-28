@@ -1,4 +1,5 @@
 #include "PhysicsWorld.h"
+#include "Scene/GeneratedGeometry.h"
 
 #include "engine/core_components.h"
 #include "engine/world.h"
@@ -20,6 +21,8 @@
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
@@ -100,6 +103,41 @@ JPH::RefConst<JPH::Shape> MakeShape(const ColliderComponent& collider)
         return JPH::BoxShapeSettings(
             JPH::Vec3(collider.halfExtentX, collider.halfExtentY, collider.halfExtentZ)).Create().Get();
     }
+}
+
+struct CookedGeneratedCollider { JPH::RefConst<JPH::Shape> shape; };
+
+JPH::RefConst<JPH::Shape> CookGenerated(const scene::GeneratedCollider& collider)
+{
+    if (!collider.data) return {};
+    const auto& data = *collider.data;
+    if (data.vertices.size() < 3 || data.vertices.size() > scene::maximumGeneratedVertices
+        || data.indices.empty() || data.indices.size() > scene::maximumGeneratedIndices || data.indices.size() % 3 != 0
+        || std::any_of(data.indices.begin(), data.indices.end(), [&](auto index) { return index >= data.vertices.size(); }))
+        return {};
+    if (collider.kind == scene::GeneratedCollisionKind::dynamicConvex) {
+        JPH::Array<JPH::Vec3> points;
+        std::vector<bool> used(data.vertices.size());
+        for (const auto index : data.indices) {
+            if (index >= data.vertices.size()) return {};
+            if (used[index]) continue;
+            used[index] = true;
+            const auto& v = data.vertices[index].position;
+            points.emplace_back(v[0], v[1], v[2]);
+        }
+        if (points.size() < 4 || points.size() > 256) return {};
+        auto shape = JPH::ConvexHullShapeSettings(points, 0.0f).Create();
+        return shape.HasError() ? JPH::RefConst<JPH::Shape>{} : JPH::RefConst<JPH::Shape>(shape.Get());
+    }
+
+    JPH::VertexList points;
+    for (const auto& vertex : data.vertices)
+        points.emplace_back(vertex.position[0], vertex.position[1], vertex.position[2]);
+    JPH::IndexedTriangleList triangles;
+    for (std::size_t i = 0; i < data.indices.size(); i += 3)
+        triangles.emplace_back(data.indices[i], data.indices[i + 1], data.indices[i + 2], 0);
+    auto shape = JPH::MeshShapeSettings(std::move(points), std::move(triangles)).Create();
+    return shape.HasError() ? JPH::RefConst<JPH::Shape>{} : JPH::RefConst<JPH::Shape>(shape.Get());
 }
 
 JPH::EMotionType ToJoltMotionType(MotionType motionType)
@@ -293,6 +331,54 @@ void PhysicsWorld::ResetTimeline()
     impl_->pendingEvents.clear();
 }
 
+bool PhysicsWorld::SetPosition(ce::engine::World& world, std::int64_t entity, float x, float y, float z)
+{
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto handle = static_cast<entt::entity>(entity);
+    if (!registry.valid(handle)) return false;
+    auto* transform = registry.try_get<ce::engine::Transform>(handle);
+    if (transform == nullptr) return false;
+    transform->position = {x, y, z};
+    if (const auto* body = registry.try_get<RigidBodyComponent>(handle); body && !body->jphBody.IsInvalid())
+        impl_->physicsSystem.GetBodyInterface().SetPosition(body->jphBody, JPH::RVec3(x, y, z), JPH::EActivation::Activate);
+    if (auto* state = registry.try_get<PhysicsRenderState>(handle)) {
+        state->previousX = state->currentX = x;
+        state->previousY = state->currentY = y;
+        state->previousZ = state->currentZ = z;
+    }
+    return true;
+}
+
+bool PhysicsWorld::ReplaceGeneratedCollision(ce::engine::World& world, std::int64_t entity,
+                                            const scene::GeneratedCollider* collision)
+{
+    auto shape = collision != nullptr ? CookGenerated(*collision) : JPH::RefConst<JPH::Shape>{};
+    if (collision != nullptr && shape == nullptr) return false;
+    auto motion = CaptureBodyMotion(world, entity);
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto handle = static_cast<entt::entity>(entity);
+    if (!registry.valid(handle) || !registry.all_of<ce::engine::Transform>(handle)) return false;
+    auto body = registry.try_get<RigidBodyComponent>(handle) != nullptr
+        ? registry.get<RigidBodyComponent>(handle) : RigidBodyComponent{};
+    registry.remove<RigidBodyComponent, PhysicsRenderState, RestoredBodyMotion, CookedGeneratedCollider>(handle);
+    registry.remove<scene::GeneratedCollider>(handle);
+    if (collision == nullptr) {
+        registry.remove<ColliderComponent>(handle);
+        return true;
+    }
+    body.jphBody = JPH::BodyID();
+    body.motionType = collision->kind == scene::GeneratedCollisionKind::dynamicConvex
+        ? MotionType::Dynamic : MotionType::Static;
+    registry.emplace<RigidBodyComponent>(handle, body);
+    (void)registry.get_or_emplace<ColliderComponent>(handle);
+    registry.emplace<RestoredBodyMotion>(handle, motion);
+    registry.emplace<scene::GeneratedCollider>(handle, *collision);
+    registry.emplace<CookedGeneratedCollider>(handle, std::move(shape));
+    return true;
+}
+
 float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
 {
     if (realElapsedSeconds <= 0.0f)
@@ -314,7 +400,17 @@ float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
 
             const auto& collider = view.get<ColliderComponent>(entity);
             const auto& transform = view.get<ce::engine::Transform>(entity);
-            const auto shape = MakeShape(collider);
+            JPH::RefConst<JPH::Shape> shape;
+            if (const auto* generated = registry.try_get<scene::GeneratedCollider>(entity)) {
+                auto* cooked = registry.try_get<CookedGeneratedCollider>(entity);
+                if (cooked == nullptr) {
+                    cooked = &registry.emplace<CookedGeneratedCollider>(entity, CookGenerated(*generated));
+                }
+                shape = cooked->shape;
+            } else {
+                shape = MakeShape(collider);
+            }
+            if (shape == nullptr) continue;
             const JPH::ObjectLayer objectLayer =
                 rigidBody.motionType == MotionType::Static ? Layers::NON_MOVING : Layers::MOVING;
 

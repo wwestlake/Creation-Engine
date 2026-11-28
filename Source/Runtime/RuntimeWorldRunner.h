@@ -37,6 +37,7 @@ public:
         std::function<void()> beforeSceneChange;
         std::function<void()> afterSceneChange;
         std::function<bool()> canChangeScene;
+        std::function<bool(const project::SceneDocumentInfo&, juce::ValueTree&, juce::String&)> prepareScene;
     };
 
     RuntimeWorldRunner(engine::World& world, physics::PhysicsWorld& physics, frust::EngineFrustHost& frust,
@@ -53,6 +54,7 @@ public:
     // Called once for each scheduled tick or explicit step. All operations
     // run on the runtime owner's thread. Device acquisition is host-owned.
     void Tick(const Hooks& hooks = {});
+    bool PrepareAddedEntities();
 
     [[nodiscard]] const juce::String& ContextId() const noexcept { return contextId_; }
     [[nodiscard]] const project::GameDocumentInfo& Game() const noexcept { return source_.game; }

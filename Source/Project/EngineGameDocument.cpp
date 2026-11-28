@@ -463,7 +463,7 @@ bool EngineGameDocumentStore::restoreSceneState(ce::engine::World& world, const 
 
         for (auto entity : reg.storage<entt::entity>())
         {
-            if (entity == root || reg.all_of<ce::scene::SceneRoot>(entity)) continue;
+            if (entity == root || !reg.valid(entity) || reg.all_of<ce::scene::SceneRoot>(entity)) continue;
             // "Top-level" is Parent{entt::null} (the convention every
             // existing placement call site -- ObjectFactory::instantiate
             // included -- already uses for "no real parent"), not merely

@@ -1,0 +1,28 @@
+#pragma once
+
+#include "engine/math.h"
+#include "Render/Scene/Vertex.h"
+#include <string>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace ce::scene
+{
+inline constexpr std::size_t maximumGeneratedVertices = 4096;
+inline constexpr std::size_t maximumGeneratedIndices = 12288;
+
+struct GeometryData {
+    std::vector<Vertex> vertices;
+    std::vector<std::uint32_t> indices;
+    std::string material;
+    engine::Vec3 minimum{}, maximum{};
+};
+
+using Geometry = std::shared_ptr<const GeometryData>;
+struct GeneratedSurface { Geometry data; };
+enum class GeneratedCollisionKind { staticTriangles, dynamicConvex };
+struct GeneratedCollider { Geometry data; GeneratedCollisionKind kind; };
+struct RuntimeCreated {};
+
+} // namespace ce::scene

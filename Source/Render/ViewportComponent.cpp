@@ -6,6 +6,7 @@
 #include <iostream>
 #include <mutex>
 #include <optional>
+#include <set>
 
 #include "engine/core_components.h"
 #include "engine/gameplay_components.h"
@@ -1214,8 +1215,25 @@ void ViewportComponent::PublishFrameSnapshot() {
         }
     }
 
+    const auto generated = world_.Registry().view<const scene::Transform, const scene::GeneratedSurface>();
+    for (const auto entity : generated) {
+        const auto* flags = world_.Registry().try_get<const scene::SceneFlags>(entity);
+        if (flags && (!flags->visible || (flags->editorOnly && isPlaying_))) continue;
+        const auto& surface = generated.get<const scene::GeneratedSurface>(entity);
+        if (!surface.data) continue;
+        render::RenderableEntity renderable;
+        renderable.worldTransform = scene::WorldModelMatrix(world_.Registry(), entity);
+        renderable.generated = surface.data;
+        renderable.material = assetCatalog_.FindMaterial(juce::String(surface.data->material));
+        if (!renderable.material) renderable.material = generatedMaterial_;
+        if (const auto* tint = world_.Registry().try_get<const engine::Tint>(entity))
+            renderable.tint = scene::ToJuceVector3D(tint->color);
+        snapshot->renderables.push_back(std::move(renderable));
+    }
+
     auto drawView = world_.Registry().view<const scene::Transform, const scene::MeshRenderer>();
     for (auto entity : drawView) {
+        if (world_.Registry().all_of<scene::GeneratedSurface>(entity)) continue;
         const auto& renderer = drawView.get<const scene::MeshRenderer>(entity);
         if (!renderer.mesh || !renderer.material) {
             continue;
@@ -1549,12 +1567,26 @@ void ViewportComponent::renderOpenGL() {
         frameSnapshot = currentSnapshot_;
     }
 
+    std::set<scene::Geometry, std::owner_less<scene::Geometry>> usedGeometry;
+    if (frameSnapshot) {
+        for (const auto& renderable : frameSnapshot->renderables) {
+            if (!renderable.generated || !usedGeometry.insert(renderable.generated).second) continue;
+            auto [slot, created] = generatedMeshes_.try_emplace(renderable.generated);
+            if (created) {
+                slot->second = std::make_unique<Mesh>();
+                const auto& geometry = *renderable.generated;
+                slot->second->Upload(geometry.vertices, std::vector<GLuint>(geometry.indices.begin(), geometry.indices.end()));
+            }
+        }
+    }
+    std::erase_if(generatedMeshes_, [&](const auto& entry) { return !usedGeometry.contains(entry.first); });
+    generatedMeshCount_.store(static_cast<int>(generatedMeshes_.size()), std::memory_order_relaxed);
+
     auto drawMeshes = [&](const Camera& eyeCamera, const juce::Vector3D<float>& eyePosition) {
     if (frameSnapshot == nullptr) return; // Nothing published yet (first frame at startup).
     for (const auto& renderable : frameSnapshot->renderables) {
-        if (!renderable.mesh || !renderable.material) {
-            continue;
-        }
+        auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
+        if (!mesh || !renderable.material) continue;
 
         auto* program = renderable.material->Resolve(*shaderComposer_, openGLContext_);
         if (program == nullptr) {
@@ -1645,7 +1677,7 @@ void ViewportComponent::renderOpenGL() {
                                      1, GL_FALSE);
         }
 
-        renderable.mesh->Draw();
+        mesh->Draw();
     }
     };
 
@@ -1703,6 +1735,9 @@ void ViewportComponent::tryInitializeOpenXR()
 }
 
 void ViewportComponent::openGLContextClosing() {
+    generatedMeshes_.clear();
+    generatedMeshCount_.store(0, std::memory_order_relaxed);
+    generatedMaterial_->InvalidateCache();
     glReady_.store(false, std::memory_order_release);
     if (openXRProvider_ != nullptr) {
         openXRProvider_->shutdown();

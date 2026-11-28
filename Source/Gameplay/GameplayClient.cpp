@@ -39,6 +39,8 @@ bool GameplayClient::Connect(juce::String& error)
     document_ = {};
     application_ = Object();
     lastRequest_ = Message{};
+    spatialAssembly_.reset();
+    lastSpatialParts_ = 0;
     baselinePoses_.clear();
     poses_.clear();
     previous_.clear();
@@ -70,7 +72,11 @@ void GameplayClient::Pump()
     const auto now = Clock::now();
     if (now >= connectDeadline_ && (state_ == State::connecting || state_ == State::synchronizing))
         Reject("The server did not complete admission and synchronization.");
-    if (state_ == State::active && now - lastFrame_ >= std::chrono::seconds(2))
+    if (spatialAssembly_ && now >= spatialAssembly_->deadline) {
+        spatialAssembly_.reset();
+        RequestSynchronization();
+    }
+    if (state_ == State::active && !spatialAssembly_ && now - lastFrame_ >= std::chrono::seconds(2))
         RequestSynchronization();
     transport_->Flush();
 }
@@ -118,6 +124,10 @@ void GameplayClient::Receive(Lane lane, const Message& message)
             state_ = State::synchronizing;
             return;
         }
+        if (type.startsWith("spatial_") && (state_ == State::synchronizing || state_ == State::active)) {
+            if (!ReceiveSpatial(message)) Reject("Invalid spatial gameplay synchronization.");
+            return;
+        }
         if (type == "keyframe" && (state_ == State::synchronizing || state_ == State::active)) {
             if (!Synchronize(message)) Reject("Invalid authoritative world snapshot.");
             return;
@@ -138,14 +148,14 @@ void GameplayClient::Receive(Lane lane, const Message& message)
         RequestSynchronization();
 }
 
-bool GameplayClient::Synchronize(const Message& message)
+bool GameplayClient::Synchronize(const Message& message, std::size_t limit)
 {
     if (!ExactFields(message, {"type", "base", "tick", "scene", "entity", "document", "poses", "application"}))
         return false;
     const auto base = Integer(Get(message, "base"), 1, maximumValue);
     const auto tick = Integer(Get(message, "tick"), 0, maximumValue);
     const auto entity = Text(Get(message, "entity"), 128, true), scene = Text(Get(message, "scene"), 128, true);
-    const auto xml = Text(Get(message, "document"), static_cast<int>(maximumPacketBytes));
+    const auto xml = Text(Get(message, "document"), static_cast<int>(limit));
     if (!base || !tick || !entity || !scene || !xml || (*entity != "" && !Identifier(*entity, 128))) return false;
     if (*base <= baseline_) return true;
     Poses observed;
@@ -257,10 +267,16 @@ Poses GameplayClient::InterpolatedPoses() const
 
 Message GameplayClient::Inspect() const
 {
+    juce::Array<Message> surfaces;
+    for (const auto entity : document_.getChildWithName("Entities")) {
+        if (const auto geometry = entity.getChildWithName("GeneratedSurface"); geometry.isValid())
+            surfaces.add(Object({{"entity", entity.getProperty("instanceId")}, {"name", entity.getProperty("name")},
+                {"bytes", static_cast<juce::int64>(geometry.getProperty("bytes").toString().getNumBytesAsUTF8())}}));
+    }
     static constexpr const char* states[]{"disconnected", "connecting", "synchronizing", "active", "rejected"};
     return Object({{"state", states[static_cast<int>(state_)]}, {"reason", reason_}, {"player", settings_.player},
         {"world", settings_.world}, {"scene", scene_}, {"entity", entity_}, {"base", Wire(baseline_)},
         {"tick", Wire(tick_)}, {"poses", EncodePoses(poses_)}, {"application", application_}, {"resultSeq", Wire(resultSequence_)},
-        {"resultOk", requestAccepted_}});
+        {"resultOk", requestAccepted_}, {"spatialParts", lastSpatialParts_}, {"surfaces", Message(std::move(surfaces))}});
 }
 } // namespace ce::gameplay

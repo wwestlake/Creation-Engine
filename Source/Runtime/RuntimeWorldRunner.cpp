@@ -170,6 +170,13 @@ bool RuntimeWorldRunner::LoadBehaviors()
     return true;
 }
 
+bool RuntimeWorldRunner::PrepareAddedEntities()
+{
+    if (!LoadBehaviors()) return false;
+    frust_.prepareLevel(static_cast<std::int64_t>(world_.CurrentTick()));
+    return true;
+}
+
 void RuntimeWorldRunner::ApplyTransition(const Hooks& hooks)
 {
     if (pendingScene_.isEmpty())
@@ -195,6 +202,7 @@ void RuntimeWorldRunner::ApplyTransition(const Hooks& hooks)
         error_ = "The authority could not checkpoint before changing scenes.";
         return;
     }
+    if (hooks.prepareScene && !hooks.prepareScene(*target, state, error_)) return;
     if (hooks.beforeSceneChange)
         hooks.beforeSceneChange();
     const auto tick = static_cast<std::int64_t>(world_.CurrentTick());

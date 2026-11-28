@@ -114,12 +114,17 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
             return false;
         }
     });
+    if (policy_.spatial.edgeMeters != 0.0)
+        spatial_ = std::make_unique<SpatialWorld>(world_, physics_, store_, policy_.spatial);
+    BindSpatial();
+
 }
 
 WorldSession::~WorldSession()
 {
     (void)Stop();
     frust_.setGameplayBindings({});
+    frust_.setSpatialBindings({});
 }
 
 bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocumentInfo scene, juce::ValueTree state,
@@ -157,6 +162,13 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
         fetchedScene_ = document;
         return true;
     };
+    if (spatial_) {
+        if (!state.isValid() && !source.readScene(scene, state, error_)) return false;
+        if (!spatial_->PrepareScene(scene.id, state, error_)) return false;
+    } else if (state.getChildWithName("SpatialDirectory").isValid()) {
+        error_ = "Configure spatial addressing before opening this gameplay world.";
+        return false;
+    }
     const auto loadState = state;
     if (!runner_.Start(std::move(source), std::move(scene), std::move(state), [&](juce::String& error) {
         AssignIdentities();
@@ -169,6 +181,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     lastCheckpointTick_ = world_.CurrentTick();
     BindPlayers();
     Dispatch("on_world_started", {}, {});
+    UpdateSpatial();
     return true;
 }
 
@@ -192,6 +205,7 @@ bool WorldSession::Stop()
     transport_.Flush();
     clients_.clear();
     runner_.Stop();
+    if (spatial_) spatial_->Reset();
     return true;
 }
 
@@ -200,9 +214,11 @@ bool WorldSession::CheckpointNow()
     if (!runner_.IsPlaying()) return false;
     AssignIdentities();
     ce::gameplay::Checkpoint checkpoint{runner_.Game().id, runner_.Scene().id, world_.CurrentTick(),
-        Snapshot(), players_, persistent_};
+        Snapshot(), players_, persistent_, {}};
     error_.clear();
+    if (spatial_ && !spatial_->PrepareCheckpoint(checkpoint.state, checkpoint.regions, error_)) return false;
     if (!store_.Commit(checkpoint, error_)) return false;
+    if (spatial_) spatial_->CheckpointCommitted(checkpoint.regions);
     lastCheckpointTick_ = checkpoint.tick;
     ++checkpoints_;
     return true;
@@ -369,6 +385,7 @@ bool WorldSession::Admit(Client& client, Identity identity)
     client.identity = std::move(identity);
     client.lastInput = Clock::now();
     CreateController(client);
+    UpdateSpatial();
     Dispatch("on_player_joined", client.identity.playerId, players_.at(client.identity.playerId).entityId);
     return true;
 }
@@ -389,6 +406,7 @@ void WorldSession::Leave(Client& client)
     client.identity = {};
     client.input = {};
     client.requests.clear();
+    client.spatialOutput.clear();
 }
 
 bool WorldSession::AdmitLocal()
@@ -396,7 +414,10 @@ bool WorldSession::AdmitLocal()
     if (!runner_.IsPlaying() || clients_.contains(0)) return false;
     auto [local, inserted] = clients_.try_emplace(0);
     (void)inserted;
-    if (Admit(local->second, {"local", true, true})) return true;
+    if (Admit(local->second, {"local", true, true})) {
+        UpdateSpatial(true);
+        return true;
+    }
     clients_.erase(local);
     return false;
 }
@@ -545,6 +566,10 @@ bool WorldSession::ApplyRequest(const Client& client, const Request& request)
     if (!client.identity.mayRequest
         || (policy_.relevant && !policy_.relevant(client.identity.playerId, request.target))) return false;
     const auto& player = players_.at(client.identity.playerId);
+    if (spatial_) {
+        const auto where = spatial_->EntityRegion(request.target);
+        if (where && !spatial_->Interest(PlayerAnchor(player.entityId)).contains(*where)) return false;
+    }
     {
         std::lock_guard lock(world_.RegistryMutex());
         const auto& registry = world_.Registry();
@@ -605,6 +630,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
     }, [&] {
         AssignIdentities();
         RestoreBodyMotion(fetchedScene_);
+        UpdateSpatial();
         BindPlayers();
         for (auto& [id, client] : clients_) {
             (void)id;
@@ -618,7 +644,18 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         if (hooks.afterSceneChange) hooks.afterSceneChange();
     }, [&] {
         return (!hooks.canChangeScene || hooks.canChangeScene()) && CheckpointNow();
+    }, [&](const auto& scene, auto& state, auto& error) {
+        if (hooks.prepareScene && !hooks.prepareScene(scene, state, error)) return false;
+        if (spatial_) {
+            if (!spatial_->PrepareScene(scene.id, state, error)) return false;
+            fetchedScene_ = state;
+        } else if (state.getChildWithName("SpatialDirectory").isValid()) {
+            error = "Configure spatial addressing before entering this scene.";
+            return false;
+        }
+        return true;
     }});
+    UpdateSpatial();
     if (world_.CurrentTick() - lastCheckpointTick_ >= static_cast<std::uint64_t>(store_.Settings().checkpointTicks))
         CheckpointNow();
     Publish();
@@ -659,12 +696,14 @@ Message WorldSession::Diagnostics() const
             {"entity", player == players_.end() ? juce::String{} : player->second.entityId},
             {"state", client.closeRequested ? "closing" : client.identity.playerId.isEmpty() ? "admission" : "active"}}));
     }
-    return Object({{"worldId", store_.Settings().worldId}, {"port", Port()}, {"clients", Message(std::move(clients))},
+    auto diagnostics = Object({{"worldId", store_.Settings().worldId}, {"port", Port()}, {"clients", Message(std::move(clients))},
         {"provider", store_.Settings().provider}, {"revision", count(store_.Revision())}, {"checkpoints", count(checkpoints_)},
         {"rejected", count(rejected_)}, {"syncFailures", count(syncFailures_)}, {"error", error_},
         {"sentPackets", count(transport.sentPackets)}, {"receivedPackets", count(transport.receivedPackets)},
         {"sentBytes", count(transport.sentBytes)}, {"receivedBytes", count(transport.receivedBytes)},
         {"droppedPackets", count(transport.droppedPackets)}, {"cappedPumps", count(transport.cappedPumps)},
         {"maxTickMicros", count(maxTickMicros_)}, {"meanTickMicros", count(tickCount_ == 0 ? 0 : totalTickMicros_ / tickCount_)}});
+    if (spatial_) Put(diagnostics, "spatial", spatial_->Inspect());
+    return diagnostics;
 }
 } // namespace ce::gameplay

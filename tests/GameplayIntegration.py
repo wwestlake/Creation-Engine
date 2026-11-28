@@ -36,7 +36,16 @@ def poll(check, duration=35, process=None):
 def set_commands(path, **values):
     temporary = path.with_suffix(".new")
     temporary.write_text(json.dumps(values), encoding="utf-8")
-    temporary.replace(path)
+    # Windows can briefly deny replacement while the client reads the previous commands.
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            temporary.replace(path)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
 
 
 def load(path):
@@ -63,13 +72,13 @@ def run(executable, args, environment=None):
     return done.stdout
 
 
-def base_args(root, provider):
+def base_args(root, provider, fixture=FIXTURE):
     return ["--world", "integration-world", "--provider", provider, "--store", root / "database",
-            "--gameplay-fixture", FIXTURE]
+            "--gameplay-fixture", fixture]
 
 
 class Server:
-    def __init__(self, executable, root, name, provider, accounts, checkpoint):
+    def __init__(self, executable, root, name, provider, accounts, checkpoint, options=(), fixture=FIXTURE):
         self.executable = executable
         self.stop_file = root / f"{name}.stop"
         self.log = (root / f"{name}.log").open("w+b")
@@ -81,7 +90,7 @@ class Server:
         self.reader = Client(f"http://127.0.0.1:{tcp}", self.read_token)
         env = dict(os.environ, DJEHUTI_DEV_ENABLE="1", DJEHUTI_DEV_PORT=str(tcp), DJEHUTI_DEV_FIXTURE="0",
                    DJEHUTI_DEV_READ_TOKEN=self.read_token, DJEHUTI_DEV_CONTROL_TOKEN=self.control_token)
-        args = [*base_args(root, provider), "--gameplay-port", self.udp, "--credentials", accounts,
+        args = [*base_args(root, provider, fixture), *options, "--gameplay-port", self.udp, "--credentials", accounts,
                 "--max-players", "2", "--checkpoint-ticks", checkpoint, "--stop-file", self.stop_file]
         self.process = subprocess.Popen([str(executable), *map(str, args)], env=env, cwd=executable.parent,
                                         stdout=self.log, stderr=subprocess.STDOUT, creationflags=FLAGS)
@@ -119,8 +128,8 @@ class Server:
 
 
 @contextmanager
-def server(executable, root, name, provider, accounts, ticks):
-    active = Server(executable, root, name, provider, accounts, ticks)
+def server(executable, root, name, provider, accounts, ticks, options=(), fixture=FIXTURE):
+    active = Server(executable, root, name, provider, accounts, ticks, options, fixture)
     try:
         poll(lambda: active.reader.discovery(), duration=60, process=active.process)
         assert active.diagnostics()["port"] == active.udp
