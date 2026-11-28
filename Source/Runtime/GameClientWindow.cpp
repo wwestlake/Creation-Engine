@@ -30,6 +30,11 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
     hud_.setColour(juce::Label::backgroundColourId, juce::Colour(0xaa10141a));
     hud_.setJustificationType(juce::Justification::centredLeft);
     addAndMakeVisible(hud_);
+    gameUi_.attach(viewport_,world_);
+    addAndMakeVisible(gameUi_.surface());
+    gameUi_.runtime().setRequest([this](const auto& action,const auto& target){
+        return authority_ && !fixture_ && authority_->SubmitLocalRequest(action,target);
+    });
 
     if (autoStart) {
         try {
@@ -67,8 +72,11 @@ developer::RuntimeOperations GameClientContent::RuntimeOperations()
         [this] {
             auto diagnostics = RuntimeDiagnostics(runtimeWorldRunner_, world_, fixture_);
             if (authority_) developer::Put(diagnostics, "gameplay", authority_->Diagnostics());
+            Put(diagnostics,"gameUi",gameUi_.inspect());
             return diagnostics;
-        }
+        },
+        [this] { return gameUi_.inspect(); },
+        [this](const auto& command) { return gameUi_.inject(command); }
     };
 }
 
@@ -119,6 +127,23 @@ bool GameClientContent::Start(developer::Source requested)
     }
     phase_ = developer::Phase::running;
     viewport_.SetPlaying(true);
+    auto assets=std::make_shared<gameui::ProjectUi>(projectSession_,game_);
+    gameui::Definition ui;
+    juce::String uiError;
+    const bool demo=fixture_ &&
+        juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_GAME_UI_FIXTURE",{})=="1";
+    if (demo) {
+        ui=gameui::demonstration();
+        const bool anchorFixture=juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_UI_ANCHOR_FIXTURE",{})=="1";
+        if (anchorFixture) {
+            for (auto& canvas : ui.interfaces)
+                if (canvas.mode=="world") canvas.anchor="ui-anchor";
+        }
+    }
+    if (demo || assets->load(ui,uiError)) {
+        if (!gameUi_.open(std::move(ui),[assets](const auto& ref,auto& data){return assets->resolve(ref,data);},demo,uiError))
+            juce::Logger::writeToLog(uiError);
+    } else juce::Logger::writeToLog(uiError);
     ShowSceneStatus();
     return true;
 }
@@ -135,6 +160,7 @@ bool GameClientContent::Stop()
     } else {
         runtimeWorldRunner_.Stop();
     }
+    gameUi_.clear();
     phase_ = developer::Phase::stopped;
     return true;
 }
@@ -164,6 +190,7 @@ void GameClientContent::resized()
 {
     viewport_.setBounds(getLocalBounds());
     hud_.setBounds(12, 12, 250, 28);
+    gameUi_.surface().setBounds(getLocalBounds());
 }
 
 void GameClientContent::paint(juce::Graphics& g)
@@ -175,6 +202,7 @@ void GameClientContent::timerCallback()
 {
     if (phase_ == developer::Phase::running)
         Tick();
+    if (phase_!=developer::Phase::stopped) gameUi_.update();
     viewport_.PublishFrameSnapshot();
     viewport_.repaint();
 }
@@ -182,7 +210,8 @@ void GameClientContent::timerCallback()
 void GameClientContent::Tick()
 {
     if (!fixture_)
-        inputActionSystem_.PollOncePerFrame(juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent());
+        inputActionSystem_.PollOncePerFrame(!gameUi_.surface().blocksGameplay() &&
+            juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent());
     const RuntimeWorldRunner::Hooks hooks{
         [this](float) { updatePlayerCamera(); },
         [this] {
@@ -218,6 +247,7 @@ void GameClientContent::Tick()
         if (target.isNotEmpty()) authority_->SubmitLocalRequest("interact", target);
     }
     authority_->Tick(hooks);
+    gameUi_.runtime().setPublished(authority_->PublishedApplication());
 }
 
 void GameClientContent::updatePlayerCamera()

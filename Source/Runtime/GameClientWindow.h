@@ -3,6 +3,7 @@
 #include <JuceHeader.h>
 
 #include "Gameplay/WorldSession.h"
+#include "GameUi/GameUiSession.h"
 #include "Interaction/EditorInteraction.h"
 #include "Frust/EngineFrustHost.h"
 #include "Input/InputActionSystem.h"
@@ -66,6 +67,7 @@ private:
     juce::String inputMappingError_;
     ViewportComponent viewport_;
     juce::Label hud_;
+    gameui::Session gameUi_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameClientContent)
 };

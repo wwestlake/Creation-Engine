@@ -3,6 +3,7 @@
 #include "Diagnostics/JuceLoggerBridge.h"
 #include "MainComponent.h"
 #include "Gameplay/RemoteGameWindow.h"
+#include "GameUi/GameUiDesigner.h"
 #include <creation/ui/CreationSuiteLogos.h>
 #include <creation/ui/SuiteCommonSpacePanel.h>
 
@@ -19,7 +20,8 @@ public:
     // command line to the first instance's anotherInstanceStarted() below
     // and quits immediately, never reaching initialise() itself.
     bool moreThanOneInstanceAllowed() override {
-        return juce::ArgumentList("Djehuti Engine", getCommandLineParameters()).containsOption("--join");
+        const juce::ArgumentList args("Djehuti Engine",getCommandLineParameters());
+        return args.containsOption("--join") || args.containsOption("--verify-game-ui-designer");
     }
 
     void initialise(const juce::String& parameters) override {
@@ -29,6 +31,19 @@ public:
         // JuceLoggerBridge's header comment.
         juce::Logger::setCurrentLogger(&loggerBridge_);
         const juce::ArgumentList arguments("Djehuti Engine", parameters);
+        if (arguments.containsOption("--verify-game-ui-designer") &&
+            juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_GAME_UI_FIXTURE",{})=="1") {
+            juce::String error;
+            const bool ok=ce::gameui::verifyDesigner(error);
+            const int option=arguments.indexOfOption("--verify-game-ui-designer");
+            if (option+1<arguments.size()) {
+                const auto output=juce::File::getCurrentWorkingDirectory().getChildFile(arguments[option+1].text);
+                output.replaceWithText(ok ? "Designer and project VFS verification passed." : error);
+            }
+            setApplicationReturnValue(ok ? 0 : 2);
+            quit();
+            return;
+        }
         if (arguments.containsOption("--join")) {
             juce::String error;
             remoteWindow_ = ce::gameplay::OpenRemoteGame(arguments, error);

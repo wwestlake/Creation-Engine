@@ -66,6 +66,7 @@ public:
     void Tick(const runtime::RuntimeWorldRunner::Hooks& hooks = {});
     bool AdmitLocal();
     bool SubmitLocal(Input input);
+    Message PublishedApplication() const;
     bool SubmitLocalRequest(const juce::String& name, const juce::String& entity);
     juce::String LocalEntity() const;
     std::int64_t LocalHandle() const;

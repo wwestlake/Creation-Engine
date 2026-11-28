@@ -11,6 +11,7 @@
 #include <JuceHeader.h>
 
 #include "engine/world.h"
+#include "GameUi/GameUiPlaneRenderer.h"
 #include "Render/FrameSnapshot.h"
 #include "Render/Scene/Camera.h"
 #include "Render/Scene/FreeCamera.h"
@@ -125,6 +126,10 @@ public:
     // (edit-mode changes -- moving an object, reassigning a material --
     // still need to reach the viewport). Message-thread only.
     void PublishFrameSnapshot();
+    void PublishGameUi(std::vector<gameui::WorldPanel> panels);
+    bool GameUiRay(juce::Point<float> position,juce::Vector3D<float>& origin,juce::Vector3D<float>& direction) const
+    { return desktopRay(position,origin,direction); }
+    int GameUiTextures() const { return gameUiTextureCount_.load(std::memory_order_relaxed); }
     [[nodiscard]] int GeneratedMeshCount() const noexcept { return generatedMeshCount_.load(std::memory_order_relaxed); }
 
     // Authoring is event-driven. Selection and transform/material changes
@@ -345,6 +350,9 @@ private:
     // Context-owned GPU resources. Snapshot descriptors are CPU-only and can outlive a context.
     std::map<scene::Geometry, std::unique_ptr<Mesh>, std::owner_less<scene::Geometry>> generatedMeshes_;
     std::atomic<int> generatedMeshCount_{0};
+    std::shared_ptr<const std::vector<gameui::WorldPanel>> gameUiPanels_;
+    gameui::PlaneRenderer gameUiRenderer_;
+    std::atomic<int> gameUiTextureCount_{0};
     std::shared_ptr<Material> generatedMaterial_ = std::make_shared<Material>();
     std::shared_ptr<const render::FrameSnapshot> currentSnapshot_;
     // Real elapsed time since the last PublishFrameSnapshot() call, for

@@ -398,6 +398,8 @@ private:
 
     std::unique_ptr<CreationDock::DockManager> dockManager_;
     std::vector<std::unique_ptr<ce::runtime::GameClientWindow>> gameClients_;
+    std::unique_ptr<juce::DocumentWindow> uiDesigner_;
+    juce::String uiDesignerGame_;
     int nextClientNumber_ = 1;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)

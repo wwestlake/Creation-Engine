@@ -9,7 +9,7 @@ inline constexpr int maxStepTicks = 120;
 
 enum class Phase { stopped, running, paused };
 enum class Source { authored, fixture };
-enum class RuntimeAction { inspect, start, pause, step, resume, stop };
+enum class RuntimeAction { inspect, start, pause, step, resume, stop, uiInspect, uiInput };
 
 struct RuntimeOperations {
     std::function<Phase()> phase;
@@ -21,6 +21,8 @@ struct RuntimeOperations {
     // Runs the normal simulation frame while leaving the host paused.
     std::function<void()> frame;
     std::function<Value()> diagnostics;
+    std::function<Value()> inspectUi;
+    std::function<bool(const Value&)> injectUi;
 };
 
 // Owned by the host's Engine thread. The editor transport buttons and the
@@ -29,6 +31,9 @@ class RuntimeCommands {
 public:
     explicit RuntimeCommands(RuntimeOperations operations) : operations_(std::move(operations)) {}
     Value Execute(RuntimeAction action, Source source = Source::authored, int ticks = 0);
+    [[nodiscard]] bool SupportsUi() const { return static_cast<bool>(operations_.inspectUi); }
+    Value InspectUi() const;
+    bool InjectUi(const Value& command) const;
 
 private:
     Value Inspect() const;

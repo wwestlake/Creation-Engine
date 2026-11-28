@@ -34,6 +34,7 @@ public:
     [[nodiscard]] const Poses& AuthoritativePoses() const noexcept { return poses_; }
     [[nodiscard]] Poses InterpolatedPoses() const;
     [[nodiscard]] Message Inspect() const;
+    [[nodiscard]] Message PublishedApplication() const { return application_; }
 
 private:
     using Clock = std::chrono::steady_clock;
