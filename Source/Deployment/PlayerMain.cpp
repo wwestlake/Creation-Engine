@@ -194,6 +194,7 @@ private:
             creation::assets::ProjectSession{},creation::suite::SuiteSettings{},false,useVr,launch);
         content->SetApplicationBridge(Bridge());
         auto* local=content.get();
+        local->onLaunchFailed=[this](const String& error){ juce::MessageManager::callAsync([this,error]{ ShowError(error); }); };
         setContentOwned(content.release(),false);
         if (!local->Launch()) { ShowError(local->LastError()); return; }
         state_=localSession;

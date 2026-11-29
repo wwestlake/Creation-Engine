@@ -28,6 +28,13 @@ Authenticate DevelopmentIdentities(const juce::File& file, juce::String& error);
 struct SessionPolicy {
     int capacity = 8;
     float movementSpeed = 4.0f;
+    float jumpSpeed = 5.0f;
+    // Optional hooks for a host that renders characters (the standalone client); a headless server leaves them empty.
+    // spawnCharacters runs once the scene is loaded, before players are bound to their slots, and builds any runtime
+    // character a Player Start asks for. presentCharacter runs after each character physics step with the velocity that
+    // was requested.
+    std::function<void()> spawnCharacters;
+    std::function<void(std::int64_t entity, float velocityX, float velocityZ, float dt)> presentCharacter;
     float requestDistance = 8.0f;
     Authenticate authenticate;
     std::function<bool(const juce::String& player, const juce::String& entity)> relevant;

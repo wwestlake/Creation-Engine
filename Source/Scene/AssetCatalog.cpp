@@ -17,6 +17,28 @@ namespace ce::scene {
 
 namespace {
 
+std::shared_ptr<Skeleton> MakeSkeleton(const LoadedModel& model) {
+    auto skeleton = std::make_shared<Skeleton>();
+    if (!model.skin.has_value()) return skeleton;
+    skeleton->joints.reserve(model.skin->joints.size());
+    for (const auto& loadedJoint : model.skin->joints) {
+        Skeleton::Joint joint;
+        joint.name = loadedJoint.name;
+        joint.parentIndex = loadedJoint.parentIndex;
+        joint.inverseBindMatrix = loadedJoint.inverseBindMatrix;
+        joint.localBindTransform = loadedJoint.localBindTransform;
+        joint.rootParentBindTransform = loadedJoint.rootParentBindTransform;
+        joint.bindTranslation = loadedJoint.bindTranslation;
+        joint.bindRotation[0] = loadedJoint.bindRotation[0];
+        joint.bindRotation[1] = loadedJoint.bindRotation[1];
+        joint.bindRotation[2] = loadedJoint.bindRotation[2];
+        joint.bindRotation[3] = loadedJoint.bindRotation[3];
+        joint.bindScale = loadedJoint.bindScale;
+        skeleton->joints.push_back(std::move(joint));
+    }
+    return skeleton;
+}
+
 node_system::Pin* FindInputPin(node_system::Node& node, const char* name) {
     const auto it = std::find_if(node.Inputs().begin(), node.Inputs().end(),
                                   [&](const node_system::Pin& pin) { return pin.name == name; });
@@ -187,6 +209,24 @@ bool AssetCatalog::LoadAssetPackFiles(const assets::AssetPackStore::Manifest& ma
             if (Find(declared.id).mesh == nullptr)
                 AddAlias(declared.id, cacheKey);
         }
+        else if (declared.kind == "animation-library")
+        {
+            LoadedModel model;
+            const auto payloadFile = cacheDirectory.getChildFile(declared.payload);
+            if (declared.payload.isEmpty() || ! LoadGltf(payloadFile, model) || ! model.skin.has_value() || model.animations.empty())
+            {
+                std::cout << "[catalog] could not decode animation library " << declared.id << " from Asset Pack " << packId
+                          << "; continuing without it." << std::endl;
+                continue;
+            }
+            AnimationLibrary library;
+            library.skeleton = MakeSkeleton(model);
+            library.clips = std::make_shared<std::vector<AnimationClip>>(model.animations);
+            library.modelSpaceBasis = model.modelSpaceBasis;
+            library.retargetConfigJson = payloadFile.withFileExtension(".retarget.json").loadFileAsString();
+            const std::lock_guard<std::mutex> lock(mutex_);
+            animationLibraries_[declared.id.toStdString()] = std::move(library);
+        }
         else if (declared.kind == "model" || declared.kind == "character")
         {
             LoadedModel model;
@@ -275,6 +315,14 @@ juce::String AssetCatalog::NodeAssetKey(const juce::String& assetId, const juce:
     return assetId + "@" + versionId + "#node" + juce::String(nodeIndex);
 }
 
+std::optional<AssetCatalog::AnimationLibrary> AssetCatalog::FindAnimationLibrary(const juce::String& assetId) const
+{
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = animationLibraries_.find(assetId.toStdString());
+    if (found == animationLibraries_.end()) return std::nullopt;
+    return found->second;
+}
+
 std::optional<AssetCatalog::ModelHierarchy> AssetCatalog::FindModelHierarchy(const juce::String& name) const
 {
     const std::lock_guard<std::mutex> lock(mutex_);
@@ -334,23 +382,7 @@ bool AssetCatalog::BuildAssetFromPrimitive(const juce::String& name, const Loade
     std::shared_ptr<Skeleton> skeleton;
     if (model.skin.has_value()) {
         material->isSkinned = true;
-        skeleton = std::make_shared<Skeleton>();
-        skeleton->joints.reserve(model.skin->joints.size());
-        for (const auto& loadedJoint : model.skin->joints) {
-            Skeleton::Joint joint;
-            joint.name = loadedJoint.name;
-            joint.parentIndex = loadedJoint.parentIndex;
-            joint.inverseBindMatrix = loadedJoint.inverseBindMatrix;
-            joint.localBindTransform = loadedJoint.localBindTransform;
-            joint.rootParentBindTransform = loadedJoint.rootParentBindTransform;
-            joint.bindTranslation = loadedJoint.bindTranslation;
-            joint.bindRotation[0] = loadedJoint.bindRotation[0];
-            joint.bindRotation[1] = loadedJoint.bindRotation[1];
-            joint.bindRotation[2] = loadedJoint.bindRotation[2];
-            joint.bindRotation[3] = loadedJoint.bindRotation[3];
-            joint.bindScale = loadedJoint.bindScale;
-            skeleton->joints.push_back(std::move(joint));
-        }
+        skeleton = MakeSkeleton(model);
     }
 
     std::shared_ptr<std::vector<AnimationClip>> animationClips;

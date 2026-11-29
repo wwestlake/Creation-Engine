@@ -439,6 +439,14 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Character/CharacterDefinition.cpp
     Source/Character/PossessedCharacter.h
     Source/Character/PossessedCharacter.cpp
+    Source/Character/HumanoidLocomotionClips.h
+    Source/Character/HumanoidLocomotionClips.cpp
+    Source/Character/CharacterClips.h
+    Source/Character/CharacterClips.cpp
+    Source/Character/CharacterSpawn.h
+    Source/Character/CharacterSpawn.cpp
+    Source/Animation/AnimationRetarget.h
+    Source/Animation/AnimationRetarget.cpp
     Source/Views/PlaceholderPanel.h
     Source/Views/PlaceholderPanel.cpp
     Source/Views/TransformPanel.h
@@ -835,6 +843,8 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayTransport.cpp
     Source/Gameplay/GameplayStore.cpp
     Source/Gameplay/WorldSession.cpp
+    Source/Character/CharacterMotion.h
+    Source/Character/CharacterMotion.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
     Source/Gameplay/SpatialReplication.cpp
@@ -1135,3 +1145,11 @@ set_target_properties(CreationEngineNodeLibraryLoaderSmoke PROPERTIES OUTPUT_NAM
 set_target_properties(creation_engine_ufbx PROPERTIES OUTPUT_NAME "djehuti_engine_ufbx")
 set_target_properties(CreationEngineF64FfiCheckSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineF64FfiCheckSmoke")
 set_target_properties(CreationEngineObjectDefinitionSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineObjectDefinitionSmoke")
+
+# The VFS service is a suite service: every build of these programs brings it up to date and stages it beside the program.
+include("${CREATION_ENGINE_SUITE_DIR}/shared/CMake/CreationSuiteBuildSettings.cmake")
+foreach(engine_program CreationEngineEditor CreationEngineServer CreationEnginePlayer)
+    if(TARGET ${engine_program})
+        creation_suite_use_vfs_service(${engine_program})
+    endif()
+endforeach()

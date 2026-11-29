@@ -205,6 +205,9 @@ public:
     void UsePackageAssets(assets::GameResources,juce::File cacheDirectory);
     void ResolveProjectAssets(const creation::assets::ProjectSession& session,
                               const creation::suite::SuiteSettings& settings);
+    // True once the GL context exists, so project assets resolve immediately instead of being deferred. A host that needs
+    // the Catalog populated at a given moment (spawning a character) waits for this first.
+    [[nodiscard]] bool IsGlReady() const noexcept { return glReady_.load(std::memory_order_acquire); }
 
     // Content Browser's rows are the only drag source that produces this
     // description shape ("asset|<kind-token>|<id>|<versionId>|<displayName>",
