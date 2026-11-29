@@ -292,6 +292,21 @@ juce::String GameDocumentInfo::scenePath(const juce::String& sceneId) const
 juce::String GameDocumentInfo::assetRoot() const { return "engine/games/" + id + "/assets/"; }
 juce::String GameDocumentInfo::codeRoot() const { return "engine/games/" + id + "/code/"; }
 
+juce::MemoryBlock EngineGameDocumentStore::encodeGame(const GameDocumentInfo& game)
+{
+    return ToMemory(WriteGameInfo(game));
+}
+bool EngineGameDocumentStore::decodeGame(const juce::MemoryBlock& bytes,GameDocumentInfo& game,juce::String& error)
+{
+    const auto root=juce::ValueTree::fromXml(bytes.toString());
+    if (root.hasType("Game")) {
+        game=ReadGameInfo(root);
+        if (game.id.isNotEmpty() && !game.scenes.isEmpty()) return true;
+    }
+    error="The packaged game document is invalid.";
+    return false;
+}
+
 bool EngineGameDocumentStore::loadGames(creation::assets::ProjectSession& session,
                                         juce::Array<GameDocumentInfo>& games,
                                         juce::String& errorMessage)
@@ -430,8 +445,18 @@ bool EngineGameDocumentStore::readSceneState(const creation::assets::ProjectSess
                                              const GameDocumentInfo& game, const SceneDocumentInfo& scene,
                                              juce::ValueTree& state, juce::String& errorMessage, bool* upgradedLegacy)
 {
-    juce::ValueTree document;
-    if (!ReadTree(session, game.scenePath(scene.id), document, errorMessage)) return false;
+    juce::MemoryBlock bytes;
+    if (!session.readEntry(game.scenePath(scene.id),bytes)) {
+        errorMessage="Could not read scene "+scene.name+".";
+        return false;
+    }
+    return decodeScene(bytes,scene,state,errorMessage,upgradedLegacy);
+}
+
+bool EngineGameDocumentStore::decodeScene(const juce::MemoryBlock& bytes,const SceneDocumentInfo& scene,
+                                         juce::ValueTree& state,juce::String& errorMessage,bool* upgradedLegacy)
+{
+    const auto document=juce::ValueTree::fromXml(bytes.toString());
     state = document.hasType("CreationEngineSceneDocument")
         ? document.getChildWithName("CreationEngineScene") : document;
     if (state.hasType("CreationEngineScene")) {

@@ -8,6 +8,7 @@ struct ClientSettings {
     juce::String address = "127.0.0.1";
     int port = 0;
     juce::String world, player, secret;
+    Compatibility game;
 };
 
 class GameplayClient final

@@ -1,8 +1,12 @@
 #include "GameClientWindow.h"
 
+#if !CE_STANDALONE_RUNTIME
 #include <creation/ui/CreationSuiteLogos.h>
+#endif
 #include <juce_cryptography/juce_cryptography.h>
 
+#include "Character/CharacterMotion.h"
+#include "Character/CharacterSpawn.h"
 #include "Scene/EngineSceneSerializer.h"
 #include "Scene/Components.h"
 
@@ -15,35 +19,37 @@ namespace ce::runtime
 GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneState,
                                      project::GameDocumentInfo game, project::SceneDocumentInfo scene,
                                      creation::assets::ProjectSession projectSession,
-                                     creation::suite::SuiteSettings suiteSettings, bool autoStart, bool requestVr)
+                                     creation::suite::SuiteSettings suiteSettings, bool autoStart, bool requestVr,deployment::ClientLaunch launch)
     : clientNumber_(clientNumber), projectSession_(std::move(projectSession)), suiteSettings_(std::move(suiteSettings)),
       game_(std::move(game)), scene_(std::move(scene)), initialState_(std::move(sceneState)),
-      viewport_(world_, interactions_, viewport_), requestVr_(requestVr)
+      viewport_(world_, interactions_, viewport_), requestVr_(requestVr), deployment_(std::move(launch))
 {
     physicsWorld_.AttachToWorld(world_);
     frustHost_.setInputActionSystem(&inputActionSystem_);
-    if (projectSession_.isValid())
+    if (deployment_) {
+        game_.vr=deployment::Presentation(deployment_.package->profile,game_.vr);
+        const auto& package=*deployment_.package;
+        viewport_.UsePackageAssets(package.resources,deployment_.data.getChildFile("cache").getChildFile(package.contentId.substring(0,16)));
+        inputActionSystem_.LoadForGame(package.resources,game_,inputMappingError_,"gameplay");
+    } else if (projectSession_.isValid())
         inputActionSystem_.LoadForGame(projectSession_, game_, inputMappingError_, "gameplay");
 
     addAndMakeVisible(viewport_);
     hud_.setColour(juce::Label::textColourId, juce::Colours::white);
     hud_.setColour(juce::Label::backgroundColourId, juce::Colour(0xaa10141a));
     hud_.setJustificationType(juce::Justification::centredLeft);
-    addAndMakeVisible(hud_);
+    addChildComponent(hud_);
+    hud_.setVisible(!deployment_);
     gameUi_.attach(viewport_,world_);
     addAndMakeVisible(gameUi_.surface());
     gameUi_.runtime().setRequest([this](const auto& action,const auto& target){
         return authority_ && !fixture_ && authority_->SubmitLocalRequest(action,target);
     });
 
-    if (autoStart) {
-        try {
-            (void)runtimeCommands_.Execute(developer::RuntimeAction::start);
-        } catch (const developer::Failure&) {
-            ShowSceneStatus();
-        }
-    } else
-        ShowSceneStatus();
+    // Starting waits for the GL context (see timerCallback) so the asset catalog is populated when the scene loads and
+    // characters are spawned; before that, asset resolution is only deferred.
+    startPending_ = autoStart;
+    ShowSceneStatus();
     startTimerHz(30);
 }
 
@@ -83,11 +89,49 @@ developer::RuntimeOperations GameClientContent::RuntimeOperations()
     };
 }
 
+bool GameClientContent::Launch()
+{
+    // Characters are spawned from the asset catalog as the scene loads, so wait for the GL context; the start then
+    // happens on the timer and a failure is reported through onLaunchFailed.
+    if (!viewport_.IsGlReady()) {
+        startPending_ = true;
+        return true;
+    }
+    try {
+        runtimeCommands_.Execute(developer::RuntimeAction::start);
+        return true;
+    } catch (const developer::Failure& failure) {
+        if (LastError().isEmpty()) launchError_=juce::String(failure.message);
+        return false;
+    }
+}
+juce::String GameClientContent::LastError() const
+{
+    if (launchError_.isNotEmpty()) return launchError_;
+    if (authority_ && authority_->Error().isNotEmpty()) return authority_->Error();
+    return runtimeWorldRunner_.LastError();
+}
+juce::var GameClientContent::Inspect() const
+{
+    auto result=RuntimeDiagnostics(runtimeWorldRunner_,const_cast<engine::World&>(world_),fixture_);
+    developer::Put(result,"lastError",LastError());
+    developer::Put(result,"gameUi",gameUi_.inspect());
+    developer::Put(result,"vr",gameplayVr_.inspect());
+    developer::Put(result,"tick",static_cast<juce::int64>(world_.CurrentTick()));
+    developer::Put(result,"generatedMeshes",viewport_.GeneratedMeshCount());
+    if (authority_) {
+        developer::Put(result,"gameplay",authority_->Diagnostics());
+        developer::Put(result,"world",authority_->InspectLocal());
+    }
+    return result;
+}
+
 bool GameClientContent::Start(developer::Source requested)
 {
-    fixture_ = requested == developer::Source::fixture;
-    auto scene = scene_;
-    auto source = fixture_ ? DeveloperFixture() : FromProject(projectSession_, game_);
+    launchError_.clear();
+    fixture_=requested==developer::Source::fixture && !deployment_;
+    auto scene=scene_;
+    auto source=fixture_ ? DeveloperFixture() : deployment_ ? FromResources(deployment_.package->resources,game_) : FromProject(projectSession_,game_);
     if (fixture_ && !source.game.scenes.isEmpty())
         scene = source.game.scenes.getFirst();
     const auto prepare = [this](juce::String&) { PrepareScene(); return true; };
@@ -99,22 +143,37 @@ bool GameClientContent::Start(developer::Source requested)
     } else {
         if (!authority_) {
             const auto environment = [](const char* key) { return juce::SystemStats::getEnvironmentVariable(key, {}); };
-            auto worldId = environment("DJEHUTI_LOCAL_WORLD");
+            const auto* profile=deployment_ ? &deployment_.package->profile : nullptr;
+            auto worldId=profile ? deployment_.world : environment("DJEHUTI_LOCAL_WORLD");
             if (worldId.isEmpty()) {
                 const auto key = projectSession_.getProjectId() + "/" + game_.id;
                 const auto hash = juce::SHA256(key.toRawUTF8(), key.getNumBytesAsUTF8()).toHexString();
                 worldId = "local-" + hash.substring(0, 32);
             }
-            auto provider = environment("DJEHUTI_LOCAL_PROVIDER");
-            if (provider.isEmpty()) provider = "memory";
-            gameplayStore_ = std::make_unique<gameplay::GameplayStore>(
-                gameplay::StoreSettings{std::move(worldId), std::move(provider), environment("DJEHUTI_LOCAL_STORE"), 30});
+            auto provider=profile ? profile->provider : environment("DJEHUTI_LOCAL_PROVIDER");
+            if (provider.isEmpty()) provider="memory";
+            auto storePath=environment("DJEHUTI_LOCAL_STORE");
+            if (profile) {
+                const auto store=deployment_.data.getChildFile("worlds").getChildFile("local");
+                if (provider!="memory" && !deployment::CheckWorldVersion(*deployment_.package,store,worldId,launchError_)) return false;
+                storePath=store.getFullPathName();
+            }
+            gameplayStore_=std::make_unique<gameplay::GameplayStore>(
+                gameplay::StoreSettings{std::move(worldId),std::move(provider),std::move(storePath),30});
             gameplay::SessionPolicy policy;
-            const auto regionSize = environment("DJEHUTI_LOCAL_REGION_SIZE");
-            const auto radius = environment("DJEHUTI_LOCAL_STREAM_RADIUS");
+            // The client drives its characters exactly as Play in Editor does (Character/CharacterMotion.h): the same
+            // speeds, the same jump, the same turn-to-heading and animation.
+            policy.movementSpeed = character::kRunSpeed;
+            policy.jumpSpeed = character::kJumpSpeed;
+            policy.spawnCharacters = [this] { SpawnPlayerCharacters(); };
+            policy.presentCharacter = [this](std::int64_t entity, float x, float z, float dt) {
+                character::PresentCharacter(world_, physicsWorld_, entity, x, z, dt);
+            };
+            const auto regionSize=profile ? profile->regionSize : environment("DJEHUTI_LOCAL_REGION_SIZE");
+            const auto radius=profile ? profile->streamRadius : environment("DJEHUTI_LOCAL_STREAM_RADIUS");
             if (regionSize.isNotEmpty()) {
                 if (!gameplay::ConfigureSpatialSettings(policy.spatial, regionSize, radius,
-                        environment("DJEHUTI_LOCAL_STREAM_SHAPE"))) {
+                        profile ? profile->neighborhood : environment("DJEHUTI_LOCAL_STREAM_SHAPE"))) {
                     hud_.setText("Invalid spatial streaming settings.", juce::dontSendNotification);
                     return false;
                 }
@@ -131,10 +190,11 @@ bool GameClientContent::Start(developer::Source requested)
     phase_ = developer::Phase::running;
     viewport_.SetPlaying(true);
     auto settings=game_.vr;
-    const bool simulated=fixture_ && vr::SimulationEnabled();
+    const bool simulated=(fixture_ && vr::SimulationEnabled()) || (deployment_ && deployment_.simulated);
     if (simulated) settings.presentation=engine::vr::Presentation::both;
     gameplayVr_.start(settings,requestVr_ || simulated || settings.presentation==engine::vr::Presentation::immersive,simulated);
-    auto assets=std::make_shared<gameui::ProjectUi>(projectSession_,game_);
+    auto assets=deployment_ ? std::make_shared<gameui::ProjectUi>(deployment_.package->resources,game_)
+        : std::make_shared<gameui::ProjectUi>(projectSession_,game_);
     gameui::Definition ui;
     juce::String uiError;
     const bool demo=fixture_ &&
@@ -175,8 +235,31 @@ bool GameClientContent::Stop()
 
 void GameClientContent::PrepareScene()
 {
-    if (projectSession_.isValid())
+    if (deployment_ || projectSession_.isValid())
         viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
+}
+
+void GameClientContent::SpawnPlayerCharacters()
+{
+    // A Player Start records which character its player uses; the character itself exists only at runtime. Build one for
+    // every slot that has none yet, the same way Play in Editor does (Character/CharacterSpawn).
+    std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    auto& registry = world_.Registry();
+    const auto spawns = registry.view<scene::PossessionSpawn, engine::Transform>();
+    for (const auto marker : spawns) {
+        const auto& config = spawns.get<scene::PossessionSpawn>(marker);
+        if (config.characterAssetId.isEmpty() || config.playerSlotId.isEmpty()
+            || character::FindSpawnedCharacter(registry, config.playerSlotId) != entt::null)
+            continue;
+        character::SpawnRequest request;
+        request.characterAssetId = config.characterAssetId;
+        request.slotId = config.playerSlotId;
+        request.displayName = config.playerSlotId;
+        request.marker = spawns.get<engine::Transform>(marker);
+        juce::String error;
+        if (character::SpawnCharacter(world_, viewport_.Catalog(), request, error) == entt::null)
+            juce::Logger::writeToLog("Player character for " + config.playerSlotId + ": " + error);
+    }
 }
 
 void GameClientContent::ShowSceneStatus()
@@ -208,6 +291,13 @@ void GameClientContent::paint(juce::Graphics& g)
 
 void GameClientContent::timerCallback()
 {
+    if (startPending_ && viewport_.IsGlReady()) {
+        startPending_ = false;
+        if (!Launch()) {
+            ShowSceneStatus();
+            if (onLaunchFailed) onLaunchFailed(LastError());
+        }
+    }
     if (phase_ == developer::Phase::running)
         Tick();
     if (phase_!=developer::Phase::stopped) gameUi_.update();
@@ -242,8 +332,17 @@ void GameClientContent::Tick()
         return;
     }
     const auto level = [this](const char* name) { return inputActionSystem_.GetActionValuePerMille(name); };
-    const float sideways = static_cast<float>(level("MoveRight") - level("MoveLeft"));
-    const float forwards = static_cast<float>(level("MoveForward") - level("MoveBackward"));
+    // Same pacing as Play in Editor: walk by default, run while Sprint is held. The session scales a full-strength input to
+    // its run speed, so a walk is that input at the walk/run speed ratio. Normalise first so diagonals are no faster.
+    float sideways = static_cast<float>(level("MoveRight") - level("MoveLeft"));
+    float forwards = static_cast<float>(level("MoveForward") - level("MoveBackward"));
+    {
+        const float strength = std::hypot(sideways, forwards);
+        const float pace = inputActionSystem_.IsActionActive("Sprint") ? 1.0f : character::kWalkSpeed / character::kRunSpeed;
+        const float scale = (strength > 1000.0f ? 1000.0f / strength : 1.0f) * pace;
+        sideways *= scale;
+        forwards *= scale;
+    }
     const auto view = viewport_.CameraForward();
     const float yaw = std::atan2(view.x, -view.z);
     engine::Vec3 anchor{};
@@ -315,7 +414,9 @@ GameClientWindow::GameClientWindow(int clientNumber, juce::ValueTree sceneState,
 {
     setUsingNativeTitleBar(true);
     setResizable(true, true);
+#if !CE_STANDALONE_RUNTIME
     setIcon(creation::ui::getSuiteLogoImage(creation::ui::SuiteLogoId::engine));
+#endif
     setContentOwned(new GameClientContent(clientNumber, std::move(sceneState), std::move(game), std::move(scene),
                                           std::move(projectSession), std::move(suiteSettings), autoStart, requestVr), true);
     centreWithSize(1280, 720);

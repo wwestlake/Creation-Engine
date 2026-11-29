@@ -105,7 +105,13 @@ void InputActionSystem::LoadForGame(const creation::assets::ProjectSession& sess
                                      juce::String& errorMessage,
                                      const juce::String& contextId)
 {
-    InputBindingDocumentStore::load(session, game, contextId, bindings_, errorMessage);
+    LoadForGame(assets::ProjectResources(session),game,errorMessage,contextId);
+}
+
+void InputActionSystem::LoadForGame(const assets::GameResources& resources,const project::GameDocumentInfo& game,
+                                     juce::String& errorMessage,const juce::String& contextId)
+{
+    InputBindingDocumentStore::load(resources,game,contextId,bindings_,errorMessage);
     current_.clear();
     previous_.clear();
 }

@@ -3,6 +3,7 @@
 #include <creation/assets/ProjectSession.h>
 
 #include "Input/InputBindingTypes.h"
+#include "Assets/GameResources.h"
 #include "Project/EngineGameDocument.h"
 
 namespace ce::input
@@ -21,6 +22,10 @@ public:
 
     static std::vector<std::string> listComboNames(const creation::assets::ProjectSession& session,
                                                    const project::GameDocumentInfo& game);
+
+    static bool load(const assets::GameResources&,const project::GameDocumentInfo&,const juce::String&,
+                     InputBindingSet&,juce::String&);
+    static std::vector<std::string> listComboNames(const assets::GameResources&,const project::GameDocumentInfo&);
 
     static bool save(creation::assets::ProjectSession& session,
                       project::GameDocumentInfo& game,

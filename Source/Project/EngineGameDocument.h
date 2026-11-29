@@ -84,6 +84,9 @@ struct GameDocumentInfo
 class EngineGameDocumentStore final
 {
 public:
+    static juce::MemoryBlock encodeGame(const GameDocumentInfo&);
+    static bool decodeGame(const juce::MemoryBlock&,GameDocumentInfo&,juce::String&);
+    static bool decodeScene(const juce::MemoryBlock&,const SceneDocumentInfo&,juce::ValueTree&,juce::String&,bool* upgradedLegacy=nullptr);
     static constexpr const char* catalogPath = "engine/games.xml";
 
     static bool loadGames(creation::assets::ProjectSession& session,

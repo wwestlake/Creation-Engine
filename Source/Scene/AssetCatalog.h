@@ -14,6 +14,7 @@
 #include "Render/Scene/Mesh.h"
 #include "Render/Scene/Vertex.h"
 #include "Scene/Components.h"
+#include "Assets/AssetPackStore.h"
 
 namespace creation::assets { class VirtualFileSystem; }
 namespace ce {
@@ -87,6 +88,17 @@ public:
         std::shared_ptr<std::vector<AnimationClip>> animationClips;
     };
 
+    // A reusable animation library: a source skeleton and its clips, independent of any character mesh. Bound to a
+    // character's skeleton by Animation/AnimationRetarget (a pack asset of kind "animation-library"; its retarget
+    // configuration is the sidecar "<payload stem>.retarget.json").
+    struct AnimationLibrary {
+        std::shared_ptr<Skeleton> skeleton;
+        std::shared_ptr<std::vector<AnimationClip>> clips;
+        juce::Matrix3D<float> modelSpaceBasis;
+        juce::String retargetConfigJson;
+    };
+    [[nodiscard]] std::optional<AnimationLibrary> FindAnimationLibrary(const juce::String& assetId) const;
+
     // Loads the built-in primitives (always available) and optional bundled
     // demo content from the project VFS when present.
     void LoadBuiltins(creation::assets::VirtualFileSystem& vfs);
@@ -94,6 +106,7 @@ public:
     // Resolves declared pack assets into the GL cache. The exact VFS pack
     // version is runtime authority; a local decoder cache is temporary only.
     bool LoadAssetPack(const juce::String& packId, const juce::String& version, juce::String& errorMessage);
+    bool LoadAssetPackFiles(const assets::AssetPackStore::Manifest&,const juce::File&,juce::String&);
     [[nodiscard]] static juce::String PackAssetKey(const juce::String& packId,
                                                     const juce::String& version,
                                                     const juce::String& assetId);
@@ -241,6 +254,7 @@ private:
     std::unordered_map<std::string, std::unique_ptr<gl::Texture2D>> ownedTextures_;
     std::unordered_map<std::string, Asset> assets_;
     std::unordered_map<std::string, ModelHierarchy> modelHierarchies_;
+    std::unordered_map<std::string, AnimationLibrary> animationLibraries_;
     std::vector<juce::String> names_;
     std::unordered_map<std::string, std::shared_ptr<Material>> materials_;
     std::unordered_map<std::string, std::shared_ptr<gl::Texture2D>> loadedTextures_;

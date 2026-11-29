@@ -25,6 +25,7 @@ public:
                           juce::String& errorMessage);
     static bool materializePack(const juce::String& packId, const juce::String& version,
                                 juce::File& directory, juce::String& errorMessage);
+    static bool decodeManifest(const juce::MemoryBlock&,Manifest&,juce::String&);
     [[nodiscard]] static juce::String vfsRoot(const juce::String& packId, const juce::String& version);
 };
 } // namespace ce::assets

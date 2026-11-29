@@ -119,14 +119,18 @@ juce::Matrix3D<float> RootParentBindTransform(const cgltf_data& data, const cglt
         ancestors.push_back(parent);
     }
 
+    // Every authored ancestor, including a legacy Blender conversion wrapper,
+    // belongs in the bind chain. The file's inverse bind matrices were
+    // written against the full chain (wrapper included), so leaving the
+    // wrapper out made the palette at bind pose equal to the inverse wrapper
+    // instead of identity: skinned characters came out Y-up, ten times too
+    // large and, once modelSpaceBasis was applied on top, tipped onto their
+    // face. With the wrapper in the chain the palette is identity at bind
+    // pose and skinned vertices stay in the same (Z-up, source-unit) space
+    // as unskinned ones; modelSpaceBasis then converts that space once.
+    juce::ignoreUnused(data);
     juce::Matrix3D<float> result;
     for (auto it = ancestors.rbegin(); it != ancestors.rend(); ++it) {
-        // Same neutralization ExtractNodes applies to this same node: treat
-        // it as identity here too, since outModel.modelSpaceBasis already
-        // corrects for its rotation/scale once, globally, at render time.
-        if (IsLegacyBlenderConversionRoot(data, **it)) {
-            continue;
-        }
         result = result * NodeTransformPreservingScale(**it).matrix;
     }
     return result;
@@ -356,12 +360,21 @@ void ExtractNodes(const cgltf_data& data, LoadedModel& outModel) {
         }
 
         if (isLegacyConversionRoot) {
-            // The retained vertex and skin data are Blender Z-up metres. The
-            // engine is Y-up; rotate only the final rendered model, after the
-            // skin palette, rather than altering inverse binds or individual
-            // character placement code.
-            outModel.modelSpaceBasis = juce::Matrix3D<float>::rotation(
-                { -juce::MathConstants<float>::halfPi, 0.0f, 0.0f });
+            // The retained vertex data is Blender Z-up in the wrapper's local
+            // units (the wrapper scale converts them to metres). The engine is
+            // Y-up metres, so convert the final rendered model once, after the
+            // skin palette: rotate Z-up to Y-up and apply the wrapper scale.
+            const float wrapperScale = node.scale[0];
+            const juce::Matrix3D<float> uniformScale(wrapperScale, 0.0f, 0.0f, 0.0f,
+                                                      0.0f, wrapperScale, 0.0f, 0.0f,
+                                                      0.0f, 0.0f, wrapperScale, 0.0f,
+                                                      0.0f, 0.0f, 0.0f, 1.0f);
+            // Blender authors characters facing -Y, which Z-up to Y-up conversion turns
+            // into +Z. The engine's forward is -Z, so a half turn about Y makes the
+            // character face forward.
+            outModel.modelSpaceBasis = juce::Matrix3D<float>::rotation({ 0.0f, juce::MathConstants<float>::pi, 0.0f }) *
+                                       juce::Matrix3D<float>::rotation({ -juce::MathConstants<float>::halfPi, 0.0f, 0.0f }) *
+                                       uniformScale;
             ce::diagnostics::EngineLog::Info("GLTF", "Normalized legacy Blender coordinate wrapper on " + loaded.name + ".");
         }
 

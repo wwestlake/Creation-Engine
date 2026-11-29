@@ -20,6 +20,13 @@ constexpr int maximumSpatialSyncParts = 360;
 
 using Message = juce::var;
 
+struct Compatibility {
+    juce::String application, version, content;
+    explicit operator bool() const { return application.isNotEmpty(); }
+    Message Encode() const;
+    bool Matches(const Message&) const;
+};
+
 Message Object(std::initializer_list<std::pair<const char*, Message>> fields = {});
 Message Get(const Message& message, const char* property);
 void Put(Message& message, const char* property, Message value);

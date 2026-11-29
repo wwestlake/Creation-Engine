@@ -4,6 +4,7 @@
 #include "MainComponent.h"
 #include "Gameplay/RemoteGameWindow.h"
 #include "GameUi/GameUiDesigner.h"
+#include "Deployment/ExportCommands.h"
 #include <creation/ui/CreationSuiteLogos.h>
 #include <creation/ui/SuiteCommonSpacePanel.h>
 
@@ -21,7 +22,7 @@ public:
     // and quits immediately, never reaching initialise() itself.
     bool moreThanOneInstanceAllowed() override {
         const juce::ArgumentList args("Djehuti Engine",getCommandLineParameters());
-        return args.containsOption("--join") || args.containsOption("--verify-game-ui-designer");
+        return args.containsOption("--join") || args.containsOption("--verify-game-ui-designer") || ce::deployment::IsExportCommand(args);
     }
 
     void initialise(const juce::String& parameters) override {
@@ -31,6 +32,11 @@ public:
         // JuceLoggerBridge's header comment.
         juce::Logger::setCurrentLogger(&loggerBridge_);
         const juce::ArgumentList arguments("Djehuti Engine", parameters);
+        if (ce::deployment::IsExportCommand(arguments)) {
+            setApplicationReturnValue(ce::deployment::RunExportCommand(arguments));
+            quit();
+            return;
+        }
         if (arguments.containsOption("--verify-game-ui-designer") &&
             juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_GAME_UI_FIXTURE",{})=="1") {
             juce::String error;

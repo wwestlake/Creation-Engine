@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "id": "com.lagdaemon.creation-engine",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "title": "Djehuti Engine Pack",
   "defaultScene": "scenes/DefaultScene.xml",
   "defaultInputMapping": "input-mappings/standard-desktop-controls.json",
@@ -13,6 +13,7 @@
     { "id": "Humanoid_Robot", "kind": "model", "title": "Humanoid Robot", "payload": "models/Humanoid_Robot/Humanoid_Robot.gltf" },
     { "id": "EditorMainMale", "kind": "character", "title": "Editor Main Male", "payload": "models/EditorCharacters/EditorMainMale/EditorMainMale.glb" },
     { "id": "EditorMainFemale", "kind": "character", "title": "Editor Main Female", "payload": "models/EditorCharacters/EditorMainFemale/EditorMainFemale.glb" },
+    { "id": "UniversalAnimationLibrary", "kind": "animation-library", "title": "Universal Animation Library (Quaternius, CC0)", "payload": "animations/UniversalAnimationLibrary/UAL1_Standard_RM.glb" },
     { "id": "StandardDesktopControls", "kind": "input-mapping", "title": "Standard Desktop Controls", "payload": "input-mappings/standard-desktop-controls.json" },
     { "id": "DefaultScene", "kind": "scene", "title": "Default Scene" },
     { "id": "01_Welcome_Yard", "kind": "model", "title": "Welcome Yard", "payload": "models/StarterScenes/01_Welcome_Yard/01_Welcome_Yard.gltf" },

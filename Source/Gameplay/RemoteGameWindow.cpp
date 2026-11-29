@@ -9,7 +9,9 @@
 #include "Scene/EngineSceneSerializer.h"
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/suite/SuiteSettings.h>
+#if !CE_STANDALONE_RUNTIME
 #include <creation/ui/CreationSuiteLogos.h>
+#endif
 #include <algorithm>
 
 namespace ce::gameplay
@@ -25,17 +27,25 @@ juce::String Option(const juce::ArgumentList& arguments, const char* name)
 class Content final : public juce::Component, private juce::Timer {
 public:
     Content(ClientSettings client, creation::assets::ProjectSession project, creation::suite::SuiteSettings suite,
-            const project::GameDocumentInfo& game, juce::File diagnosticFile, bool demo,bool requestVr,bool simulated)
-        : client_(std::move(client)), project_(std::move(project)), suite_(std::move(suite)), diagnosticFile_(std::move(diagnosticFile)), uiProject_(project_,game), demo_(demo)
+            const project::GameDocumentInfo& game, juce::File diagnosticFile, bool demo,bool requestVr,bool simulated,
+            deployment::ClientLaunch deploy={},gameui::Session::ApplicationBridge bridge={})
+        : client_(std::move(client)), project_(std::move(project)), suite_(std::move(suite)), diagnosticFile_(std::move(diagnosticFile)), uiProject_(deploy ? gameui::ProjectUi(deploy.package->resources,game) : gameui::ProjectUi(project_,game)),
+          deployment_(std::move(deploy)),demo_(demo)
     {
-        if (project_.isValid()) input_.LoadForGame(project_, game, error_, "gameplay");
+        if (deployment_) {
+            const auto& p=*deployment_.package;
+            input_.LoadForGame(p.resources,game,error_,"gameplay");
+            viewport_.UsePackageAssets(p.resources,deployment_.data.getChildFile("cache").getChildFile(p.contentId.substring(0,16)));
+        } else if (project_.isValid()) input_.LoadForGame(project_,game,error_,"gameplay");
         addAndMakeVisible(viewport_);
         addAndMakeVisible(status_);
         gameUi_.attach(viewport_,world_);
+        gameUi_.setApplicationBridge(std::move(bridge));
         addAndMakeVisible(gameUi_.surface());
         gameUi_.runtime().setRequest([this](const auto& action,const auto& target){return client_.Request(action,target);});
         try {
-            auto config=developer::ReadSettings();
+            auto config=(!deployment_ || (deployment::developmentRuntime && deployment_.package->profile.diagnostics))
+                ? developer::ReadSettings() : developer::Settings{};
             if (config.enabled) {
                 config.allowAuthored=false;
                 config.allowFixture=false;
@@ -50,8 +60,8 @@ public:
         status_.setColour(juce::Label::textColourId, juce::Colours::white);
         status_.setColour(juce::Label::backgroundColourId, juce::Colour(0xc010141a));
         viewport_.SetPlaying(true);
-        auto settings=game.vr;
-        if ((simulated || !project_.isValid()) && requestVr) settings.presentation=engine::vr::Presentation::both;
+        auto settings=deployment_ ? deployment::Presentation(deployment_.package->profile,game.vr) : game.vr;
+        if (!deployment_ && (simulated || !project_.isValid()) && requestVr) settings.presentation=engine::vr::Presentation::both;
         gameplayVr_.start(settings,requestVr || settings.presentation==engine::vr::Presentation::immersive,simulated);
         viewport_.EnterPossessedMode();
         if (!client_.Connect(error_)) status_.setText(error_, juce::dontSendNotification);
@@ -91,6 +101,7 @@ private:
         using State = GameplayClient::State;
         if (client_.ConnectionState() != State::active) {
             if (uiReady_) { gameUi_.clear(); uiReady_=false; }
+            status_.setVisible(true);
             const auto reason = client_.Reason();
             status_.setText(error_.isNotEmpty() ? error_ : reason.isNotEmpty() ? reason : "Connecting to the world...",
                             juce::dontSendNotification);
@@ -114,7 +125,7 @@ private:
                 client_.Disconnect();
                 return;
             }
-            if (project_.isValid()) viewport_.ResolveProjectAssets(project_, suite_);
+            if (deployment_ || project_.isValid()) viewport_.ResolveProjectAssets(project_, suite_);
             interactions_.select(entt::null);
             installed_ = client_.Baseline();
         }
@@ -171,8 +182,8 @@ private:
             }
             if (target.isNotEmpty()) client_.Request("interact", target);
         }
-        status_.setText(client_.Scene() + "   |   Tick " + juce::String(static_cast<juce::int64>(client_.Tick())),
-                        juce::dontSendNotification);
+        if (deployment_) status_.setVisible(false);
+        else status_.setText(client_.Scene()+"   |   Tick "+juce::String(static_cast<juce::int64>(client_.Tick())),juce::dontSendNotification);
         viewport_.PublishFrameSnapshot();
         viewport_.repaint();
     }
@@ -191,6 +202,7 @@ private:
     gameui::ProjectUi uiProject_;
     gameui::Session gameUi_;
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
+    deployment::ClientLaunch deployment_;
     bool demo_ = false, uiReady_ = false;
     developer::RuntimeCommands developerCommands_{developerOperations()};
     std::unique_ptr<developer::DeveloperApi> developerApi_;
@@ -204,7 +216,9 @@ public:
     {
         setUsingNativeTitleBar(true);
         setResizable(true, true);
+#if !CE_STANDALONE_RUNTIME
         setIcon(creation::ui::getSuiteLogoImage(creation::ui::SuiteLogoId::engine));
+#endif
         setContentOwned(content.release(), true);
         centreWithSize(1280, 720);
         setVisible(true);
@@ -213,6 +227,16 @@ public:
     void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
 };
 } // namespace
+
+std::unique_ptr<juce::Component> MakePackagedRemote(ClientSettings client,deployment::ClientLaunch deploy,juce::File output,
+                                                     bool requestVr,gameui::Session::ApplicationBridge bridge)
+{
+    const auto game=deploy.package->game;
+    client.game={deploy.package->profile.applicationId,deploy.package->profile.version,deploy.package->contentId};
+    const auto simulated=deploy.simulated;
+    return std::make_unique<Content>(std::move(client),creation::assets::ProjectSession{},creation::suite::SuiteSettings{},
+        game,std::move(output),false,requestVr || simulated,simulated,std::move(deploy),std::move(bridge));
+}
 
 std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& arguments, juce::String& error)
 {

@@ -79,6 +79,11 @@ juce::String normalizeTextLineEndings(const juce::MemoryBlock& data)
 }
 } // namespace
 
+bool AssetPackStore::decodeManifest(const juce::MemoryBlock& data,Manifest& manifest,juce::String& error)
+{
+    return parseManifest(data,manifest,error);
+}
+
 juce::String AssetPackStore::vfsRoot(const juce::String& id, const juce::String& version)
 {
     return "asset-packs/" + id + "/" + version;

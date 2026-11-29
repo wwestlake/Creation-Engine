@@ -298,6 +298,13 @@ endif()
 
 juce_generate_juce_header(CreationEngineEditor)
 
+add_library(engine_deployment_common STATIC
+    Source/Deployment/ExportProfile.cpp
+    Source/Deployment/Package.cpp)
+target_include_directories(engine_deployment_common PUBLIC Source)
+target_compile_definitions(engine_deployment_common PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(engine_deployment_common PRIVATE engine_core creation_suite_asset_system ZLIB::ZLIB juce::juce_core juce::juce_cryptography)
+
 set(creation_engine_game_ui_model
     Source/GameUi/GameUiDefinition.cpp
     Source/GameUi/GameUiLayout.cpp
@@ -320,6 +327,9 @@ target_sources(CreationEngineEditor PRIVATE
     Source/GameUi/GameUiDemo.cpp
     Source/GameUi/GameUiDesigner.cpp
     Source/Main.cpp
+    Source/Deployment/Exporter.cpp
+    Source/Deployment/ExportCommands.cpp
+    Source/Deployment/ExportDialog.cpp
     Source/MainComponent.h
     Source/MainComponent.cpp
     Source/Project/EngineGameDocument.h
@@ -429,6 +439,14 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Character/CharacterDefinition.cpp
     Source/Character/PossessedCharacter.h
     Source/Character/PossessedCharacter.cpp
+    Source/Character/HumanoidLocomotionClips.h
+    Source/Character/HumanoidLocomotionClips.cpp
+    Source/Character/CharacterClips.h
+    Source/Character/CharacterClips.cpp
+    Source/Character/CharacterSpawn.h
+    Source/Character/CharacterSpawn.cpp
+    Source/Animation/AnimationRetarget.h
+    Source/Animation/AnimationRetarget.cpp
     Source/Views/PlaceholderPanel.h
     Source/Views/PlaceholderPanel.cpp
     Source/Views/TransformPanel.h
@@ -540,6 +558,7 @@ endif()
 
 target_link_libraries(CreationEngineEditor PRIVATE
     engine_developer_api
+    engine_deployment_common
     juce::juce_cryptography
     Jolt::Jolt
     engine_core
@@ -824,6 +843,8 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayTransport.cpp
     Source/Gameplay/GameplayStore.cpp
     Source/Gameplay/WorldSession.cpp
+    Source/Character/CharacterMotion.h
+    Source/Character/CharacterMotion.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
     Source/Gameplay/SpatialReplication.cpp
@@ -891,6 +912,7 @@ target_compile_definitions(CreationEngineServer PRIVATE
 target_link_libraries(CreationEngineServer PRIVATE
     enet
     engine_developer_api
+    engine_deployment_common
     ZLIB::ZLIB
     juce::juce_cryptography
     Jolt::Jolt
@@ -911,6 +933,96 @@ target_link_libraries(CreationEngineServer PRIVATE
 if(WIN32)
     creation_engine_stage_package_dlls(CreationEngineServer "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
     creation_engine_stage_package_dlls(CreationEngineServer "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+endif()
+
+
+if(WIN32)
+    juce_add_gui_app(CreationEnginePlayer
+        PRODUCT_NAME "DjehutiGamePlayer"
+        COMPANY_NAME "Djehuti Engine"
+        BUNDLE_ID "com.lagdaemon.djehuti.gameplayer")
+    set_target_properties(CreationEnginePlayer PROPERTIES OUTPUT_NAME DjehutiGamePlayer)
+    juce_generate_juce_header(CreationEnginePlayer)
+    get_target_property(player_sources CreationEngineEditor SOURCES)
+    list(FILTER player_sources INCLUDE REGEX "^Source/(Assets|Audio|Animation|Character|Frust|GameUi|Gameplay|Input|Interaction|Physics|Render|Runtime|Scene|VR)/")
+    list(REMOVE_ITEM player_sources
+        Source/GameUi/GameUiDesigner.cpp
+        Source/Audio/AudioCatalog.cpp
+        Source/Runtime/PossessionService.cpp
+        Source/Character/CharacterDefinition.cpp
+        Source/Character/PossessedCharacter.cpp)
+    target_sources(CreationEnginePlayer PRIVATE Source/Deployment/PlayerMain.cpp Source/Project/EngineGameDocument.cpp
+        Source/Diagnostics/EngineLog.cpp ${player_sources})
+    target_include_directories(CreationEnginePlayer PRIVATE Source third_party)
+    target_compile_definitions(CreationEnginePlayer PRIVATE
+        CE_STANDALONE_RUNTIME=1 CE_HAS_OPENXR=${CREATION_ENGINE_HAS_OPENXR}
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0
+        JUCE_APPLICATION_NAME_STRING="DjehutiGamePlayer"
+        JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:CreationEnginePlayer,JUCE_VERSION>")
+    target_link_libraries(CreationEnginePlayer PRIVATE
+        engine_deployment_common engine_developer_api engine_core Jolt::Jolt enet
+        node_system node_library_loader creation_suite_material_system creation_suite_asset_system
+        creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB
+        juce::juce_gui_extra juce::juce_opengl juce::juce_cryptography juce::juce_audio_basics
+        juce::juce_audio_devices juce::juce_audio_formats
+        juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+    add_custom_command(TARGET CreationEnginePlayer POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:CreationEnginePlayer>/plugins"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/BuiltInPlugins/EngineLifecycle.frust"
+            "${CMAKE_CURRENT_SOURCE_DIR}/BuiltInPlugins/CoreNodes.frust"
+            "${CMAKE_CURRENT_SOURCE_DIR}/BuiltInPlugins/CoreNodesLibrary.frust"
+            "$<TARGET_FILE_DIR:CreationEnginePlayer>/plugins"
+        VERBATIM)
+    creation_engine_stage_package_dlls(CreationEnginePlayer "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+    creation_engine_stage_package_dlls(CreationEnginePlayer "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+    set(player_native "")
+    if(CREATION_ENGINE_HAS_OPENXR)
+        target_include_directories(CreationEnginePlayer PRIVATE ${CREATION_OPENXR_INCLUDE_DIR})
+        target_link_libraries(CreationEnginePlayer PRIVATE ${CREATION_OPENXR_LOADER_LIBRARY})
+        creation_engine_stage_package_dlls(CreationEnginePlayer "${CREATION_OPENXR_LOADER_LIBRARY}" 1 jsoncpp.dll)
+        set(player_native "openxr_loader.dll;jsoncpp.dll")
+    endif()
+    if(MSVC)
+        target_compile_options(CreationEnginePlayer PRIVATE /MP1 /FS)
+    endif()
+    foreach(mode IN ITEMS DEBUG RELEASE)
+        get_filename_component(zlib_base "${ZLIB_LIBRARY_${mode}}" NAME_WE)
+        get_filename_component(zlib_parent "${ZLIB_LIBRARY_${mode}}" DIRECTORY)
+        if(EXISTS "${zlib_parent}/../bin/${zlib_base}.dll")
+            set(zlib_native_${mode} "${zlib_base}.dll")
+        endif()
+    endforeach()
+    set(zlib_native "$<IF:$<CONFIG:Debug>,${zlib_native_DEBUG},${zlib_native_RELEASE}>")
+    set(template_root "${CMAKE_CURRENT_BINARY_DIR}/runtime-templates")
+    set(template_notices "${CMAKE_CURRENT_BINARY_DIR}/runtime-template-licenses.txt")
+    file(GENERATE OUTPUT "${template_notices}" CONTENT
+"JUCE|${JUCE_DIR}/LICENSE.md
+LLVM|${CREATION_ENGINE_LLVM_DIR}/copyright
+FRust|${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/FrustLang/LICENSE
+Jolt|${Jolt_DIR}/../joltphysics/copyright
+EnTT|${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/LICENSE
+ufbx|${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx/LICENSE
+ENet|${creation_engine_enet_SOURCE_DIR}/LICENSE
+RocksDB|${CMAKE_CURRENT_BINARY_DIR}/_deps/djehuti_rocksdb_source-src/LICENSE.Apache
+httplib|${CMAKE_CURRENT_BINARY_DIR}/_deps/engine_httplib-src/LICENSE
+zlib|${CREATION_ENGINE_ZLIB_VCPKG_ROOT}/share/zlib/copyright
+OpenXR|${CREATION_OPENXR_SHARED_DEPS_ROOT}/share/openxr-loader/copyright
+JsonCpp|${CREATION_OPENXR_SHARED_DEPS_ROOT}/share/jsoncpp/copyright
+")
+    add_custom_target(CreationEngineDistributionTemplates
+        COMMAND ${CMAKE_COMMAND} "-DEXECUTABLE=$<TARGET_FILE:CreationEnginePlayer>"
+            "-DDESTINATION=${template_root}/$<CONFIG>/client" -DROLE=client "-DCONFIGURATION=$<CONFIG>"
+            "-DNATIVE_DEPENDENCIES=${zlib_native};${player_native}" "-DSHADER_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/Source/Render/Shaders"
+            "-DNOTICES=${CMAKE_CURRENT_SOURCE_DIR}/docs/THIRD-PARTY-NOTICES.txt" "-DLICENSE_INDEX=${template_notices}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/Stage-GameRuntime.cmake"
+        COMMAND ${CMAKE_COMMAND} "-DEXECUTABLE=$<TARGET_FILE:CreationEngineServer>"
+            "-DDESTINATION=${template_root}/$<CONFIG>/server" -DROLE=server "-DCONFIGURATION=$<CONFIG>"
+            "-DNATIVE_DEPENDENCIES=${zlib_native}" "-DNOTICES=${CMAKE_CURRENT_SOURCE_DIR}/docs/THIRD-PARTY-NOTICES.txt" "-DLICENSE_INDEX=${template_notices}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/Stage-GameRuntime.cmake"
+        DEPENDS CreationEnginePlayer CreationEngineServer
+        VERBATIM)
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:CreationEngineEditor>/export-templates.json"
+        CONTENT "{\"Debug\":\"${template_root}/Debug\",\"Release\":\"${template_root}/Release\"}\n")
 endif()
 
 add_executable(CreationEngineSpatialAddressSmoke tests/SpatialAddressSmoke.cpp)
@@ -974,6 +1086,13 @@ if(Python3_Interpreter_FOUND)
                 --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"
                 --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
         set_tests_properties(creation_engine_vr_gameplay_desktop PROPERTIES TIMEOUT 260 RUN_SERIAL TRUE)
+        if(WIN32)
+            add_test(NAME creation_engine_standalone_distribution
+                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/StandaloneDistribution.py"
+                    --editor "$<TARGET_FILE:CreationEngineEditor>" --templates "${template_root}/$<CONFIG>"
+                    --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+            set_tests_properties(creation_engine_standalone_distribution PROPERTIES TIMEOUT 480 RUN_SERIAL TRUE)
+        endif()
         add_test(NAME creation_engine_streamed_geometry_desktop
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
                 --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"
@@ -1026,3 +1145,11 @@ set_target_properties(CreationEngineNodeLibraryLoaderSmoke PROPERTIES OUTPUT_NAM
 set_target_properties(creation_engine_ufbx PROPERTIES OUTPUT_NAME "djehuti_engine_ufbx")
 set_target_properties(CreationEngineF64FfiCheckSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineF64FfiCheckSmoke")
 set_target_properties(CreationEngineObjectDefinitionSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineObjectDefinitionSmoke")
+
+# The VFS service is a suite service: every build of these programs brings it up to date and stages it beside the program.
+include("${CREATION_ENGINE_SUITE_DIR}/shared/CMake/CreationSuiteBuildSettings.cmake")
+foreach(engine_program CreationEngineEditor CreationEngineServer CreationEnginePlayer)
+    if(TARGET ${engine_program})
+        creation_suite_use_vfs_service(${engine_program})
+    endif()
+endforeach()

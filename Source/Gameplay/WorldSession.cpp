@@ -180,6 +180,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
         return false;
     }
     lastCheckpointTick_ = world_.CurrentTick();
+    if (policy_.spawnCharacters) policy_.spawnCharacters();
     BindPlayers();
     Dispatch("on_world_started", {}, {});
     UpdateSpatial();
@@ -249,8 +250,10 @@ void WorldSession::Event(const Transport::Event& event)
         if (!runner_.IsPlaying()) { Deny(event.connection, client, "world_unavailable"); return; }
         client.challenge = juce::Uuid().toString();
         client.admissionDeadline = Clock::now() + admissionTimeout;
-        Send(event.connection, Lane::control, Object({{"type", "challenge"}, {"version", protocolVersion},
-            {"world", store_.Settings().worldId}, {"challenge", client.challenge}}));
+        auto challenge=Object({{"type","challenge"},{"version",protocolVersion},
+            {"world",store_.Settings().worldId},{"challenge",client.challenge}});
+        if (policy_.game) Put(challenge,"game",policy_.game.Encode());
+        Send(event.connection,Lane::control,challenge);
         return;
     }
     const auto found = clients_.find(event.connection);
@@ -281,12 +284,19 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
 {
     const auto type = Get(message, "type").toString();
     if (client.identity.playerId.isEmpty()) {
-        if (lane != Lane::control || type != "hello" || !ExactFields(message, {"type", "version", "player", "proof"})) {
+        const auto expected=policy_.game
+            ? ExactFields(message,{"type","version","player","proof","game"})
+            : ExactFields(message,{"type","version","player","proof"});
+        if (lane != Lane::control || type != "hello" || !expected) {
             Deny(id, client, "admission_required");
             return;
         }
         if (!Integer(Get(message, "version"), protocolVersion, protocolVersion)) {
             Deny(id, client, "incompatible_version");
+            return;
+        }
+        if (policy_.game && !policy_.game.Matches(Get(message,"game"))) {
+            Deny(id,client,"incompatible_game_content");
             return;
         }
         const auto claim = Text(Get(message, "player"), 64), proof = Text(Get(message, "proof"), 64);
@@ -527,7 +537,7 @@ void WorldSession::ApplyInputs()
         const float vx = policy_.movementSpeed * static_cast<float>(input.x) / length;
         const float vz = policy_.movementSpeed * static_cast<float>(input.z) / length;
         if (client.character >= 0) {
-            characterInputs_.push_back({client.character, vx, vz, input.jump && !client.jumping ? 5.0f : 0.0f});
+            characterInputs_.push_back({client.character, vx, vz, input.jump && !client.jumping ? policy_.jumpSpeed : 0.0f});
             client.jumping = input.jump;
             continue;
         }
@@ -629,8 +639,10 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
     const auto started = Clock::now();
     ApplyInputs();
     runner_.Tick({[&](float dt) {
-        for (const auto& input : characterInputs_)
+        for (const auto& input : characterInputs_) {
             physics_.UpdateCharacter(world_, input.handle, input.x, input.z, input.jump, dt);
+            if (policy_.presentCharacter) policy_.presentCharacter(input.handle, input.x, input.z, dt);
+        }
         ApplyRequests();
         ApplyVrRequests();
         if (hooks.afterPhysics) hooks.afterPhysics(dt);
@@ -640,6 +652,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         AssignIdentities();
         RestoreBodyMotion(fetchedScene_);
         UpdateSpatial();
+        if (policy_.spawnCharacters) policy_.spawnCharacters();
         BindPlayers();
         for (auto& [id, client] : clients_) {
             (void)id;

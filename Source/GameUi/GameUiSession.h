@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameUiDesktop.h"
+#include "Assets/GameResources.h"
 #include <creation/assets/ProjectSession.h>
 #include <creation/frust/PluginRuntime.h>
 
@@ -12,7 +13,9 @@ namespace ce::gameui
 class ProjectUi final {
 public:
     ProjectUi(creation::assets::ProjectSession session,project::GameDocumentInfo game);
+    ProjectUi(assets::GameResources resources,project::GameDocumentInfo game);
     bool load(Definition& document,String& error) const;
+    bool loadAt(const String& path,Definition& document,String& error) const;
     bool save(const Definition& document,String& error);
     bool resolve(const String& reference,juce::MemoryBlock& data) const;
     juce::StringArray resources() const;
@@ -20,6 +23,7 @@ public:
 private:
     creation::assets::ProjectSession project_;
     project::GameDocumentInfo game_;
+    assets::GameResources resources_;
 };
 Definition demonstration(bool immersive=false);
 String demonstrationScript(bool immersive=false);
@@ -37,6 +41,9 @@ public:
     var inspect() const;
     bool inject(const var& command);
     void setVrBridge(std::function<var(const String&,const var&)> bridge) { vrBridge_=std::move(bridge); }
+    using ApplicationBridge=std::function<var(const String&,const var&)>;
+    void setApplicationBridge(ApplicationBridge bridge) { applicationBridge_=std::move(bridge); }
+    void notifyApplication(const char* handler) { call(handler); }
     void notifyVr(const char* handler) { call(handler); }
 private:
     bool compile(const String& name,const String& source,String& error);
@@ -46,6 +53,7 @@ private:
     static const char* hostEvent();
     static const char* hostVr(const char* operation,const char* json);
     std::function<var(const String&,const var&)> vrBridge_;
+    ApplicationBridge applicationBridge_;
     static const char* returnString(String value);
 
     Runtime runtime_;

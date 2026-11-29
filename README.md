@@ -5,12 +5,12 @@ built as one JUCE codebase. It is a sibling project to
 [Creation Station](https://github.com/wwestlake/CreationStation).
 
 The product scope lives in [docs/CAPABILITIES.md](docs/CAPABILITIES.md).
-The [Developer API guide](docs/DEVELOPER_API.md) covers local editor and server automation over HTTP, CLI and MCP.
+The [Developer API guide](docs/DEVELOPER_API.md) covers local editor and server automation over HTTP, CLI and MCP. The [standalone deployment guide](docs/STANDALONE_DEPLOYMENT.md) covers game export and independent Windows installs.
 
 ## Layout
 
-- `Source/` contains the `CreationEngineEditor` client. The editor and
-  runtime are the same executable in different modes.
+- `Source/` contains the editor and shared client runtime. `Source/Deployment/`
+  contains the standalone Windows player host and export service.
 - `Server/Source/` contains the headless `CreationEngineServer` target.
 - `EngineCore/` contains the framework-independent EnTT world and simulation
   clock.

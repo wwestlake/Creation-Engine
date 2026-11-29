@@ -110,17 +110,15 @@ bool ProjectContentAssetStore::loadRenderable(const creation::assets::ProjectSes
         }
     }
 
-    const auto extension = lease.materializedFile.getFileExtension().toLowerCase();
-    bool loaded = false;
-    if (extension == ".gltf" || extension == ".glb")
-        loaded = LoadGltf(lease.materializedFile, model);
-    else if (extension == ".obj")
-        loaded = LoadObj(lease.materializedFile, model);
-    else
-        errorMessage = "The asset is not a supported renderable model: " + extension;
+    return decodeRenderable(lease.materializedFile,model,errorMessage) || releaseAndFail();
+}
 
-    if (loaded) return true;
-    if (errorMessage.isEmpty()) errorMessage = "The managed model could not be decoded.";
-    return releaseAndFail();
+bool ProjectContentAssetStore::decodeRenderable(const juce::File& path,ce::LoadedModel& model,juce::String& errorMessage)
+{
+    const auto extension=path.getFileExtension().toLowerCase();
+    if ((extension==".gltf" || extension==".glb") && LoadGltf(path,model)) return true;
+    if (extension==".obj" && LoadObj(path,model)) return true;
+    errorMessage="Could not decode managed model "+path.getFileName()+".";
+    return false;
 }
 } // namespace ce::assets

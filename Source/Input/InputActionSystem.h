@@ -19,6 +19,7 @@
 #include "Input/InputBindingTypes.h"
 #include "Project/EngineGameDocument.h"
 
+namespace ce::assets { struct GameResources; }
 namespace ce::input
 {
 // Seam for a controller backend, deliberately decoupled from the binding
@@ -84,6 +85,7 @@ public:
     // line inside `if (isPlaying_)`, before Simulation::Step/
     // FoundationGameplay::Step/frustHost_.tick()) so a Pod's on_tick this
     // same tick sees this tick's poll, not last tick's.
+    void LoadForGame(const assets::GameResources&,const project::GameDocumentInfo&,juce::String&,const juce::String&);
     void PollOncePerFrame(bool acceptLocalInput = true);
 
     [[nodiscard]] bool IsActionActive(const juce::String& actionName) const;

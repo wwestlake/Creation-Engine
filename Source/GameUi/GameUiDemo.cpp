@@ -1,5 +1,6 @@
 #include "GameUiSession.h"
 #include "VR/GameplayVrDemo.h"
+#include "Assets/EngineAssetPack.h"
 #include "Frust/PodCatalog.h"
 #include "Scene/EngineSceneSerializer.h"
 
@@ -160,19 +161,19 @@ constexpr auto sceneXml=R"xml(<CreationEngineScene>
     <Entity id="2" instanceId="pilot-b" name="Player B" possessionPlayerSlotId="player-2">
       <Transform posX="1.5" posY="0.5" />
     </Entity>
-    <Entity id="3" instanceId="shared" name="Interaction block">
-      <Transform posY="0.44" posZ="-2" />
+    <Entity id="3" instanceId="shared" name="Interaction block" meshAssetId="Cube" meshPackId="ENGINE_PACK_ID" meshPackVersion="ENGINE_PACK_VERSION">
+      <Transform posY="0.44" posZ="-2" scaleX="0.8" scaleY="0.8" scaleZ="0.8" />
       <RigidBody motionType="2" mass="1.0" />
       <Collider shape="0" halfExtentX="0.4" halfExtentY="0.4" halfExtentZ="0.4" />
       <Behaviors><Behavior podId="openxr-gameplay-demo" /></Behaviors>
     </Entity>
-    <Entity id="4" instanceId="ground" name="Practice floor">
-      <Transform posY="-0.25" />
+    <Entity id="4" instanceId="ground" name="Practice floor" meshAssetId="Cube" meshPackId="ENGINE_PACK_ID" meshPackVersion="ENGINE_PACK_VERSION">
+      <Transform posY="-0.25" scaleX="12" scaleY="0.5" scaleZ="14" />
       <RigidBody motionType="0" />
       <Collider shape="0" halfExtentX="6" halfExtentY="0.25" halfExtentZ="7" />
     </Entity>
-    <Entity id="5" instanceId="floor-b" name="Secondary floor">
-      <Transform posY="-0.25" posZ="-14" />
+    <Entity id="5" instanceId="floor-b" name="Secondary floor" meshAssetId="Cube" meshPackId="ENGINE_PACK_ID" meshPackVersion="ENGINE_PACK_VERSION">
+      <Transform posY="-0.25" posZ="-14" scaleX="12" scaleY="0.5" scaleZ="14" />
       <RigidBody motionType="0" />
       <Collider shape="0" halfExtentX="6" halfExtentY="0.25" halfExtentZ="7" />
     </Entity>
@@ -192,8 +193,8 @@ extern fn engine_geometry_vertex(x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f
 extern fn engine_geometry_index(index: i64) -> bool;
 extern fn engine_geometry_finish(commit: bool) -> bool;
 
-fn quad(id: String, side: f64, y: f64, depth: f64) -> bool = {
-    engine_geometry_begin(id, 0, "");
+fn quad(id: String, kind: i64, side: f64, y: f64, depth: f64) -> bool = {
+    engine_geometry_begin(id, kind, "");
     engine_geometry_vertex(-side, y, -depth, 0.0, 1.0, 0.0, 0.0, 0.0);
     engine_geometry_vertex(-side, y, depth, 0.0, 1.0, 0.0, 0.0, 1.0);
     engine_geometry_vertex(side, y, depth, 0.0, 1.0, 0.0, 1.0, 1.0);
@@ -206,13 +207,10 @@ fn quad(id: String, side: f64, y: f64, depth: f64) -> bool = {
 pub fn on_tick(tick: i64) -> i64 = {
     let entity=engine_current_object_entity();
     if pod_get_variable_int(entity, "openxr-gameplay-demo", "ready") == 0 {
-        if quad("shared", 0.4, 0.41, 0.4) {
-            quad("ground", 6.0, 0.25, 7.0);
-            quad("floor-b", 6.0, 0.25, 7.0);
-            let pad = engine_runtime_entity_create("demonstration-pad", 0.0, 0.01, -7.0, "");
-            quad(pad, 1.35, 0.0, 1.35);
-            pod_set_variable_int(entity, "openxr-gameplay-demo", "ready", 1)
-        } else { 0 }
+        let pad = engine_runtime_entity_create("demonstration-pad", -2.5, 0.16, -1.5, "");
+        quad(pad, 0, 0.95, 0.0, 0.95);
+        quad(pad, 1, 0.95, 0.0, 0.95);
+        pod_set_variable_int(entity, "openxr-gameplay-demo", "ready", 1)
     } else { 0 };
     tick
 }
@@ -226,6 +224,13 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
 )frust";
 }
 
+juce::String GameplayLabScene()
+{
+    return juce::String(sceneXml).replace("ENGINE_PACK_ID",assets::EngineAssetPack::packId)
+        .replace("ENGINE_PACK_VERSION",assets::EngineAssetPack::version);
+}
+juce::String GameplayLabBehavior() { return behavior; }
+
 bool InstallDemo(creation::assets::ProjectSession& session,project::GameDocumentInfo& game,
                  project::SceneDocumentInfo& demoScene,juce::String& error)
 {
@@ -236,7 +241,7 @@ bool InstallDemo(creation::assets::ProjectSession& session,project::GameDocument
     game.vr.replicateTracking=true;
     game.playerSlots.add({"player-2","Player 2",{}, {}, {}, {}});
     engine::World world;
-    if (!scene::EngineSceneSerializer::restoreScene(world,juce::ValueTree::fromXml(sceneXml))) {
+    if (!scene::EngineSceneSerializer::restoreScene(world,juce::ValueTree::fromXml(GameplayLabScene()))) {
         error="The OpenXR demo scene could not be read.";
         return false;
     }
