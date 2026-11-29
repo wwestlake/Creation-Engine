@@ -81,6 +81,26 @@ var Instance::style(const Node& n) const
     if (!flag(n.properties,"enabled",true) || (box!=boxes_.end() && !box->enabled)) apply("disabled");
     return result;
 }
+bool Instance::configureVr(const var& settings)
+{
+    const auto placement=text(settings,"attachment",interface_.vrAttachment);
+    const auto scale=number(settings,"scale",interface_.vrScale);
+    if ((placement!="world" && placement!="player" && placement!="head" && placement!="left" && placement!="right")
+        || scale<0.10 || scale>4) return false;
+    interface_.vrAttachment=placement; interface_.vrScale=scale;
+    interface_.vrInteractive=flag(settings,"interactive",interface_.vrInteractive);
+    const auto offset=[&](Vec3 before,const char* key) {
+        const auto value=get(settings,key);
+        const auto* vector=value.getArray();
+        if (!vector || vector->size()!=3 || !compatible("number",(*vector)[0])
+            || !compatible("number",(*vector)[1]) || !compatible("number",(*vector)[2])) return before;
+        return Vec3{static_cast<double>((*vector)[0]),static_cast<double>((*vector)[1]),static_cast<double>((*vector)[2])};
+    };
+    interface_.plane.origin=offset(interface_.plane.origin,"origin");
+    interface_.plane.across=offset(interface_.plane.across,"across");
+    interface_.plane.down=offset(interface_.plane.down,"down");
+    return true;
+}
 void Instance::show(bool visible)
 {
     if (shown_==visible) return;
@@ -400,7 +420,8 @@ var Instance::inspect() const
     put(result,"id",id_); put(result,"canvas",interface_.id); put(result,"mode",interface_.mode);
     put(result,"width",interface_.extent.x); put(result,"height",interface_.extent.y);
     put(result,"layer",interface_.layer); put(result,"visible",shown_); put(result,"focus",focus_);
-    put(result,"anchor",interface_.anchor); put(result,"hovered",hover_); put(result,"captured",capture_);
+    put(result,"anchor",interface_.anchor); put(result,"vrAttachment",interface_.vrAttachment);
+    put(result,"vrScale",interface_.vrScale); put(result,"vrInteractive",interface_.vrInteractive); put(result,"hovered",hover_); put(result,"captured",capture_);
     put(result,"layoutUs",var(static_cast<juce::int64>(layoutMicros_)));
     juce::Array<var> nodes;
     for (const auto& n : interface_.nodes) {

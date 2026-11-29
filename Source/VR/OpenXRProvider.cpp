@@ -1,13 +1,13 @@
 #include "VR/OpenXRProvider.h"
 
 #include <array>
-#include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <string>
-#include <thread>
+
 #include <vector>
 
 // LogVR() below uses juce::File/String/FileOutputStream unconditionally, even
@@ -44,7 +44,7 @@ namespace ce::vr {
 
 namespace {
 
-enum InputAction : std::size_t { gripPoseAction, aimPoseAction, thumbstickAction, triggerAction, squeezeAction, primaryAction, menuAction };
+enum InputAction : std::size_t { gripPoseAction, aimPoseAction, thumbstickAction, triggerAction, squeezeAction, primaryAction, menuAction, hapticAction, selectClickAction, gripClickAction };
 
 void LogVR(const std::string& message)
 {
@@ -87,24 +87,30 @@ OpenXRProvider::~OpenXRProvider()
 bool OpenXRProvider::initialize()
 {
     shutdown();
+    runtimeName_.clear();
+    diagnostic_.clear();
 #if CE_HAS_OPENXR
     XrInstanceCreateInfo createInfo{XR_TYPE_INSTANCE_CREATE_INFO};
-    createInfo.applicationInfo.apiVersion = XR_CURRENT_API_VERSION;
+    createInfo.applicationInfo.apiVersion = XR_MAKE_VERSION(1,0,0);
     std::snprintf(createInfo.applicationInfo.applicationName, XR_MAX_APPLICATION_NAME_SIZE, "Djehuti Engine");
     std::snprintf(createInfo.applicationInfo.engineName, XR_MAX_ENGINE_NAME_SIZE, "Djehuti Engine");
     const char* extensions[] = { XR_KHR_OPENGL_ENABLE_EXTENSION_NAME };
     createInfo.enabledExtensionCount = 1;
     createInfo.enabledExtensionNames = extensions;
     XrInstance instance = XR_NULL_HANDLE;
-    LogVR("xrCreateInstance: requesting apiVersion=" + std::to_string(XR_CURRENT_API_VERSION) +
+    LogVR("xrCreateInstance: requesting apiVersion=" + std::to_string(createInfo.applicationInfo.apiVersion) +
           ", extensions=[" + XR_KHR_OPENGL_ENABLE_EXTENSION_NAME + "]");
     const auto createResult = xrCreateInstance(&createInfo, &instance);
     if (createResult != XR_SUCCESS) {
         LogXrResult(XR_NULL_HANDLE, "xrCreateInstance", createResult);
+        diagnostic_ = "OpenXR initialization failed (" + (createResult==XR_ERROR_RUNTIME_UNAVAILABLE
+            ? std::string("XR_ERROR_RUNTIME_UNAVAILABLE") : std::to_string(createResult))
+            + "). Select an OpenXR runtime with OpenGL support.";
         return false;
     }
     XrInstanceProperties instanceProps{XR_TYPE_INSTANCE_PROPERTIES};
     if (xrGetInstanceProperties(instance, &instanceProps) == XR_SUCCESS) {
+        runtimeName_ = instanceProps.runtimeName;
         LogVR(std::string("xrCreateInstance succeeded -- runtime: ") + instanceProps.runtimeName +
               " " + std::to_string(XR_VERSION_MAJOR(instanceProps.runtimeVersion)) + "." +
               std::to_string(XR_VERSION_MINOR(instanceProps.runtimeVersion)) + "." +
@@ -113,23 +119,12 @@ bool OpenXRProvider::initialize()
     XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO};
     systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     XrSystemId system = XR_NULL_SYSTEM_ID;
-    // XR_ERROR_FORM_FACTOR_UNAVAILABLE is a known-transient result while a
-    // runtime is still finishing its own session handshake (e.g. Quest Link
-    // freshly launching this process) -- retry briefly before treating it as
-    // "no headset" rather than failing on the very first, possibly premature,
-    // query.
-    XrResult systemResult = XR_ERROR_FORM_FACTOR_UNAVAILABLE;
-    constexpr int maxAttempts = 10;
-    for (int attempt = 1; attempt <= maxAttempts; ++attempt) {
-        systemResult = xrGetSystem(instance, &systemInfo, &system);
-        LogVR("xrGetSystem attempt " + std::to_string(attempt) + "/" + std::to_string(maxAttempts) +
-              " -> " + std::to_string(static_cast<int>(systemResult)));
-        if (systemResult == XR_SUCCESS) break;
-        if (systemResult != XR_ERROR_FORM_FACTOR_UNAVAILABLE) break;
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    }
+    const auto systemResult = xrGetSystem(instance, &systemInfo, &system);
     if (systemResult != XR_SUCCESS) {
         LogXrResult(instance, "xrGetSystem", systemResult);
+        diagnostic_ = "OpenXR headset discovery failed (" + (systemResult==XR_ERROR_FORM_FACTOR_UNAVAILABLE
+            ? std::string("XR_ERROR_FORM_FACTOR_UNAVAILABLE") : std::to_string(systemResult))
+            + "). Connect the headset and start its Link or OpenXR session.";
         xrDestroyInstance(instance);
         return false;
     }
@@ -139,144 +134,123 @@ bool OpenXRProvider::initialize()
     LogVR("OpenXR instance and HMD system discovered.");
     return true;
 #else
+    diagnostic_ = "This build has no OpenXR loader.";
     return false;
 #endif
 }
 
-bool OpenXRProvider::initializeOpenGL(void* rawOpenGLContext)
+bool OpenXRProvider::initializeOpenGL(void* rawOpenGLContext, bool seated)
 {
 #if CE_HAS_OPENXR
     if (instance_ == nullptr || system_ == nullptr || rawOpenGLContext == nullptr || session_ != nullptr)
         return false;
 
-    XrInstance instance = reinterpret_cast<XrInstance>(instance_);
+    const auto fail = [&](const char* reason) {
+        diagnostic_ = reason;
+        LogVR(diagnostic_);
+        shutdown();
+        return false;
+    };
+    auto instance = reinterpret_cast<XrInstance>(instance_);
     const auto system = static_cast<XrSystemId>(reinterpret_cast<std::uintptr_t>(system_));
     XrGraphicsRequirementsOpenGLKHR requirements{ XR_TYPE_GRAPHICS_REQUIREMENTS_OPENGL_KHR };
     PFN_xrGetOpenGLGraphicsRequirementsKHR getRequirements = nullptr;
     if (xrGetInstanceProcAddr(instance, "xrGetOpenGLGraphicsRequirementsKHR",
                               reinterpret_cast<PFN_xrVoidFunction*>(&getRequirements)) != XR_SUCCESS
-        || getRequirements(instance, system, &requirements) != XR_SUCCESS) {
-        LogVR("Failed to query OpenGL graphics requirements.");
-        return false;
-    }
+        || !getRequirements || XR_FAILED(getRequirements(instance, system, &requirements)))
+        return fail("OpenXR OpenGL requirements are unavailable.");
+    GLint major{}, minor{};
+    glGetIntegerv(GL_MAJOR_VERSION,&major);
+    glGetIntegerv(GL_MINOR_VERSION,&minor);
+    const auto version = XR_MAKE_VERSION(major,minor,0);
+    if (version<requirements.minApiVersionSupported || version>requirements.maxApiVersionSupported)
+        return fail("The current OpenGL context is outside the runtime's supported version range.");
 
     XrGraphicsBindingOpenGLWin32KHR binding{ XR_TYPE_GRAPHICS_BINDING_OPENGL_WIN32_KHR };
     binding.hDC = wglGetCurrentDC();
     binding.hGLRC = reinterpret_cast<HGLRC>(rawOpenGLContext);
-    if (binding.hDC == nullptr || binding.hGLRC == nullptr)
-        return false;
-
+    if (!binding.hDC || binding.hGLRC != wglGetCurrentContext())
+        return fail("OpenXR requires the current Windows OpenGL drawable.");
     XrSessionCreateInfo sessionInfo{ XR_TYPE_SESSION_CREATE_INFO };
     sessionInfo.next = &binding;
     sessionInfo.systemId = system;
     XrSession session = XR_NULL_HANDLE;
     const auto sessionResult = xrCreateSession(instance, &sessionInfo, &session);
-    if (sessionResult != XR_SUCCESS) {
+    if (XR_FAILED(sessionResult)) {
         LogXrResult(instance, "xrCreateSession", sessionResult);
-        return false;
+        return fail("The OpenXR runtime rejected the graphics session. Check the active GPU and runtime.");
     }
-
-    XrReferenceSpaceCreateInfo spaceInfo{ XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
-    spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
-    spaceInfo.poseInReferenceSpace.orientation.w = 1.0f;
-    XrSpace space = XR_NULL_HANDLE;
-    if (xrCreateReferenceSpace(session, &spaceInfo, &space) != XR_SUCCESS) {
-        spaceInfo.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
-        if (xrCreateReferenceSpace(session, &spaceInfo, &space) != XR_SUCCESS) {
-            xrDestroySession(session);
-            return false;
-        }
-    }
-
-    uint32_t viewCount = 0;
-    if (xrEnumerateViewConfigurationViews(instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
-                                          0, &viewCount, nullptr) != XR_SUCCESS || viewCount < 2) {
-        xrDestroySpace(space);
-        xrDestroySession(session);
-        return false;
-    }
-    std::vector<XrViewConfigurationView> configs(viewCount, XrViewConfigurationView{ XR_TYPE_VIEW_CONFIGURATION_VIEW });
-    if (xrEnumerateViewConfigurationViews(instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
-                                          viewCount, &viewCount, configs.data()) != XR_SUCCESS) {
-        xrDestroySpace(space);
-        xrDestroySession(session);
-        return false;
-    }
-
-    std::array<XrSwapchainCreateInfo, 2> swapchainInfos{};
-    for (int eye = 0; eye < 2; ++eye) {
-        uint32_t formatCount = 0;
-        if (xrEnumerateSwapchainFormats(session, 0, &formatCount, nullptr) != XR_SUCCESS || formatCount == 0) {
-            xrDestroySpace(space);
-            xrDestroySession(session);
-            return false;
-        }
-        std::vector<int64_t> formats(formatCount);
-        if (xrEnumerateSwapchainFormats(session, formatCount, &formatCount, formats.data()) != XR_SUCCESS) {
-            xrDestroySpace(space);
-            xrDestroySession(session);
-            return false;
-        }
-        int64_t selectedFormat = formats.front();
-        for (const auto format : formats) {
-            if (format == 0x8C43 /* GL_SRGB8_ALPHA8 */ || format == 0x8058 /* GL_RGBA8 */) {
-                selectedFormat = format;
-                break;
-            }
-        }
-        XrSwapchainCreateInfo info{ XR_TYPE_SWAPCHAIN_CREATE_INFO };
-        info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
-        info.format = selectedFormat;
-        info.sampleCount = configs[eye].recommendedSwapchainSampleCount;
-        info.width = configs[eye].recommendedImageRectWidth;
-        info.height = configs[eye].recommendedImageRectHeight;
-        info.faceCount = 1;
-        info.arraySize = 1;
-        info.mipCount = 1;
-        LogVR("Creating eye " + std::to_string(eye) + " swapchain: " +
-              std::to_string(info.width) + "x" + std::to_string(info.height) +
-              ", format=" + std::to_string(info.format) + ", samples=" + std::to_string(info.sampleCount));
-        XrSwapchain swapchain = XR_NULL_HANDLE;
-        const auto swapchainResult = xrCreateSwapchain(session, &info, &swapchain);
-        if (swapchainResult != XR_SUCCESS) {
-            LogXrResult(instance, "xrCreateSwapchain", swapchainResult);
-            xrDestroySpace(space);
-            xrDestroySession(session);
-            return false;
-        }
-        uint32_t imageCount = 0;
-        if (xrEnumerateSwapchainImages(swapchain, 0, &imageCount, nullptr) != XR_SUCCESS || imageCount == 0) {
-            xrDestroySwapchain(swapchain);
-            xrDestroySpace(space);
-            xrDestroySession(session);
-            return false;
-        }
-        std::vector<XrSwapchainImageOpenGLKHR> images(imageCount,
-                                                       XrSwapchainImageOpenGLKHR{ XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR });
-        if (xrEnumerateSwapchainImages(swapchain, imageCount, &imageCount,
-                                       reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data())) != XR_SUCCESS) {
-            xrDestroySwapchain(swapchain);
-            xrDestroySpace(space);
-            xrDestroySession(session);
-            return false;
-        }
-        swapchains_[eye] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(swapchain));
-        swapchainImages_[eye].reserve(imageCount);
-        for (const auto& image : images) swapchainImages_[eye].push_back(image.image);
-    }
-
     session_ = reinterpret_cast<void*>(session);
-    space_ = reinterpret_cast<void*>(space);
-    renderSize_ = { configs[0].recommendedImageRectWidth, configs[0].recommendedImageRectHeight };
-    if (!initializeInput()) {
-        LogVR("OpenXR controller actions could not be initialized.");
-        return false;
+    const auto createSpace = [&](XrReferenceSpaceType type, void*& slot) {
+        XrReferenceSpaceCreateInfo info{ XR_TYPE_REFERENCE_SPACE_CREATE_INFO };
+        info.referenceSpaceType = type;
+        info.poseInReferenceSpace.orientation.w = 1;
+        XrSpace space = XR_NULL_HANDLE;
+        if (XR_FAILED(xrCreateReferenceSpace(session,&info,&space))) return false;
+        slot = reinterpret_cast<void*>(space);
+        return true;
+    };
+    stage_ = !seated && createSpace(XR_REFERENCE_SPACE_TYPE_STAGE,space_);
+    if (!stage_ && !createSpace(XR_REFERENCE_SPACE_TYPE_LOCAL,space_))
+        return fail("The OpenXR runtime did not provide a usable stage or local reference space.");
+    referenceSpace_ = stage_ ? "stage" : "local";
+    if (!createSpace(XR_REFERENCE_SPACE_TYPE_VIEW,viewSpace_))
+        return fail("The OpenXR runtime did not provide a headset view space.");
+    std::array<XrViewConfigurationView,2> configs{
+        XrViewConfigurationView{XR_TYPE_VIEW_CONFIGURATION_VIEW},XrViewConfigurationView{XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+    std::uint32_t viewCount{};
+    if (XR_FAILED(xrEnumerateViewConfigurationViews(instance,system,XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO,
+        static_cast<std::uint32_t>(configs.size()),&viewCount,configs.data())) || viewCount!=2)
+        return fail("The OpenXR runtime did not provide a two-eye view configuration.");
+    std::uint32_t formatCount{};
+    if (XR_FAILED(xrEnumerateSwapchainFormats(session,0,&formatCount,nullptr)) || formatCount==0)
+        return fail("The OpenXR runtime did not offer a color swapchain format.");
+    std::vector<std::int64_t> formats(formatCount);
+    if (XR_FAILED(xrEnumerateSwapchainFormats(session,formatCount,&formatCount,formats.data())))
+        return fail("The OpenXR runtime could not enumerate color swapchain formats.");
+    const auto selected=std::find_if(formats.begin(),formats.end(),[](auto type){
+        return type==GL_SRGB8_ALPHA8 || type==GL_RGBA8;
+    });
+    if (selected==formats.end()) return fail("The OpenXR runtime lacks an RGBA8 OpenGL swapchain format.");
+
+    for (int eye=0;eye<2;++eye) {
+        auto& size=eyeSize_[eye];
+        size={configs[eye].recommendedImageRectWidth,configs[eye].recommendedImageRectHeight};
+        XrSwapchainCreateInfo info{ XR_TYPE_SWAPCHAIN_CREATE_INFO };
+        info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT;
+        info.format = *selected;
+        info.sampleCount = 1;
+        info.width = size.width;
+        info.height = size.height;
+        info.faceCount = info.arraySize = info.mipCount = 1;
+        XrSwapchain swapchain = XR_NULL_HANDLE;
+        if (XR_FAILED(xrCreateSwapchain(session,&info,&swapchain)))
+            return fail("The OpenXR runtime could not allocate the eye swapchain.");
+        swapchains_[eye]=static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(swapchain));
+        std::uint32_t count{};
+        if (XR_FAILED(xrEnumerateSwapchainImages(swapchain,0,&count,nullptr)) || count==0)
+            return fail("The OpenXR eye swapchain contains no images.");
+        std::vector<XrSwapchainImageOpenGLKHR> images(count,XrSwapchainImageOpenGLKHR{XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_KHR});
+        if (XR_FAILED(xrEnumerateSwapchainImages(swapchain,count,&count,reinterpret_cast<XrSwapchainImageBaseHeader*>(images.data()))))
+            return fail("The OpenXR eye images could not be enumerated.");
+        for (const auto& image : images) swapchainImages_[eye].push_back(image.image);
+        glGenFramebuffers(1,&framebuffers_[eye]);
+        glGenRenderbuffers(1,&depth_[eye]);
+        glBindRenderbuffer(GL_RENDERBUFFER,depth_[eye]);
+        glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,static_cast<GLsizei>(size.width),static_cast<GLsizei>(size.height));
+        glBindRenderbuffer(GL_RENDERBUFFER,0);
+        glBindFramebuffer(GL_FRAMEBUFFER,framebuffers_[eye]);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,depth_[eye]);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
     }
+    renderSize_=eyeSize_[0];
+    if (!initializeInput()) return fail("OpenXR action or controller setup failed.");
     state_ = engine::vr::SessionState::ready;
     LogVR("OpenXR graphics session initialized successfully.");
     return true;
 #else
     (void)rawOpenGLContext;
+    (void)seated;
     return false;
 #endif
 }
@@ -284,17 +258,15 @@ bool OpenXRProvider::initializeOpenGL(void* rawOpenGLContext)
 void OpenXRProvider::shutdown()
 {
 #if CE_HAS_OPENXR
-    if (session_ != nullptr) {
-        auto session = reinterpret_cast<XrSession>(session_);
-        if (frameBegun_) {
-            XrFrameEndInfo endInfo{ XR_TYPE_FRAME_END_INFO };
-            endInfo.displayTime = displayTime_;
-            endInfo.environmentBlendMode = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-            xrEndFrame(session, &endInfo);
-        }
-    }
-    for (auto& aimSpace : aimSpaces_) {
-        if (aimSpace != nullptr) xrDestroySpace(reinterpret_cast<XrSpace>(aimSpace));
+    if (frameBegun_) endFrameWithoutLayers();
+    for (auto& aimSpace : aimSpaces_)
+        if (aimSpace) xrDestroySpace(reinterpret_cast<XrSpace>(aimSpace));
+    for (auto& gripSpace : gripSpaces_)
+        if (gripSpace) xrDestroySpace(reinterpret_cast<XrSpace>(gripSpace));
+    if (viewSpace_) xrDestroySpace(reinterpret_cast<XrSpace>(viewSpace_));
+    for (int eye=0;eye<2;++eye) {
+        if (framebuffers_[eye]) glDeleteFramebuffers(1,&framebuffers_[eye]);
+        if (depth_[eye]) glDeleteRenderbuffers(1,&depth_[eye]);
     }
     if (actionSet_ != nullptr) xrDestroyActionSet(reinterpret_cast<XrActionSet>(actionSet_));
     if (space_ != nullptr) xrDestroySpace(reinterpret_cast<XrSpace>(space_));
@@ -319,6 +291,13 @@ void OpenXRProvider::shutdown()
     actionSet_ = nullptr;
     actions_ = {};
     aimSpaces_ = {};
+    gripSpaces_ = {};
+    depth_ = {};
+    viewSpace_ = nullptr;
+    stage_ = false;
+    referenceSpace_.clear();
+    spaceChangeTime_ = 0;
+    spaceGeneration_ = 0;
     frameBegun_ = false;
     displayTime_ = 0;
     state_ = engine::vr::SessionState::unavailable;
@@ -330,8 +309,8 @@ bool OpenXRProvider::initializeInput()
     const auto instance = reinterpret_cast<XrInstance>(instance_);
     const auto session = reinterpret_cast<XrSession>(session_);
     XrActionSetCreateInfo actionSetInfo{ XR_TYPE_ACTION_SET_CREATE_INFO };
-    std::strncpy(actionSetInfo.actionSetName, "creation_engine_editor", XR_MAX_ACTION_SET_NAME_SIZE - 1);
-    std::strncpy(actionSetInfo.localizedActionSetName, "Djehuti Engine Editor", XR_MAX_LOCALIZED_ACTION_SET_NAME_SIZE - 1);
+    std::snprintf(actionSetInfo.actionSetName, XR_MAX_ACTION_SET_NAME_SIZE, "%s", "creation_engine_editor");
+    std::snprintf(actionSetInfo.localizedActionSetName, XR_MAX_LOCALIZED_ACTION_SET_NAME_SIZE, "%s", "Djehuti Engine Editor");
     XrActionSet actionSet = XR_NULL_HANDLE;
     if (xrCreateActionSet(instance, &actionSetInfo, &actionSet) != XR_SUCCESS) return false;
     actionSet_ = reinterpret_cast<void*>(actionSet);
@@ -341,8 +320,8 @@ bool OpenXRProvider::initializeInput()
         xrStringToPath(instance, "/user/hand/right", &hands[1]) != XR_SUCCESS) return false;
     const auto createAction = [&](InputAction index, const char* name, const char* label, XrActionType type) {
         XrActionCreateInfo info{ XR_TYPE_ACTION_CREATE_INFO };
-        std::strncpy(info.actionName, name, XR_MAX_ACTION_NAME_SIZE - 1);
-        std::strncpy(info.localizedActionName, label, XR_MAX_LOCALIZED_ACTION_NAME_SIZE - 1);
+        std::snprintf(info.actionName, XR_MAX_ACTION_NAME_SIZE, "%s", name);
+        std::snprintf(info.localizedActionName, XR_MAX_LOCALIZED_ACTION_NAME_SIZE, "%s", label);
         info.actionType = type;
         info.countSubactionPaths = static_cast<std::uint32_t>(hands.size());
         info.subactionPaths = hands.data();
@@ -357,39 +336,67 @@ bool OpenXRProvider::initializeInput()
         !createAction(triggerAction, "trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT) ||
         !createAction(squeezeAction, "squeeze", "Squeeze", XR_ACTION_TYPE_FLOAT_INPUT) ||
         !createAction(primaryAction, "primary", "Primary Button", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
-        !createAction(menuAction, "menu", "Menu Button", XR_ACTION_TYPE_BOOLEAN_INPUT)) return false;
+        !createAction(menuAction, "menu", "Menu Button", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
+        !createAction(hapticAction, "haptic", "Haptic Feedback", XR_ACTION_TYPE_VIBRATION_OUTPUT) ||
+        !createAction(selectClickAction, "select_button", "Select Button", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
+        !createAction(gripClickAction, "grip_button", "Grip Button", XR_ACTION_TYPE_BOOLEAN_INPUT)) return false;
 
     const auto path = [&](const char* value) { XrPath result = XR_NULL_PATH; xrStringToPath(instance, value, &result); return result; };
-    std::array<XrActionSuggestedBinding, 14> bindings{{
-        { reinterpret_cast<XrAction>(actions_[gripPoseAction]), path("/user/hand/left/input/grip/pose") },
-        { reinterpret_cast<XrAction>(actions_[gripPoseAction]), path("/user/hand/right/input/grip/pose") },
-        { reinterpret_cast<XrAction>(actions_[aimPoseAction]), path("/user/hand/left/input/aim/pose") },
-        { reinterpret_cast<XrAction>(actions_[aimPoseAction]), path("/user/hand/right/input/aim/pose") },
-        { reinterpret_cast<XrAction>(actions_[thumbstickAction]), path("/user/hand/left/input/thumbstick") },
-        { reinterpret_cast<XrAction>(actions_[thumbstickAction]), path("/user/hand/right/input/thumbstick") },
-        { reinterpret_cast<XrAction>(actions_[triggerAction]), path("/user/hand/left/input/trigger/value") },
-        { reinterpret_cast<XrAction>(actions_[triggerAction]), path("/user/hand/right/input/trigger/value") },
-        { reinterpret_cast<XrAction>(actions_[squeezeAction]), path("/user/hand/left/input/squeeze/value") },
-        { reinterpret_cast<XrAction>(actions_[squeezeAction]), path("/user/hand/right/input/squeeze/value") },
-        { reinterpret_cast<XrAction>(actions_[primaryAction]), path("/user/hand/left/input/x/click") },
-        { reinterpret_cast<XrAction>(actions_[primaryAction]), path("/user/hand/right/input/a/click") },
-        { reinterpret_cast<XrAction>(actions_[menuAction]), path("/user/hand/left/input/menu/click") },
-        { reinterpret_cast<XrAction>(actions_[menuAction]), path("/user/hand/right/input/b/click") }
-    }};
-    XrInteractionProfileSuggestedBinding suggested{ XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING };
-    suggested.interactionProfile = path("/interaction_profiles/oculus/touch_controller");
-    suggested.countSuggestedBindings = static_cast<std::uint32_t>(bindings.size());
-    suggested.suggestedBindings = bindings.data();
-    if (xrSuggestInteractionProfileBindings(instance, &suggested) != XR_SUCCESS) return false;
-
-    for (std::size_t hand = 0; hand < hands.size(); ++hand) {
-        XrActionSpaceCreateInfo spaceInfo{ XR_TYPE_ACTION_SPACE_CREATE_INFO };
-        spaceInfo.action = reinterpret_cast<XrAction>(actions_[aimPoseAction]);
-        spaceInfo.subactionPath = hands[hand];
-        spaceInfo.poseInActionSpace.orientation.w = 1.0f;
-        XrSpace aimSpace = XR_NULL_HANDLE;
-        if (xrCreateActionSpace(session, &spaceInfo, &aimSpace) != XR_SUCCESS) return false;
-        aimSpaces_[hand] = reinterpret_cast<void*>(aimSpace);
+    using Binding=std::pair<InputAction,const char*>;
+    const auto suggest=[&](const char* profile,std::initializer_list<Binding> controls) {
+        std::vector<XrActionSuggestedBinding> bindings;
+        const auto add=[&](InputAction action,const char* control) {
+            const auto controlPath=path(control);
+            if (controlPath!=XR_NULL_PATH) bindings.push_back({reinterpret_cast<XrAction>(actions_[action]),controlPath});
+        };
+        for (const auto& [action,control] : std::array<Binding,6>{{
+            {gripPoseAction,"/user/hand/left/input/grip/pose"}, {gripPoseAction,"/user/hand/right/input/grip/pose"},
+            {aimPoseAction,"/user/hand/left/input/aim/pose"}, {aimPoseAction,"/user/hand/right/input/aim/pose"},
+            {hapticAction,"/user/hand/left/output/haptic"}, {hapticAction,"/user/hand/right/output/haptic"}
+        }}) add(action,control);
+        for (const auto& [action,control] : controls) add(action,control);
+        XrInteractionProfileSuggestedBinding suggestion{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
+        suggestion.interactionProfile=path(profile);
+        suggestion.countSuggestedBindings=static_cast<std::uint32_t>(bindings.size());
+        suggestion.suggestedBindings=bindings.data();
+        const auto result=xrSuggestInteractionProfileBindings(instance,&suggestion);
+        if (XR_FAILED(result)) LogXrResult(instance,profile,result);
+        return XR_SUCCEEDED(result);
+    };
+    bool recognized=suggest("/interaction_profiles/khr/simple_controller",{
+        {selectClickAction,"/user/hand/left/input/select/click"},{selectClickAction,"/user/hand/right/input/select/click"},
+        {menuAction,"/user/hand/left/input/menu/click"},{menuAction,"/user/hand/right/input/menu/click"}});
+    recognized|=suggest("/interaction_profiles/oculus/touch_controller",{
+        {thumbstickAction,"/user/hand/left/input/thumbstick"},{thumbstickAction,"/user/hand/right/input/thumbstick"},
+        {triggerAction,"/user/hand/left/input/trigger/value"},{triggerAction,"/user/hand/right/input/trigger/value"},
+        {squeezeAction,"/user/hand/left/input/squeeze/value"},{squeezeAction,"/user/hand/right/input/squeeze/value"},
+        {primaryAction,"/user/hand/left/input/x/click"},{primaryAction,"/user/hand/right/input/a/click"},
+        {menuAction,"/user/hand/left/input/menu/click"},{menuAction,"/user/hand/right/input/b/click"}});
+    recognized|=suggest("/interaction_profiles/valve/index_controller",{
+        {thumbstickAction,"/user/hand/left/input/thumbstick"},{thumbstickAction,"/user/hand/right/input/thumbstick"},
+        {triggerAction,"/user/hand/left/input/trigger/value"},{triggerAction,"/user/hand/right/input/trigger/value"},
+        {squeezeAction,"/user/hand/left/input/squeeze/value"},{squeezeAction,"/user/hand/right/input/squeeze/value"},
+        {primaryAction,"/user/hand/left/input/a/click"},{primaryAction,"/user/hand/right/input/a/click"},
+        {menuAction,"/user/hand/left/input/b/click"},{menuAction,"/user/hand/right/input/b/click"}});
+    recognized|=suggest("/interaction_profiles/htc/vive_controller",{
+        {thumbstickAction,"/user/hand/left/input/trackpad"},{thumbstickAction,"/user/hand/right/input/trackpad"},
+        {triggerAction,"/user/hand/left/input/trigger/value"},{triggerAction,"/user/hand/right/input/trigger/value"},
+        {gripClickAction,"/user/hand/left/input/squeeze/click"},{gripClickAction,"/user/hand/right/input/squeeze/click"},
+        {primaryAction,"/user/hand/left/input/trackpad/click"},{primaryAction,"/user/hand/right/input/trackpad/click"},
+        {menuAction,"/user/hand/left/input/menu/click"},{menuAction,"/user/hand/right/input/menu/click"}});
+    if (!recognized) return false;
+    for (std::size_t hand=0;hand<hands.size();++hand) {
+        const auto createSpace=[&](InputAction action,void*& slot) {
+            XrActionSpaceCreateInfo info{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+            info.action=reinterpret_cast<XrAction>(actions_[action]);
+            info.subactionPath=hands[hand];
+            info.poseInActionSpace.orientation.w=1;
+            XrSpace space=XR_NULL_HANDLE;
+            if (XR_FAILED(xrCreateActionSpace(session,&info,&space))) return false;
+            slot=reinterpret_cast<void*>(space);
+            return true;
+        };
+        if (!createSpace(aimPoseAction,aimSpaces_[hand]) || !createSpace(gripPoseAction,gripSpaces_[hand])) return false;
     }
     XrSessionActionSetsAttachInfo attach{ XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO };
     attach.countActionSets = 1;
@@ -430,18 +437,27 @@ void OpenXRProvider::sampleInput(engine::vr::FrameState& frame)
         auto& controller = hand == 0 ? frame.leftController : frame.rightController;
         XrActionStateGetInfo stickInfo{ XR_TYPE_ACTION_STATE_GET_INFO }; stickInfo.action = reinterpret_cast<XrAction>(actions_[thumbstickAction]); stickInfo.subactionPath = hands[hand];
         XrActionStateVector2f stick{ XR_TYPE_ACTION_STATE_VECTOR2F }; xrGetActionStateVector2f(session, &stickInfo, &stick);
-        controller.thumbstick = { stick.currentState.x, stick.currentState.y, 0.0f };
-        controller.selectPressed = getFloat(triggerAction, hands[hand]) > 0.65f;
-        controller.gripPressed = getFloat(squeezeAction, hands[hand]) > 0.65f;
-        controller.primaryPressed = getBoolean(primaryAction, hands[hand]);
-        controller.menuPressed = getBoolean(menuAction, hands[hand]);
-        XrSpaceLocation location{ XR_TYPE_SPACE_LOCATION };
-        if (aimSpaces_[hand] != nullptr && xrLocateSpace(reinterpret_cast<XrSpace>(aimSpaces_[hand]), reinterpret_cast<XrSpace>(space_), displayTime_, &location) == XR_SUCCESS &&
-            (location.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0 &&
-            (location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT) != 0) {
-            controller.connected = true;
-            controller.pose.position = { location.pose.position.x, location.pose.position.y, location.pose.position.z };
-            controller.pose.orientation = { location.pose.orientation.x, location.pose.orientation.y, location.pose.orientation.z, location.pose.orientation.w };
+        if (stick.isActive) controller.thumbstick = {stick.currentState.x, stick.currentState.y, 0};
+        controller.trigger=getFloat(triggerAction,hands[hand]);
+        controller.squeeze=getFloat(squeezeAction,hands[hand]);
+        controller.selectPressed=controller.trigger>0.65f || getBoolean(selectClickAction,hands[hand]);
+        controller.gripPressed=controller.squeeze>0.65f || getBoolean(gripClickAction,hands[hand]);
+        controller.primaryPressed=getBoolean(primaryAction,hands[hand]);
+        controller.menuPressed=getBoolean(menuAction,hands[hand]);
+        const auto locate=[&](void* source,engine::vr::Pose& pose) {
+            XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+            constexpr auto valid=XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+            if (!source || XR_FAILED(xrLocateSpace(reinterpret_cast<XrSpace>(source),reinterpret_cast<XrSpace>(space_),
+                    displayTime_,&location)) || (location.locationFlags & valid)!=valid) return false;
+            pose={{location.pose.position.x,location.pose.position.y,location.pose.position.z},
+                {location.pose.orientation.x,location.pose.orientation.y,location.pose.orientation.z,location.pose.orientation.w}};
+            return true;
+        };
+        controller.connected=locate(aimSpaces_[hand],controller.pose);
+        controller.gripTracked=locate(gripSpaces_[hand],controller.gripPose);
+        if (!controller.connected && controller.gripTracked) {
+            controller.connected=true;
+            controller.pose=controller.gripPose;
         }
     }
     frame.leftAction = engine::vr::ResolveActions(frame.leftController, frame.leftHand);
@@ -480,7 +496,15 @@ bool OpenXRProvider::pollEvents()
                 state_ = engine::vr::SessionState::stopping;
             } else if (changed.state == XR_SESSION_STATE_EXITING || changed.state == XR_SESSION_STATE_LOSS_PENDING) {
                 state_ = engine::vr::SessionState::lost;
+                diagnostic_ = "OpenXR session interrupted. The Engine will retry the session.";
             }
+        } else if (event.type==XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING) {
+            state_=engine::vr::SessionState::lost;
+            diagnostic_="OpenXR runtime connection was lost.";
+        } else if (event.type==XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING) {
+            const auto& change=reinterpret_cast<const XrEventDataReferenceSpaceChangePending&>(event);
+            if (change.referenceSpaceType==(stage_ ? XR_REFERENCE_SPACE_TYPE_STAGE : XR_REFERENCE_SPACE_TYPE_LOCAL))
+                spaceChangeTime_=change.changeTime;
         }
         event = XrEventDataBuffer{ XR_TYPE_EVENT_DATA_BUFFER };
     }
@@ -493,27 +517,37 @@ bool OpenXRProvider::pollEvents()
 bool OpenXRProvider::beginFrame(engine::vr::FrameState& frame)
 {
 #if CE_HAS_OPENXR
-    if (!pollEvents() || frameBegun_)
-        return false;
+    if (frameBegun_ || !pollEvents()) return false;
+    const auto index=frame.frameIndex+1;
+    frame={};
+    frame.frameIndex=index;
     XrFrameWaitInfo waitInfo{ XR_TYPE_FRAME_WAIT_INFO };
     XrFrameState xrFrame{ XR_TYPE_FRAME_STATE };
     auto session = reinterpret_cast<XrSession>(session_);
     const auto waitFrameResult = xrWaitFrame(session, &waitInfo, &xrFrame);
     if (waitFrameResult != XR_SUCCESS) {
         LogXrResult(reinterpret_cast<XrInstance>(instance_), "xrWaitFrame", waitFrameResult);
+        if (waitFrameResult==XR_ERROR_SESSION_LOST || waitFrameResult==XR_ERROR_INSTANCE_LOST)
+            state_=engine::vr::SessionState::lost;
         return false;
     }
     XrFrameBeginInfo beginInfo{ XR_TYPE_FRAME_BEGIN_INFO };
     const auto beginFrameResult = xrBeginFrame(session, &beginInfo);
-    if (beginFrameResult != XR_SUCCESS) {
+    if (XR_FAILED(beginFrameResult)) {
         LogXrResult(reinterpret_cast<XrInstance>(instance_), "xrBeginFrame", beginFrameResult);
         return false;
     }
 
     displayTime_ = xrFrame.predictedDisplayTime;
-    frame.frameIndex++;
     frame.predictedDisplayTimeSeconds = static_cast<double>(displayTime_) / 1.0e9;
-    frame.shouldRender = xrFrame.shouldRender == XR_TRUE;
+    frame.displayPeriodSeconds = static_cast<double>(xrFrame.predictedDisplayPeriod) / 1.0e9;
+    if (spaceChangeTime_ && displayTime_>=spaceChangeTime_) {
+        ++spaceGeneration_;
+        spaceChangeTime_=0;
+    }
+    frame.floorOrigin=stage_;
+    frame.referenceSpaceGeneration=spaceGeneration_;
+    frame.shouldRender = xrFrame.shouldRender == XR_TRUE && beginFrameResult != XR_FRAME_DISCARDED;
     frameBegun_ = true;
     if (!frame.shouldRender)
         return true;
@@ -525,10 +559,22 @@ bool OpenXRProvider::beginFrame(engine::vr::FrameState& frame)
     std::array<XrView, 2> views{ XrView{ XR_TYPE_VIEW }, XrView{ XR_TYPE_VIEW } };
     uint32_t count = 0;
     const auto locateResult = xrLocateViews(session, &locateInfo, &viewState, 2, &count, views.data());
-    if (locateResult != XR_SUCCESS || count < 2) {
-        LogXrResult(reinterpret_cast<XrInstance>(instance_), "xrLocateViews", locateResult);
-        endFrameWithoutLayers();
-        return false;
+    constexpr auto valid=XR_VIEW_STATE_POSITION_VALID_BIT | XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+    if (XR_FAILED(locateResult) || count!=2 || (viewState.viewStateFlags & valid)!=valid) {
+        if (XR_FAILED(locateResult)) LogXrResult(reinterpret_cast<XrInstance>(instance_), "xrLocateViews", locateResult);
+        frame.shouldRender=false;
+        return true;
+    }
+    XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
+    constexpr auto headValid=XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if (XR_SUCCEEDED(xrLocateSpace(reinterpret_cast<XrSpace>(viewSpace_),reinterpret_cast<XrSpace>(space_),displayTime_,&head))
+        && (head.locationFlags & headValid)==headValid) {
+        frame.headTracked=true;
+        frame.head={{head.pose.position.x,head.pose.position.y,head.pose.position.z},
+            {head.pose.orientation.x,head.pose.orientation.y,head.pose.orientation.z,head.pose.orientation.w}};
+    } else {
+        frame.shouldRender=false;
+        return true;
     }
     sampleInput(frame);
     for (int eye = 0; eye < 2; ++eye) {
@@ -538,8 +584,8 @@ bool OpenXRProvider::beginFrame(engine::vr::FrameState& frame)
                                     views[eye].pose.orientation.z, views[eye].pose.orientation.w };
         target.frustumTangents = { std::tan(views[eye].fov.angleLeft), std::tan(views[eye].fov.angleRight),
                                    std::tan(views[eye].fov.angleDown), std::tan(views[eye].fov.angleUp) };
-        target.renderWidth = renderSize_.width;
-        target.renderHeight = renderSize_.height;
+        target.renderWidth = eyeSize_[eye].width;
+        target.renderHeight = eyeSize_[eye].height;
         fov_[eye * 4 + 0] = views[eye].fov.angleLeft;
         fov_[eye * 4 + 1] = views[eye].fov.angleRight;
         fov_[eye * 4 + 2] = views[eye].fov.angleUp;
@@ -561,7 +607,6 @@ bool OpenXRProvider::beginFrame(engine::vr::FrameState& frame)
             endFrameWithoutLayers();
             return false;
         }
-        glGenFramebuffers(1, &framebuffers_[eye]);
         glBindFramebuffer(GL_FRAMEBUFFER, framebuffers_[eye]);
         glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
                                swapchainImages_[eye][acquiredImages_[eye]], 0);
@@ -569,8 +614,6 @@ bool OpenXRProvider::beginFrame(engine::vr::FrameState& frame)
             LogVR("Eye " + std::to_string(eye) + " framebuffer incomplete: status=" +
                   std::to_string(glCheckFramebufferStatus(GL_FRAMEBUFFER)));
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            glDeleteFramebuffers(1, &framebuffers_[eye]);
-            framebuffers_[eye] = 0;
             endFrameWithoutLayers();
             return false;
         }
@@ -580,6 +623,27 @@ bool OpenXRProvider::beginFrame(engine::vr::FrameState& frame)
     return true;
 #else
     (void)frame;
+    return false;
+#endif
+}
+
+bool OpenXRProvider::vibrate(int hand,float amplitude,float seconds)
+{
+#if CE_HAS_OPENXR
+    if (hand<0 || hand>1 || state_!=engine::vr::SessionState::running || !actions_[hapticAction]
+        || !std::isfinite(amplitude) || !std::isfinite(seconds)) return false;
+    XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO};
+    info.action=reinterpret_cast<XrAction>(actions_[hapticAction]);
+    if (XR_FAILED(xrStringToPath(reinterpret_cast<XrInstance>(instance_),
+            hand==0 ? "/user/hand/left" : "/user/hand/right",&info.subactionPath))) return false;
+    XrHapticVibration vibration{XR_TYPE_HAPTIC_VIBRATION};
+    vibration.amplitude=std::clamp(amplitude,0.0f,1.0f);
+    vibration.duration=static_cast<XrDuration>(std::clamp(seconds,0.01f,1.0f)*1.0e9);
+    vibration.frequency=XR_FREQUENCY_UNSPECIFIED;
+    return xrApplyHapticFeedback(reinterpret_cast<XrSession>(session_),&info,
+        reinterpret_cast<const XrHapticBaseHeader*>(&vibration))==XR_SUCCESS;
+#else
+    (void)hand; (void)amplitude; (void)seconds;
     return false;
 #endif
 }
@@ -630,10 +694,6 @@ bool OpenXRProvider::submitFrame(const engine::vr::FrameState& frame)
     // ending first leaves the runtime with an unfinished frame and causes it
     // to discard all following frames.
     for (int eye = 0; eye < 2; ++eye) {
-        if (framebuffers_[eye] != 0) {
-            glDeleteFramebuffers(1, &framebuffers_[eye]);
-            framebuffers_[eye] = 0;
-        }
         if (imageAcquired_[eye]) {
             XrSwapchainImageReleaseInfo releaseInfo{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
             xrReleaseSwapchainImage(reinterpret_cast<XrSwapchain>(static_cast<std::uintptr_t>(swapchains_[eye])), &releaseInfo);
@@ -658,10 +718,6 @@ bool OpenXRProvider::endFrameWithoutLayers()
     if (!frameBegun_ || session_ == nullptr)
         return false;
     for (int eye = 0; eye < 2; ++eye) {
-        if (framebuffers_[eye] != 0) {
-            glDeleteFramebuffers(1, &framebuffers_[eye]);
-            framebuffers_[eye] = 0;
-        }
         if (imageAcquired_[eye]) {
             XrSwapchainImageReleaseInfo releaseInfo{ XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO };
             const auto releaseResult = xrReleaseSwapchainImage(

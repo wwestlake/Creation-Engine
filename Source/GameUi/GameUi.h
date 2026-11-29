@@ -2,6 +2,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <array>
 #include <functional>
 #include <map>
 #include <optional>
@@ -46,6 +47,9 @@ struct Interface {
     bool automatic = true;
     bool stretch = false;
     String anchor, style;
+    String vrAttachment="world";
+    double vrScale=1;
+    bool vrInteractive=true;
     Plane plane;
     std::vector<Node> nodes;
 };
@@ -105,7 +109,9 @@ public:
     std::uint64_t paintRevision() const { return paintRevision_; }
     bool shown() const { return shown_; }
     void show(bool shown);
+    bool configureVr(const var&);
     bool blocksGameplay() const;
+    bool isModal() const { return shown_ && modal().isNotEmpty(); }
     bool hasTarget(Point point) const;
     void layout();
     void cancel();

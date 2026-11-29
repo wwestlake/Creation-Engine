@@ -1,4 +1,7 @@
 #include "GameUiSession.h"
+#include "VR/GameplayVrDemo.h"
+#include "Frust/PodCatalog.h"
+#include "Scene/EngineSceneSerializer.h"
 
 namespace ce::gameui
 {
@@ -20,10 +23,10 @@ var binding(String key,String type,bool write=false,String conversion={})
 }
 }
 
-Definition demonstration()
+Definition demonstration(bool immersive)
 {
     Definition d;
-    d.script="ui/demo.frust";
+    d.script=immersive ? "ui/vr-demo.frust" : "ui/demo.frust";
     auto dark=object(), action=object(), hover=object(), pressed=object(), muted=object();
     put(dark,"foreground","eef5fa"); put(dark,"fontSize",17); put(dark,"radii",10);
     put(action,"background","23557c"); put(action,"foreground","f8fdff"); put(action,"border","5085a8");
@@ -93,11 +96,23 @@ Definition demonstration()
     put(signal.bindings,"text",binding("indicator","text"));
     world.nodes={display,worldLabel,worldButton,signal};
     d.interfaces={main,hud,dialog,world};
+    if (immersive) {
+        auto& vrHud=d.interfaces[1];
+        vrHud.vrAttachment="player"; vrHud.vrInteractive=false;
+        vrHud.plane={{-.4,2.15,-1.45},{.8,0,0},{0,-.45,0}};
+        Interface controller;
+        controller.id="wrist"; controller.mode="world"; controller.extent={270,105};
+        controller.vrAttachment="left"; controller.vrInteractive=false;
+        controller.plane={{-.16,.085,-.27},{.32,0,0},{0,-.125,0}};
+        controller.nodes={widget("help","label",0,0,270,105,"Grip to grab")};
+        put(controller.nodes.front().properties,"background","f2172634");
+        d.interfaces.push_back(std::move(controller));
+    }
     return d;
 }
-String demonstrationScript()
+String demonstrationScript(bool immersive)
 {
-    return R"frust(manifest "{\"name\":\"game-ui-demonstration\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
+    const String base=R"frust(manifest "{\"name\":\"game-ui-demonstration\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
 extern fn engine_ui_call(operation: String, args: String) -> String;
 extern fn engine_ui_event() -> String;
 
@@ -122,5 +137,124 @@ pub fn world_switch(frame: i64) -> i64 = {
     frame
 }
 )frust";
+    if (!immersive) return base;
+    return base+R"frust(
+extern fn engine_vr_call(operation: String, args: String) -> String;
+pub fn on_vr_interaction(frame: i64) -> i64 = {
+    engine_vr_call("haptic", "{\"hand\":0,\"amplitude\":0.23,\"seconds\":0.045}");
+    frame
+}
+)frust";
+}
+}
+
+namespace ce::vr
+{
+namespace
+{
+constexpr auto sceneXml=R"xml(<CreationEngineScene>
+  <Entities>
+    <Entity id="1" instanceId="pilot-a" name="Player A" possessionPlayerSlotId="player-1">
+      <Transform posX="-1.5" posY="0.5" />
+    </Entity>
+    <Entity id="2" instanceId="pilot-b" name="Player B" possessionPlayerSlotId="player-2">
+      <Transform posX="1.5" posY="0.5" />
+    </Entity>
+    <Entity id="3" instanceId="shared" name="Interaction block">
+      <Transform posY="0.44" posZ="-2" />
+      <RigidBody motionType="2" mass="1.0" />
+      <Collider shape="0" halfExtentX="0.4" halfExtentY="0.4" halfExtentZ="0.4" />
+      <Behaviors><Behavior podId="openxr-gameplay-demo" /></Behaviors>
+    </Entity>
+    <Entity id="4" instanceId="ground" name="Practice floor">
+      <Transform posY="-0.25" />
+      <RigidBody motionType="0" />
+      <Collider shape="0" halfExtentX="6" halfExtentY="0.25" halfExtentZ="7" />
+    </Entity>
+    <Entity id="5" instanceId="floor-b" name="Secondary floor">
+      <Transform posY="-0.25" posZ="-14" />
+      <RigidBody motionType="0" />
+      <Collider shape="0" halfExtentX="6" halfExtentY="0.25" halfExtentZ="7" />
+    </Entity>
+  </Entities>
+</CreationEngineScene>)xml";
+
+constexpr auto behavior=R"frust(manifest "{\"name\":\"openxr-gameplay-demo\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
+extern fn engine_current_object_entity() -> i64;
+extern fn pod_get_variable_int(entity: i64, pod: String, key: String) -> i64;
+extern fn pod_set_variable_int(entity: i64, pod: String, key: String, value: i64) -> i64;
+extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
+extern fn engine_gameplay_read_int(key: String) -> i64;
+extern fn engine_gameplay_write_int(key: String, value: i64) -> bool;
+extern fn engine_runtime_entity_create(name: String, x: f64, y: f64, z: f64, behavior: String) -> String;
+extern fn engine_geometry_begin(id: String, kind: i64, material: String) -> bool;
+extern fn engine_geometry_vertex(x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f64, u: f64, v: f64) -> bool;
+extern fn engine_geometry_index(index: i64) -> bool;
+extern fn engine_geometry_finish(commit: bool) -> bool;
+
+fn quad(id: String, side: f64, y: f64, depth: f64) -> bool = {
+    engine_geometry_begin(id, 0, "");
+    engine_geometry_vertex(-side, y, -depth, 0.0, 1.0, 0.0, 0.0, 0.0);
+    engine_geometry_vertex(-side, y, depth, 0.0, 1.0, 0.0, 0.0, 1.0);
+    engine_geometry_vertex(side, y, depth, 0.0, 1.0, 0.0, 1.0, 1.0);
+    engine_geometry_vertex(side, y, -depth, 0.0, 1.0, 0.0, 1.0, 0.0);
+    engine_geometry_index(0); engine_geometry_index(1); engine_geometry_index(2);
+    engine_geometry_index(0); engine_geometry_index(2); engine_geometry_index(3);
+    engine_geometry_finish(true)
+}
+
+pub fn on_tick(tick: i64) -> i64 = {
+    let entity=engine_current_object_entity();
+    if pod_get_variable_int(entity, "openxr-gameplay-demo", "ready") == 0 {
+        if quad("shared", 0.4, 0.41, 0.4) {
+            quad("ground", 6.0, 0.25, 7.0);
+            quad("floor-b", 6.0, 0.25, 7.0);
+            let pad = engine_runtime_entity_create("demonstration-pad", 0.0, 0.01, -7.0, "");
+            quad(pad, 1.35, 0.0, 1.35);
+            pod_set_variable_int(entity, "openxr-gameplay-demo", "ready", 1)
+        } else { 0 }
+    } else { 0 };
+    tick
+}
+
+pub fn on_gameplay_request(tick: i64) -> i64 = {
+    let total = engine_gameplay_read_int("total") + 1;
+    engine_gameplay_write_int("total", total);
+    engine_gameplay_publish_int("total", total);
+    tick
+}
+)frust";
+}
+
+bool InstallDemo(creation::assets::ProjectSession& session,project::GameDocumentInfo& game,
+                 project::SceneDocumentInfo& demoScene,juce::String& error)
+{
+    using Documents=project::EngineGameDocumentStore;
+    bool succeeded=Documents::createGame(session,"OpenXR Gameplay Lab",game,demoScene,error);
+    if (!succeeded) return false;
+    game.vr.presentation=engine::vr::Presentation::both;
+    game.vr.replicateTracking=true;
+    game.playerSlots.add({"player-2","Player 2",{}, {}, {}, {}});
+    engine::World world;
+    if (!scene::EngineSceneSerializer::restoreScene(world,juce::ValueTree::fromXml(sceneXml))) {
+        error="The OpenXR demo scene could not be read.";
+        return false;
+    }
+    if (!Documents::saveScene(session,game,demoScene,world,error)) return false;
+
+    gameui::Definition ui;
+    gameui::ProjectUi uiStore(session,game);
+    if (!uiStore.installDemo(ui,error,true) || !uiStore.save(ui,error)) return false;
+    frust::PodCatalog pods;
+    if (!pods.LoadAll(session,error)) return false;
+    if (!pods.Contains("openxr-gameplay-demo")) {
+        pods.GetOrCreateSource("openxr-gameplay-demo",frust::PodKind::Behavior)=behavior;
+        if (!pods.Save(session,"openxr-gameplay-demo",error)) return false;
+    }
+    juce::Array<project::GameDocumentInfo> games;
+    if (!Documents::loadGames(session,games,error)) return false;
+    for (auto& existing : games)
+        if (existing.id==game.id) existing=game;
+    return Documents::saveGames(session,games,error) && session.commit(error);
 }
 }

@@ -22,6 +22,10 @@ public:
     void Pump();
     bool Submit(Input input);
     bool Request(const juce::String& name, const juce::String& target);
+    bool SubmitTracking(const engine::vr::Tracking&);
+    bool RequestVr(engine::vr::Command,int hand,const engine::vr::Tracking&);
+    const Message& VrResult() const { return vrResult_; }
+    Message ObservedVrPlayers() const;
     bool RetryLastRequest();
     void Resynchronize() { RequestSynchronization(); }
     [[nodiscard]] State ConnectionState() const noexcept { return state_; }
@@ -59,7 +63,10 @@ private:
     bool requestAccepted_ = false;
     Clock::time_point lastFrame_{}, lastResync_{}, connectDeadline_{};
     Poses baselinePoses_, poses_, previous_;
-    Message application_, lastRequest_;
+    Message application_, lastRequest_, vrResult_, vrPlayers_;
+    std::int64_t vrSequence_{}, trackingSequence_{}, vrTick_{};
+    Clock::time_point vrTrackingSent_{}, vrReceived_{};
+    bool trackingSent_{};
     struct Assembly {
         std::int64_t base, tick;
         int count, next;

@@ -16,13 +16,13 @@ public:
     bool save(const Definition& document,String& error);
     bool resolve(const String& reference,juce::MemoryBlock& data) const;
     juce::StringArray resources() const;
-    bool installDemo(Definition& document,String& error);
+    bool installDemo(Definition& document,String& error,bool immersive=false);
 private:
     creation::assets::ProjectSession project_;
     project::GameDocumentInfo game_;
 };
-Definition demonstration();
-String demonstrationScript();
+Definition demonstration(bool immersive=false);
+String demonstrationScript(bool immersive=false);
 
 class Session final {
 public:
@@ -36,12 +36,16 @@ public:
     void update();
     var inspect() const;
     bool inject(const var& command);
+    void setVrBridge(std::function<var(const String&,const var&)> bridge) { vrBridge_=std::move(bridge); }
+    void notifyVr(const char* handler) { call(handler); }
 private:
     bool compile(const String& name,const String& source,String& error);
     void call(const String& handler);
     var command(const String& operation,const var& arguments);
     static const char* hostCall(const char* operation,const char* json);
     static const char* hostEvent();
+    static const char* hostVr(const char* operation,const char* json);
+    std::function<var(const String&,const var&)> vrBridge_;
     static const char* returnString(String value);
 
     Runtime runtime_;

@@ -1,4 +1,5 @@
 #include "GameUiDesigner.h"
+#include "VR/GameplayVrDemo.h"
 #include <juce_gui_extra/juce_gui_extra.h>
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/suite/SuiteSettings.h>
@@ -605,11 +606,17 @@ private:
         dialog->addComboBox("scaling",{"Fit viewport","Stretch to viewport"},"Scaling");
         dialog->getComboBoxComponent("scaling")->setSelectedId(current->stretch ? 2 : 1);
         dialog->addTextEditor("anchor",current->anchor,"World entity ID");
+        dialog->addComboBox("vrPlacement",{"Default","Player","Headset","Left controller","Right controller"},"VR attachment");
+        const juce::StringArray attachments{"world","player","head","left","right"};
+        dialog->getComboBoxComponent("vrPlacement")->setSelectedId(attachments.indexOf(current->vrAttachment)+1);
+        dialog->addTextEditor("vrScale",String(current->vrScale,3),"VR scale");
+        dialog->addComboBox("vrPointer",{"Interactive","Display only"},"VR pointer");
+        dialog->getComboBoxComponent("vrPointer")->setSelectedId(current->vrInteractive ? 1 : 2);
         dialog->addButton("Apply",1,juce::KeyPress(juce::KeyPress::returnKey));
         dialog->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
         const auto id=current->id;
         juce::Component::SafePointer<Designer> self(this);
-        dialog->enterModalState(true,juce::ModalCallbackFunction::create([self,dialog,id](int response) {
+        dialog->enterModalState(true,juce::ModalCallbackFunction::create([self,dialog,id,attachments](int response) {
             if (!self || response!=1 || !self->canvas() || self->canvas()->id!=id) return;
             const auto read=[&](const char* key,Vec3& value) {
                 var data;
@@ -624,14 +631,19 @@ private:
             const auto script=dialog->getTextEditorContents("script").trim();
             const auto anchor=dialog->getTextEditorContents("anchor").trim();
             const auto style=dialog->getTextEditorContents("style").trim();
+            const auto scale=dialog->getTextEditorContents("vrScale").getDoubleValue();
+            const auto attachment=dialog->getComboBoxComponent("vrPlacement")->getSelectedId()-1;
             if (!assetReference(script) || (anchor.isNotEmpty() && !checkId(anchor))
                 || (style.isNotEmpty() && !get(self->document_.styles,style.toRawUTF8()).isObject())
+                || !std::isfinite(scale) || scale<0.1 || scale>4 || !juce::isPositiveAndBelow(attachment,attachments.size())
                 || !read("origin",plane.origin) || !read("across",plane.across) || !read("down",plane.down)) {
                 self->updateStatus("Canvas settings are invalid."); return;
             }
             self->checkpoint();
             auto* changed=self->canvas();
             changed->plane=plane; changed->anchor=anchor; changed->style=style;
+            changed->vrScale=scale; changed->vrAttachment=attachments[attachment];
+            changed->vrInteractive=dialog->getComboBoxComponent("vrPointer")->getSelectedId()==1;
             changed->layer=dialog->getTextEditorContents("layer").getIntValue();
             changed->automatic=dialog->getComboBoxComponent("startup")->getSelectedId()==1;
             changed->stretch=dialog->getComboBoxComponent("scaling")->getSelectedId()==2;
@@ -924,6 +936,30 @@ bool verifyDesigner(String& error)
             succeeded=designer.verify(error);
         }
     } else error="The fixture could not store an image in the project VFS.";
+    if (succeeded) {
+        project::GameDocumentInfo demo;
+        project::SceneDocumentInfo scene;
+        succeeded=vr::InstallDemo(project,demo,scene,error);
+        creation::assets::ProjectSession reopened;
+        juce::Array<project::GameDocumentInfo> games;
+        Definition interfaces;
+        juce::ValueTree content;
+        juce::MemoryBlock script;
+        if (succeeded) succeeded=creation::assets::ProjectWorkspaceService::openProject(settings,id,reopened,error)
+            && project::EngineGameDocumentStore::loadGames(reopened,games,error)
+            && std::any_of(games.begin(),games.end(),[&](const auto& game) {
+                return game.id==demo.id && game.vr.presentation==engine::vr::Presentation::both
+                    && game.vr.replicateTracking && game.playerSlots.size()==2;
+            })
+            && project::EngineGameDocumentStore::readSceneState(reopened,demo,scene,content,error)
+            && content.getChildWithName("Entities").getNumChildren()>=5
+            && ProjectUi(reopened,demo).load(interfaces,error)
+            && ProjectUi(reopened,demo).resolve(interfaces.script,script)
+            && std::any_of(interfaces.interfaces.begin(),interfaces.interfaces.end(),[](const auto& canvas) {
+                return canvas.vrAttachment=="left";
+            });
+        if (!succeeded && error.isEmpty()) error="The OpenXR Gameplay Lab could not be reopened from the project VFS.";
+    }
     String cleanup;
     if (!creation::assets::ProjectContainerService::deleteProject(settings,id,cleanup)) {
         if (error.isNotEmpty()) error+=" ";

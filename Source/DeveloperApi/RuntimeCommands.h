@@ -9,7 +9,7 @@ inline constexpr int maxStepTicks = 120;
 
 enum class Phase { stopped, running, paused };
 enum class Source { authored, fixture };
-enum class RuntimeAction { inspect, start, pause, step, resume, stop, uiInspect, uiInput };
+enum class RuntimeAction { inspect, start, pause, step, resume, stop, uiInspect, uiInput, vrInspect, vrInput };
 
 struct RuntimeOperations {
     std::function<Phase()> phase;
@@ -23,6 +23,8 @@ struct RuntimeOperations {
     std::function<Value()> diagnostics;
     std::function<Value()> inspectUi;
     std::function<bool(const Value&)> injectUi;
+    std::function<Value()> inspectVr;
+    std::function<bool(const Value&)> injectVr;
 };
 
 // Owned by the host's Engine thread. The editor transport buttons and the
@@ -34,6 +36,9 @@ public:
     [[nodiscard]] bool SupportsUi() const { return static_cast<bool>(operations_.inspectUi); }
     Value InspectUi() const;
     bool InjectUi(const Value& command) const;
+    [[nodiscard]] bool SupportsVr() const { return static_cast<bool>(operations_.inspectVr); }
+    Value InspectVr() const;
+    bool InjectVr(const Value& command) const;
 
 private:
     Value Inspect() const;

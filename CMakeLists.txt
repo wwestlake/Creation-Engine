@@ -307,12 +307,16 @@ add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine
 target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
 target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core)
 add_test(NAME creation_engine_game_ui_smoke COMMAND CreationEngineGameUiSmoke)
+add_executable(CreationEngineVrGameplaySmoke tests/VrGameplaySmoke.cpp)
+target_link_libraries(CreationEngineVrGameplaySmoke PRIVATE engine_core)
+add_test(NAME creation_engine_vr_gameplay_smoke COMMAND CreationEngineVrGameplaySmoke)
 
 target_sources(CreationEngineEditor PRIVATE
     ${creation_engine_game_ui_model}
     Source/GameUi/GameUiDesktop.cpp
     Source/GameUi/GameUiPlaneRenderer.cpp
     Source/GameUi/GameUiSession.cpp
+    Source/VR/GameplayVr.cpp
     Source/GameUi/GameUiDemo.cpp
     Source/GameUi/GameUiDesigner.cpp
     Source/Main.cpp
@@ -530,6 +534,7 @@ if (CREATION_ENGINE_HAS_OPENXR)
             "${CREATION_OPENXR_LOADER_LIBRARY}" 1 jsoncpp.dll)
     endif()
     add_test(NAME creation_engine_openxr_runtime_smoke COMMAND CreationEngineOpenXRRuntimeSmoke)
+    set_tests_properties(creation_engine_openxr_runtime_smoke PROPERTIES SKIP_RETURN_CODE 77)
     set_tests_properties(creation_engine_openxr_runtime_smoke PROPERTIES TIMEOUT 60)
 endif()
 
@@ -813,6 +818,8 @@ target_link_libraries(CreationEngineFbxImportInspect PRIVATE
 )
 
 set(creation_engine_gameplay_sources
+    Source/Gameplay/VrProtocol.cpp
+    Source/Gameplay/VrAuthority.cpp
     Source/Gameplay/GameplayProtocol.cpp
     Source/Gameplay/GameplayTransport.cpp
     Source/Gameplay/GameplayStore.cpp
@@ -962,6 +969,11 @@ if(Python3_Interpreter_FOUND)
                 --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"
                 --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
         set_tests_properties(creation_engine_game_ui_desktop PROPERTIES TIMEOUT 160 RUN_SERIAL TRUE)
+        add_test(NAME creation_engine_vr_gameplay_desktop
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/VrGameplayIntegration.py"
+                --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"
+                --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+        set_tests_properties(creation_engine_vr_gameplay_desktop PROPERTIES TIMEOUT 260 RUN_SERIAL TRUE)
         add_test(NAME creation_engine_streamed_geometry_desktop
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
                 --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"

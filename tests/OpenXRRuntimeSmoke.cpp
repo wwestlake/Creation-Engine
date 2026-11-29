@@ -6,7 +6,10 @@ int main()
 {
     ce::vr::OpenXRProvider provider;
     if (!provider.initialize()) {
-        std::cerr << "OpenXR runtime was not available.\n";
+        const auto diagnostic=provider.diagnostic();
+        std::cerr << provider.runtimeName() << " " << diagnostic << '\n';
+        if (diagnostic.find("XR_ERROR_FORM_FACTOR_UNAVAILABLE")!=std::string::npos ||
+            diagnostic.find("XR_ERROR_RUNTIME_UNAVAILABLE")!=std::string::npos) return 77;
         return 1;
     }
 

@@ -25,6 +25,7 @@
 #include "Scene/AssetCatalog.h"
 #include "Interaction/EditorInteraction.h"
 #include "VR/OpenXRProvider.h"
+#include "VR/PresentationState.h"
 
 namespace creation::assets { class ProjectSession; }
 namespace creation::suite { struct SuiteSettings; }
@@ -141,6 +142,11 @@ public:
     // must not make ordinary desktop navigation wait on OpenXR frame pacing.
     void SetVREditorEnabled(bool enabled) noexcept { vrEditorEnabled_.store(enabled, std::memory_order_release); }
     [[nodiscard]] bool IsVREditorEnabled() const noexcept { return vrEditorEnabled_.load(std::memory_order_acquire); }
+    void ConfigureGameplayVR(bool requested,bool simulated,const engine::vr::GameplaySettings&);
+    void PublishGameplayVR(engine::vr::Origin,const std::array<vr::PointerHint,2>&);
+    void InjectGameplayVR(engine::vr::FrameState);
+    vr::GameplayFrame GameplayVRFrame() const;
+    bool QueueGameplayHaptic(int hand,float amplitude,float seconds);
 
     // Possessable Designer Character plan, Phase 4 -- thin pass-throughs to
     // freeCamera_'s new possessed mode (see FreeCamera.h). SetPossessedFeetPosition
@@ -233,6 +239,8 @@ private:
     void tryInitializeOpenXR();
     void resolvePendingProjectAssetsOnMessageThread();
 
+    bool prepareSimulatedEyes(engine::vr::FrameState&);
+    void releaseGameplayVRGraphics();
     void updateVREditorRig(float deltaSeconds);
     void updateVRInteraction();
     void handleDesktopPointer(const juce::Point<float>& screenPosition, bool buttonDown);
@@ -263,6 +271,22 @@ private:
     juce::OpenGLContext openGLContext_;
     std::unique_ptr<vr::OpenXRProvider> openXRProvider_;
     std::atomic<bool> vrEditorEnabled_{ false };
+    struct VRGameplayExchange {
+        bool requested{}, simulated{};
+        engine::vr::GameplaySettings settings;
+        engine::vr::Origin origin;
+        std::array<vr::PointerHint,2> pointers{};
+        struct Haptic { int hand{}; float amplitude{},seconds{}; };
+        std::vector<Haptic> haptics;
+        engine::vr::FrameState simulatedFrame;
+        vr::GameplayFrame latest;
+    };
+    mutable std::mutex vrGameplayMutex_;
+    VRGameplayExchange vrGameplay_;
+    std::array<juce::OpenGLFrameBuffer,2> simulationEyes_;
+    std::array<GLuint,2> simulationDepth_{};
+    GLuint vrGpuQuery_{};
+    bool vrGpuPending_{}, vrCompositorPacing_{};
     double nextOpenXRRetrySeconds_ = 0.0;
     engine::vr::FrameState vrFrame_{};
     // The OpenXR eye pose already contains physical headset height.  This

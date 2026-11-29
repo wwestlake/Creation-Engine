@@ -1,0 +1,264 @@
+#include "WorldSession.h"
+
+#include "Physics/PhysicsWorld.h"
+#include "Scene/Components.h"
+
+namespace ce::gameplay
+{
+namespace v=engine::vr;
+namespace
+{
+constexpr auto staleTracking=std::chrono::milliseconds(450);
+constexpr auto staleInteraction=std::chrono::milliseconds(225);
+constexpr auto interactionInterval=std::chrono::milliseconds(120);
+std::int64_t Handle(entt::entity entity)
+{
+    return entity==entt::null ? -1 : static_cast<std::int64_t>(entt::to_integral(entity));
+}
+entt::entity Find(const entt::registry& registry,const juce::String& id)
+{
+    const auto view=registry.view<const scene::InstanceId>();
+    for (auto handle : view)
+        if (view.get<const scene::InstanceId>(handle).value==id) return handle;
+    return entt::null;
+}
+}
+
+bool WorldSession::ReadVrInput(ConnectionId connection,Client& client,Lane lane,const Message& message)
+{
+    const auto type=Get(message,"type").toString();
+    const auto sequence=Integer(Get(message,"seq"),1,INT32_MAX);
+    if (type=="vr_pose") {
+        v::Tracking tracking;
+        if (lane!=Lane::state || !ExactFields(message,{"type","seq","tracking"}) || !sequence
+            || !DecodeTracking(Get(message,"tracking"),tracking) || vr_.presentation==v::Presentation::desktop) {
+            ++rejected_;
+            return true;
+        }
+        if (*sequence>client.trackingSeq) {
+            client.tracking=tracking;
+            client.trackingSeq=*sequence;
+            client.trackingAt=Clock::now();
+            if (!tracking.headValid) client.held={};
+        }
+        return true;
+    }
+    if (type!="vr_request") return false;
+    const auto kind=ParseVrCommand(Get(message,"action").toString());
+    const auto hand=Integer(Get(message,"hand"),0,1);
+    v::Tracking tracking;
+    if (lane!=Lane::control || !ExactFields(message,{"type","action","seq","hand","tracking"}) || !sequence || !hand ||
+        !kind || !DecodeTracking(Get(message,"tracking"),tracking)) {
+        ++rejected_;
+        return true;
+    }
+    if (*sequence<=client.vrSequence) return true;
+    client.vrSequence=*sequence;
+    if (client.vrRequests.size()>=maximumRequestsPerTick) {
+        ++rejected_;
+        Send(connection,Lane::control,Object({{"type","vr_result"},{"seq",static_cast<juce::int64>(*sequence)},{"ok",false},{"target",""}}));
+    } else client.vrRequests.push_back({*kind,static_cast<int>(*hand),*sequence,tracking,Clock::now()});
+    return true;
+}
+
+bool WorldSession::SubmitLocalTracking(const v::Tracking& tracking)
+{
+    const auto local=clients_.find(0);
+    v::Tracking validated;
+    if (local==clients_.end() || vr_.presentation==v::Presentation::desktop
+        || !DecodeTracking(EncodeTracking(tracking),validated)) return false;
+    local->second.tracking=validated;
+    local->second.trackingAt=Clock::now();
+    if (!tracking.headValid) local->second.held={};
+    return true;
+}
+
+bool WorldSession::SubmitLocalVrRequest(v::Command command,int hand)
+{
+    const auto local=clients_.find(0);
+    if (local==clients_.end() || hand<0 || hand>1 || local->second.vrRequests.size()>=maximumRequestsPerTick) return false;
+    auto& client=local->second;
+    client.vrRequests.push_back({command,hand,++client.vrSequence,client.tracking,Clock::now()});
+    return true;
+}
+
+bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::String& target)
+{
+    if (vr_.presentation==v::Presentation::desktop || !client.identity.mayRequest) return false;
+    const auto hand=static_cast<std::size_t>(request.hand);
+    auto& held=client.held[hand];
+    auto& selected=client.selected[hand];
+    const auto& player=players_.at(client.identity.playerId);
+    if (request.command==v::Command::release) {
+        target=std::exchange(held,{});
+        if (target.isEmpty()) return false;
+        Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.release",target);
+        return true;
+    }
+    const auto now=Clock::now();
+    if (!request.tracking.headValid || now-request.received>=staleInteraction
+        || now-client.lastVrAction<interactionInterval) return false;
+    const auto& aim=request.tracking.aim[static_cast<std::size_t>(request.hand)];
+    const auto anchor=PlayerAnchor(player.entityId);
+    if (!aim || !anchor || (request.command==v::Command::teleport && (!client.identity.mayMove || !vr_.teleportEnabled)))
+        return false;
+    client.lastVrAction=now;
+    std::int64_t playerHandle;
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        playerHandle=Handle(Find(world_.Registry(),player.entityId));
+    }
+    if (playerHandle<0) return false;
+    const auto from=v::Add(*anchor,aim->position);
+    const auto dir=v::Unit(v::Rotate(aim->orientation,{0,0,-1}));
+    const auto distance=request.command==v::Command::teleport ? vr_.travel : std::min(vr_.reach,policy_.requestDistance);
+    auto hit=physics_.CastRay(from.x,from.y,from.z,dir.x,dir.y,dir.z,distance,&world_,playerHandle);
+    if (request.command!=v::Command::teleport && (!hit.hit || request.command==v::Command::grab)) {
+        if (const auto& grip=request.tracking.grip[hand]) {
+            const auto nearby=physics_.FindInInteractionSphere(world_,v::Add(*anchor,grip->position),
+                vr_.nearReach,playerHandle,request.command==v::Command::grab);
+            if (nearby>=0) { hit.hit=true; hit.hitEntity=nearby; hit.distance=vr_.nearReach; }
+        }
+    }
+    const auto deselect=[&] {
+        if (selected.isEmpty()) return false;
+        const auto prior=std::exchange(selected,{});
+        Dispatch("on_gameplay_request",client.identity.playerId,prior,"vr.deselect",prior);
+        return true;
+    };
+    if (!hit.hit || hit.hitEntity<0 || hit.hitEntity==playerHandle)
+        return request.command==v::Command::select && deselect();
+    bool movable=false;
+    engine::Vec3 objectPosition{};
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        const auto& registry=world_.Registry();
+        const auto entity=static_cast<entt::entity>(hit.hitEntity);
+        if (!registry.valid(entity)) return false;
+        if (const auto* id=registry.try_get<scene::InstanceId>(entity)) target=id->value;
+        const auto* body=registry.try_get<physics::RigidBodyComponent>(entity);
+        const auto* transform=registry.try_get<engine::Transform>(entity);
+        movable=body && transform && body->motionType==physics::MotionType::Dynamic;
+        if (transform) objectPosition=transform->position;
+    }
+    if (target.isEmpty() || (policy_.relevant && !policy_.relevant(client.identity.playerId,target))) return false;
+    if (spatial_) {
+        const auto where=spatial_->EntityRegion(target);
+        if (where && !spatial_->Interest(*anchor).contains(*where)) return false;
+    }
+
+    switch (request.command) {
+        case v::Command::teleport: {
+            const auto feet=v::Add(from,v::Scale(dir,hit.distance));
+            if (hit.normalY<0.72f || movable || std::abs(feet.y-anchor->y)>2.5f
+                || v::Length(v::Subtract(feet,*anchor))>vr_.travel) return false;
+            if (spatial_) {
+                const auto cell=spatial_->Locate(feet);
+                if (!cell || !spatial_->Interest(*anchor).contains(*cell)) return false;
+            }
+            if (!physics_.TeleportWithClearance(world_,playerHandle,feet)) return false;
+            Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.teleport",target);
+            return true;
+        }
+        case v::Command::grab: {
+            if (!movable || held.isNotEmpty() || std::any_of(players_.begin(),players_.end(),[&](const auto& item){
+                return item.second.entityId==target;
+            })) return false;
+            for (const auto& [id,other] : clients_) {
+                (void)id;
+                if (other.held[0]==target || other.held[1]==target) return false;
+            }
+            held=target;
+            const auto grip=request.tracking.grip[hand].value_or(*aim);
+            const auto q=grip.orientation;
+            client.gripOffset[hand]=v::Rotate({-q.x,-q.y,-q.z,q.w},v::Subtract(objectPosition,v::Add(*anchor,grip.position)));
+            Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.grab",target);
+            return true;
+        }
+        case v::Command::select:
+            if (selected==target) { target.clear(); return deselect(); }
+            deselect();
+            selected=target;
+            Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.select",target);
+            return true;
+        case v::Command::release: break;
+    }
+    return false;
+}
+
+void WorldSession::ApplyVrRequests()
+{
+    const auto now=Clock::now();
+    for (auto& [connection,client] : clients_) {
+        if (client.identity.playerId.isEmpty()) continue;
+        if (now-client.trackingAt>=staleTracking || !client.tracking.headValid) client.held={};
+        for (const auto& request : std::exchange(client.vrRequests,{})) {
+            juce::String target;
+            const bool accepted=ApplyVrRequest(client,request,target);
+            if (!accepted) ++rejected_;
+            const auto receipt=Object({{"type","vr_result"},{"seq",static_cast<juce::int64>(request.sequence)},
+                {"ok",accepted},{"target",accepted ? target : juce::String{}},{"action",CommandName(request.command)},
+                {"hand",request.hand}});
+            client.vrResult=receipt;
+            if (connection!=0) Send(connection,Lane::control,receipt);
+        }
+        if (client.held[0].isEmpty() && client.held[1].isEmpty()) continue;
+        const auto anchor=PlayerAnchor(players_.at(client.identity.playerId).entityId);
+        if (!anchor) { client.held={}; continue; }
+        for (std::size_t hand=0;hand<2;++hand) {
+            auto& target=client.held[hand];
+            const auto grip=client.tracking.grip[hand] ? client.tracking.grip[hand] : client.tracking.aim[hand];
+            if (target.isEmpty() || !grip) { target.clear(); continue; }
+            std::int64_t handle=-1;
+            engine::Vec3 object;
+            {
+                std::lock_guard lock(world_.RegistryMutex());
+                const auto& registry=world_.Registry();
+                const auto found=Find(registry,target);
+                if (found!=entt::null) {
+                    const auto* body=registry.try_get<physics::RigidBodyComponent>(found);
+                    const auto* transform=registry.try_get<engine::Transform>(found);
+                    if (body && body->motionType==physics::MotionType::Dynamic && transform) {
+                        handle=Handle(found);
+                        object=transform->position;
+                    }
+                }
+            }
+            if (handle<0 || v::Length(v::Subtract(object,*anchor))>vr_.reach+2.0f
+                || (policy_.relevant && !policy_.relevant(client.identity.playerId,target))) {
+                target.clear();
+                continue;
+            }
+            const auto desired=v::Add(v::Add(*anchor,grip->position),v::Rotate(grip->orientation,client.gripOffset[hand]));
+            const auto delta=v::Subtract(desired,object);
+            const auto velocity=v::Scale(v::Unit(delta),std::min(3.0f,v::Length(delta)*7.0f));
+            physics_.SetLinearVelocity(world_,handle,velocity.x,velocity.y,velocity.z);
+        }
+    }
+}
+
+Message WorldSession::LocalVrResult() const
+{
+    const auto local=clients_.find(0);
+    return local!=clients_.end() ? local->second.vrResult : Message{};
+}
+
+void WorldSession::PublishTracking(ConnectionId recipient,const Poses& relevant)
+{
+    if (!vr_.replicateTracking) return;
+    juce::Array<Message> rows;
+    const auto now=Clock::now();
+    for (const auto& [id,client] : clients_) {
+        if (id==recipient || !client.tracking.headValid || client.identity.playerId.isEmpty()
+            || now-client.trackingAt>=staleTracking) continue;
+        const auto& entity=players_.at(client.identity.playerId).entityId;
+        if (relevant.contains(entity))
+            rows.add(Object({{"entity",entity},{"tracking",EncodeTracking(client.tracking)}}));
+    }
+    if (!rows.isEmpty() || clients_.at(recipient).sentTracking) {
+        Send(recipient,Lane::state,Object({{"type","vr_players"},{"tick",static_cast<juce::int64>(world_.CurrentTick())},
+            {"players",Message(rows)}}));
+        clients_.at(recipient).sentTracking=!rows.isEmpty();
+    }
+}
+}

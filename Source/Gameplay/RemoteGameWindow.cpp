@@ -2,6 +2,7 @@
 
 #include "Input/InputActionSystem.h"
 #include "GameUi/GameUiSession.h"
+#include "VR/GameplayVr.h"
 #include "DeveloperApi/DeveloperApi.h"
 #include "Interaction/EditorInteraction.h"
 #include "Render/ViewportComponent.h"
@@ -24,7 +25,7 @@ juce::String Option(const juce::ArgumentList& arguments, const char* name)
 class Content final : public juce::Component, private juce::Timer {
 public:
     Content(ClientSettings client, creation::assets::ProjectSession project, creation::suite::SuiteSettings suite,
-            const project::GameDocumentInfo& game, juce::File diagnosticFile, bool demo)
+            const project::GameDocumentInfo& game, juce::File diagnosticFile, bool demo,bool requestVr,bool simulated)
         : client_(std::move(client)), project_(std::move(project)), suite_(std::move(suite)), diagnosticFile_(std::move(diagnosticFile)), uiProject_(project_,game), demo_(demo)
     {
         if (project_.isValid()) input_.LoadForGame(project_, game, error_, "gameplay");
@@ -49,6 +50,9 @@ public:
         status_.setColour(juce::Label::textColourId, juce::Colours::white);
         status_.setColour(juce::Label::backgroundColourId, juce::Colour(0xc010141a));
         viewport_.SetPlaying(true);
+        auto settings=game.vr;
+        if ((simulated || !project_.isValid()) && requestVr) settings.presentation=engine::vr::Presentation::both;
+        gameplayVr_.start(settings,requestVr || settings.presentation==engine::vr::Presentation::immersive,simulated);
         viewport_.EnterPossessedMode();
         if (!client_.Connect(error_)) status_.setText(error_, juce::dontSendNotification);
         startTimerHz(30);
@@ -69,7 +73,9 @@ private:
             [this]{return static_cast<std::uint64_t>(client_.Tick());},
             [](developer::Source){return false;},[]{},[]{return false;},[]{return false;},[]{},
             [this]{return client_.Inspect();},[this]{return gameUi_.inspect();},
-            [this](const auto& command){return gameUi_.inject(command);}};
+            [this](const auto& command){return gameUi_.inject(command);},
+            [this]{return gameplayVr_.inspect();},
+            [this](const auto& command){return gameplayVr_.inject(command);}};
     }
     void timerCallback() override
     {
@@ -79,6 +85,7 @@ private:
             auto snapshot = client_.Inspect();
             Put(snapshot, "generatedMeshes", viewport_.GeneratedMeshCount());
             Put(snapshot, "gameUi", gameUi_.inspect());
+            Put(snapshot, "vr", gameplayVr_.inspect());
             diagnosticFile_.replaceWithText(Encode(snapshot));
         }
         using State = GameplayClient::State;
@@ -92,7 +99,7 @@ private:
 
         if (!uiReady_) {
             gameui::Definition ui;
-            if (demo_) ui=gameui::demonstration();
+            if (demo_) ui=gameui::demonstration(gameplayVr_.isSimulated());
             juce::String uiError;
             if (demo_ || uiProject_.load(ui,uiError))
                 gameUi_.open(std::move(ui),[this](const auto& ref,auto& data){return uiProject_.resolve(ref,data);},demo_,uiError);
@@ -134,6 +141,13 @@ private:
             viewport_.SetDirectedCameraPose(target - forward * 5.0f + juce::Vector3D<float>(0.0f, 1.0f, 0.0f), target);
         }
         gameUi_.runtime().setPublished(client_.PublishedApplication());
+        std::optional<Input> immersive;
+        if (own!=poses.end())
+            immersive=gameplayVr_.update(own->second.position,own->second.rotation.y,{
+                [this](const auto& tracking){client_.SubmitTracking(tracking);},
+                [this](auto command,int hand,const auto& pose){return client_.RequestVr(command,hand,pose);},
+                [this]{return client_.VrResult();}
+            });
         gameUi_.update();
         const bool focused = !gameUi_.surface().blocksGameplay()
             && juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
@@ -145,8 +159,8 @@ private:
         };
         const int x = level("MoveRight", 'D') - level("MoveLeft", 'A');
         const int z = level("MoveBackward", 'S') - level("MoveForward", 'W');
-        client_.Submit({x, z, input_.IsActionActive("Jump")});
-        if (input_.WasActionPressed("Interact")) {
+        client_.Submit(immersive.value_or(Input{x, z, input_.IsActionActive("Jump")}));
+        if (!immersive && input_.WasActionPressed("Interact")) {
             juce::String target;
             {
                 std::lock_guard lock(world_.RegistryMutex());
@@ -176,6 +190,7 @@ private:
     juce::Label status_;
     gameui::ProjectUi uiProject_;
     gameui::Session gameUi_;
+    vr::GameplayVr gameplayVr_{viewport_,gameUi_};
     bool demo_ = false, uiReady_ = false;
     developer::RuntimeCommands developerCommands_{developerOperations()};
     std::unique_ptr<developer::DeveloperApi> developerApi_;
@@ -227,9 +242,11 @@ std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& a
     }
     const auto diagnostic = Option(arguments, "--client-output");
     const auto output = diagnostic.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(diagnostic);
+    const bool simulated=arguments.containsOption("--vr-sim") && vr::SimulationEnabled();
     return std::make_unique<Window>(
         std::make_unique<Content>(std::move(client),std::move(projectSession),std::move(suite),game,output,
             arguments.containsOption("--ui-fixture")
-                && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_GAME_UI_FIXTURE",{})=="1"));
+                && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_GAME_UI_FIXTURE",{})=="1",
+            simulated || arguments.containsOption("--vr"),simulated));
 }
 } // namespace ce::gameplay

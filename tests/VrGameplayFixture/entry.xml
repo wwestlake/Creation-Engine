@@ -1,0 +1,18 @@
+<CreationEngineScene>
+  <Entities>
+    <Entity id="1" instanceId="pilot-a" name="Driver A" possessionPlayerSlotId="slot-a"><Transform posX="-1.5" posY="0.1" posZ="0.5" /></Entity>
+    <Entity id="2" instanceId="pilot-b" name="Driver B" possessionPlayerSlotId="slot-b"><Transform posX="1.5" posY="0.1" posZ="0.5" /></Entity>
+    <Entity id="3" instanceId="shared" name="Shared Body">
+      <Transform posY="0.45" posZ="0.5" />
+      <RigidBody motionType="2" mass="1.0" /><Collider shape="1" radius="0.4" />
+      <Behaviors><Behavior podId="gameplay-probe" /></Behaviors>
+    </Entity>
+    <Entity id="4" instanceId="ground" name="Floor">
+      <Transform posY="-0.45" />
+      <RigidBody motionType="0" /><Collider shape="0" halfExtentX="16" halfExtentY="0.45" halfExtentZ="16" />
+    </Entity>
+    <Entity id="5" instanceId="cold" name="Cold Region Marker"><Transform posZ="18" /></Entity>
+    <Entity id="6" instanceId="left-region" name="Left Region Marker"><Transform posX="-6" /></Entity>
+    <Entity id="7" instanceId="right-region" name="Right Region Marker"><Transform posX="6" /></Entity>
+  </Entities>
+</CreationEngineScene>

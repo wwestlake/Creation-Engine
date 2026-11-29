@@ -1,0 +1,268 @@
+#include "GameplayVr.h"
+
+#include "GameUi/GameUiSession.h"
+#include "Render/ViewportComponent.h"
+#include "PresentationConfig.h"
+
+namespace ce::vr
+{
+namespace v=engine::vr;
+using namespace gameui;
+namespace
+{
+using Clock=std::chrono::steady_clock;
+Vec3 ToUi(engine::Vec3 p) { return {p.x,p.y,p.z}; }
+var Vector(engine::Vec3 p) { return juce::Array<var>{p.x,p.y,p.z}; }
+
+std::optional<v::Pose> ReadPose(const var& value)
+{
+    const auto* values=value.getArray();
+    if (!values || values->size()!=7) return {};
+    float parts[7];
+    for (int i=0;i<7;++i) {
+        if (!gameui::compatible("number",(*values)[i])) return {};
+        parts[i]=static_cast<float>((*values)[i]);
+    }
+    const v::Pose pose{{parts[0],parts[1],parts[2]},{parts[3],parts[4],parts[5],parts[6]}};
+    return v::ValidPose(pose,6) ? std::optional<v::Pose>(pose) : std::nullopt;
+}
+
+var Report(bool ok)
+{
+    auto result=object();
+    put(result,"ok",ok);
+    return result;
+}
+
+var Dimensions(const v::View& eye)
+{
+    auto result=object();
+    put(result,"width",static_cast<int>(eye.renderWidth));
+    put(result,"height",static_cast<int>(eye.renderHeight));
+    const auto& fov=eye.frustumTangents;
+    put(result,"frustum",juce::Array<var>{fov[0],fov[1],fov[2],fov[3]});
+    return result;
+}
+}
+
+bool SimulationEnabled()
+{
+    return juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_VR_FIXTURE",{})=="1";
+}
+
+GameplayVr::GameplayVr(ViewportComponent& viewport,Session& ui) : viewport_(viewport),ui_(ui)
+{
+    ui_.setVrBridge([this](const auto& operation,const auto& arguments){return command(operation,arguments);});
+}
+
+void GameplayVr::start(v::GameplaySettings settings,bool requested,bool simulated)
+{
+    requested_=requested && settings.presentation!=v::Presentation::desktop;
+    simulated_=requested_ && simulated && SimulationEnabled();
+    rig_.configure(settings);
+    lastUpdate_={};
+    viewport_.ConfigureGameplayVR(requested_,simulated_,settings);
+    if (simulated_) {
+        auto sample=object();
+        put(sample,"action","sample");
+        inject(sample);
+    }
+}
+
+void GameplayVr::stop()
+{
+    start({},false,false);
+    fixture_={};
+    frame_={};
+    controls_={};
+    pointers_={};
+    receipt_=var{};
+    display_=false;
+    processingUs_=0;
+    ui_.surface().immersive({}, {},false);
+}
+
+std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,const Hooks& hooks)
+{
+    if (!requested_) return {};
+    const auto begin=Clock::now();
+    frame_=viewport_.GameplayVRFrame();
+    display_=frame_.state==v::SessionState::running;
+    const auto period=lastUpdate_==Clock::time_point{} ? 1.0f/30.0f : std::chrono::duration<float>(begin-lastUpdate_).count();
+    lastUpdate_=begin;
+    controls_=rig_.update(frame_.tracking,anchor,yaw,std::clamp(period,0.001f,0.1f));
+    ui_.surface().immersive(controls_.tracking,{anchor,controls_.origin.yaw},display_ && controls_.active);
+    pointers_={};
+    auto relative=controls_.tracking;
+    if (relative.headValid) relative.head=v::Relative(relative.head,anchor);
+    for (std::size_t i=0;i<2;++i) {
+        if (relative.aim[i]) {
+            relative.aim[i]=v::Relative(*relative.aim[i],anchor);
+            const auto direction=v::Rotate(relative.aim[i]->orientation,{0,0,-1});
+            relative.aim[i]->position=v::Add(relative.aim[i]->position,
+                v::Scale(direction,rig_.settings().interactionOffset));
+        }
+        if (relative.grip[i]) relative.grip[i]=v::Relative(*relative.grip[i],anchor);
+    }
+    if (hooks.tracking) hooks.tracking(relative);
+    for (int hand=0;hand<2;++hand) {
+        const auto i=static_cast<std::size_t>(hand);
+        if (!controls_.tracking.aim[i]) {
+            ui_.surface().ray(hand,Pointer::cancel,{});
+            continue;
+        }
+        const auto aim=*controls_.tracking.aim[i];
+        const auto direction=v::Rotate(aim.orientation,{0,0,-1});
+        const Ray ray{ToUi(aim.position),ToUi(direction)};
+        pointers_[i]={aim.position,v::Add(aim.position,v::Scale(direction,rig_.settings().reach)),rig_.settings().pointerVisible};
+        ui_.surface().ray(hand,Pointer::move,ray);
+        const bool userInterface=controls_.selectPressed[i] && ui_.surface().ray(hand,Pointer::down,ray);
+        if (controls_.selectReleased[i]) ui_.surface().ray(hand,Pointer::up,ray);
+        if (hand==1 && controls_.scroll[i]!=0)
+            ui_.surface().ray(hand,Pointer::wheel,ray,controls_.scroll[i]*0.22);
+        if (!hooks.request) continue;
+        if (controls_.grabReleased[i]) hooks.request(v::Command::release,hand,relative);
+        if (userInterface || ui_.surface().blocksGameplay()) continue;
+        if (controls_.grabPressed[i]) hooks.request(v::Command::grab,hand,relative);
+        else if (controls_.teleportPressed[i]) hooks.request(v::Command::teleport,hand,relative);
+        else if (controls_.selectPressed[i]) hooks.request(v::Command::select,hand,relative);
+    }
+    viewport_.PublishGameplayVR(controls_.origin,pointers_);
+    if (hooks.receipt) {
+        auto result=hooks.receipt();
+        if (result.isObject() && result!=receipt_) {
+            receipt_=std::move(result);
+            if (flag(receipt_,"ok")) viewport_.QueueGameplayHaptic(static_cast<int>(number(receipt_,"hand")),.42f,.065f);
+            ui_.notifyVr("on_vr_interaction");
+        }
+    }
+    if (display_) ui_.notifyVr("on_vr_frame");
+    processingUs_=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-begin).count();
+    if (!display_) {
+        if (rig_.settings().presentation==v::Presentation::immersive) return gameplay::Input{};
+        return {};
+    }
+    if (!controls_.active || ui_.surface().blocksGameplay()) return gameplay::Input{};
+    return gameplay::Input{juce::roundToInt(controls_.movement.x*1000),juce::roundToInt(controls_.movement.z*1000),false};
+}
+
+var GameplayVr::inspect() const
+{
+    auto out=object();
+    const auto& raw=frame_.tracking;
+    put(out,"requested",requested_); put(out,"simulated",simulated_); put(out,"presentation",display_ ? "vr" : "desktop");
+    put(out,"configured",String(v::Description(rig_.settings().presentation).data()));
+    put(out,"session",String(v::Description(frame_.state).data()));
+    put(out,"runtime",String(frame_.runtime)); put(out,"runtimeDiscovered",!frame_.runtime.empty());
+    put(out,"referenceSpace",String(frame_.referenceSpace)); put(out,"error",String(frame_.error));
+    put(out,"headTracked",controls_.tracking.headValid);
+    put(out,"leftTracked",controls_.tracking.aim[0].has_value());
+    put(out,"rightTracked",controls_.tracking.aim[1].has_value());
+    put(out,"tracking",gameplay::EncodeTracking(controls_.tracking));
+    put(out,"origin",Vector(controls_.origin.position)); put(out,"yaw",controls_.origin.yaw);
+    put(out,"leftEye",Dimensions(raw.leftEye)); put(out,"rightEye",Dimensions(raw.rightEye));
+    put(out,"displayPeriodMs",raw.displayPeriodSeconds*1000);
+    put(out,"predictedDisplayTime",raw.predictedDisplayTimeSeconds);
+    put(out,"samples",static_cast<juce::int64>(frame_.samples));
+    put(out,"frames",static_cast<juce::int64>(frame_.frames));
+    put(out,"eyePasses",static_cast<juce::int64>(frame_.eyePasses));
+    put(out,"missed",static_cast<juce::int64>(frame_.missed));
+    put(out,"prepareUs",static_cast<juce::int64>(frame_.preparationUs));
+    put(out,"submitUs",static_cast<juce::int64>(frame_.submissionUs));
+    put(out,"gpuUs",static_cast<juce::int64>(frame_.gpuUs));
+    put(out,"processUs",static_cast<juce::int64>(processingUs_)); put(out,"interaction",receipt_);
+    juce::Array<var> actions;
+    for (int i=0;i<2;++i) {
+        const auto j=static_cast<std::size_t>(i);
+        const auto& hand=i==0 ? raw.leftController : raw.rightController;
+        auto a=object();
+        put(a,"select",controls_.select[j]); put(a,"selectPressed",controls_.selectPressed[j]);
+        put(a,"grabPressed",controls_.grabPressed[j]); put(a,"grabReleased",controls_.grabReleased[j]);
+        put(a,"teleportPressed",controls_.teleportPressed[j]); put(a,"trigger",hand.trigger);
+        put(a,"grip",hand.squeeze); put(a,"stick",Vector(hand.thumbstick));
+        if (pointers_[j].visible) {
+            put(a,"rayStart",Vector(pointers_[j].from)); put(a,"rayEnd",Vector(pointers_[j].to));
+        }
+        actions.add(a);
+    }
+    put(out,"actions",actions);
+    put(out,"ui",ui_.surface().inspect());
+    return out;
+}
+
+var GameplayVr::command(const String& operation,const var& arguments)
+{
+    if (operation=="inspect") return inspect();
+    if (!requested_) return Report(false);
+    if (operation=="recenter") { rig_.recenter(); return Report(true); }
+    if (operation=="haptic") {
+        const auto hand=number(arguments,"hand",-1);
+        return Report((hand==0 || hand==1) && viewport_.QueueGameplayHaptic(static_cast<int>(hand),
+            static_cast<float>(std::clamp(number(arguments,"amplitude",.4),0.0,1.0)),
+            static_cast<float>(std::clamp(number(arguments,"seconds",.08),.01,1.0))));
+    }
+    if (operation=="locomotion") {
+        auto options=WriteSettings(rig_.settings());
+        for (const auto* name : {"heading","continuous","roomScale","snap","teleport","speed","turnDegrees","turnRate"})
+            if (const auto value=get(arguments,name); !value.isVoid()) options.setProperty(name,value,nullptr);
+        rig_.setLocomotion(ReadSettings(options));
+        return Report(true);
+    }
+    return Report(false);
+}
+
+bool GameplayVr::inject(const var& command)
+{
+    if (!simulated_) return false;
+    const auto action=text(command,"action");
+    if (action=="recenter") { rig_.recenter(); return true; }
+    if (action!="sample") return false;
+    auto next=fixture_;
+    ++next.frameIndex;
+    if (flag(command,"resetSpace")) ++next.referenceSpaceGeneration;
+    next.floorOrigin=flag(command,"floor",true);
+    next.headTracked=!flag(command,"lost");
+    next.shouldRender=next.headTracked;
+    next.displayPeriodSeconds=1.0/90.0;
+    next.predictedDisplayTimeSeconds=static_cast<double>(next.frameIndex)*next.displayPeriodSeconds;
+    next.head={{0,1.7f,0},{}};
+    if (const auto value=get(command,"head"); !value.isVoid()) {
+        const auto pose=ReadPose(value);
+        if (!pose) return false;
+        next.head=*pose;
+    }
+    const auto map=[&](const char* name,const char* gripName,const char* x,const char* y,const char* select,
+                       const char* grip,const char* primary,const char* menu,v::ControllerState& hand) {
+        hand={};
+        const auto value=get(command,name);
+        if (value.isVoid()) return true;
+        const auto aim=ReadPose(value);
+        if (!aim) return false;
+        hand.connected=next.headTracked;
+        hand.pose=*aim;
+        const auto gripValue=get(command,gripName);
+        const auto gripPose=gripValue.isVoid() ? aim : ReadPose(gripValue);
+        if (!gripPose) return false;
+        hand.gripPose=*gripPose; hand.gripTracked=hand.connected;
+        hand.selectPressed=flag(command,select); hand.gripPressed=flag(command,grip);
+        hand.primaryPressed=flag(command,primary); hand.menuPressed=flag(command,menu);
+        hand.trigger=hand.selectPressed ? 1.0f : 0.0f;
+        hand.squeeze=hand.gripPressed ? 1.0f : 0.0f;
+        hand.thumbstick={static_cast<float>(std::clamp(number(command,x),-1.0,1.0)),
+            static_cast<float>(std::clamp(number(command,y),-1.0,1.0)),0};
+        return true;
+    };
+    if (!map("left","leftGrip","leftX","leftY","leftSelect","leftGrab","leftPrimary","leftMenu",next.leftController) ||
+        !map("right","rightGrip","rightX","rightY","rightSelect","rightGrab","rightPrimary","rightMenu",next.rightController))
+        return false;
+    next.leftEye.pose=next.rightEye.pose=next.head;
+    const auto offset=v::Rotate(next.head.orientation,{.032f,0,0});
+    next.leftEye.pose.position=v::Subtract(next.head.position,offset);
+    next.rightEye.pose.position=v::Add(next.head.position,offset);
+    next.leftEye.frustumTangents={-1.12f,.95f,-1.0f,1.05f};
+    next.rightEye.frustumTangents={-.95f,1.12f,-1.0f,1.05f};
+    fixture_=next;
+    viewport_.InjectGameplayVR(next);
+    return true;
+}
+}

@@ -1,5 +1,7 @@
 #include "MainComponent.h"
 #include "GameUi/GameUiDesigner.h"
+#include "VR/PresentationConfig.h"
+#include "VR/GameplayVrDemo.h"
 #include "Runtime/RuntimeDeveloperInspection.h"
 
 #include <algorithm>
@@ -48,6 +50,9 @@ constexpr int kGameUiDesignerItemId = 8999;
 constexpr int kViewVREditorItemId = 8997;
 constexpr int kFileOpenGameItemId = 8996;
 constexpr int kFileOpenSceneItemId = 8995;
+constexpr int kGameRunVrItemId = 8994;
+constexpr int kGamePresentationItemId = 8993;
+constexpr int kGameVrDemoItemId = 8992;
 
 struct DockPanelMenuEntry { const char* id; const char* label; };
 constexpr DockPanelMenuEntry kDockPanelMenuEntries[] = {
@@ -560,7 +565,12 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
     if (topLevelMenuIndex == 3) // Game
     {
         menu.addCommandItem(&commandManager_, kRunGameClientCommand);
-        menu.addItem(kGameUiDesignerItemId,"Interface Designer...",projectSession_.isValid() && activeGame_.id.isNotEmpty());
+        const auto available=projectSession_.isValid() && activeGame_.id.isNotEmpty();
+        menu.addItem(kGameRunVrItemId,"Run in VR",available && !activeScene_.id.isEmpty() &&
+            activeGame_.vr.presentation!=ce::engine::vr::Presentation::desktop);
+        menu.addItem(kGamePresentationItemId,"Gameplay Presentation...",available);
+        menu.addItem(kGameVrDemoItemId,"Create OpenXR Gameplay Lab",projectSession_.isValid());
+        menu.addItem(kGameUiDesignerItemId,"Interface Designer...",available);
         return menu;
     }
 
@@ -612,6 +622,19 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
         return;
     }
 
+    if (menuItemID == kGameVrDemoItemId) {
+        ce::project::GameDocumentInfo game;
+        ce::project::SceneDocumentInfo scene;
+        juce::String error;
+        if (ce::vr::InstallDemo(projectSession_,game,scene,error)) {
+            games_.add(game);
+            if (LoadGameAndScene(game,scene,error)) headerBar_.setStatusText("OpenXR Gameplay Lab is ready.");
+            else headerBar_.setStatusText(error);
+        } else showOperationError("Could Not Create OpenXR Gameplay Lab",error);
+        return;
+    }
+    if (menuItemID == kGameRunVrItemId) { openGameClient(true); return; }
+    if (menuItemID == kGamePresentationItemId) { configureGamePresentation(); return; }
     if (menuItemID == kGameUiDesignerItemId) {
         if (projectSession_.isValid() && activeGame_.id.isNotEmpty()) {
             const auto identity=projectSession_.getProjectId()+"/"+activeGame_.id;
@@ -633,7 +656,52 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
     }
 }
 
-void MainComponent::openGameClient()
+void MainComponent::configureGamePresentation()
+{
+    if (!projectSession_.isValid() || activeGame_.id.isEmpty()) return;
+    using namespace ce::engine::vr;
+    const auto gameId=activeGame_.id;
+    const auto projectId=projectSession_.getProjectId();
+    auto* dialog=new juce::AlertWindow("Gameplay Presentation","Choose the supported presentations and default VR controls.",
+        juce::MessageBoxIconType::NoIcon);
+    const auto& settings=activeGame_.vr;
+    dialog->addComboBox("presentation",{"Desktop","Virtual reality","Desktop and virtual reality"},"Presentation");
+    dialog->getComboBoxComponent("presentation")->setSelectedId(static_cast<int>(settings.presentation)+1);
+    dialog->addComboBox("stance",{"Standing","Seated"},"Player stance");
+    dialog->getComboBoxComponent("stance")->setSelectedId(settings.seated ? 2 : 1);
+    dialog->addComboBox("turn",{"Smooth turning","Snap turning"},"Turning");
+    dialog->getComboBoxComponent("turn")->setSelectedId(settings.snap ? 2 : 1);
+    dialog->addComboBox("mirror",{"Off","Left eye","Right eye"},"Desktop mirror");
+    dialog->getComboBoxComponent("mirror")->setSelectedId(static_cast<int>(settings.mirror)+1);
+    dialog->addComboBox("tracking",{"Player only","Replicate to nearby players"},"Tracking visibility");
+    dialog->getComboBoxComponent("tracking")->setSelectedId(settings.replicateTracking ? 2 : 1);
+    dialog->addButton("Save",1,juce::KeyPress(juce::KeyPress::returnKey));
+    dialog->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
+    juce::Component::SafePointer<MainComponent> self(this);
+    dialog->enterModalState(true,juce::ModalCallbackFunction::create([self,dialog,projectId,gameId](int result) {
+        if (!self || result!=1 || self->projectSession_.getProjectId()!=projectId || self->activeGame_.id!=gameId) return;
+        auto candidate=self->activeGame_;
+        const auto choose=[&](const char* id){return dialog->getComboBoxComponent(id)->getSelectedId();};
+        candidate.vr.presentation=static_cast<Presentation>(choose("presentation")-1);
+        candidate.vr.seated=choose("stance")==2;
+        candidate.vr.snap=choose("turn")==2;
+        candidate.vr.mirror=static_cast<Mirror>(choose("mirror")-1);
+        candidate.vr.replicateTracking=choose("tracking")==2;
+        auto games=self->games_;
+        for (int i=0;i<games.size();++i) if (games[i].id==gameId) {
+            games.set(i,candidate);
+            break;
+        }
+        juce::String error;
+        if (ce::project::EngineGameDocumentStore::saveGames(self->projectSession_,games,error) && self->projectSession_.commit(error)) {
+            self->activeGame_=std::move(candidate);
+            self->games_=std::move(games);
+            self->headerBar_.setStatusText("Gameplay presentation saved.");
+        } else self->headerBar_.setStatusText(error);
+    }),true);
+}
+
+void MainComponent::openGameClient(bool vr)
 {
     if (!projectSession_.isValid() || activeGame_.id.isEmpty() || activeScene_.id.isEmpty()) {
         headerBar_.setStatusText("Open a game and scene before running a client.");
@@ -645,7 +713,7 @@ void MainComponent::openGameClient()
     const auto sceneState = playModeSceneSnapshot_.isValid()
         ? playModeSceneSnapshot_ : ce::scene::EngineSceneSerializer::serializeScene(world_);
     gameClients_.push_back(std::make_unique<ce::runtime::GameClientWindow>(
-        nextClientNumber_++, sceneState, activeGame_, activeScene_, projectSession_, suiteSettings_));
+        nextClientNumber_++, sceneState, activeGame_, activeScene_, projectSession_, suiteSettings_,true,vr));
     headerBar_.setStatusText("Running " + juce::String(gameClients_.size()) + " game client" + (gameClients_.size() == 1 ? "" : "s"));
 }
 
@@ -1106,7 +1174,9 @@ ce::developer::RuntimeOperations MainComponent::RuntimeOperations()
             return diagnostics;
         },
         [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectUi(); },
-        [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectUi(command); }
+        [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectUi(command); },
+        [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectVr(); },
+        [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectVr(command); }
     };
 }
 
