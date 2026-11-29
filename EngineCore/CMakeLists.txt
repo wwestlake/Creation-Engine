@@ -11,6 +11,7 @@ add_library(engine_core STATIC
     src/persistence.cpp
     src/persistence_query.cpp
     src/in_memory_persistence.cpp
+    src/job_scheduler.cpp
 )
 target_include_directories(engine_core PUBLIC include)
 target_link_libraries(engine_core PUBLIC EnTT::EnTT node_system)
