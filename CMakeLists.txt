@@ -763,6 +763,10 @@ target_compile_definitions(CreationEngineHostBuffersSmoke PRIVATE
 )
 add_test(NAME creation_engine_host_buffers_smoke COMMAND CreationEngineHostBuffersSmoke)
 
+add_executable(CreationEngineJobSchedulerSmoke tests/JobSchedulerSmoke.cpp)
+target_link_libraries(CreationEngineJobSchedulerSmoke PRIVATE engine_core)
+add_test(NAME creation_engine_job_scheduler_smoke COMMAND CreationEngineJobSchedulerSmoke)
+
 # Phase 1 of the Jolt vendoring plan -- prove Jolt links and runs at all,
 # isolated from any engine wrapper code. See Jolt_DIR
 # above.
