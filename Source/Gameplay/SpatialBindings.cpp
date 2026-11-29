@@ -81,6 +81,19 @@ void WorldSession::BindSpatial()
             if (!runner_.IsPlaying()) return false;
             return collision ? spatial_->SubmitCollider(juce::String(id), nullptr, scene::GeneratedCollisionKind::staticTriangles)
                              : spatial_->SubmitSurface(juce::String(id), nullptr);
+        },
+        [this](const std::string& id, std::int64_t kind, const std::string& material,
+               std::vector<Vertex>&& vertices, std::vector<std::uint32_t>&& indices) {
+            if (!runner_.IsPlaying() || !Identifier(juce::String(id), 128) || kind < 0 || kind > 2 || material.size() > 256
+                || vertices.size() > scene::maximumGeneratedVertices || indices.size() > scene::maximumGeneratedIndices) return false;
+            for (const auto& vertex : vertices) if (!ValidVertex(vertex)) return false;
+            scene::GeometryData data;
+            data.material = material;
+            data.vertices = std::move(vertices);
+            data.indices = std::move(indices);
+            return kind == 0 ? spatial_->SubmitSurface(juce::String(id), &data)
+                : spatial_->SubmitCollider(juce::String(id), &data,
+                    kind == 1 ? scene::GeneratedCollisionKind::staticTriangles : scene::GeneratedCollisionKind::dynamicConvex);
         }
     });
 }

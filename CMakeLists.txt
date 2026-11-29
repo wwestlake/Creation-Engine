@@ -756,6 +756,13 @@ target_compile_definitions(CreationEngineF64FfiCheckSmoke PRIVATE
 )
 add_test(NAME creation_engine_f64_ffi_check_smoke COMMAND CreationEngineF64FfiCheckSmoke)
 
+add_executable(CreationEngineHostBuffersSmoke tests/HostBuffersSmoke.cpp)
+target_link_libraries(CreationEngineHostBuffersSmoke PRIVATE creation_suite_frust_plugin_runtime)
+target_compile_definitions(CreationEngineHostBuffersSmoke PRIVATE
+    CE_HOST_BUFFERS_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/HostBuffers.frust"
+)
+add_test(NAME creation_engine_host_buffers_smoke COMMAND CreationEngineHostBuffersSmoke)
+
 # Phase 1 of the Jolt vendoring plan -- prove Jolt links and runs at all,
 # isolated from any engine wrapper code. See Jolt_DIR
 # above.

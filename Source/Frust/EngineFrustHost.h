@@ -8,6 +8,7 @@
 #include <vector>
 
 #include <entt/entt.hpp>
+#include <creation/frust/PanicGuard.h>
 #include <creation/frust/PluginRuntime.h>
 #include "node_system/node_library.h"
 
@@ -60,6 +61,9 @@ public:
     void releaseLevel(std::int64_t tick);
     void unloadObjectBehaviors();
     [[nodiscard]] std::vector<std::string> behaviorIds() const;
+    // A FRust panic ends only the offending invocation (see creation/frust/PanicGuard.h). The module that panicked is
+    // unloaded, so its later hooks do nothing, and the fault is recorded here as "module: message".
+    [[nodiscard]] const std::vector<std::string>& moduleFaults() const noexcept { return moduleFaults_; }
     void beginPlay(std::int64_t tick);
     void prePhysicsTick(std::int64_t tick);
     void postPhysicsTick(std::int64_t tick);
@@ -109,6 +113,8 @@ public:
         std::function<bool(std::int64_t)> index;
         std::function<bool(bool)> finish;
         std::function<bool(const std::string&, bool)> remove;
+        // Whole-mesh submission: validates, copies and installs the vertices and triangle indices in one call.
+        std::function<bool(const std::string&, std::int64_t, const std::string&, std::vector<Vertex>&&, std::vector<std::uint32_t>&&)> submit;
     };
     void setSpatialBindings(SpatialBindings bindings) { spatial_ = std::move(bindings); }
 
@@ -147,6 +153,8 @@ private:
     static bool geometryIndex(std::int64_t index);
     static bool geometryFinish(bool commit);
     static bool geometryRemove(const char* id, bool collision);
+    // Bulk path: `vertices` is a Vector<f32> of interleaved position(3) normal(3) uv(2); `indices` is a Vector<i64>.
+    static bool geometrySubmit(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices);
     SpatialBindings spatial_;
 
     GameplayBindings gameplay_;
@@ -287,5 +295,7 @@ private:
     } lastRaycastHit_;
     bool serverMode = false;
     std::unordered_map<std::int64_t, ObjectLifecycle> objectLifecycles;
+    std::vector<std::string> moduleFaults_;
+    void disableFaultedModule(const std::string& key, const creation::frust::InvocationFault& fault);
 };
 } // namespace ce::frust

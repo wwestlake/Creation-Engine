@@ -20,3 +20,15 @@ participate in that schedule; they do not create a game loop or present frames.
 Each named object hook accepts the current Engine tick as an `i64`. During a
 hook, `engine_current_object_entity()` identifies the one object receiving the
 call. Host capabilities remain the only way a behavior can affect Engine data.
+
+## Panic recovery
+
+FRust code reports a runtime violation (for example an out-of-bounds `Array` or `Vector` access) by printing a message and calling `exit(1)`. A standalone FRust program keeps that behavior. Inside the Engine, the shared plugin runtime (`shared/FrustPluginRuntime`, `creation/frust/PanicGuard.h`) routes that `exit` to a configurable handler so the host process survives.
+
+- `EngineFrustHost` runs every behavior hook and event dispatch through `RunGuarded`. A panic ends only that invocation: the invocation's stack is abandoned and freed, and execution never resumes at the invalid operation.
+- The module that panicked is unloaded, so its later hooks do nothing, and the fault is recorded in `EngineFrustHost::moduleFaults()` and the log.
+- `SetPanicHandler` replaces the process-wide handler. A handler receives the message, the module label and whether recovery is possible. It returns `terminateInvocation` or `terminateProcess` and cannot resume. An empty handler restores the default, which logs and terminates the invocation.
+- A panic outside a guarded invocation, or inside a nested one (a host function that re-entered FRust), cannot be recovered safely and ends the process.
+- FRust heap memory allocated by the abandoned invocation is not reclaimed. Hardware faults such as division by zero are not panics and are not handled.
+
+`creation_engine_host_buffers_smoke` covers guarded recovery, repeated faults, a custom handler and the default handler.
