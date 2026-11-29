@@ -166,9 +166,12 @@ def remote(server_exe, editor, root):
         poll(lambda: get_vr(alice.api)["frames"] >= 3, duration=35)
         initial = pose(alice.state(), entity)
         ray = aimed(0, .46, 0, yaw=-90)
+        started = time.monotonic()
         alice.sample(right=ray)
         poll(lambda: alice.state().get("vr", {}).get("rightTracked"))
-        poll(lambda: any(player["entity"] == entity for player in bob.state().get("vrPlayers", [])))
+        poll(lambda: any(player["entity"] == entity and player["tracking"].get("rightAim")
+                         for player in bob.state().get("vrPlayers", [])))
+        peer_latency = round((time.monotonic()-started)*1000, 1)
         started = time.monotonic()
         alice.sample(right=ray, rightSelect=True)
         selected = receipt(alice, "select", 0)
@@ -184,8 +187,10 @@ def remote(server_exe, editor, root):
         grabbed = receipt(alice, "grab", selected["seq"])
         assert grabbed["ok"] and grabbed["target"] == "shared", grabbed
         position = pose(bob.state(), "shared")
+        started = time.monotonic()
         alice.sample(right=aimed(0, .98, 0, yaw=-90), rightGrab=True)
         poll(lambda: pose(bob.state(), "shared")[1] > position[1]+.15, duration=8)
+        physics_latency = round((time.monotonic()-started)*1000, 1)
         alice.sample(right=ray)
         released = receipt(alice, "release", grabbed["seq"])
         assert released["ok"], released
@@ -252,7 +257,8 @@ def remote(server_exe, editor, root):
         metrics = {key: round(statistics.median(row[key] for row in rows), 2)
                    for key in ("prepareUs","submitUs","gpuUs","processUs","displayPeriodMs")}
         metrics.update({"frames":rows[-1]["frames"],"missed":rows[-1]["missed"],
-                        "selectEndToEndMs":elapsed,"uiBytes":rows[-1]["ui"]["resources"]["worldBytes"]})
+                        "selectEndToEndMs":elapsed,"peerPoseObservationMs":peer_latency,
+                        "physicsObservationMs":physics_latency,"uiBytes":rows[-1]["ui"]["resources"]["worldBytes"]})
         assert rows[-1]["frames"] > rows[0]["frames"], rows[-1]
         print("VR software fixture metrics", json.dumps(metrics), flush=True)
 

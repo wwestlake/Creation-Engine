@@ -61,3 +61,23 @@ Developer API `vr.inspect` reports discovery, reference space, tracking, eye con
 `prepareUs` includes CPU preparation and GL calls after OpenXR frame wait and image acquisition. `submitUs` covers the compositor submission call. `gpuUs` samples asynchronous draw timing for both eyes. `processUs` covers the client owner-thread tracking update. `missed` estimates overruns of the predicted display period. Actual missed presents require runtime compositor measurements. Rendering shares the scene snapshot and graphics resources. Each eye issues its own draws and uses independent depth. The software fixture uses two 512 × 512 render targets and nominal 90 Hz predicted timing. It measures the software paths and cannot establish physical headset performance.
 
 Replicated head and hand poses are available to native client code and in remote client diagnostics. Avatar presentation can be authored independently. Room-scale offsets move the local view and controller rays. The authoritative capsule follows stick movement and teleport. The built-in keyboard uses letters, numbers, space and backspace. The mirror supports either eye. Physical headset acceptance remains a separate gate.
+
+## Software verification on Windows
+
+The Windows Debug editor and dedicated server builds passed. The Engine CTest sweep and focused rerun covered 37 passing software tests. The focused rerun passed on the final binaries after correcting stale diagnostic output in the reconnect fixture. It covered local simulated stereo, desktop fallback, recenter and tracking recovery, Game UI and virtual text input, FRust callbacks, VFS demo creation and reopening, procedural render geometry, independent region residency, close and ray interaction, shared physics, valid and invalid teleport, access denial and reconnect. It also repeated the desktop Game UI and authoritative persistence regressions.
+
+The test ran on Windows 10 Pro 22H2 with an Intel Core i5-6500 at 3.20 GHz, 16 GiB RAM and a Radeon RX 480 with driver 31.0.21921.1000. One dedicated server and two independently launched clients ran over loopback. The fixture used seven authored entities, one runtime-generated mesh, 4 m cells, interest radius one and two 512 × 512 software eye buffers. The elapsed observations below include Developer API and diagnostic polling intervals. The per-update rows are medians of eight samples.
+
+| Measure | Software run |
+| --- | ---: |
+| CPU frame preparation | 0.179 ms |
+| GPU stereo draws | 0.247 ms |
+| Client tracking and input processing | 0.193 ms |
+| Controller sample to peer observation | 203 ms |
+| Select input to authority receipt | 328 ms |
+| Grab movement to peer physics observation | 500 ms |
+| Resident UI raster memory | 3,302,400 bytes |
+| Rendered stereo frames | 3,330 |
+| Estimated frame-budget overruns | 1 |
+
+The timing run had no physical compositor submission. The real-runtime probe discovered Oculus 1.208.0, then reported `XR_ERROR_FORM_FACTOR_UNAVAILABLE`. Actual headset presentation, controller bindings, haptics, frame submission and runtime recovery still require the physical procedure. The runtime diagnostic log is under `logs` beside the executable.
