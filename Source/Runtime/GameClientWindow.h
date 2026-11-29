@@ -38,6 +38,8 @@ public:
     bool Launch();
     // Called (on the message thread) if a start deferred until the GL context existed fails.
     std::function<void(const juce::String&)> onLaunchFailed;
+    // True once the session has actually started (a start deferred until the GL context exists is not running yet).
+    bool IsRunning() const { return phase_==developer::Phase::running; }
     bool CommitAndStop() { return phase_==developer::Phase::stopped || Stop(); }
     void resized() override;
     void paint(juce::Graphics& g) override;
