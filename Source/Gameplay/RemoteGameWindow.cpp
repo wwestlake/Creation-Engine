@@ -64,7 +64,11 @@ public:
         if (!deployment_ && (simulated || !project_.isValid()) && requestVr) settings.presentation=engine::vr::Presentation::both;
         gameplayVr_.start(settings,requestVr || settings.presentation==engine::vr::Presentation::immersive,simulated);
         viewport_.EnterPossessedMode();
-        if (!client_.Connect(error_)) status_.setText(error_, juce::dontSendNotification);
+        // A packaged game decodes its content pack (tens of megabytes) on this thread. The gameplay transport is serviced on
+        // this thread too, and the server drops a peer that stays silent for a few seconds, so the content is prepared
+        // before connecting rather than while the session is live.
+        connectPending_ = true;
+        status_.setText("Loading game content...", juce::dontSendNotification);
         startTimerHz(30);
     }
 
@@ -89,6 +93,15 @@ private:
     }
     void timerCallback() override
     {
+        if (connectPending_) {
+            if (deployment_) {
+                if (!viewport_.IsGlReady()) return; // content resolution needs the OpenGL context
+                viewport_.ResolveProjectAssets(project_, suite_);
+            }
+            connectPending_ = false;
+            if (!client_.Connect(error_)) status_.setText(error_, juce::dontSendNotification);
+            return;
+        }
         client_.Pump();
         if (developerApi_) developerApi_->PumpOwner();
         if (diagnosticFile_ != juce::File{} && (++diagnosticFrame_ % 6 == 0)) {
@@ -204,6 +217,7 @@ private:
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
     deployment::ClientLaunch deployment_;
     bool demo_ = false, uiReady_ = false;
+    bool connectPending_ = false;
     developer::RuntimeCommands developerCommands_{developerOperations()};
     std::unique_ptr<developer::DeveloperApi> developerApi_;
     std::int64_t installed_ = 0;

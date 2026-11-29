@@ -197,9 +197,8 @@ private:
         local->onLaunchFailed=[this](const String& error){ juce::MessageManager::callAsync([this,error]{ ShowError(error); }); };
         setContentOwned(content.release(),false);
         if (!local->Launch()) { ShowError(local->LastError()); return; }
-        state_=localSession;
-        loadMs_=juce::Time::getMillisecondCounterHiRes()-began;
-        juce::Logger::writeToLog("World ready in "+String(loadMs_,1)+" ms.");
+        // The session starts once the GL context exists; the timer promotes "loading" to "local" when it is running.
+        localBegan_=began;
         StartApi(local->Commands(),true);
     }
 
@@ -290,6 +289,13 @@ private:
             closeButtonPressed();
             return;
         }
+        if (localBegan_>=0 && state_=="loading")
+            if (auto* local=dynamic_cast<runtime::GameClientContent*>(getContentComponent()); local && local->IsRunning()) {
+                state_=localSession;
+                loadMs_=juce::Time::getMillisecondCounterHiRes()-localBegan_;
+                localBegan_=-1;
+                juce::Logger::writeToLog("World ready in "+String(loadMs_,1)+" ms.");
+            }
         if (output_==juce::File{} || ++frames_%6!=0 || state_=="remote") return;
         auto diagnostic=Object();
         Put(diagnostic,"state",state_); Put(diagnostic,"error",error_); Put(diagnostic,"loadMs",loadMs_);
@@ -309,6 +315,7 @@ private:
     juce::String state_{"startup"},error_;
     std::uint64_t frames_{};
     double loadMs_{};
+    double localBegan_{-1};
 };
 
 class Player final : public juce::JUCEApplication {
