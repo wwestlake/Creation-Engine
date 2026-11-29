@@ -118,7 +118,8 @@ private:
     void SetPlaybackStatus(const juce::String& text);
     bool StartDeveloperApi();
     void initialiseDockingWorkspace();
-    void openGameClient();
+    void openGameClient(bool vr = false);
+    void configureGamePresentation();
 
     // Editor UI/Workflow Overhaul plan, Phase 5: opens (or, if already
     // open, just activates) an independent PodEditorPanel+PodInfoPanel

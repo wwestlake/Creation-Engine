@@ -35,6 +35,8 @@ constexpr Command commands[] = {
     {"runtime.resume", Access::control, RuntimeAction::resume},
     {"runtime.stop", Access::control, RuntimeAction::stop},
     {"ui.inspect", Access::read, RuntimeAction::uiInspect},
+    {"vr.inspect", Access::read, RuntimeAction::vrInspect},
+    {"vr.input", Access::control, RuntimeAction::vrInput},
     {"ui.input", Access::control, RuntimeAction::uiInput},
     {"persistence.info", Access::read, PersistenceAction::info},
     {"persistence.snapshot.open", Access::read, PersistenceAction::open},
@@ -123,6 +125,18 @@ Value Parameters(const Command& command, const Settings& settings)
             {"x", Type("number")}, {"y", Type("number")}, {"key", Type("string")},
             {"ox", Type("number")}, {"oy", Type("number")}, {"oz", Type("number")},
             {"dx", Type("number")}, {"dy", Type("number")}, {"dz", Type("number")}}, {"action"});
+    if (command.action == Action{RuntimeAction::vrInput}) {
+        auto pose=List(Type("number"));
+        Put(pose,"minItems",7);
+        Put(pose,"maxItems",7);
+        const auto boolean=Type("boolean");
+        const auto number=Type("number");
+        return Struct({{"action",Choice({"sample","recenter"})},{"head",pose},{"left",pose},{"right",pose},
+            {"leftGrip",pose},{"rightGrip",pose},{"lost",boolean},{"floor",boolean},{"resetSpace",boolean},
+            {"leftX",number},{"leftY",number},{"rightX",number},{"rightY",number},
+            {"leftSelect",boolean},{"leftGrab",boolean},{"leftPrimary",boolean},{"leftMenu",boolean},
+            {"rightSelect",boolean},{"rightGrab",boolean},{"rightPrimary",boolean},{"rightMenu",boolean}},{"action"});
+    }
     if (command.action == Action{RuntimeAction::step})
         return Struct({{"ticks", Integer(1, maxStepTicks)}}, {"ticks"});
     if (const auto* action = std::get_if<PersistenceAction>(&command.action)) {
@@ -167,8 +181,8 @@ Value Parameters(const Command& command, const Settings& settings)
 
 Value ResultSchema(const Command& command)
 {
-    if (command.action == Action{RuntimeAction::uiInspect}) return Type("object");
-    if (command.action == Action{RuntimeAction::uiInput}) return Struct({{"handled",Type("boolean")}},{"handled"});
+    if (command.action == Action{RuntimeAction::uiInspect} || command.action == Action{RuntimeAction::vrInspect}) return Type("object");
+    if (command.action == Action{RuntimeAction::uiInput} || command.action == Action{RuntimeAction::vrInput}) return Struct({{"handled",Type("boolean")}},{"handled"});
     if (std::holds_alternative<RuntimeAction>(command.action)) {
         auto result = Struct({{"session", Type("string")}, {"state", Choice({"stopped", "running", "paused"})},
                               {"tick", DecimalSchema()}, {"source", Choice({"", "authored", "fixture"})},
@@ -397,6 +411,8 @@ struct DeveloperApi::Impl {
         const auto* storage = std::get_if<PersistenceAction>(&command.action);
         if (command.action==Action{RuntimeAction::uiInspect} || command.action==Action{RuntimeAction::uiInput})
             return runtime.SupportsUi();
+        if (command.action==Action{RuntimeAction::vrInspect} || command.action==Action{RuntimeAction::vrInput})
+            return runtime.SupportsVr();
         return !storage || persistence.Supports(*storage);
     }
 
@@ -490,6 +506,8 @@ struct DeveloperApi::Impl {
                 const auto source = Get(job.arguments, "source").toString() == "fixture" ? Source::fixture : Source::authored;
                 if (*command==RuntimeAction::uiInspect) result=runtime.InspectUi();
                 else if (*command==RuntimeAction::uiInput) result=Object({{"handled",runtime.InjectUi(job.arguments)}});
+                else if (*command==RuntimeAction::vrInspect) result=runtime.InspectVr();
+                else if (*command==RuntimeAction::vrInput) result=Object({{"handled",runtime.InjectVr(job.arguments)}});
                 else {
                     result = runtime.Execute(*command, source, static_cast<int>(Get(job.arguments, "ticks")));
                     Put(result, "executionMode", mode);

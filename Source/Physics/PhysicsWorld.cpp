@@ -20,6 +20,9 @@
 #include <Jolt/Physics/Collision/ContactListener.h>
 #include <Jolt/Physics/Collision/RayCast.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
@@ -552,8 +555,27 @@ std::vector<CollisionEvent> PhysicsWorld::DrainCollisionEvents()
     return drained;
 }
 
+namespace
+{
+struct SolidBodyFilter final : JPH::BodyFilter {
+    JPH::BodyID excluded;
+    bool ignoreSensors{},dynamicOnly{};
+    bool ShouldCollide(const JPH::BodyID& id) const override { return id!=excluded; }
+    bool ShouldCollideLocked(const JPH::Body& body) const override
+    {
+        return (!ignoreSensors || !body.IsSensor()) && (!dynamicOnly || body.IsDynamic());
+    }
+};
+JPH::BodyID BodyToExclude(const ce::engine::World& world,std::int64_t id)
+{
+    const auto entity=static_cast<entt::entity>(id);
+    const auto& registry=world.Registry();
+    const auto* body=registry.valid(entity) ? registry.try_get<RigidBodyComponent>(entity) : nullptr;
+    return body ? body->jphBody : JPH::BodyID{};
+}
+}
 RaycastHit PhysicsWorld::CastRay(float originX, float originY, float originZ,
-                                 float dirX, float dirY, float dirZ, float maxDistance)
+                                 float dirX, float dirY, float dirZ, float maxDistance,ce::engine::World* world,std::int64_t exclude)
 {
     RaycastHit result;
     const JPH::RVec3 origin(originX, originY, originZ);
@@ -561,7 +583,13 @@ RaycastHit PhysicsWorld::CastRay(float originX, float originY, float originZ,
     const JPH::RRayCast ray(origin, direction);
 
     JPH::RayCastResult hit;
-    if (!impl_->physicsSystem.GetNarrowPhaseQuery().CastRay(ray, hit))
+    SolidBodyFilter filter;
+    if (world) {
+        std::lock_guard lock(world->RegistryMutex());
+        filter.excluded=BodyToExclude(*world,exclude);
+        filter.ignoreSensors=true;
+    }
+    if (!impl_->physicsSystem.GetNarrowPhaseQuery().CastRay(ray,hit,{},{},filter))
         return result;
 
     result.hit = true;
@@ -585,6 +613,61 @@ RaycastHit PhysicsWorld::CastRay(float originX, float originY, float originZ,
     }
 
     return result;
+}
+
+std::int64_t PhysicsWorld::FindInInteractionSphere(ce::engine::World& world,ce::engine::Vec3 center,float radius,
+                                                   std::int64_t exclude,bool dynamicOnly) const
+{
+    SolidBodyFilter filter;
+    {
+        std::lock_guard lock(world.RegistryMutex());
+        filter.excluded=BodyToExclude(world,exclude);
+    }
+    filter.ignoreSensors=true;
+    filter.dynamicOnly=dynamicOnly;
+    const JPH::SphereShape sphere(radius);
+    const JPH::RVec3 position(center.x,center.y,center.z);
+    JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> overlap;
+    impl_->physicsSystem.GetNarrowPhaseQuery().CollideShape(&sphere,JPH::Vec3::sReplicate(1.0f),
+        JPH::RMat44::sTranslation(position),{},position,overlap,{},{},filter);
+    if (!overlap.HadHit()) return -1;
+    std::lock_guard lock(impl_->eventMutex);
+    const auto found=impl_->bodyToEntity.find(overlap.mHit.mBodyID2);
+    return found!=impl_->bodyToEntity.end() ? static_cast<std::int64_t>(entt::to_integral(found->second)) : -1;
+}
+
+bool PhysicsWorld::TeleportWithClearance(ce::engine::World& world,std::int64_t entity,ce::engine::Vec3 feet)
+{
+    const auto handle=static_cast<entt::entity>(entity);
+    SolidBodyFilter filter;
+    {
+        std::lock_guard lock(world.RegistryMutex());
+        if (!world.Registry().valid(handle)) return false;
+        filter.excluded=BodyToExclude(world,entity);
+        filter.ignoreSensors=true;
+    }
+    auto character=impl_->characters.find(handle);
+    JPH::RefConst<JPH::Shape> shape;
+    JPH::Vec3 offset(0,0,0);
+    if (character!=impl_->characters.end()) {
+        shape=character->second->GetShape();
+        offset=shape->GetCenterOfMass();
+    } else {
+        shape=JPH::CapsuleShapeSettings(0.5f,0.30f).Create().Get();
+        offset=JPH::Vec3(0,0.80f,0);
+    }
+    if (!shape) return false;
+    const JPH::RVec3 position(feet.x,feet.y+0.045f,feet.z);
+    JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> overlap;
+    impl_->physicsSystem.GetNarrowPhaseQuery().CollideShape(shape,JPH::Vec3::sReplicate(1.0f),
+        JPH::RMat44::sTranslation(position+JPH::RVec3(offset)),{},position,overlap,{},{},filter);
+    if (overlap.HadHit()) return false;
+    if (!SetPosition(world,entity,feet.x,feet.y+0.045f,feet.z)) return false;
+    if (character!=impl_->characters.end()) {
+        character->second->SetPosition(position);
+        character->second->SetLinearVelocity(JPH::Vec3::sZero());
+    } else SetLinearVelocity(world,entity,0,0,0);
+    return true;
 }
 
 namespace

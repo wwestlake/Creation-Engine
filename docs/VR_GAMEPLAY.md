@@ -1,0 +1,63 @@
+# OpenXR gameplay
+
+ENG-010 adds OpenXR presentation to the game client. Local **Run in VR** submits input to the same in-process authority as **Run Client**. Remote clients submit to the dedicated server. Desktop and VR participants share the same world and each has a separate camera, input state and Game UI session.
+
+## Run the OpenXR Gameplay Lab
+
+1. Open a writable Suite project and select **Game > Create OpenXR Gameplay Lab**. This creates a game and scene, possession slots, a UI definition and FRust scripts in the project VFS.
+2. To enable streaming in local play, set `DJEHUTI_LOCAL_REGION_SIZE=8` and `DJEHUTI_LOCAL_STREAM_RADIUS=1` when launching the editor. Use **Game > Run Client** or **Game > Run in VR**. **Game > Gameplay Presentation** controls the default presentation settings.
+3. For mixed play, start a dedicated server with the same Suite project and game. Start two independent game clients with different credentials and add `--vr` to the headset client's arguments. Use the appropriate player secret in each client shell. The example uses the default loopback bind. [Authoritative gameplay](AUTHORITATIVE_GAMEPLAY.md)
+
+```powershell
+& $server --project $projectId --game 'OpenXR Gameplay Lab' --world openxr-lab --provider memory --gameplay-port 27640 --credentials $accountFile --max-players 2 --region-size 8 --stream-radius 1
+& $editor --join 127.0.0.1 --gameplay-port 27640 --world openxr-lab --player $player --project $projectId --game 'OpenXR Gameplay Lab' --vr --client-output $diagnosticsFile
+```
+
+The Lab includes a practice floor, a secondary region, a movable block, a world console, a player-relative HUD and a controller panel. The authoritative FRust Pod creates render surfaces and a marker through the generated geometry API. Its interaction callback publishes a count to Game UI. The UI FRust script can request a haptic pulse after an interaction.
+
+The default controller bindings use trigger for selection and UI, grip to grab and release, primary button to teleport, and left menu for recenter. Use the left stick to move and the right stick to turn or scroll a targeted list. Available controls vary with the OpenXR interaction profile.
+
+## Presentation and gameplay ownership
+
+The graphics thread owns the OpenXR session, action spaces, frame acquisition and submission. The renderer draws the shared snapshot twice with runtime-supplied eye poses, asymmetric frusta and per-eye resolutions. Each eye has its own depth attachment. Both eyes share render resources including mesh uploads, materials, lights, textures and Game UI rasters. The optional desktop mirror copies the selected eye to the desktop framebuffer. The dedicated server excludes the OpenXR loader and renderer. [OpenXR 1.0 reference guide](https://registry.khronos.org/OpenXR/specs/1.0/refguide/openxr-10-reference-guide.pdf), [Khronos Hello XR](https://github.com/KhronosGroup/OpenXR-SDK-Source/blob/main/src/tests/hello_xr/openxr_program.cpp)
+
+OpenXR and Engine world positions use meters and +Y up. The view looks along local −Z. Apply `worldPosition = trackingOrigin + yawRotation * trackingPosition` and `worldRotation = yawRotation * trackingRotation`. The origin starts from the authoritative player entity's world position. Physical steps preserve horizontal tracking offsets in room-scale mode. Turning pivots around the headset. Standing uses STAGE when available. Seated or LOCAL fallback calibrates to the configured height. VIEW provides the head pose. Recenter calibrates horizontal origin and heading. The same transform applies to all tracked poses independent of streamed cell membership.
+
+The client owner thread bridges tracking into abstract actions, Game UI rays and gameplay requests. It publishes the origin and pointer positions back to the render thread. Losing tracking clears pointer capture and releases manipulation when samples expire. Physical steps affect the local presentation rig. Stick movement and teleport use authoritative movement and collision checks. Optional peer poses are anchor-relative, bounded, rate-limited, filtered by interest, and kept outside durable world records.
+
+A sequenced control message carries select, grab, release or teleport plus its bounded tracking sample. The authority resolves targets with Jolt, checks player permissions and spatial interest, and acts on its normal tick. Close interaction can use a configurable sphere centered on the grip pose. The authority moves held dynamic objects with a capped linear velocity toward their controller-relative hold offset. Jolt still owns collision. Teleport checks range, floor slope, resident interest, permissions and capsule clearance. Interaction offsets, reach, near reach, pointer visibility and haptics are configurable.
+
+## Application and Game UI authoring
+
+Game catalogs may contain `GameplayPresentation` with `presentation` set to `desktop`, `vr` or `both`. Older games default to desktop. The catalog supports seating, room-scale offsets, smooth or snap turn, head/controller/world movement orientation, speed, teleport and remapping of the select, grab, teleport and recenter buttons. Field names and validation bounds are in `Source/VR/PresentationConfig.h`. Runtime discovery reports errors while leaving the client window available. A game configured for both modes can continue in desktop play. A VR-only game waits for an active headset before accepting player movement.
+
+The Interface Designer's **Canvas** settings include VR attachment, scale and pointer interaction. Use **Default** with a world canvas for fixed placement with an optional scene anchor. For **Player**, **Headset**, and either controller, the canvas origin and the two size vectors use the attachment's coordinate frame. Controller canvases use the grip pose. Screen and HUD canvases default to a floating head-relative surface. A focused text input uses the existing text events and data binding. Set its `virtualKeyboard` property to false to provide a different text-entry UI.
+
+## FRust and Developer API
+
+Client UI FRust may declare `extern fn engine_vr_call(operation: String, args: String) -> String;` in its isolated script context. Pass an object encoded as JSON. `inspect` reports session, tracking, actions, pointer and interaction state. `recenter` requests calibration. `haptic` accepts `hand` (0 or 1), `amplitude` and `seconds`. `locomotion` changes local `heading`, `continuous`, `roomScale`, `snap`, `teleport`, `speed`, `turnDegrees` or `turnRate`. Optional `on_vr_frame` and `on_vr_interaction` callbacks execute on the client owner thread. Use the existing `engine_ui_call` with operation `vr.layout` and an `instance` plus optional `attachment`, `origin`, `across`, `down`, `scale` and `interactive`.
+
+Authoritative Pods read the existing `on_gameplay_request` context. The Engine resolves the target before calling the relevant Pod. Request names include `vr.select`, `vr.deselect`, `vr.grab`, `vr.release` and `vr.teleport`.
+
+Developer API `vr.inspect` reports discovery, reference space, tracking, eye configuration, timing, actions, interaction receipts and UI resources. `vr.input` requires control access and an opted-in simulation launch. Set `DJEHUTI_DEV_VR_FIXTURE=1` with the local Developer API runtime fixture or a remote `--vr-sim` client. A `sample` accepts optional `head`, `left`, `right` and grip transforms in `[x,y,z,qx,qy,qz,qw]` order and the controller states shown in command discovery. Use `lost` for an interrupted sample and `resetSpace` for a reference-space change.
+
+## Physical OpenXR acceptance
+
+1. Install and select a Windows OpenXR runtime with PC OpenGL graphics support. Update the headset and display driver using the vendor's procedure.
+2. Connect and wake the headset and controllers. If applicable, start Link or the vendor's PC streaming mode. Confirm positional tracking and the play boundary in the vendor runtime.
+3. Open the Lab in a writable Suite project and verify the world console in local desktop play.
+4. Close desktop play and select **Game > Run in VR**. Record runtime, state, reference space and eye dimensions from `vr.inspect` or client diagnostics. Allow a retry interval after waking the headset.
+5. Compare both eye views, depth, and both desktop mirror choices. Turn the mirror off and verify the headset continues to display.
+6. Move and rotate the head and controllers separately. Verify aim and grip, standing origin, seated height, recenter and tracking loss.
+7. Test room-scale offsets, continuous movement, snap and smooth turn. Cross streamed cells. Teleport to clear floor, then try blocked, out-of-range and steep placements.
+8. Aim at the block, select it twice, grab at close range and at a distance, drag around an obstacle and release. Verify Jolt collision, gravity and one haptic acknowledgment. Then disable haptics.
+9. Activate the world console, open the settings panel, scroll the list, use the virtual keyboard, adjust the slider and dismiss the modal. Check the player HUD and controller panel follow the selected frames.
+10. Start one dedicated server and two independent clients. Cross a streamed cell with one client. Verify VR object manipulation on desktop. Reconnect one participant while the other continues playing.
+11. Exit and reopen VR twice. Check that input and resource counts reset. Suspend or disconnect the headset and resume. Confirm desktop play works with the headset off.
+12. Save the runtime name/version, headset model and refresh rate, OS, driver, CPU/GPU/RAM, resolutions, build, mirror setting, scene and region complexity, client diagnostics, server diagnostics and `openxr-diagnostics.log`. Compare Engine timing with the runtime's own compositor and reprojection counters.
+
+## Timing and limits
+
+`prepareUs` includes CPU preparation and GL calls after OpenXR frame wait and image acquisition. `submitUs` covers the compositor submission call. `gpuUs` samples asynchronous draw timing for both eyes. `processUs` covers the client owner-thread tracking update. `missed` estimates overruns of the predicted display period. Actual missed presents require runtime compositor measurements. Rendering shares the scene snapshot and graphics resources. Each eye issues its own draws and uses independent depth. The software fixture uses two 512 × 512 render targets and nominal 90 Hz predicted timing. It measures the software paths and cannot establish physical headset performance.
+
+Replicated head and hand poses are available to native client code and in remote client diagnostics. Avatar presentation can be authored independently. Room-scale offsets move the local view and controller rays. The authoritative capsule follows stick movement and teleport. The built-in keyboard uses letters, numbers, space and backspace. The mirror supports either eye. Physical headset acceptance remains a separate gate.

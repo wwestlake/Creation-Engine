@@ -3,6 +3,7 @@
 #include <array>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <iostream>
 #include <mutex>
 #include <optional>
@@ -1368,21 +1369,148 @@ void ViewportComponent::PublishFrameSnapshot() {
     frameSnapshotDirty_ = false;
 }
 
+void ViewportComponent::ConfigureGameplayVR(bool requested,bool simulated,const engine::vr::GameplaySettings& settings)
+{
+    std::lock_guard lock(vrGameplayMutex_);
+    vrGameplay_.requested=requested;
+    vrGameplay_.simulated=requested && simulated;
+    vrGameplay_.settings=settings;
+    vrGameplay_.latest={};
+    vrGameplay_.simulatedFrame={};
+    vrGameplay_.haptics.clear();
+    vrGameplay_.pointers={};
+}
+void ViewportComponent::PublishGameplayVR(engine::vr::Origin origin,const std::array<vr::PointerHint,2>& pointers)
+{
+    std::lock_guard lock(vrGameplayMutex_);
+    vrGameplay_.origin=origin;
+    vrGameplay_.pointers=pointers;
+}
+vr::GameplayFrame ViewportComponent::GameplayVRFrame() const
+{
+    std::lock_guard lock(vrGameplayMutex_);
+    return vrGameplay_.latest;
+}
+void ViewportComponent::InjectGameplayVR(engine::vr::FrameState frame)
+{
+    std::lock_guard lock(vrGameplayMutex_);
+    if (vrGameplay_.simulated) vrGameplay_.simulatedFrame=std::move(frame);
+}
+bool ViewportComponent::QueueGameplayHaptic(int hand,float amplitude,float seconds)
+{
+    std::lock_guard lock(vrGameplayMutex_);
+    if (!vrGameplay_.requested || !vrGameplay_.settings.haptics || hand<0 || hand>1 ||
+        vrGameplay_.latest.state!=engine::vr::SessionState::running || vrGameplay_.haptics.size()>=8) return false;
+    vrGameplay_.haptics.push_back({hand,amplitude,seconds});
+    return true;
+}
+
+bool ViewportComponent::prepareSimulatedEyes(engine::vr::FrameState& frame)
+{
+    constexpr int pixels=512;
+    for (std::size_t i=0;i<2;++i) {
+        auto& buffer=simulationEyes_[i];
+        if (!buffer.getFrameBufferID()) {
+            if (!buffer.initialise(openGLContext_,pixels,pixels)) return false;
+            glGenRenderbuffers(1,&simulationDepth_[i]);
+            glBindRenderbuffer(GL_RENDERBUFFER,simulationDepth_[i]);
+            glRenderbufferStorage(GL_RENDERBUFFER,GL_DEPTH_COMPONENT24,pixels,pixels);
+            glBindRenderbuffer(GL_RENDERBUFFER,0);
+            glBindFramebuffer(GL_FRAMEBUFFER,buffer.getFrameBufferID());
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,GL_RENDERBUFFER,simulationDepth_[i]);
+            const bool complete=glCheckFramebufferStatus(GL_FRAMEBUFFER)==GL_FRAMEBUFFER_COMPLETE;
+            glBindFramebuffer(GL_FRAMEBUFFER,openGLContext_.getFrameBufferID());
+            if (!complete) { releaseGameplayVRGraphics(); return false; }
+        }
+        auto& eye=i==0 ? frame.leftEye : frame.rightEye;
+        eye.renderTarget=buffer.getFrameBufferID();
+        eye.renderWidth=eye.renderHeight=pixels;
+    }
+    return true;
+}
+
+void ViewportComponent::releaseGameplayVRGraphics()
+{
+    for (std::size_t i=0;i<simulationEyes_.size();++i) {
+        simulationEyes_[i].release();
+        if (simulationDepth_[i]) glDeleteRenderbuffers(1,&simulationDepth_[i]);
+    }
+    simulationDepth_={};
+    if (vrGpuQuery_) glDeleteQueries(1,&vrGpuQuery_);
+    vrGpuQuery_=0;
+    vrGpuPending_=false;
+}
+
 void ViewportComponent::renderOpenGL() {
-    const bool vrEnabled = vrEditorEnabled_.load(std::memory_order_acquire);
-    if (vrEnabled) {
-        tryInitializeOpenXR();
-    } else if (openXRProvider_ != nullptr) {
-        // This runs on the GL/render thread, the same owner that created
-        // the session and its framebuffer objects.
+    using Clock=std::chrono::steady_clock;
+    const auto us=[](Clock::time_point from) {
+        return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-from).count();
+    };
+    bool gameplay=false, simulated=false;
+    engine::vr::GameplaySettings settings;
+    engine::vr::Origin rig;
+    std::array<vr::PointerHint,2> pointers;
+    std::vector<VRGameplayExchange::Haptic> haptics;
+    {
+        std::lock_guard lock(vrGameplayMutex_);
+        gameplay=vrGameplay_.requested;
+        simulated=vrGameplay_.simulated;
+        settings=vrGameplay_.settings;
+        rig=vrGameplay_.origin;
+        pointers=vrGameplay_.pointers;
+        haptics=std::exchange(vrGameplay_.haptics,{});
+        if (simulated) vrFrame_=vrGameplay_.simulatedFrame;
+    }
+    const bool editorVr=vrEditorEnabled_.load(std::memory_order_acquire) && !gameplay;
+    const bool realVr=(gameplay && !simulated) || editorVr;
+    if (!realVr && openXRProvider_) {
         openXRProvider_->shutdown();
         openXRProvider_.reset();
-        nextOpenXRRetrySeconds_ = 0.0;
+        nextOpenXRRetrySeconds_=0;
     }
-    bool vrFrameActive = false;
-    if (vrEnabled && openXRProvider_ != nullptr) {
-        vrFrameActive = openXRProvider_->beginFrame(vrFrame_);
+    if (!simulated && simulationEyes_[0].getFrameBufferID()) releaseGameplayVRGraphics();
+    if (!gameplay && vrGpuQuery_) releaseGameplayVRGraphics();
+    if (realVr) tryInitializeOpenXR();
+    const bool compositorPacing=gameplay && !simulated && openXRProvider_;
+    if (compositorPacing!=vrCompositorPacing_) {
+        openGLContext_.setSwapInterval(compositorPacing ? 0 : 1);
+        vrCompositorPacing_=compositorPacing;
     }
+    const bool vrBegun=openXRProvider_ && realVr && openXRProvider_->beginFrame(vrFrame_);
+    const auto begun=Clock::now();
+    auto state=openXRProvider_ ? openXRProvider_->sessionState() : engine::vr::SessionState::unavailable;
+    if (simulated) {
+        state=vrFrame_.headTracked ? engine::vr::SessionState::running : engine::vr::SessionState::ready;
+        if (vrFrame_.headTracked && vrFrame_.shouldRender && !prepareSimulatedEyes(vrFrame_)) vrFrame_.shouldRender=false;
+    }
+    const bool vrFrameActive=(vrBegun || simulated) && vrFrame_.shouldRender && vrFrame_.leftEye.renderTarget && vrFrame_.rightEye.renderTarget;
+    for (const auto& request : haptics)
+        if (openXRProvider_) openXRProvider_->vibrate(request.hand,request.amplitude,request.seconds);
+    const auto publish=[&](std::int64_t submission,std::int64_t gpu,bool rendered) {
+        if (!gameplay) return;
+        std::lock_guard lock(vrGameplayMutex_);
+        if (!vrGameplay_.requested || simulated!=vrGameplay_.simulated) return;
+        auto& latest=vrGameplay_.latest;
+        if (vrBegun || simulated) latest.tracking=vrFrame_;
+        else latest.tracking=engine::vr::FrameState{};
+        latest.state=state;
+        latest.simulated=simulated;
+        if (simulated) { latest.runtime="software fixture"; latest.referenceSpace=vrFrame_.floorOrigin ? "stage" : "local"; }
+        else if (openXRProvider_) {
+            latest.runtime=openXRProvider_->runtimeName();
+            latest.referenceSpace=openXRProvider_->referenceSpace();
+            latest.error=openXRProvider_->diagnostic();
+        }
+        ++latest.samples;
+        if (rendered) { ++latest.frames; latest.eyePasses+=2; }
+        latest.preparationUs=us(begun)-submission;
+        latest.submissionUs=submission;
+        if (gpu>=0) latest.gpuUs=gpu;
+        if (rendered && vrFrame_.displayPeriodSeconds>0 &&
+            static_cast<double>(std::max(gpu,latest.preparationUs+submission))*0.000001>vrFrame_.displayPeriodSeconds) ++latest.missed;
+    };
+    const auto rigPosition=gameplay ? juce::Vector3D<float>{rig.position.x,rig.position.y,rig.position.z} : vrRigPosition_;
+    const auto rigYaw=gameplay ? rig.yaw : vrRigYaw_;
     // Must be set every frame, not once at context creation: JUCE's own
     // OpenGLGraphicsContext composites this component's 2D paint() on the
     // same context immediately after this callback returns each frame,
@@ -1406,7 +1534,7 @@ void ViewportComponent::renderOpenGL() {
         glViewport(0, 0, static_cast<GLsizei>(vrFrame_.leftEye.renderWidth),
                    static_cast<GLsizei>(vrFrame_.leftEye.renderHeight));
     } else {
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glBindFramebuffer(GL_FRAMEBUFFER, openGLContext_.getFrameBufferID());
         glViewport(0, 0, juce::roundToInt(scale * static_cast<float>(renderSurfaceHost_.getWidth())),
                    juce::roundToInt(scale * static_cast<float>(renderSurfaceHost_.getHeight())));
     }
@@ -1415,7 +1543,12 @@ void ViewportComponent::renderOpenGL() {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     if (shaderComposer_ == nullptr) {
-        if (vrFrameActive) openXRProvider_->submitFrame(vrFrame_);
+        if (vrBegun) {
+            auto blank=vrFrame_; blank.shouldRender=false;
+            openXRProvider_->submitFrame(blank);
+        }
+        glBindFramebuffer(GL_FRAMEBUFFER,openGLContext_.getFrameBufferID());
+        publish(0,-1,false);
         return;
     }
 
@@ -1423,12 +1556,22 @@ void ViewportComponent::renderOpenGL() {
     const float deltaSeconds = static_cast<float>(nowSeconds - lastFrameTimeSeconds_);
     lastFrameTimeSeconds_ = nowSeconds;
     freeCamera_.Update(deltaSeconds);
-    if (vrFrameActive) {
+    if (vrFrameActive && editorVr) {
         updateVREditorRig(deltaSeconds);
         updateVRInteraction();
         uploadVRWands();
         uploadVRTransformGizmo();
         uploadVREditorCart();
+    } else if (vrFrameActive && gameplay) {
+        for (std::size_t hand=0;hand<vrWands_.size();++hand) {
+            const auto& aim=pointers[hand];
+            vrWands_[hand]={};
+            vrWands_[hand].active=aim.visible;
+            vrWands_[hand].start={aim.from.x,aim.from.y,aim.from.z};
+            vrWands_[hand].end={aim.to.x,aim.to.y,aim.to.z};
+        }
+        vrHoverActive_=false;
+        uploadVRWands();
     } else {
         copyDesktopGizmoForRender();
         uploadVRTransformGizmo();
@@ -1442,7 +1585,7 @@ void ViewportComponent::renderOpenGL() {
     const auto cameraTarget = freeCamera_.Target();
     camera_.SetLookAt(cameraPos, cameraTarget);
     if (vrFrameActive) {
-        ConfigureVRCamera(camera_, vrFrame_.leftEye, vrRigPosition_, vrRigYaw_, vrRigPitch_);
+        ConfigureVRCamera(camera_, vrFrame_.leftEye, gameplay ? rigPosition : vrRigPosition_, gameplay ? rigYaw : vrRigYaw_, gameplay ? 0.0f : vrRigPitch_);
     }
 
     {
@@ -1451,6 +1594,25 @@ void ViewportComponent::renderOpenGL() {
         lastCameraForward_ = cameraTarget - cameraPos; // Target() = Position() + Forward(), already unit length.
     }
 
+    std::int64_t gpuMicros=-1;
+    bool measureGpu=false;
+    if (gameplay && vrFrameActive) {
+        if (!vrGpuQuery_) glGenQueries(1,&vrGpuQuery_);
+        if (vrGpuPending_) {
+            GLuint available{};
+            glGetQueryObjectuiv(vrGpuQuery_,GL_QUERY_RESULT_AVAILABLE,&available);
+            if (available) {
+                GLuint64 nanoseconds{};
+                glGetQueryObjectui64v(vrGpuQuery_,GL_QUERY_RESULT,&nanoseconds);
+                gpuMicros=static_cast<std::int64_t>(nanoseconds/1000);
+                vrGpuPending_=false;
+            }
+        }
+        if (vrGpuQuery_ && !vrGpuPending_) {
+            glBeginQuery(GL_TIME_ELAPSED,vrGpuQuery_);
+            measureGpu=true;
+        }
+    }
     if (gridProgram_ != nullptr) {
         gridProgram_->use();
         gridProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
@@ -1692,16 +1854,16 @@ void ViewportComponent::renderOpenGL() {
     };
     drawMeshes(camera_, camera_.Position());
     drawUi();
-    drawVREditorCart(camera_);
+    if (!gameplay) drawVREditorCart(camera_);
     drawVRWands(camera_);
-    drawVRTransformGizmo(camera_);
+    if (!gameplay || !vrFrameActive) drawVRTransformGizmo(camera_);
 
     if (vrFrameActive) {
         glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(vrFrame_.rightEye.renderTarget));
         glViewport(0, 0, static_cast<GLsizei>(vrFrame_.rightEye.renderWidth),
                    static_cast<GLsizei>(vrFrame_.rightEye.renderHeight));
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        ConfigureVRCamera(camera_, vrFrame_.rightEye, vrRigPosition_, vrRigYaw_, vrRigPitch_);
+        ConfigureVRCamera(camera_, vrFrame_.rightEye, gameplay ? rigPosition : vrRigPosition_, gameplay ? rigYaw : vrRigYaw_, gameplay ? 0.0f : vrRigPitch_);
         if (gridProgram_ != nullptr) {
             gridProgram_->use();
             gridProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
@@ -1711,19 +1873,44 @@ void ViewportComponent::renderOpenGL() {
         }
         drawMeshes(camera_, camera_.Position());
         drawUi();
-        drawVREditorCart(camera_);
+        if (!gameplay) drawVREditorCart(camera_);
         drawVRWands(camera_);
-        drawVRTransformGizmo(camera_);
+        if (!gameplay) drawVRTransformGizmo(camera_);
     }
 
+    if (measureGpu) { glEndQuery(GL_TIME_ELAPSED); vrGpuPending_=true; }
+    if (vrFrameActive && gameplay && settings.mirror!=engine::vr::Mirror::off) {
+        const auto& eye=settings.mirror==engine::vr::Mirror::left ? vrFrame_.leftEye : vrFrame_.rightEye;
+        const auto width=juce::roundToInt(scale*renderSurfaceHost_.getWidth());
+        const auto height=juce::roundToInt(scale*renderSurfaceHost_.getHeight());
+        glBindFramebuffer(GL_READ_FRAMEBUFFER,static_cast<GLuint>(eye.renderTarget));
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER,openGLContext_.getFrameBufferID());
+        glBlitFramebuffer(0,0,eye.renderWidth,eye.renderHeight,0,0,width,height,GL_COLOR_BUFFER_BIT,GL_LINEAR);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER,openGLContext_.getFrameBufferID());
+    if (vrFrameActive && gameplay && settings.mirror==engine::vr::Mirror::off) glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     LogGLErrors("draw");
-    if (vrFrameActive) openXRProvider_->submitFrame(vrFrame_);
+    std::int64_t submitTime=0;
+    if (vrBegun) {
+        const auto submitStart=Clock::now();
+        openXRProvider_->submitFrame(vrFrame_);
+        submitTime=us(submitStart);
+    }
+    publish(submitTime,gpuMicros,vrFrameActive);
+    if (openXRProvider_ && state==engine::vr::SessionState::lost) {
+        openXRProvider_->shutdown();
+        openXRProvider_.reset();
+        nextOpenXRRetrySeconds_=nowSeconds+2.0;
+    }
 }
 
 void ViewportComponent::tryInitializeOpenXR()
 {
-    if (!vrEditorEnabled_.load(std::memory_order_acquire))
-        return;
+    bool seated=false;
+    {
+        std::lock_guard lock(vrGameplayMutex_);
+        seated=vrGameplay_.requested && vrGameplay_.settings.seated;
+    }
     if (openXRProvider_ != nullptr)
         return;
 
@@ -1735,7 +1922,12 @@ void ViewportComponent::tryInitializeOpenXR()
     // asleep. Limit retries to one deliberate attempt every five seconds.
     nextOpenXRRetrySeconds_ = nowSeconds + 5.0;
     auto provider = std::make_unique<vr::OpenXRProvider>();
-    if (!provider->initialize() || !provider->initializeOpenGL(openGLContext_.getRawContext())) {
+    if (!provider->initialize() || !provider->initializeOpenGL(openGLContext_.getRawContext(),seated)) {
+        {
+            std::lock_guard lock(vrGameplayMutex_);
+            vrGameplay_.latest.runtime=provider->runtimeName();
+            vrGameplay_.latest.error=provider->diagnostic();
+        }
         std::cout << "[vr] OpenXR headset not ready; will retry automatically." << std::endl;
         provider->shutdown();
         return;
@@ -1753,6 +1945,7 @@ void ViewportComponent::PublishGameUi(std::vector<gameui::WorldPanel> panels)
 }
 
 void ViewportComponent::openGLContextClosing() {
+    releaseGameplayVRGraphics();
     gameUiRenderer_.release();
     gameUiTextureCount_.store(0,std::memory_order_relaxed);
     generatedMeshes_.clear();

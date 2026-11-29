@@ -39,6 +39,8 @@ bool GameplayClient::Connect(juce::String& error)
     document_ = {};
     application_ = Object();
     lastRequest_ = Message{};
+    vrResult_=Message{}; vrPlayers_=Message{}; vrSequence_=trackingSequence_=vrTick_=0;
+    vrTrackingSent_=vrReceived_={}; trackingSent_=false;
     spatialAssembly_.reset();
     lastSpatialParts_ = 0;
     baselinePoses_.clear();
@@ -132,6 +134,14 @@ void GameplayClient::Receive(Lane lane, const Message& message)
             if (!Synchronize(message)) Reject("Invalid authoritative world snapshot.");
             return;
         }
+        if (type=="vr_result" && state_==State::active) {
+            if (ExactFields(message,{"type","seq","ok","target","action","hand"}) ||
+                ExactFields(message,{"type","seq","ok","target"})) {
+                const auto seq=Integer(Get(message,"seq"),1,vrSequence_);
+                if (seq && Get(message,"ok").isBool()) vrResult_=message;
+            }
+            return;
+        }
         if (type == "result" && state_ == State::active) {
             const auto seq = Integer(Get(message, "seq"), 1, requestSequence_);
             const auto ok = Get(message, "ok");
@@ -142,6 +152,23 @@ void GameplayClient::Receive(Lane lane, const Message& message)
             return;
         }
         Reject("Unexpected reliable gameplay message.");
+        return;
+    }
+    if (type=="vr_players" && state_==State::active && ExactFields(message,{"type","tick","players"})) {
+        const auto tick=Integer(Get(message,"tick"),vrTick_+1,maximumValue);
+        const auto rows=Get(message,"players");
+        if (tick && rows.isArray() && rows.getArray()->size()<=maximumConnections) {
+            juce::Array<Message> completed;
+            for (const auto& row : *rows.getArray()) {
+                const auto entity=Get(row,"entity").toString();
+                engine::vr::Tracking tracking;
+                if (Identifier(entity,128) && poses_.contains(entity) && DecodeTracking(Get(row,"tracking"),tracking))
+                    completed.add(row);
+            }
+            vrPlayers_=Message(completed);
+            vrTick_=*tick;
+            vrReceived_=Clock::now();
+        }
         return;
     }
     if (type == "frame" && state_ == State::active && !Update(message))
@@ -234,6 +261,26 @@ bool GameplayClient::Request(const juce::String& name, const juce::String& targe
     return Send(Lane::control, lastRequest_);
 }
 
+bool GameplayClient::SubmitTracking(const engine::vr::Tracking& tracking)
+{
+    const auto now=Clock::now();
+    if (state_!=State::active || (!tracking.headValid && !trackingSent_)
+        || (tracking.headValid && now-vrTrackingSent_<std::chrono::milliseconds(62))) return false;
+    vrTrackingSent_=now;
+    trackingSent_=tracking.headValid;
+    return Send(Lane::state,Object({{"type","vr_pose"},{"seq",Wire(++trackingSequence_)},{"tracking",EncodeTracking(tracking)}}));
+}
+bool GameplayClient::RequestVr(engine::vr::Command command,int hand,const engine::vr::Tracking& pose)
+{
+    return state_==State::active && hand>=0 && hand<=1
+        && Send(Lane::control,Object({{"type","vr_request"},{"seq",Wire(++vrSequence_)},
+            {"action",CommandName(command)},{"hand",hand},{"tracking",EncodeTracking(pose)}}));
+}
+Message GameplayClient::ObservedVrPlayers() const
+{
+    return Clock::now()-vrReceived_<std::chrono::milliseconds(500) ? vrPlayers_ : Message(juce::Array<Message>{});
+}
+
 bool GameplayClient::RetryLastRequest()
 {
     return state_ == State::active && !lastRequest_.isVoid() && Send(Lane::control, lastRequest_);
@@ -277,6 +324,6 @@ Message GameplayClient::Inspect() const
     return Object({{"state", states[static_cast<int>(state_)]}, {"reason", reason_}, {"player", settings_.player},
         {"world", settings_.world}, {"scene", scene_}, {"entity", entity_}, {"base", Wire(baseline_)},
         {"tick", Wire(tick_)}, {"poses", EncodePoses(poses_)}, {"application", application_}, {"resultSeq", Wire(resultSequence_)},
-        {"resultOk", requestAccepted_}, {"spatialParts", lastSpatialParts_}, {"surfaces", Message(std::move(surfaces))}});
+        {"resultOk", requestAccepted_},{"vrResult",vrResult_},{"vrPlayers",ObservedVrPlayers()}, {"spatialParts", lastSpatialParts_}, {"surfaces", Message(std::move(surfaces))}});
 }
 } // namespace ce::gameplay

@@ -51,6 +51,9 @@ struct ControllerState {
     bool menuPressed = false;
     bool primaryPressed = false;
     Vec3 thumbstick{};
+    Pose gripPose{};
+    bool gripTracked=false;
+    float trigger{}, squeeze{};
 };
 
 struct HandState {
@@ -94,6 +97,11 @@ struct FrameState {
     // display a particular frame. In that case the application must still end
     // the frame, but must not acquire, render, or submit eye layers.
     bool shouldRender = false;
+    bool headTracked = false;
+    bool floorOrigin = false;
+    std::uint64_t referenceSpaceGeneration = 0;
+    double displayPeriodSeconds = 0;
+    Pose head{};
     View leftEye{};
     View rightEye{};
     ControllerState leftController{};

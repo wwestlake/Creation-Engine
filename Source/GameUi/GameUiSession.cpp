@@ -21,7 +21,6 @@ struct ScriptScope {
 };
 constexpr auto scriptSlot="game-ui";
 constexpr auto documentEntry="ui/interfaces.json";
-constexpr auto demoScriptEntry="ui/demo.frust";
 
 Vec3 cast(juce::Vector3D<float> v) { return {v.x,v.y,v.z}; }
 Plane transform(const juce::Matrix3D<float>& m,const Plane& p)
@@ -108,22 +107,24 @@ juce::StringArray ProjectUi::resources() const
     entries.sort(true);
     return entries;
 }
-bool ProjectUi::installDemo(Definition& document,String& error)
+bool ProjectUi::installDemo(Definition& document,String& error,bool immersive)
 {
     if (!project_.isValid()) { error="Open a game project before installing the demonstration."; return false; }
-    const auto script=demonstrationScript();
-    if (!project_.containsEntry(game_.assetRoot()+demoScriptEntry)
-        && !project_.writeEntry(game_.assetRoot()+demoScriptEntry,
+    document=demonstration(immersive);
+    const auto script=demonstrationScript(immersive);
+    const auto scriptPath=game_.assetRoot()+document.script;
+    if (!project_.containsEntry(scriptPath)
+        && !project_.writeEntry(scriptPath,
             juce::MemoryBlock(script.toRawUTF8(),script.getNumBytesAsUTF8()))) {
         error=project_.getLastWriteError(); return false;
     }
-    document=demonstration();
     return true;
 }
 
 Session::Session()
 {
     script_.registerHostFunction("engine_ui_call",reinterpret_cast<void*>(&Session::hostCall));
+    script_.registerHostFunction("engine_vr_call",reinterpret_cast<void*>(&Session::hostVr));
     script_.registerHostFunction("engine_ui_event",reinterpret_cast<void*>(&Session::hostEvent));
     runtime_.setHandler([this](const auto& name,const auto&) { call(name); });
 }
@@ -172,7 +173,8 @@ bool Session::open(Definition definition,Resources::Read provider,bool demo,Stri
     if (entry.isNotEmpty()) {
         juce::MemoryBlock bytes;
         String content;
-        if (demo && entry==demoScriptEntry) content=demonstrationScript();
+        if (demo && (entry=="ui/demo.frust" || entry=="ui/vr-demo.frust"))
+            content=demonstrationScript(entry=="ui/vr-demo.frust");
         else if (provider_ && provider_(entry,bytes) && bytes.getSize()<=512*1024) content=bytes.toString();
         if (content.isEmpty() || !compile(entry,content,error)) {
             if (error.isEmpty()) error="The interface FRust source could not be loaded.";
@@ -232,6 +234,15 @@ const char* Session::hostCall(const char* operation,const char* json)
         return returnString(juce::JSON::toString(failure("Invalid UI arguments."),true));
     return returnString(juce::JSON::toString(current->command(String(operation),request),true));
 }
+const char* Session::hostVr(const char* operation,const char* json)
+{
+    if (!current || !operation || !json || !current->vrBridge_) return "";
+    const auto payload=String::fromUTF8(json);
+    var request;
+    if (payload.length()>4096 || !juce::JSON::parse(payload,request).wasOk() || !request.isObject())
+        return returnString(juce::JSON::toString(failure("Invalid VR arguments."),true));
+    return returnString(juce::JSON::toString(current->vrBridge_(operation,request),true));
+}
 const char* Session::hostEvent()
 {
     auto result=object();
@@ -254,6 +265,7 @@ var Session::command(const String& operation,const var& a)
     auto* item=runtime_.find(name);
     if (!item) return failure("Unknown interface instance.");
     if (operation=="show") { item->show(flag(a,"visible",true)); return answer(true); }
+    if (operation=="vr.layout") return answer(item->configureVr(a));
     if (operation=="focus") return answer(item->setFocus(id));
     if (operation=="create") {
         const auto kind=text(a,"kind");

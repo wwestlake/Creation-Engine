@@ -132,6 +132,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
 {
     if (runner_.IsPlaying()) return false;
     error_.clear();
+    vr_=source.game.vr;
     Checkpoint restored;
     if (!store_.Open(error_) || !store_.Restore(restored, error_)) return false;
     if (restored.state.isValid()) {
@@ -301,6 +302,8 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
         return;
     }
 
+    if (ReadVrInput(id,client,lane,message)) return;
+
     if (type == "input" && lane == Lane::state && ExactFields(message, {"type", "seq", "x", "z", "jump"})) {
         const auto seq = Integer(Get(message, "seq"), 1, maximumSequence);
         const auto x = Integer(Get(message, "x"), -1000, 1000), z = Integer(Get(message, "z"), -1000, 1000);
@@ -406,6 +409,10 @@ void WorldSession::Leave(Client& client)
     client.identity = {};
     client.input = {};
     client.requests.clear();
+    client.vrRequests.clear();
+    client.held={};
+    client.selected={};
+    client.tracking={};
     client.spatialOutput.clear();
 }
 
@@ -514,7 +521,8 @@ void WorldSession::ApplyInputs()
         if (client.identity.playerId.isEmpty()) continue;
         auto& player = players_.at(client.identity.playerId);
         auto input = now - client.lastInput < idleInputTimeout ? client.input : Input{};
-        if (!client.identity.mayMove) input = {};
+        if (!client.identity.mayMove || (vr_.presentation==engine::vr::Presentation::immersive
+                && (!client.tracking.headValid || now-client.trackingAt>=idleInputTimeout))) input = {};
         const float length = std::max(1000.0f, std::hypot(static_cast<float>(input.x), static_cast<float>(input.z)));
         const float vx = policy_.movementSpeed * static_cast<float>(input.x) / length;
         const float vz = policy_.movementSpeed * static_cast<float>(input.z) / length;
@@ -624,6 +632,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         for (const auto& input : characterInputs_)
             physics_.UpdateCharacter(world_, input.handle, input.x, input.z, input.jump, dt);
         ApplyRequests();
+        ApplyVrRequests();
         if (hooks.afterPhysics) hooks.afterPhysics(dt);
     }, [&] {
         if (hooks.beforeSceneChange) hooks.beforeSceneChange();
@@ -635,6 +644,8 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         for (auto& [id, client] : clients_) {
             (void)id;
             client.synchronize = true;
+            client.held={};
+            client.selected={};
             if (client.identity.playerId.isNotEmpty()) {
                 CreateController(client);
                 Dispatch("on_player_joined", client.identity.playerId, players_.at(client.identity.playerId).entityId);

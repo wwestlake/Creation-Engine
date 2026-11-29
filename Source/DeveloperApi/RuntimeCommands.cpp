@@ -13,6 +13,17 @@ bool RuntimeCommands::InjectUi(const Value& command) const
     return operations_.injectUi(command);
 }
 
+Value RuntimeCommands::InspectVr() const
+{
+    if (!operations_.inspectVr) Reject("unsupported","This runtime has no VR presentation.",409);
+    return operations_.inspectVr();
+}
+bool RuntimeCommands::InjectVr(const Value& command) const
+{
+    if (!operations_.injectVr) Reject("unsupported","This runtime has no simulated VR input.",409);
+    return operations_.injectVr(command);
+}
+
 Value RuntimeCommands::Inspect() const
 {
     const auto state = operations_.phase();
@@ -75,6 +86,8 @@ Value RuntimeCommands::Execute(RuntimeAction action, Source source, int ticks)
         case RuntimeAction::inspect:
         case RuntimeAction::uiInspect:
         case RuntimeAction::uiInput:
+        case RuntimeAction::vrInspect:
+        case RuntimeAction::vrInput:
             break;
     }
     lastError_.clear();

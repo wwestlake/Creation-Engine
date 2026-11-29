@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PhysicsComponents.h"
+#include "engine/math.h"
 
 #include <entt/entt.hpp>
 
@@ -106,7 +107,11 @@ public:
     // return one scalar (Decision 5's note on the single-scalar-return
     // constraint).
     RaycastHit CastRay(float originX, float originY, float originZ,
-                       float dirX, float dirY, float dirZ, float maxDistance);
+                       float dirX, float dirY, float dirZ, float maxDistance,
+                       ce::engine::World* world = nullptr, std::int64_t exclude = -1);
+    std::int64_t FindInInteractionSphere(ce::engine::World&,ce::engine::Vec3 center,float radius,
+                                         std::int64_t exclude,bool dynamicOnly) const;
+    bool TeleportWithClearance(ce::engine::World&,std::int64_t entity,ce::engine::Vec3 feet);
 
     // Each takes World& (not stored) purely to validate the entity id and
     // look up its RigidBodyComponent -- a no-op if the entity has no body

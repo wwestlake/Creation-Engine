@@ -2,6 +2,7 @@
 
 #include "GameplayStore.h"
 #include "GameplayTransport.h"
+#include "VrProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "engine/math.h"
 
@@ -67,6 +68,9 @@ public:
     bool AdmitLocal();
     bool SubmitLocal(Input input);
     Message PublishedApplication() const;
+    bool SubmitLocalTracking(const engine::vr::Tracking&);
+    bool SubmitLocalVrRequest(engine::vr::Command,int hand);
+    Message LocalVrResult() const;
     bool SubmitLocalRequest(const juce::String& name, const juce::String& entity);
     juce::String LocalEntity() const;
     std::int64_t LocalHandle() const;
@@ -92,6 +96,14 @@ private:
         bool closeRequested = false, synchronize = true;
         Poses baselinePoses;
         std::vector<Request> requests;
+        engine::vr::Tracking tracking;
+        Clock::time_point trackingAt{}, lastVrAction{};
+        std::int64_t trackingSeq{}, vrSequence{};
+        std::vector<VrRequest> vrRequests;
+        std::array<juce::String,2> held,selected;
+        std::array<engine::Vec3,2> gripOffset{};
+        bool sentTracking{};
+        Message vrResult;
         std::deque<std::string> spatialOutput;
         Clock::time_point spatialDeadline{};
         std::uint64_t spatialGeneration = 0;
@@ -104,6 +116,10 @@ private:
     void Leave(Client& client);
     void ApplyInputs();
     void ApplyRequests();
+    bool ReadVrInput(ConnectionId,Client&,Lane,const Message&);
+    void ApplyVrRequests();
+    bool ApplyVrRequest(Client&,const VrRequest&,juce::String& target);
+    void PublishTracking(ConnectionId,const Poses&);
     void CreateController(Client& client);
     bool ApplyRequest(const Client& client, const Request& request);
     void Publish(bool initialOnly = false);
@@ -133,6 +149,7 @@ private:
     runtime::RuntimeWorldRunner& runner_;
     GameplayStore& store_;
     SessionPolicy policy_;
+    engine::vr::GameplaySettings vr_;
     Transport transport_;
     std::unique_ptr<SpatialWorld> spatial_;
     struct GeometryDraft { juce::String entity; std::int64_t kind; scene::GeometryData data; };

@@ -1,0 +1,25 @@
+manifest "{\"name\":\"vr-gameplay-fixture\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
+extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
+extern fn engine_gameplay_read_int(key: String) -> i64;
+extern fn engine_gameplay_write_int(key: String, value: i64) -> bool;
+extern fn engine_runtime_entity_create(name: String, x: f64, y: f64, z: f64, behavior: String) -> String;
+extern fn engine_geometry_begin(id: String, kind: i64, material: String) -> bool;
+extern fn engine_geometry_vertex(x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f64, u: f64, v: f64) -> bool;
+extern fn engine_geometry_index(index: i64) -> bool;
+extern fn engine_geometry_finish(commit: bool) -> bool;
+
+pub fn on_gameplay_request(tick: i64) -> i64 = {
+    let total = engine_gameplay_read_int("total") + 1;
+    engine_gameplay_write_int("total", total);
+    engine_gameplay_publish_int("total", total);
+    if total == 1 {
+        let id = engine_runtime_entity_create("demo-marker", -2.0, 0.2, 0.5, "");
+        engine_geometry_begin(id, 0, "");
+        engine_geometry_vertex(-0.5, 0.0, -0.5, 0.0, 1.0, 0.0, 0.0, 0.0);
+        engine_geometry_vertex(-0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 0.0, 1.0);
+        engine_geometry_vertex(0.5, 0.0, 0.5, 0.0, 1.0, 0.0, 1.0, 1.0);
+        engine_geometry_index(0); engine_geometry_index(1); engine_geometry_index(2);
+        engine_geometry_finish(true)
+    } else { true };
+    tick
+}

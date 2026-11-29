@@ -5,6 +5,7 @@
 #include <creation/assets/ProjectSession.h>
 
 #include "engine/world.h"
+#include "engine/vr_gameplay.h"
 
 namespace juce { class ValueTree; }
 
@@ -55,6 +56,7 @@ struct GameDocumentInfo
     juce::Array<SceneDocumentInfo> scenes;
     juce::Array<RequiredPackInfo> requiredPacks;
     juce::Array<PlayerSlotInfo> playerSlots;
+    engine::vr::GameplaySettings vr;
 
     // Input mappings are suite assets. A new Game pins the packaged mapping
     // it was created with; a designer edit publishes a project-owned asset

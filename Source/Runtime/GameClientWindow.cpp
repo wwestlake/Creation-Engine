@@ -15,10 +15,10 @@ namespace ce::runtime
 GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneState,
                                      project::GameDocumentInfo game, project::SceneDocumentInfo scene,
                                      creation::assets::ProjectSession projectSession,
-                                     creation::suite::SuiteSettings suiteSettings, bool autoStart)
+                                     creation::suite::SuiteSettings suiteSettings, bool autoStart, bool requestVr)
     : clientNumber_(clientNumber), projectSession_(std::move(projectSession)), suiteSettings_(std::move(suiteSettings)),
       game_(std::move(game)), scene_(std::move(scene)), initialState_(std::move(sceneState)),
-      viewport_(world_, interactions_, viewport_)
+      viewport_(world_, interactions_, viewport_), requestVr_(requestVr)
 {
     physicsWorld_.AttachToWorld(world_);
     frustHost_.setInputActionSystem(&inputActionSystem_);
@@ -73,10 +73,13 @@ developer::RuntimeOperations GameClientContent::RuntimeOperations()
             auto diagnostics = RuntimeDiagnostics(runtimeWorldRunner_, world_, fixture_);
             if (authority_) developer::Put(diagnostics, "gameplay", authority_->Diagnostics());
             Put(diagnostics,"gameUi",gameUi_.inspect());
+            Put(diagnostics,"vr",gameplayVr_.inspect());
             return diagnostics;
         },
         [this] { return gameUi_.inspect(); },
-        [this](const auto& command) { return gameUi_.inject(command); }
+        [this](const auto& command) { return gameUi_.inject(command); },
+        [this] { return gameplayVr_.inspect(); },
+        [this](const auto& command) { return gameplayVr_.inject(command); }
     };
 }
 
@@ -127,6 +130,10 @@ bool GameClientContent::Start(developer::Source requested)
     }
     phase_ = developer::Phase::running;
     viewport_.SetPlaying(true);
+    auto settings=game_.vr;
+    const bool simulated=fixture_ && vr::SimulationEnabled();
+    if (simulated) settings.presentation=engine::vr::Presentation::both;
+    gameplayVr_.start(settings,requestVr_ || simulated || settings.presentation==engine::vr::Presentation::immersive,simulated);
     auto assets=std::make_shared<gameui::ProjectUi>(projectSession_,game_);
     gameui::Definition ui;
     juce::String uiError;
@@ -160,6 +167,7 @@ bool GameClientContent::Stop()
     } else {
         runtimeWorldRunner_.Stop();
     }
+    gameplayVr_.stop();
     gameUi_.clear();
     phase_ = developer::Phase::stopped;
     return true;
@@ -203,6 +211,11 @@ void GameClientContent::timerCallback()
     if (phase_ == developer::Phase::running)
         Tick();
     if (phase_!=developer::Phase::stopped) gameUi_.update();
+    if (phase_==developer::Phase::running && game_.vr.presentation==engine::vr::Presentation::immersive) {
+        const auto state=viewport_.GameplayVRFrame();
+        hud_.setText(state.state==engine::vr::SessionState::running ? "VR session active" : "Waiting for an OpenXR headset",
+                     juce::dontSendNotification);
+    }
     viewport_.PublishFrameSnapshot();
     viewport_.repaint();
 }
@@ -224,6 +237,7 @@ void GameClientContent::Tick()
         {}
     };
     if (!authority_ || fixture_) {
+        gameplayVr_.update({},0);
         runtimeWorldRunner_.Tick(hooks);
         return;
     }
@@ -232,10 +246,27 @@ void GameClientContent::Tick()
     const float forwards = static_cast<float>(level("MoveForward") - level("MoveBackward"));
     const auto view = viewport_.CameraForward();
     const float yaw = std::atan2(view.x, -view.z);
-    authority_->SubmitLocal({juce::jlimit(-1000, 1000, juce::roundToInt(sideways * std::cos(yaw) + forwards * std::sin(yaw))),
+    engine::Vec3 anchor{};
+    float playerYaw{};
+    const auto handle=authority_->LocalHandle();
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        if (handle>=0)
+            if (const auto* transform=world_.Registry().try_get<engine::Transform>(static_cast<entt::entity>(handle))) {
+                anchor=transform->position;
+                playerYaw=transform->eulerRotationRadians.y;
+            }
+    }
+    const auto immersive=gameplayVr_.update(anchor,playerYaw,{
+        [this](const auto& tracking){authority_->SubmitLocalTracking(tracking);},
+        [this](auto command,int hand,const auto&){return authority_->SubmitLocalVrRequest(command,hand);},
+        [this]{return authority_->LocalVrResult();}
+    });
+    const gameplay::Input desktop{juce::jlimit(-1000, 1000, juce::roundToInt(sideways * std::cos(yaw) + forwards * std::sin(yaw))),
                              juce::jlimit(-1000, 1000, juce::roundToInt(sideways * std::sin(yaw) - forwards * std::cos(yaw))),
-                             inputActionSystem_.IsActionActive("Jump")});
-    if (inputActionSystem_.WasActionPressed("Interact")) {
+                             inputActionSystem_.IsActionActive("Jump")};
+    authority_->SubmitLocal(immersive.value_or(desktop));
+    if (!immersive && inputActionSystem_.WasActionPressed("Interact")) {
         juce::String target;
         {
             std::lock_guard lock(world_.RegistryMutex());
@@ -278,7 +309,7 @@ void GameClientContent::updatePlayerCamera()
 GameClientWindow::GameClientWindow(int clientNumber, juce::ValueTree sceneState,
                                    project::GameDocumentInfo game, project::SceneDocumentInfo scene,
                                    creation::assets::ProjectSession projectSession,
-                                   creation::suite::SuiteSettings suiteSettings, bool autoStart)
+                                   creation::suite::SuiteSettings suiteSettings, bool autoStart, bool requestVr)
     : DocumentWindow(game.name + " - " + scene.name + " - Client " + juce::String(clientNumber),
                      juce::Colours::black, DocumentWindow::allButtons)
 {
@@ -286,7 +317,7 @@ GameClientWindow::GameClientWindow(int clientNumber, juce::ValueTree sceneState,
     setResizable(true, true);
     setIcon(creation::ui::getSuiteLogoImage(creation::ui::SuiteLogoId::engine));
     setContentOwned(new GameClientContent(clientNumber, std::move(sceneState), std::move(game), std::move(scene),
-                                          std::move(projectSession), std::move(suiteSettings), autoStart), true);
+                                          std::move(projectSession), std::move(suiteSettings), autoStart, requestVr), true);
     centreWithSize(1280, 720);
     setVisible(true);
 }

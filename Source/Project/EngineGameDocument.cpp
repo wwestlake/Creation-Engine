@@ -1,3 +1,4 @@
+#include "VR/PresentationConfig.h"
 #include "Project/EngineGameDocument.h"
 
 #include <creation/assets/ProjectAssetService.h>
@@ -55,6 +56,7 @@ GameDocumentInfo ReadGameInfo(const juce::ValueTree& node)
     game.name = node.getProperty("name").toString();
     game.entrySceneId = node.getProperty("entrySceneId").toString();
     game.catalogAssetId = node.getProperty("catalogAssetId").toString();
+    game.vr = ce::vr::ReadSettings(node.getChildWithName("GameplayPresentation"));
     game.inputMappingPackId = node.getProperty("inputMappingPackId").toString();
     game.inputMappingPackVersion = node.getProperty("inputMappingPackVersion").toString();
     game.inputMappingEntryPath = node.getProperty("inputMappingEntryPath").toString();
@@ -167,6 +169,7 @@ juce::ValueTree WriteGameInfo(const GameDocumentInfo& game)
     node.setProperty("name", game.name, nullptr);
     node.setProperty("entrySceneId", game.entrySceneId, nullptr);
     node.setProperty("catalogAssetId", game.catalogAssetId, nullptr);
+    if (game.vr.presentation!=engine::vr::Presentation::desktop) node.appendChild(ce::vr::WriteSettings(game.vr),nullptr);
     node.setProperty("inputMappingPackId", game.inputMappingPackId, nullptr);
     node.setProperty("inputMappingPackVersion", game.inputMappingPackVersion, nullptr);
     node.setProperty("inputMappingEntryPath", game.inputMappingEntryPath, nullptr);

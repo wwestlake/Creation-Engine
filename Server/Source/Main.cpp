@@ -168,6 +168,10 @@ int main(int argc, char* argv[]) {
         if (requested == Source::authored && fixturePath.isNotEmpty()) {
             source = AuthoredGameplayFixture(juce::File::getCurrentWorkingDirectory().getChildFile(fixturePath));
             scene = source.game.scenes.getFirst();
+            if (args.containsOption("--vr-fixture")) {
+                source.game.vr.presentation=ce::engine::vr::Presentation::both;
+                source.game.vr.replicateTracking=true;
+            }
         } else if (requested == Source::fixture) {
             source = ce::runtime::DeveloperFixture();
             if (!source.game.scenes.isEmpty())

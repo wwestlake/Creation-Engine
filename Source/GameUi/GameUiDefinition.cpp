@@ -177,7 +177,7 @@ String propertyType(const String& key)
         "padding","margin","gap","columns","fontSize","radii","borderWidth","opacity","minimum","maximum","value",
         "left","top","right","bottom","rowHeight","index","selectedIndex"};
     static const juce::StringArray booleans{"visible","enabled","clip","relative","checked","modal","controlsInput",
-        "autoWidth","autoHeight"};
+        "autoWidth","autoHeight","virtualKeyboard"};
     static const juce::StringArray strings{"text","placeholder","layout","align","group","background","foreground",
         "border","request","target","description","tab","class","valueText","tooltip"};
     if (numbers.contains(key)) return "number";
@@ -241,6 +241,9 @@ bool validate(const Definition& definition, String& error)
         if (!checkId(item.id) || !ids.insert(item.id).second || (item.mode != "screen" && item.mode != "hud" && item.mode != "world")
             || !std::isfinite(item.extent.x) || !std::isfinite(item.extent.y)
             || item.extent.x < 1 || item.extent.x > 8192 || item.extent.y < 1 || item.extent.y > 8192
+            || (item.vrAttachment!="world" && item.vrAttachment!="player" && item.vrAttachment!="head"
+                && item.vrAttachment!="left" && item.vrAttachment!="right")
+            || !std::isfinite(item.vrScale) || item.vrScale<0.10 || item.vrScale>4
             || (item.style.isNotEmpty() && !get(definition.styles,item.style.toRawUTF8()).isObject())
             || (!item.anchor.isEmpty() && !checkId(item.anchor)) || item.nodes.size() > maximumNodes
             || !validateNodes(definition, item.nodes, error)) {
@@ -293,6 +296,9 @@ bool decode(const String& json, Definition& output, String& error)
             item.automatic = flag(row, "automatic", true);
             item.stretch = flag(row, "stretch");
             item.anchor = text(row, "anchor");
+            item.vrAttachment=text(row,"vrAttachment","world");
+            item.vrScale=number(row,"vrScale",1);
+            item.vrInteractive=flag(row,"vrInteractive",true);
             item.style = text(row, "style");
             item.plane.origin = readVector(get(row, "origin"), item.plane.origin);
             item.plane.across = readVector(get(row, "across"), item.plane.across);
@@ -328,7 +334,10 @@ String encode(const Definition& definition)
         put(row, "automatic", interface.automatic);
         put(row, "stretch", interface.stretch);
         if (interface.style.isNotEmpty()) put(row, "style", interface.style);
-        if (interface.mode == "world") {
+        if (interface.vrAttachment!="world") put(row,"vrAttachment",interface.vrAttachment);
+        if (interface.vrScale!=1) put(row,"vrScale",interface.vrScale);
+        if (!interface.vrInteractive) put(row,"vrInteractive",false);
+        if (interface.mode == "world" || interface.vrAttachment!="world") {
             if (interface.anchor.isNotEmpty()) put(row, "anchor", interface.anchor);
             put(row, "origin", vector(interface.plane.origin));
             put(row, "across", vector(interface.plane.across));

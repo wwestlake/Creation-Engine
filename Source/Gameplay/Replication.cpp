@@ -252,6 +252,7 @@ void WorldSession::Publish(bool initialOnly)
             continue;
         }
 
+        PublishTracking(id,relevant);
         Poses changed;
         for (const auto& [entity, pose] : relevant)
             if (!(pose == client.baselinePoses.at(entity))) changed.emplace(entity, pose);

@@ -4,6 +4,7 @@
 
 #include "Gameplay/WorldSession.h"
 #include "GameUi/GameUiSession.h"
+#include "VR/GameplayVr.h"
 #include "Interaction/EditorInteraction.h"
 #include "Frust/EngineFrustHost.h"
 #include "Input/InputActionSystem.h"
@@ -26,7 +27,7 @@ class GameClientContent final : public juce::Component, private juce::Timer
 public:
     GameClientContent(int clientNumber, juce::ValueTree sceneState, project::GameDocumentInfo game,
                       project::SceneDocumentInfo scene, creation::assets::ProjectSession projectSession,
-                      creation::suite::SuiteSettings suiteSettings, bool autoStart);
+                      creation::suite::SuiteSettings suiteSettings, bool autoStart, bool requestVr);
     ~GameClientContent() override;
     void Close();
     developer::RuntimeCommands& Commands() { return runtimeCommands_; }
@@ -68,6 +69,8 @@ private:
     ViewportComponent viewport_;
     juce::Label hud_;
     gameui::Session gameUi_;
+    vr::GameplayVr gameplayVr_{viewport_,gameUi_};
+    bool requestVr_{};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameClientContent)
 };
@@ -77,7 +80,7 @@ class GameClientWindow final : public juce::DocumentWindow
 public:
     GameClientWindow(int clientNumber, juce::ValueTree sceneState, project::GameDocumentInfo game,
                      project::SceneDocumentInfo scene, creation::assets::ProjectSession projectSession,
-                     creation::suite::SuiteSettings suiteSettings, bool autoStart = true);
+                     creation::suite::SuiteSettings suiteSettings, bool autoStart = true, bool requestVr = false);
     void closeButtonPressed() override;
     developer::RuntimeCommands& Commands();
 

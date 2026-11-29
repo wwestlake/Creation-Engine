@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameUi.h"
+#include "engine/vr_gameplay.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace ce::gameui
@@ -36,6 +37,8 @@ public:
     void setWorldProjection(RayForPoint ray,ResolveAnchor anchors);
     void update();
     bool blocksGameplay() const;
+    void immersive(const engine::vr::Tracking&,engine::vr::Origin,bool enabled);
+    bool ray(int hand,Pointer,Ray,double wheel=0);
     std::vector<WorldPanel> worldPanels();
     var inspect() const;
     bool inject(const var& command);
@@ -53,6 +56,10 @@ public:
 private:
     Placement placement(const Instance&) const;
     std::optional<Plane> worldPlane(const Instance&) const;
+    std::optional<Plane> keyboardPlane() const;
+    void configureKeyboard();
+    bool typeKey(const Event&);
+    std::optional<Plane> immersivePlane(const Instance&) const;
     std::optional<Point> convert(const Instance&,Point) const;
     bool pointer(Pointer type,Point,double amount=0);
     Runtime& runtime_;
@@ -63,5 +70,11 @@ private:
     std::map<String,Raster> worldRaster_;
     String active_;
     bool capturing_{};
+    bool immersive_{};
+    engine::vr::Tracking vrTracking_;
+    engine::vr::Origin vrOrigin_;
+    std::array<String,2> rayCapture_;
+    std::unique_ptr<Instance> keyboard_;
+    String keyboardOwner_;
 };
 }
