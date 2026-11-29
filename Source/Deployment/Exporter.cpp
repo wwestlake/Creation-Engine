@@ -44,6 +44,21 @@ bool AddRead(std::map<String,Read>& entries, const String& path, Read read,Strin
     return true;
 }
 
+bool ReadPackResource(const assets::GameResources& resources,const String& id,const String& version,
+                      const String& relative,MemoryBlock& bytes)
+{
+    if (!resources.pack(id,version,relative,bytes)) return false;
+    if (relative.endsWithIgnoreCase(".character.json")) {
+        auto definition=juce::JSON::parse(bytes.toString());
+        if (auto* properties=definition.getDynamicObject();
+            properties && juce::File::isAbsolutePath(ReadString(definition,"source"))) {
+            properties->removeProperty("source");
+            bytes=Bytes(juce::JSON::toString(definition,false));
+        }
+    }
+    return true;
+}
+
 struct Discovery {
     const ExportRequest& request;
     const assets::GameResources resources=request.resources ? request.resources : assets::ProjectResources(request.project);
@@ -254,7 +269,7 @@ struct Discovery {
                     if (PrivatePath(relative)) continue;
                     found.insert(relative);
                     if (!AddRead(items,"packs/"+pair+"/"+relative,[this,id,version,relative](auto& bytes) {
-                            return resources.pack(id,version,relative,bytes);
+                            return ReadPackResource(resources,id,version,relative,bytes);
                         },error)) return false;
                 }
                 if (!found.contains("pack.json")) { error="The pack "+pair+" is missing its manifest."; return false; }

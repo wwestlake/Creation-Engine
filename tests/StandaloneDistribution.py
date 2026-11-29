@@ -6,7 +6,7 @@ import ctypes
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import secrets
 import shutil
 import socket
@@ -14,6 +14,7 @@ import stat
 import subprocess
 import tempfile
 import time
+from zipfile import ZipFile
 
 from DeveloperApiIntegration import Client, result, unused_port
 from GameplayIntegration import FLAGS, load, poll, pose
@@ -264,6 +265,11 @@ def main(editor,templates,work,release=False):
         manifest=load(client/"game-package.json")
         assert manifest["contentId"]==load(moved/"server"/"game-package.json")["contentId"]
         archive=client/"game-content.zip"
+        with ZipFile(archive) as resources:
+            for name in resources.namelist():
+                if name.endswith(".character.json"):
+                    source = json.loads(resources.read(name)).get("source", "")
+                    assert not PureWindowsPath(source).is_absolute(), name
         hidden=archive.with_suffix(".missing")
         archive.rename(hidden)
         command(player,["--validate-package","--result",info],root,os.environ,2)

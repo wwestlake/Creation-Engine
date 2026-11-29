@@ -24,7 +24,7 @@ Available targets are `desktop`, `vr`, `desktop-vr`, `server` and `combined`. Co
 
 ## Resources and compatibility
 
-The manifest identifies the package format, runtime and network protocol. The read-only ZIP resource archive retains the project and exact-version pack keys used by the Engine. The authoring VFS volume opens its backing file for writes. Runtime resource access uses the packaged reader so an installed game can resolve the same keys without opening an authoring volume or contacting the VFS service. The export validates authored scenes and their managed dependencies, UI resources and pinned packs. It includes game-owned asset and FRust code roots. Add explicit project-relative files, directories ending in `/` or `asset:ID` rules for external roots used by runtime scripts.
+The manifest identifies the package format, runtime and network protocol. The read-only ZIP resource archive retains the project and exact-version pack keys used by the Engine. The authoring VFS volume opens its backing file for writes. Runtime resource access uses the packaged reader so an installed game can resolve the same keys without opening an authoring volume or contacting the VFS service. The export validates authored scenes and their managed dependencies, UI resources and pinned packs. It includes game-owned asset and FRust code roots. Character pack metadata omits absolute authoring-source paths. Add explicit project-relative files, directories ending in `/` or `asset:ID` rules for external roots used by runtime scripts.
 
 The package supports up to 20,000 resource entries, 512 MiB per resource and 3 GiB of uncompressed game resources. Use directory distribution for large games. The optional transfer archive uses standard 32-bit ZIP limits.
 

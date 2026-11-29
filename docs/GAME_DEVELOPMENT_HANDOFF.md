@@ -23,6 +23,10 @@ The configured Windows x64 build uses Visual Studio 2022 MSVC, Windows SDK 10.0.
 
 | Dependency | Path |
 | --- | --- |
+| Visual Studio 2022 Enterprise | `D:\Program Files\Microsoft Visual Studio\2022\Enterprise` |
+| CMake | `C:\Program Files\CMake\bin\cmake.exe` |
+| Git | `C:\Program Files\Git\cmd\git.exe` |
+| Installed Suite VFS service | `D:\Program Files\Djehuti Suite\Services\DjehutiSuiteVfsService.exe` |
 | JUCE | `D:\JUCE2\JUCE` |
 | Existing LLVM 18.1.6 CMake package | `D:\000 Creation Suite\apps\CreationEngine\vcpkg_installed\x64-windows\share\llvm` |
 | Jolt | `D:\vcpkg\packages\joltphysics_x64-windows` |
