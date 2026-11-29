@@ -36,6 +36,8 @@ public:
     juce::String LastError() const;
     juce::var Inspect() const;
     bool Launch();
+    // Called (on the message thread) if a start deferred until the GL context existed fails.
+    std::function<void(const juce::String&)> onLaunchFailed;
     bool CommitAndStop() { return phase_==developer::Phase::stopped || Stop(); }
     void resized() override;
     void paint(juce::Graphics& g) override;
@@ -47,6 +49,7 @@ private:
     bool Stop();
     void Tick();
     void PrepareScene();
+    void SpawnPlayerCharacters();
     void ShowSceneStatus();
     void updatePlayerCamera();
 
@@ -68,6 +71,7 @@ private:
     juce::ValueTree initialState_;
     developer::Phase phase_ = developer::Phase::stopped;
     bool fixture_ = false;
+    bool startPending_ = false;
     developer::RuntimeCommands runtimeCommands_{RuntimeOperations()};
     std::unique_ptr<gameplay::GameplayStore> gameplayStore_;
     std::unique_ptr<gameplay::WorldSession> authority_;

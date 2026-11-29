@@ -1,0 +1,24 @@
+{
+  "format": "djehuti-retarget/1",
+  "matchByName": true,
+  "boneMap": {},
+  "landmarks": {
+    "hips": "pelvis",
+    "head": "head",
+    "leftShoulder": "clavicle_l",
+    "rightShoulder": "clavicle_r",
+    "foot": "foot_l",
+    "root": "root"
+  },
+  "inPlace": true,
+  "sampleRate": 30,
+  "clips": [
+    { "source": "Idle_Loop", "target": "Idle" },
+    { "source": "Walk_Loop", "target": "Walk" },
+    { "source": "Jog_Fwd_Loop", "target": "Run" },
+    { "source": "Sprint_Loop", "target": "Sprint" },
+    { "source": "Jump_Start", "target": "Jump" },
+    { "source": "Jump_Loop", "target": "Fall" },
+    { "source": "Jump_Land", "target": "Land" }
+  ]
+}

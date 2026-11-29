@@ -1,5 +1,6 @@
 #include "Scene/EngineSceneSerializer.h"
 #include "Scene/GeometryDocument.h"
+#include "Assets/EngineAssetPack.h"
 
 #include "Physics/PhysicsComponents.h"
 #include "Render/Scene/Material.h"
@@ -294,13 +295,21 @@ bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::Val
 
         const auto meshAssetId = entityNode.getProperty("meshAssetId").toString();
         if (meshAssetId.isNotEmpty())
+        {
+            // The Engine's own built-in pack is application content, not project content: a scene saved against an older
+            // version of it refers to a version that is no longer installed, so it always reads the installed one.
+            const auto meshPackId = entityNode.getProperty("meshPackId").toString();
+            const auto meshPackVersion = meshPackId == ce::assets::EngineAssetPack::packId
+                ? juce::String(ce::assets::EngineAssetPack::version)
+                : entityNode.getProperty("meshPackVersion").toString();
             reg.emplace<MeshAssetReference>(entity, MeshAssetReference{
                 meshAssetId,
                 entityNode.getProperty("meshAssetVersionId").toString(),
-                entityNode.getProperty("meshPackId").toString(),
-                entityNode.getProperty("meshPackVersion").toString(),
+                meshPackId,
+                meshPackVersion,
                 static_cast<int>(entityNode.getProperty("meshNodeIndex", -1)),
                 entityNode.getProperty("meshNodeName").toString() });
+        }
 
         if (const auto tintNode = entityNode.getChildWithName("Tint"); tintNode.isValid())
         {

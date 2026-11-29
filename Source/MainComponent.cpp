@@ -16,6 +16,7 @@
 #include <creation/ui/CreationSuiteLogos.h>
 #include "Assets/AssetPackStore.h"
 #include "Assets/EngineAssetPack.h"
+#include "Character/CharacterSpawn.h"
 #include "Diagnostics/EngineLog.h"
 #include "Import/Importers/GltfAssetImporter.h"
 #include "Scene/AssetPlacement.h"
@@ -945,143 +946,16 @@ bool MainComponent::beginAutomaticPlayerPossession(bool placeAtSpawn, juce::Stri
             return false;
         }
 
-        entt::entity character = entt::null;
-        const auto runtimeCharacters = registry.view<ce::scene::RuntimeSpawnedCharacter, ce::scene::CharacterInstanceRef, ce::engine::Transform>();
-        for (const auto entity : runtimeCharacters)
-            if (runtimeCharacters.get<ce::scene::RuntimeSpawnedCharacter>(entity).playerSlotId == slot.id) { character = entity; break; }
-
+        entt::entity character = ce::character::FindSpawnedCharacter(registry, slot.id);
         if (character == entt::null)
         {
-            const auto asset = viewport_.Catalog().Find(spawnConfig.characterAssetId);
-            if (asset.mesh == nullptr || asset.material == nullptr) {
-                error = "Character Asset \"" + spawnConfig.characterAssetId + "\" is not loaded or is not renderable.";
-                return false;
-            }
-
-            const auto cacheKey = ce::scene::AssetCatalog::PackAssetKey(asset.packId, asset.packVersion, asset.assetId);
-            const auto hierarchy = viewport_.Catalog().FindModelHierarchy(cacheKey);
-            if (!hierarchy.has_value()) {
-                error = "Character Asset \"" + spawnConfig.characterAssetId + "\" has no imported model hierarchy.";
-                return false;
-            }
-
-            // A character export can contain loose authoring helpers (for
-            // example Blender's default Cube) beside the armature hierarchy.
-            // Use the connected source hierarchy with the most mesh parts;
-            // that is the authored character, not a separate scene object.
-            const auto rootFor = [&hierarchy](int nodeIndex) {
-                int current = nodeIndex;
-                for (std::size_t depth = 0; depth < hierarchy->nodes.size(); ++depth) {
-                    const auto parent = hierarchy->nodes[static_cast<std::size_t>(current)].parentIndex;
-                    if (parent < 0 || parent >= static_cast<int>(hierarchy->nodes.size())) break;
-                    current = parent;
-                }
-                return current;
-            };
-            std::unordered_map<int, int> meshCountByRoot;
-            for (const auto& node : hierarchy->nodes)
-                if (node.hasMesh) ++meshCountByRoot[rootFor(node.sourceNodeIndex)];
-            if (meshCountByRoot.empty()) {
-                error = "Character Asset \"" + spawnConfig.characterAssetId + "\" has no renderable mesh nodes.";
-                return false;
-            }
-            const auto selectedGroup = std::max_element(meshCountByRoot.begin(), meshCountByRoot.end(),
-                                                        [](const auto& left, const auto& right) {
-                                                            return left.second < right.second;
-                                                        })->first;
-
-            // Resolve every required GPU asset before mutating the World, so
-            // a damaged import cannot strand a partial runtime character.
-            for (const auto& node : hierarchy->nodes) {
-                if (!node.hasMesh || rootFor(node.sourceNodeIndex) != selectedGroup) continue;
-                const auto nodeKey = ce::scene::AssetCatalog::NodeAssetKey(cacheKey, {}, node.sourceNodeIndex);
-                const auto nodeAsset = viewport_.Catalog().Find(nodeKey);
-                if (nodeAsset.mesh == nullptr || nodeAsset.material == nullptr) {
-                    error = "Character Asset \"" + spawnConfig.characterAssetId + "\" is missing mesh node " +
-                            juce::String(node.sourceNodeIndex) + ".";
-                    return false;
-                }
-            }
-
-            character = world_.CreateEntity();
-            registry.emplace<ce::scene::InstanceId>(character, ce::scene::InstanceId{ juce::Uuid().toString() });
-            registry.emplace<ce::scene::Name>(character, ce::scene::Name{ slot.displayName + " Character" });
-            registry.emplace<ce::scene::Parent>(character, ce::scene::Parent{});
-            registry.emplace<ce::scene::Transform>(character, spawns.get<ce::engine::Transform>(spawn));
-
-            std::vector<entt::entity> visualParts;
-            float visualMinimumY = std::numeric_limits<float>::max();
-            const auto transformPoint = [](const juce::Matrix3D<float>& matrix, const juce::Vector3D<float>& point) {
-                return juce::Vector3D<float>{
-                    matrix.mat[0] * point.x + matrix.mat[4] * point.y + matrix.mat[8] * point.z + matrix.mat[12],
-                    matrix.mat[1] * point.x + matrix.mat[5] * point.y + matrix.mat[9] * point.z + matrix.mat[13],
-                    matrix.mat[2] * point.x + matrix.mat[6] * point.y + matrix.mat[10] * point.z + matrix.mat[14]
-                };
-            };
-
-            // Recreate every mesh-bearing source node beneath one runtime
-            // character root. The root is the physics/possession subject;
-            // its children preserve the authored model hierarchy and draw all
-            // clothing/accessory meshes with their own materials.
-            for (const auto& node : hierarchy->nodes) {
-                if (!node.hasMesh || rootFor(node.sourceNodeIndex) != selectedGroup) continue;
-                const auto nodeKey = ce::scene::AssetCatalog::NodeAssetKey(cacheKey, {}, node.sourceNodeIndex);
-                const auto nodeAsset = viewport_.Catalog().Find(nodeKey);
-
-                ce::engine::Transform localTransform;
-                std::vector<int> chain;
-                for (int index = node.sourceNodeIndex; index >= 0; index = hierarchy->nodes[static_cast<std::size_t>(index)].parentIndex) {
-                    chain.push_back(index);
-                    if (index == selectedGroup) break;
-                }
-                std::reverse(chain.begin(), chain.end());
-                for (const int index : chain)
-                    localTransform = ce::scene::composeTransform(localTransform,
-                        hierarchy->nodes[static_cast<std::size_t>(index)].localTransform);
-
-                // A character's physical Transform is a feet-on-floor
-                // anchor. Source art is not guaranteed to use that origin:
-                // the MakeHuman exports, for example, place their root at
-                // the top of the body. Measure the transformed mesh bounds
-                // rather than guessing a per-tool offset.
-                const auto localMatrix = ce::scene::ToModelMatrix(localTransform) * hierarchy->modelSpaceBasis;
-                const auto& bounds = nodeAsset.mesh->bounds();
-                for (const float x : { bounds.minimum.x, bounds.maximum.x })
-                    for (const float y : { bounds.minimum.y, bounds.maximum.y })
-                        for (const float z : { bounds.minimum.z, bounds.maximum.z })
-                            visualMinimumY = juce::jmin(visualMinimumY,
-                                transformPoint(localMatrix, { x, y, z }).y);
-
-                const auto part = world_.CreateEntity();
-                registry.emplace<ce::scene::Name>(part, slot.displayName + " Character / mesh " +
-                                                   juce::String(node.sourceNodeIndex));
-                registry.emplace<ce::scene::Parent>(part, ce::scene::Parent{ character });
-                registry.emplace<ce::scene::Transform>(part, localTransform);
-                registry.emplace<ce::scene::ImportedModelSpace>(part, ce::scene::ImportedModelSpace{
-                    hierarchy->modelSpaceBasis });
-                registry.emplace<ce::scene::MeshRenderer>(part, ce::scene::MeshRenderer{ nodeAsset.mesh, nodeAsset.material });
-                registry.emplace<ce::scene::MeshAssetReference>(part, ce::scene::MeshAssetReference{
-                    asset.assetId, asset.versionId, asset.packId, asset.packVersion, node.sourceNodeIndex });
-                if (nodeAsset.skeleton != nullptr)
-                    registry.emplace<ce::scene::Skeleton>(part, *nodeAsset.skeleton);
-                if (nodeAsset.animationClips != nullptr && !nodeAsset.animationClips->empty())
-                    registry.emplace<ce::scene::Animator>(part, ce::scene::Animator{ nodeAsset.animationClips, 0, 0.0f, false, true });
-                visualParts.push_back(part);
-            }
-            ce::scene::CharacterInstanceRef instance;
-            instance.instanceId = juce::Uuid().toString();
-            instance.definitionAssetId = asset.assetId;
-            instance.definitionVersionId = asset.versionId;
-            instance.state.set("capsuleRadiusMeters", 0.3);
-            instance.state.set("capsuleHalfHeightMeters", 0.9);
-            if (visualMinimumY != std::numeric_limits<float>::max()) {
-                const float visualGroundOffset = -visualMinimumY;
-                for (const auto part : visualParts)
-                    registry.get<ce::scene::Transform>(part).position.y += visualGroundOffset;
-                instance.state.set("visualGroundOffsetMeters", visualGroundOffset);
-            }
-            registry.emplace<ce::scene::CharacterInstanceRef>(character, std::move(instance));
-            registry.emplace<ce::scene::RuntimeSpawnedCharacter>(character, ce::scene::RuntimeSpawnedCharacter{ slot.id });
+            ce::character::SpawnRequest spawnRequest;
+            spawnRequest.characterAssetId = spawnConfig.characterAssetId;
+            spawnRequest.slotId = slot.id;
+            spawnRequest.displayName = slot.displayName;
+            spawnRequest.marker = spawns.get<ce::engine::Transform>(spawn);
+            character = ce::character::SpawnCharacter(world_, viewport_.Catalog(), spawnRequest, error);
+            if (character == entt::null) return false;
         }
         else if (placeAtSpawn)
             registry.get<ce::engine::Transform>(character).position = spawns.get<ce::engine::Transform>(spawn).position;

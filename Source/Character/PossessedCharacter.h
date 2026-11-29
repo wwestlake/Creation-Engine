@@ -35,13 +35,6 @@ public:
                const ce::input::InputActionSystem& input,
                std::int64_t entity, float forwardYawRadians, float dt);
 
-private:
-    // Real-world speed thresholds, not authored-per-entity yet (Phase 3
-    // scope) -- a Pod-configurable version is natural future work once
-    // this proves out.
-    static constexpr float kWalkSpeed = 2.0f;
-    static constexpr float kRunSpeed = 5.5f;
-    static constexpr float kJumpSpeed = 4.5f;
 };
 
 } // namespace ce::character

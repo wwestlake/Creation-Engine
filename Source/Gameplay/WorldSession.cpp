@@ -180,6 +180,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
         return false;
     }
     lastCheckpointTick_ = world_.CurrentTick();
+    if (policy_.spawnCharacters) policy_.spawnCharacters();
     BindPlayers();
     Dispatch("on_world_started", {}, {});
     UpdateSpatial();
@@ -536,7 +537,7 @@ void WorldSession::ApplyInputs()
         const float vx = policy_.movementSpeed * static_cast<float>(input.x) / length;
         const float vz = policy_.movementSpeed * static_cast<float>(input.z) / length;
         if (client.character >= 0) {
-            characterInputs_.push_back({client.character, vx, vz, input.jump && !client.jumping ? 5.0f : 0.0f});
+            characterInputs_.push_back({client.character, vx, vz, input.jump && !client.jumping ? policy_.jumpSpeed : 0.0f});
             client.jumping = input.jump;
             continue;
         }
@@ -638,8 +639,10 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
     const auto started = Clock::now();
     ApplyInputs();
     runner_.Tick({[&](float dt) {
-        for (const auto& input : characterInputs_)
+        for (const auto& input : characterInputs_) {
             physics_.UpdateCharacter(world_, input.handle, input.x, input.z, input.jump, dt);
+            if (policy_.presentCharacter) policy_.presentCharacter(input.handle, input.x, input.z, dt);
+        }
         ApplyRequests();
         ApplyVrRequests();
         if (hooks.afterPhysics) hooks.afterPhysics(dt);
@@ -649,6 +652,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         AssignIdentities();
         RestoreBodyMotion(fetchedScene_);
         UpdateSpatial();
+        if (policy_.spawnCharacters) policy_.spawnCharacters();
         BindPlayers();
         for (auto& [id, client] : clients_) {
             (void)id;

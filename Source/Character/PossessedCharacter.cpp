@@ -1,5 +1,6 @@
 #include "PossessedCharacter.h"
 
+#include "Character/CharacterMotion.h"
 #include "Physics/PhysicsWorld.h"
 #include "Input/InputActionSystem.h"
 #include "Scene/AnimatorControl.h"
@@ -38,7 +39,7 @@ void PossessedCharacter::Update(ce::engine::World& world, ce::physics::PhysicsWo
         const float intentLength = std::sqrt(intentLengthSq);
         const float normalizedForward = forwardIntent / intentLength;
         const float normalizedRight = rightIntent / intentLength;
-        speed = sprinting ? kRunSpeed : kWalkSpeed;
+        speed = sprinting ? kRunSpeed : kWalkSpeed; // CharacterMotion.h
 
         // Rotate the (forward, right) intent by the camera's own yaw --
         // standard third-/first-person "move relative to where you're
@@ -51,24 +52,8 @@ void PossessedCharacter::Update(ce::engine::World& world, ce::physics::PhysicsWo
 
     physics.UpdateCharacter(world, entity, worldX, worldZ, jumpPressed ? kJumpSpeed : 0.0f, dt);
 
-    // Animation follows the resolved Jolt state rather than desired input.
-    // This distinguishes jump/fall/land from a player merely holding W.
-    const auto motion = physics.GetCharacterMotionState(entity);
-    const float horizontalSpeed = std::sqrt(motion.velocityX * motion.velocityX + motion.velocityZ * motion.velocityZ);
-    const char* targetClip = "Idle";
-    if (!motion.grounded)
-        targetClip = motion.velocityY > 0.25f ? "Jump" : "Fall";
-    else if (horizontalSpeed > 3.5f)
-        targetClip = "Run";
-    else if (horizontalSpeed > 0.10f)
-        targetClip = "Walk";
-    {
-        std::lock_guard<std::mutex> lock(world.RegistryMutex());
-        auto& registry = world.Registry();
-        const auto entityHandle = static_cast<entt::entity>(entity);
-        if (auto* animator = registry.valid(entityHandle) ? registry.try_get<scene::Animator>(entityHandle) : nullptr)
-            scene::CrossfadeAnimatorTo(*animator, targetClip, 200);
-    }
+    // Turning toward the heading and clip selection are shared with the standalone client.
+    PresentCharacter(world, physics, entity, worldX, worldZ, dt);
 }
 
 } // namespace ce::character

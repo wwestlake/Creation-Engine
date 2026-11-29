@@ -5,6 +5,8 @@
 #endif
 #include <juce_cryptography/juce_cryptography.h>
 
+#include "Character/CharacterMotion.h"
+#include "Character/CharacterSpawn.h"
 #include "Scene/EngineSceneSerializer.h"
 #include "Scene/Components.h"
 
@@ -44,14 +46,10 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
         return authority_ && !fixture_ && authority_->SubmitLocalRequest(action,target);
     });
 
-    if (autoStart) {
-        try {
-            (void)runtimeCommands_.Execute(developer::RuntimeAction::start);
-        } catch (const developer::Failure&) {
-            ShowSceneStatus();
-        }
-    } else
-        ShowSceneStatus();
+    // Starting waits for the GL context (see timerCallback) so the asset catalog is populated when the scene loads and
+    // characters are spawned; before that, asset resolution is only deferred.
+    startPending_ = autoStart;
+    ShowSceneStatus();
     startTimerHz(30);
 }
 
@@ -93,6 +91,12 @@ developer::RuntimeOperations GameClientContent::RuntimeOperations()
 
 bool GameClientContent::Launch()
 {
+    // Characters are spawned from the asset catalog as the scene loads, so wait for the GL context; the start then
+    // happens on the timer and a failure is reported through onLaunchFailed.
+    if (!viewport_.IsGlReady()) {
+        startPending_ = true;
+        return true;
+    }
     try {
         runtimeCommands_.Execute(developer::RuntimeAction::start);
         return true;
@@ -157,6 +161,14 @@ bool GameClientContent::Start(developer::Source requested)
             gameplayStore_=std::make_unique<gameplay::GameplayStore>(
                 gameplay::StoreSettings{std::move(worldId),std::move(provider),std::move(storePath),30});
             gameplay::SessionPolicy policy;
+            // The client drives its characters exactly as Play in Editor does (Character/CharacterMotion.h): the same
+            // speeds, the same jump, the same turn-to-heading and animation.
+            policy.movementSpeed = character::kRunSpeed;
+            policy.jumpSpeed = character::kJumpSpeed;
+            policy.spawnCharacters = [this] { SpawnPlayerCharacters(); };
+            policy.presentCharacter = [this](std::int64_t entity, float x, float z, float dt) {
+                character::PresentCharacter(world_, physicsWorld_, entity, x, z, dt);
+            };
             const auto regionSize=profile ? profile->regionSize : environment("DJEHUTI_LOCAL_REGION_SIZE");
             const auto radius=profile ? profile->streamRadius : environment("DJEHUTI_LOCAL_STREAM_RADIUS");
             if (regionSize.isNotEmpty()) {
@@ -227,6 +239,29 @@ void GameClientContent::PrepareScene()
         viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
 }
 
+void GameClientContent::SpawnPlayerCharacters()
+{
+    // A Player Start records which character its player uses; the character itself exists only at runtime. Build one for
+    // every slot that has none yet, the same way Play in Editor does (Character/CharacterSpawn).
+    std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    auto& registry = world_.Registry();
+    const auto spawns = registry.view<scene::PossessionSpawn, engine::Transform>();
+    for (const auto marker : spawns) {
+        const auto& config = spawns.get<scene::PossessionSpawn>(marker);
+        if (config.characterAssetId.isEmpty() || config.playerSlotId.isEmpty()
+            || character::FindSpawnedCharacter(registry, config.playerSlotId) != entt::null)
+            continue;
+        character::SpawnRequest request;
+        request.characterAssetId = config.characterAssetId;
+        request.slotId = config.playerSlotId;
+        request.displayName = config.playerSlotId;
+        request.marker = spawns.get<engine::Transform>(marker);
+        juce::String error;
+        if (character::SpawnCharacter(world_, viewport_.Catalog(), request, error) == entt::null)
+            juce::Logger::writeToLog("Player character for " + config.playerSlotId + ": " + error);
+    }
+}
+
 void GameClientContent::ShowSceneStatus()
 {
     const auto runtimeError = authority_ && authority_->Error().isNotEmpty()
@@ -256,6 +291,13 @@ void GameClientContent::paint(juce::Graphics& g)
 
 void GameClientContent::timerCallback()
 {
+    if (startPending_ && viewport_.IsGlReady()) {
+        startPending_ = false;
+        if (!Launch()) {
+            ShowSceneStatus();
+            if (onLaunchFailed) onLaunchFailed(LastError());
+        }
+    }
     if (phase_ == developer::Phase::running)
         Tick();
     if (phase_!=developer::Phase::stopped) gameUi_.update();
@@ -290,8 +332,17 @@ void GameClientContent::Tick()
         return;
     }
     const auto level = [this](const char* name) { return inputActionSystem_.GetActionValuePerMille(name); };
-    const float sideways = static_cast<float>(level("MoveRight") - level("MoveLeft"));
-    const float forwards = static_cast<float>(level("MoveForward") - level("MoveBackward"));
+    // Same pacing as Play in Editor: walk by default, run while Sprint is held. The session scales a full-strength input to
+    // its run speed, so a walk is that input at the walk/run speed ratio. Normalise first so diagonals are no faster.
+    float sideways = static_cast<float>(level("MoveRight") - level("MoveLeft"));
+    float forwards = static_cast<float>(level("MoveForward") - level("MoveBackward"));
+    {
+        const float strength = std::hypot(sideways, forwards);
+        const float pace = inputActionSystem_.IsActionActive("Sprint") ? 1.0f : character::kWalkSpeed / character::kRunSpeed;
+        const float scale = (strength > 1000.0f ? 1000.0f / strength : 1.0f) * pace;
+        sideways *= scale;
+        forwards *= scale;
+    }
     const auto view = viewport_.CameraForward();
     const float yaw = std::atan2(view.x, -view.z);
     engine::Vec3 anchor{};
