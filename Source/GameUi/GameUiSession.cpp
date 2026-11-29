@@ -47,11 +47,28 @@ var answer(var value)
 }
 }
 ProjectUi::ProjectUi(creation::assets::ProjectSession session,project::GameDocumentInfo game)
-    : project_(std::move(session)),game_(std::move(game)) {}
+    : project_(std::move(session)),game_(std::move(game)),resources_(assets::ProjectResources(project_)) {}
+ProjectUi::ProjectUi(assets::GameResources resources,project::GameDocumentInfo game)
+    : game_(std::move(game)),resources_(std::move(resources)) {}
+
+bool ProjectUi::loadAt(const String& path,Definition& document,String& error) const
+{
+    juce::MemoryBlock bytes;
+    if (!resources_ || !resources_.read(game_.assetRoot()+path,bytes)) {
+        error="Could not read interface "+path+".";
+        return false;
+    }
+    return decode(bytes.toString(),document,error);
+}
 
 bool ProjectUi::load(Definition& document,String& error) const
 {
-    if (!project_.isValid()) { document={}; return true; }
+    if (!project_.isValid()) {
+        if (resources_ && resources_.entries && resources_.entries().contains(game_.assetRoot()+documentEntry))
+            return loadAt(documentEntry,document,error);
+        document={};
+        return true;
+    }
     juce::MemoryBlock bytes;
     bool found=false;
     if (!project_.readOptionalEntry(game_.assetRoot()+documentEntry,bytes,found,error)) return false;
@@ -72,12 +89,12 @@ bool ProjectUi::save(const Definition& document,String& error)
 }
 bool ProjectUi::resolve(const String& reference,juce::MemoryBlock& data) const
 {
-    if (!project_.isValid() || reference.isEmpty() || !assetReference(reference)) return false;
+    if (!resources_ || reference.isEmpty() || !assetReference(reference)) return false;
     if (reference.startsWith("asset:")) {
         const auto id=reference.substring(6);
-        const auto* asset=project_.getManifest().assetCatalog.findByVersionId(id);
-        if (!asset) asset=project_.getManifest().assetCatalog.findById(id);
-        return asset && project_.readEntry(asset->logicalPath,data);
+        const auto* asset=resources_.catalog ? resources_.catalog->findByVersionId(id) : nullptr;
+        if (!asset) asset=resources_.find(id);
+        return asset && resources_.read(asset->logicalPath,data);
     }
     if (reference.startsWith("pack/")) {
         const auto identifier=reference.fromFirstOccurrenceOf("/",false,false);
@@ -87,10 +104,9 @@ bool ProjectUi::resolve(const String& reference,juce::MemoryBlock& data) const
         const auto entry=versionAndPath.fromFirstOccurrenceOf("/",false,false);
         const bool pinned=std::any_of(game_.requiredPacks.begin(),game_.requiredPacks.end(),
             [&](const auto& pack){return pack.packId==id && pack.version==version;});
-        String error;
-        return pinned && entry.isNotEmpty() && ce::assets::AssetPackStore::readEntry(id,version,entry,data,error);
+        return pinned && entry.isNotEmpty() && resources_.pack && resources_.pack(id,version,entry,data);
     }
-    return project_.readEntry(game_.assetRoot()+reference,data);
+    return resources_.read(game_.assetRoot()+reference,data);
 }
 juce::StringArray ProjectUi::resources() const
 {
@@ -256,6 +272,7 @@ const char* Session::hostEvent()
 var Session::command(const String& operation,const var& a)
 {
     const auto name=text(a,"instance"), id=text(a,"component"), key=text(a,"property");
+    if (operation.startsWith("app.") && applicationBridge_) return applicationBridge_(operation.substring(4),a);
     if (operation=="instantiate") return answer(runtime_.instantiate(text(a,"definition"),name));
     if (operation=="dispose") return answer(runtime_.destroy(name));
     if (operation=="submit") return answer(runtime_.submit(text(a,"action"),text(a,"target")));

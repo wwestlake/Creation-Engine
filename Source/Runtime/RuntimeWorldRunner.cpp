@@ -14,29 +14,37 @@
 namespace ce::runtime
 {
 
-RuntimeGameSource FromProject(creation::assets::ProjectSession session, project::GameDocumentInfo game)
+RuntimeGameSource FromProject(creation::assets::ProjectSession session,project::GameDocumentInfo game)
 {
-    const auto sessionView = std::make_shared<creation::assets::ProjectSession>(std::move(session));
+    return FromResources(assets::ProjectResources(std::move(session)),std::move(game));
+}
+
+RuntimeGameSource FromResources(assets::GameResources resources,project::GameDocumentInfo game)
+{
     return {
         game,
-        [sessionView, game](const auto& scene, auto& state, auto& error) {
-            return project::EngineGameDocumentStore::readSceneState(*sessionView, game, scene, state, error);
+        [resources,game](const auto& scene,auto& state,auto& error) {
+            juce::MemoryBlock bytes;
+            if (!resources || !resources.read(game.scenePath(scene.id),bytes)) {
+                error="Could not read scene "+scene.name+".";
+                return false;
+            }
+            return project::EngineGameDocumentStore::decodeScene(bytes,scene,state,error);
         },
-        [sessionView](auto& catalog, auto& error) { return catalog.LoadAll(*sessionView, error); },
-        [sessionView](const std::string& name) {
-            for (const auto& asset : sessionView->getManifest().assetCatalog.query({}))
-                if (asset.displayName == juce::String(name)) return true;
+        [resources](auto& catalog,auto& error) { return catalog.LoadAll(resources,error); },
+        [resources](const std::string& name) {
+            if (!resources.catalog) return false;
+            for (const auto& asset : resources.catalog->assets)
+                if (asset.displayName==juce::String(name)) return true;
             return false;
         },
-        [sessionView, codeRoot = game.codeRoot()](const std::string& name, std::string& source) {
+        [resources,codeRoot=game.codeRoot()](const std::string& name,std::string& source) {
             juce::MemoryBlock data;
-            if (!sessionView->readEntry(codeRoot + juce::String(name), data))
-                return false;
-            source = data.toString().toStdString();
+            if (!resources || !resources.read(codeRoot+juce::String(name),data)) return false;
+            source=data.toString().toStdString();
             return true;
         },
-        sessionView->isValid() ? input::InputBindingDocumentStore::listComboNames(*sessionView, game)
-                               : std::vector<std::string>{}
+        resources ? input::InputBindingDocumentStore::listComboNames(resources,game) : std::vector<std::string>{}
     };
 }
 

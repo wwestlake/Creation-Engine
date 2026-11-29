@@ -7,8 +7,10 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 
 #include <JuceHeader.h>
+#include "Assets/GameResources.h"
 
 #include "engine/world.h"
 #include "GameUi/GameUiPlaneRenderer.h"
@@ -200,6 +202,7 @@ public:
     // A scene can deserialize before JUCE has created a current GL context;
     // in that case the latest request is retained and completed once the
     // context reports ready instead of silently producing an empty viewport.
+    void UsePackageAssets(assets::GameResources,juce::File cacheDirectory);
     void ResolveProjectAssets(const creation::assets::ProjectSession& session,
                               const creation::suite::SuiteSettings& settings);
 
@@ -339,6 +342,10 @@ private:
     // Both pointers refer to MainComponent-owned members. They are only
     // consumed on the message thread and exist for the Viewport's lifetime.
     std::mutex pendingAssetResolveMutex_;
+    assets::GameResources packageResources_;
+    juce::File packageCache_;
+    bool packageResolvePending_{};
+    std::set<std::pair<juce::String,juce::String>> resolvedPackagePacks_;
     const creation::assets::ProjectSession* pendingProjectSession_ = nullptr;
     const creation::suite::SuiteSettings* pendingSuiteSettings_ = nullptr;
 

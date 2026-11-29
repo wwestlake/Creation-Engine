@@ -13,6 +13,7 @@
 #include "engine/gameplay_components.h"
 #include "Assets/EngineAssetPack.h"
 #include "Assets/ProjectContentAssetStore.h"
+#include "Deployment/Package.h"
 #include "Diagnostics/EngineLog.h"
 #include "Render/Import/GltfLoader.h"
 #include "Render/Scene/Animation.h"
@@ -280,6 +281,12 @@ juce::Vector3D<float> ViewportComponent::SpawnPosition(float distance) const {
     return lastCameraPosition_ + lastCameraForward_ * distance;
 }
 
+void ViewportComponent::UsePackageAssets(assets::GameResources resources,juce::File cacheDirectory)
+{
+    packageResources_=std::move(resources);
+    packageCache_=std::move(cacheDirectory);
+}
+
 void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSession& session,
                                              const creation::suite::SuiteSettings& settings)
 {
@@ -289,8 +296,11 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
     // leaving the scene graph populated but the viewport empty.
     if (!glReady_.load(std::memory_order_acquire)) {
         const std::lock_guard<std::mutex> lock(pendingAssetResolveMutex_);
-        pendingProjectSession_ = &session;
-        pendingSuiteSettings_ = &settings;
+        if (packageResources_) packageResolvePending_=true;
+        else {
+            pendingProjectSession_=&session;
+            pendingSuiteSettings_=&settings;
+        }
         MarkFrameSnapshotDirty();
         return;
     }
@@ -308,6 +318,7 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
     struct PendingPack { juce::String id; juce::String version; };
     std::vector<PendingAsset> pending;
     std::vector<PendingPack> packs;
+    if (packageResources_) packs.push_back({assets::EngineAssetPack::packId,assets::EngineAssetPack::version});
     {
         const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
         const auto references = world_.Registry().view<const scene::MeshAssetReference>();
@@ -337,9 +348,42 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
     for (const auto& pack : packs)
     {
         juce::String error;
-        RunOnGLThread([this, &pack, &error] {
-            assetCatalog_.LoadAssetPack(pack.id, pack.version, error);
-        }, true);
+        if (packageResources_) {
+            if (resolvedPackagePacks_.contains({pack.id,pack.version})) continue;
+            // Decoders use filesystem paths. Keep the cache prefix short so
+            // Windows has room for the original model and texture paths.
+            const auto key=pack.id+"/"+pack.version;
+            const auto cacheKey=deployment::Hash({key.toRawUTF8(),key.getNumBytesAsUTF8()}).substring(0,16);
+            const auto root=packageCache_.getChildFile("packs").getChildFile(cacheKey);
+            juce::MemoryBlock manifestBytes;
+            assets::AssetPackStore::Manifest manifest;
+            if (deployment::Token(pack.id) && deployment::Token(pack.version) && packageResources_.packEntries &&
+                packageResources_.pack(pack.id,pack.version,"pack.json",manifestBytes) &&
+                assets::AssetPackStore::decodeManifest(manifestBytes,manifest,error)) {
+                bool ok=true;
+                for (const auto& relative : packageResources_.packEntries(pack.id,pack.version)) {
+                    juce::MemoryBlock data;
+                    if (!deployment::PortablePath(relative) || !packageResources_.pack(pack.id,pack.version,relative,data)) {
+                        error="Could not read packaged asset "+relative+".";
+                        ok=false;
+                        break;
+                    }
+                    const auto file=root.getChildFile(relative);
+                    if (!file.getParentDirectory().createDirectory() || !file.replaceWithData(data.getData(),data.getSize())) {
+                        error="Could not prepare "+relative+" in the writable asset cache. Check directory permissions and path length.";
+                        ok=false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    bool loaded=false;
+                    RunOnGLThread([this,&manifest,&root,&error,&loaded]{
+                        loaded=assetCatalog_.LoadAssetPackFiles(manifest,root,error);
+                    },true);
+                    if (loaded) resolvedPackagePacks_.emplace(pack.id,pack.version);
+                }
+            }
+        } else RunOnGLThread([this,&pack,&error]{assetCatalog_.LoadAssetPack(pack.id,pack.version,error);},true);
         if (error.isNotEmpty())
             juce::Logger::writeToLog("Djehuti Engine pack resolver: " + pack.id + " " + pack.version + ": " + error);
     }
@@ -363,7 +407,17 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         LoadedModel model;
         creation::assets::MaterializedAssetLease lease;
         juce::String error;
-        if (! assets::ProjectContentAssetStore::loadRenderable(session, settings, group.id, group.versionId, model, lease, error))
+        bool loaded=false;
+        if (packageResources_) {
+            if (const auto* descriptor=packageResources_.find(group.id,group.versionId)) {
+                const auto prefix=descriptor->logicalPath.upToLastOccurrenceOf("/",true,false);
+                const auto folder=packageCache_.getChildFile("models").getChildFile(group.versionId);
+                if (deployment::Token(group.versionId) && deployment::Materialize(packageResources_,prefix,folder,error))
+                    loaded=assets::ProjectContentAssetStore::decodeRenderable(
+                        folder.getChildFile(descriptor->logicalPath.substring(prefix.length())),model,error);
+            } else error="Packaged model is unavailable.";
+        } else loaded=assets::ProjectContentAssetStore::loadRenderable(session,settings,group.id,group.versionId,model,lease,error);
+        if (!loaded)
         {
             juce::Logger::writeToLog("Djehuti Engine asset resolver: " + group.id + ": " + error);
             continue;
@@ -384,7 +438,7 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
             }
         }, true);
         juce::String releaseError;
-        creation::assets::AssetMaterializer::releaseLease(lease, releaseError);
+        if (!packageResources_) creation::assets::AssetMaterializer::releaseLease(lease,releaseError);
     }
 
     // A scene load or project-asset resolution changes the set of meshes
@@ -397,15 +451,17 @@ void ViewportComponent::resolvePendingProjectAssetsOnMessageThread()
 {
     const creation::assets::ProjectSession* session = nullptr;
     const creation::suite::SuiteSettings* settings = nullptr;
+    bool packaged=false;
     {
         const std::lock_guard<std::mutex> lock(pendingAssetResolveMutex_);
+        packaged=std::exchange(packageResolvePending_,false);
         session = pendingProjectSession_;
         settings = pendingSuiteSettings_;
         pendingProjectSession_ = nullptr;
         pendingSuiteSettings_ = nullptr;
     }
-    if (session != nullptr && settings != nullptr)
-        ResolveProjectAssets(*session, *settings);
+    if (packaged) ResolveProjectAssets({},{});
+    else if (session && settings) ResolveProjectAssets(*session,*settings);
 }
 
 bool ViewportComponent::isInterestedInDragSource(const SourceDetails& dragSourceDetails)
@@ -1089,13 +1145,19 @@ void ViewportComponent::newOpenGLContextCreated() {
     // headset must not turn normal desktop rendering into a blocking stereo
     // presentation loop.
 
-    shaderComposer_ = std::make_unique<ShaderComposer>(juce::File(CE_SHADER_SOURCE_DIR));
+#if CE_STANDALONE_RUNTIME
+    const auto shaderDirectory=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("shaders");
+#else
+    const auto shaderDirectory=juce::File(CE_SHADER_SOURCE_DIR);
+#endif
+    shaderComposer_=std::make_unique<ShaderComposer>(shaderDirectory);
 
     // Proves the composer handles more than one program/variant: the
     // unlit debug program is compiled and cached here even though the
     // demo scene below only draws through PBR materials.
     shaderComposer_->GetProgram(openGLContext_, "programs/unlit.vert", "programs/unlit.frag");
 
+    #if !CE_STANDALONE_RUNTIME
     juce::String assetPackError;
     if (! assets::EngineAssetPack::ensureInstalled(assetPackError) ||
         ! assetCatalog_.LoadAssetPack(assets::EngineAssetPack::packId, assets::EngineAssetPack::version, assetPackError)) {
@@ -1103,6 +1165,7 @@ void ViewportComponent::newOpenGLContextCreated() {
         return;
     }
 
+    #endif
     gridRenderer_.Build(10.0f, 1.0f);
     gridProgram_ = shaderComposer_->GetProgram(openGLContext_, "programs/grid.vert", "programs/grid.frag");
 

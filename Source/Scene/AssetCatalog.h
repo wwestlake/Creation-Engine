@@ -14,6 +14,7 @@
 #include "Render/Scene/Mesh.h"
 #include "Render/Scene/Vertex.h"
 #include "Scene/Components.h"
+#include "Assets/AssetPackStore.h"
 
 namespace creation::assets { class VirtualFileSystem; }
 namespace ce {
@@ -94,6 +95,7 @@ public:
     // Resolves declared pack assets into the GL cache. The exact VFS pack
     // version is runtime authority; a local decoder cache is temporary only.
     bool LoadAssetPack(const juce::String& packId, const juce::String& version, juce::String& errorMessage);
+    bool LoadAssetPackFiles(const assets::AssetPackStore::Manifest&,const juce::File&,juce::String&);
     [[nodiscard]] static juce::String PackAssetKey(const juce::String& packId,
                                                     const juce::String& version,
                                                     const juce::String& assetId);

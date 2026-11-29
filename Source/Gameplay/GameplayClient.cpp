@@ -113,8 +113,14 @@ void GameplayClient::Receive(Lane lane, const Message& message)
                 Reject("The server world or protocol did not match.");
                 return;
             }
-            Send(Lane::control, Object({{"type", "hello"}, {"version", protocolVersion}, {"player", settings_.player},
-                {"proof", MakeProof(settings_.secret, *challenge, settings_.world, settings_.player)}}));
+            if (settings_.game && !settings_.game.Matches(Get(message,"game"))) {
+                Reject("The server runs a different application, version, or content build.");
+                return;
+            }
+            auto hello=Object({{"type","hello"},{"version",protocolVersion},{"player",settings_.player},
+                {"proof",MakeProof(settings_.secret,*challenge,settings_.world,settings_.player)}});
+            if (settings_.game) Put(hello,"game",settings_.game.Encode());
+            Send(Lane::control,hello);
             return;
         }
         if (type == "welcome" && state_ == State::connecting) {

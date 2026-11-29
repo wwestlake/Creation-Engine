@@ -1,4 +1,5 @@
 #include "Frust/PodCatalog.h"
+#include "Assets/GameResources.h"
 
 #include <creation/assets/ProjectAssetService.h>
 #include <creation/assets/ProjectManifest.h>
@@ -196,11 +197,17 @@ bool PodCatalog::Save(creation::assets::ProjectSession& session, const juce::Str
 }
 
 bool PodCatalog::LoadAll(creation::assets::ProjectSession& session, juce::String& error) {
-    const auto podAssets = session.getManifest().assetCatalog.query({creation::assets::AssetKind::pod});
+    return LoadAll(assets::ProjectResources(session),error);
+}
+
+bool PodCatalog::LoadAll(const assets::GameResources& resources,juce::String& error)
+{
+    if (!resources.catalog) return true;
+    const auto podAssets=resources.catalog->query({creation::assets::AssetKind::pod});
 
     for (const auto& asset : podAssets) {
         juce::MemoryBlock data;
-        if (!session.readEntry(asset.logicalPath, data)) {
+        if (!resources.read(asset.logicalPath,data)) {
             error = "Could not read Pod asset \"" + asset.displayName + "\" (" + asset.logicalPath + ").";
             return false;
         }

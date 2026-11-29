@@ -6,6 +6,7 @@
 
 #include "Project/EngineGameDocument.h"
 
+namespace ce::assets { struct GameResources; }
 namespace ce::physics { class PhysicsWorld; }
 namespace ce::frust { class EngineFrustHost; class PodCatalog; }
 
@@ -24,6 +25,7 @@ struct RuntimeGameSource
     std::vector<std::string> comboNames;
 };
 
+RuntimeGameSource FromResources(assets::GameResources,project::GameDocumentInfo);
 RuntimeGameSource FromProject(creation::assets::ProjectSession session, project::GameDocumentInfo game);
 
 class RuntimeWorldRunner final

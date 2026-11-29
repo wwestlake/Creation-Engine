@@ -1,0 +1,40 @@
+Djehuti Engine game runtime third-party components
+
+A game publisher is responsible for distribution rights for the Engine, JUCE,
+and authored or licensed game assets. Runtime templates include the following
+third-party components according to their build and role.
+
+JUCE
+https://juce.com/legal/
+The JUCE distribution is governed by the applicable JUCE or AGPL terms.
+Use a license that covers the distribution being shipped.
+
+LLVM and FRust runtime
+https://llvm.org/LICENSE.txt
+LLVM is Apache License 2.0 with LLVM Exceptions. FRust compiles game modules
+using the linked host at runtime. No separate compiler installation is needed.
+
+Jolt Physics (MIT)
+https://github.com/jrouwe/JoltPhysics/blob/master/LICENSE
+EnTT (MIT)
+https://github.com/skypjack/entt/blob/master/LICENSE
+ENet (MIT)
+https://github.com/lsalzman/enet/blob/master/LICENSE
+RocksDB (Apache License 2.0 option)
+https://github.com/facebook/rocksdb/blob/main/LICENSE.Apache
+SQLite (public domain)
+https://sqlite.org/copyright.html
+zlib (zlib license)
+https://zlib.net/zlib_license.html
+OpenXR loader (Apache License 2.0, where included)
+https://github.com/KhronosGroup/OpenXR-SDK/blob/main/LICENSE
+JsonCpp (MIT or public domain, where included)
+https://github.com/open-source-parsers/jsoncpp/blob/master/LICENSE
+ufbx (MIT or public domain)
+https://github.com/ufbx/ufbx/blob/master/LICENSE
+cgltf (MIT)
+https://github.com/jkuhlmann/cgltf/blob/master/LICENSE
+
+Windows system prerequisites include the supported Microsoft Visual C++ runtime,
+graphics drivers, and a compatible OpenXR runtime for headset play. Debug
+binaries and Debug Microsoft runtime components are development-only.

@@ -249,8 +249,10 @@ void WorldSession::Event(const Transport::Event& event)
         if (!runner_.IsPlaying()) { Deny(event.connection, client, "world_unavailable"); return; }
         client.challenge = juce::Uuid().toString();
         client.admissionDeadline = Clock::now() + admissionTimeout;
-        Send(event.connection, Lane::control, Object({{"type", "challenge"}, {"version", protocolVersion},
-            {"world", store_.Settings().worldId}, {"challenge", client.challenge}}));
+        auto challenge=Object({{"type","challenge"},{"version",protocolVersion},
+            {"world",store_.Settings().worldId},{"challenge",client.challenge}});
+        if (policy_.game) Put(challenge,"game",policy_.game.Encode());
+        Send(event.connection,Lane::control,challenge);
         return;
     }
     const auto found = clients_.find(event.connection);
@@ -281,12 +283,19 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
 {
     const auto type = Get(message, "type").toString();
     if (client.identity.playerId.isEmpty()) {
-        if (lane != Lane::control || type != "hello" || !ExactFields(message, {"type", "version", "player", "proof"})) {
+        const auto expected=policy_.game
+            ? ExactFields(message,{"type","version","player","proof","game"})
+            : ExactFields(message,{"type","version","player","proof"});
+        if (lane != Lane::control || type != "hello" || !expected) {
             Deny(id, client, "admission_required");
             return;
         }
         if (!Integer(Get(message, "version"), protocolVersion, protocolVersion)) {
             Deny(id, client, "incompatible_version");
+            return;
+        }
+        if (policy_.game && !policy_.game.Matches(Get(message,"game"))) {
+            Deny(id,client,"incompatible_game_content");
             return;
         }
         const auto claim = Text(Get(message, "player"), 64), proof = Text(Get(message, "proof"), 64);

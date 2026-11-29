@@ -2,6 +2,7 @@
 #include "GameUi/GameUiDesigner.h"
 #include "VR/PresentationConfig.h"
 #include "VR/GameplayVrDemo.h"
+#include "Deployment/ExportCommands.h"
 #include "Runtime/RuntimeDeveloperInspection.h"
 
 #include <algorithm>
@@ -53,6 +54,8 @@ constexpr int kFileOpenSceneItemId = 8995;
 constexpr int kGameRunVrItemId = 8994;
 constexpr int kGamePresentationItemId = 8993;
 constexpr int kGameVrDemoItemId = 8992;
+constexpr int kGameExportItemId=8991;
+constexpr int kGameExportDemoItemId=8990;
 
 struct DockPanelMenuEntry { const char* id; const char* label; };
 constexpr DockPanelMenuEntry kDockPanelMenuEntries[] = {
@@ -570,6 +573,8 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
             activeGame_.vr.presentation!=ce::engine::vr::Presentation::desktop);
         menu.addItem(kGamePresentationItemId,"Gameplay Presentation...",available);
         menu.addItem(kGameVrDemoItemId,"Create OpenXR Gameplay Lab",projectSession_.isValid());
+        menu.addItem(kGameExportItemId,"Export Standalone Game...",available);
+        menu.addItem(kGameExportDemoItemId,"Create Deployment Lab",projectSession_.isValid());
         menu.addItem(kGameUiDesignerItemId,"Interface Designer...",available);
         return menu;
     }
@@ -622,15 +627,25 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
         return;
     }
 
-    if (menuItemID == kGameVrDemoItemId) {
+    if (menuItemID==kGameExportItemId) {
+        if (projectSession_.isValid() && activeGame_.id.isNotEmpty()) {
+            saveSessionToDisk(false);
+            ce::deployment::ShowExportDialog(projectSession_,activeGame_);
+        }
+        return;
+    }
+    if (menuItemID == kGameVrDemoItemId || menuItemID==kGameExportDemoItemId) {
         ce::project::GameDocumentInfo game;
         ce::project::SceneDocumentInfo scene;
         juce::String error;
-        if (ce::vr::InstallDemo(projectSession_,game,scene,error)) {
+        const bool deployment=menuItemID==kGameExportDemoItemId;
+        const auto installed=deployment ? ce::deployment::InstallExportDemo(projectSession_,game,scene,error)
+            : ce::vr::InstallDemo(projectSession_,game,scene,error);
+        if (installed) {
             games_.add(game);
-            if (LoadGameAndScene(game,scene,error)) headerBar_.setStatusText("OpenXR Gameplay Lab is ready.");
+            if (LoadGameAndScene(game,scene,error)) headerBar_.setStatusText(game.name+" is ready.");
             else headerBar_.setStatusText(error);
-        } else showOperationError("Could Not Create OpenXR Gameplay Lab",error);
+        } else showOperationError("Could Not Create Game Lab",error);
         return;
     }
     if (menuItemID == kGameRunVrItemId) { openGameClient(true); return; }

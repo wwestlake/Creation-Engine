@@ -159,20 +159,20 @@ juce::var WriteContext(const MappingContext& context)
     return juce::var(contextObject);
 }
 
-bool ReadReferencedDocument(const creation::assets::ProjectSession& session, const project::GameDocumentInfo& game,
+bool ReadReferencedDocument(const assets::GameResources& resources, const project::GameDocumentInfo& game,
                             MappingDocument& result, juce::String& error)
 {
     juce::MemoryBlock data;
     if (game.inputMappingAssetId.isNotEmpty()) {
-        creation::assets::AssetRef reference { game.inputMappingAssetId, game.inputMappingAssetVersionId,
-                                                creation::assets::AssetReferenceMode::exact };
-        const auto* descriptor = creation::assets::ProjectAssetService::resolveAsset(session, reference);
-        if (descriptor == nullptr || !session.readEntry(descriptor->logicalPath, data)) {
+        const auto* descriptor=resources.find(game.inputMappingAssetId,game.inputMappingAssetVersionId);
+        if (descriptor==nullptr || !resources.read(descriptor->logicalPath,data)) {
             error = "The Game's project Input Mapping asset is missing."; return false;
         }
     } else if (game.inputMappingPackId.isNotEmpty() && game.inputMappingPackVersion.isNotEmpty() && game.inputMappingEntryPath.isNotEmpty()) {
-        if (!ce::assets::AssetPackStore::readEntry(game.inputMappingPackId, game.inputMappingPackVersion,
-                                                    game.inputMappingEntryPath, data, error)) return false;
+        if (!resources.pack || !resources.pack(game.inputMappingPackId,game.inputMappingPackVersion,game.inputMappingEntryPath,data)) {
+            error="The Game's pinned Input Mapping pack entry is missing.";
+            return false;
+        }
     } else { error = "The Game has no Input Mapping asset reference."; return false; }
     return ParseDocument(data, result, error);
 }
@@ -181,8 +181,14 @@ bool ReadReferencedDocument(const creation::assets::ProjectSession& session, con
 bool InputBindingDocumentStore::load(const creation::assets::ProjectSession& session, const project::GameDocumentInfo& game,
                                      const juce::String& contextId, InputBindingSet& result, juce::String& errorMessage)
 {
+    return load(assets::ProjectResources(session),game,contextId,result,errorMessage);
+}
+
+bool InputBindingDocumentStore::load(const assets::GameResources& resources,const project::GameDocumentInfo& game,
+                                     const juce::String& contextId,InputBindingSet& result,juce::String& errorMessage)
+{
     MappingDocument document;
-    if (!ReadReferencedDocument(session, game, document, errorMessage)) return false;
+    if (!ReadReferencedDocument(resources, game, document, errorMessage)) return false;
     for (const auto& context : document.contexts)
         if (context.id == contextId) { result = context.bindings; return true; }
     errorMessage = "Input Mapping \"" + document.title + "\" has no \"" + contextId + "\" context.";
@@ -192,9 +198,15 @@ bool InputBindingDocumentStore::load(const creation::assets::ProjectSession& ses
 std::vector<std::string> InputBindingDocumentStore::listComboNames(const creation::assets::ProjectSession& session,
                                                                    const project::GameDocumentInfo& game)
 {
+    return listComboNames(assets::ProjectResources(session),game);
+}
+
+std::vector<std::string> InputBindingDocumentStore::listComboNames(const assets::GameResources& resources,
+                                                                   const project::GameDocumentInfo& game)
+{
     MappingDocument document;
     juce::String error;
-    if (!ReadReferencedDocument(session, game, document, error)) return {};
+    if (!ReadReferencedDocument(resources, game, document, error)) return {};
     juce::StringArray names;
     for (const auto& context : document.contexts)
         for (const auto& combo : context.bindings.combos)
@@ -208,7 +220,7 @@ bool InputBindingDocumentStore::save(creation::assets::ProjectSession& session, 
                                      const juce::String& contextId, const InputBindingSet& bindings, juce::String& errorMessage)
 {
     MappingDocument document;
-    if (!ReadReferencedDocument(session, game, document, errorMessage)) return false;
+    if (!ReadReferencedDocument(assets::ProjectResources(session),game,document,errorMessage)) return false;
     bool replaced = false;
     for (auto& context : document.contexts)
         if (context.id == contextId) { context.bindings = bindings; replaced = true; break; }

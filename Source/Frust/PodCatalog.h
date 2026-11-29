@@ -10,6 +10,7 @@
 
 namespace creation::assets { class ProjectSession; }
 
+namespace ce::assets { struct GameResources; }
 namespace ce::node_system { class NodeLibraryRegistry; }
 
 namespace ce::frust {
@@ -134,6 +135,7 @@ public:
     // run once when a project is opened. Existing in-memory entries not
     // backed by a persisted asset are left untouched.
     bool LoadAll(creation::assets::ProjectSession& session, juce::String& error);
+    bool LoadAll(const assets::GameResources&,juce::String&);
 
 private:
     PodEntry& GetOrCreateEntry(const juce::String& name, PodKind kind);

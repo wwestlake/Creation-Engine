@@ -1,0 +1,375 @@
+#include <JuceHeader.h>
+#include "ClientLaunch.h"
+#include "Audio/AudioPreviewPlayer.h"
+#include "DeveloperApi/DeveloperApi.h"
+#include "Gameplay/RemoteGameWindow.h"
+#include "GameUi/GameUiSession.h"
+#include "Runtime/GameClientWindow.h"
+
+namespace ce::deployment
+{
+namespace
+{
+class PlayerWindow final : public juce::DocumentWindow,private juce::Timer {
+public:
+    PlayerWindow(ClientLaunch launch,const juce::ArgumentList& arguments)
+        : DocumentWindow(launch.package->profile.title,juce::Colour(0xff161d26),allButtons),
+          launch_(std::move(launch)), arguments_(arguments),
+          uiResources_(launch_.package->resources,launch_.package->game)
+    {
+        setUsingNativeTitleBar(true);
+        setResizable(true,true);
+        if (const auto& icon=launch_.package->profile.icon; icon.isNotEmpty()) {
+            juce::MemoryBlock bytes;
+            if (uiResources_.resolve(icon,bytes)) setIcon(juce::ImageFileFormat::loadFrom(bytes.getData(),bytes.getSize()));
+        }
+        if (developmentRuntime && launch_.package->profile.diagnostics) {
+            const auto file=Option(arguments_,"--client-output");
+            const auto stop=Option(arguments_,"--stop-file");
+            if (file.isNotEmpty()) output_=Writable(file);
+            if (stop.isNotEmpty()) stopFile_=Writable(stop);
+        }
+        centreWithSize(1280,720);
+        setVisible(true);
+        startTimerHz(30);
+    }
+
+    void open()
+    {
+        juce::Logger::writeToLog("Starting "+launch_.package->profile.title+" "+launch_.package->profile.version);
+        if (auto host=Option(arguments_,"--join"); host.isNotEmpty()) {
+            auto request=Object();
+            Put(request,"host",host); Put(request,"world",launch_.world);
+            Put(request,"player",Option(arguments_,"--player"));
+            Put(request,"port",Option(arguments_,"--gameplay-port").getIntValue());
+            Put(request,"vr",arguments_.containsOption("--vr"));
+            EnterRemote(request);
+        } else if (arguments_.containsOption("--play") || launch_.package->profile.startup.isEmpty())
+            EnterLocal(launch_.world,arguments_.containsOption("--vr"));
+        else ShowMenu();
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (key!=juce::KeyPress::escapeKey || state_=="menu" || launch_.package->profile.startup.isEmpty())
+            return DocumentWindow::keyPressed(key);
+        juce::Component::SafePointer<PlayerWindow> owner(this);
+        juce::MessageManager::callAsync([owner]{if (owner) owner->ShowMenu();});
+        return true;
+    }
+
+    void closeButtonPressed() override
+    {
+        if (auto* local=dynamic_cast<runtime::GameClientContent*>(getContentComponent()); local && !local->CommitAndStop()) {
+            Status(local->LastError());
+            return;
+        }
+        if (menu_) menu_->notifyApplication("on_app_shutdown");
+        juce::Logger::writeToLog("Game shutdown.");
+        juce::JUCEApplication::getInstance()->quit();
+    }
+
+private:
+    using String=juce::String;
+    static constexpr auto localSession="local";
+    juce::File Writable(const String& path) const
+    {
+        const auto file=launch_.data.getChildFile(path);
+        return file.isAChildOf(launch_.package->directory) ? juce::File{} : file;
+    }
+
+    void Status(const String& status)
+    {
+        juce::Logger::writeToLog(status);
+        error_=status;
+        if (menu_) {
+            menu_->runtime().putValue("app.error",status);
+            menu_->notifyApplication("on_app_error");
+        } else {
+            setName(launch_.package->profile.title+" — "+status);
+        }
+    }
+
+    gameui::Session::ApplicationBridge Bridge()
+    {
+        return [this](const String& name,const juce::var& argument) {
+            auto response=Object();
+            if (name=="inspect") {
+                Put(response,"ok",true); Put(response,"state",state_); Put(response,"error",error_);
+                Put(response,"application",launch_.package->profile.applicationId);
+                Put(response,"title",launch_.package->profile.title); Put(response,"version",launch_.package->profile.version);
+                Put(response,"vr",launch_.package->profile.vr());
+                return response;
+            }
+            if (name=="audio.stop") { audio_.Stop(); Put(response,"ok",true); return response; }
+            if (name=="audio.play") { Put(response,"ok",PlayAudio(ReadString(argument,"resource"))); return response; }
+            const bool supported=name=="start-local" || name=="connect" || name=="menu" || name=="quit";
+            Put(response,"ok",supported);
+            if (!supported) return response;
+            juce::Component::SafePointer<PlayerWindow> owner(this);
+            juce::MessageManager::callAsync([owner,name,argument] {
+                if (!owner) return;
+                if (name=="start-local") owner->EnterLocal(ReadString(argument,"world",owner->launch_.world),
+                                                            static_cast<bool>(Get(argument,"vr")));
+                else if (name=="connect") owner->EnterRemote(argument);
+                else if (name=="menu") owner->ShowMenu();
+                else owner->closeButtonPressed();
+            });
+            return response;
+        };
+    }
+
+    bool PlayAudio(const String& resource)
+    {
+        juce::MemoryBlock bytes;
+        if (!uiResources_.resolve(resource,bytes) || bytes.getSize()>64*1024*1024) return false;
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(
+            std::make_unique<juce::MemoryInputStream>(bytes,true)));
+        if (!reader || reader->lengthInSamples<1 || reader->lengthInSamples>20'000'000 ||
+            reader->numChannels<1 || reader->numChannels>2) return false;
+        const auto count=static_cast<int>(reader->lengthInSamples);
+        auto audio=std::make_shared<juce::AudioBuffer<float>>(static_cast<int>(reader->numChannels),count);
+        if (!reader->read(audio.get(),0,count,0,true,true)) return false;
+        audio_.Play(std::move(audio),reader->sampleRate);
+        return true;
+    }
+
+    bool Leave()
+    {
+        if (auto* local=dynamic_cast<runtime::GameClientContent*>(getContentComponent()); local && !local->CommitAndStop()) {
+            Status(local->LastError());
+            return false;
+        }
+        api_.reset();
+        if (menu_) menu_->notifyApplication("on_app_leave");
+        menu_=nullptr;
+        audio_.Stop();
+        return true;
+    }
+
+    void ShowMenu()
+    {
+        if (launch_.package->profile.startup.isEmpty()) {
+            if (state_!="startup") closeButtonPressed();
+            return;
+        }
+        if (!Leave()) return;
+        class Menu final : public juce::Component {
+        public:
+            Menu() { addAndMakeVisible(ui.surface()); }
+            void resized() override { ui.surface().setBounds(getLocalBounds()); }
+            void paint(juce::Graphics& g) override { g.fillAll(juce::Colour(0xff111820)); }
+            gameui::Session ui;
+        };
+        state_="menu";
+        error_.clear();
+        setName(launch_.package->profile.title);
+        auto panel=std::make_unique<Menu>();
+        menu_=&panel->ui;
+        menu_->setApplicationBridge(Bridge());
+        gameui::Definition definition;
+        String error;
+        if (!uiResources_.loadAt(launch_.package->profile.startup,definition,error) ||
+            !menu_->open(std::move(definition),[this](const auto& key,auto& bytes){return uiResources_.resolve(key,bytes);},false,error)) {
+            menu_=nullptr;
+            ShowError(error);
+            return;
+        }
+        setContentOwned(panel.release(),false);
+        menu_->notifyApplication("on_app_start");
+        StartApi(menuCommands_,false);
+    }
+
+    void EnterLocal(const String& name,bool useVr)
+    {
+        if (!Token(name,64)) { Status("Choose a valid world name."); return; }
+        if (!Leave()) return;
+        state_="loading";
+        auto launch=launch_;
+        launch.world=name;
+        const auto began=juce::Time::getMillisecondCounterHiRes();
+        auto content=std::make_unique<runtime::GameClientContent>(1,juce::ValueTree{},launch.package->game,*launch.package->entry(),
+            creation::assets::ProjectSession{},creation::suite::SuiteSettings{},false,useVr,launch);
+        content->SetApplicationBridge(Bridge());
+        auto* local=content.get();
+        setContentOwned(content.release(),false);
+        if (!local->Launch()) { ShowError(local->LastError()); return; }
+        state_=localSession;
+        loadMs_=juce::Time::getMillisecondCounterHiRes()-began;
+        juce::Logger::writeToLog("World ready in "+String(loadMs_,1)+" ms.");
+        StartApi(local->Commands(),true);
+    }
+
+    developer::RuntimeOperations MenuOperations()
+    {
+        using namespace developer;
+        return {
+            []{return Phase::stopped;},[]{return std::uint64_t{};},
+            [](Source){return false;},[]{},[]{return false;},[]{return false;},[]{},
+            []{return ce::developer::Object();},
+            [this]{return menu_ ? menu_->inspect() : gameui::object();},
+            [this](const auto& command){return menu_ && menu_->inject(command);}
+        };
+    }
+
+    void StartApi(developer::RuntimeCommands& commands,bool authored)
+    {
+        if (!developmentRuntime || !launch_.package->profile.diagnostics) return;
+        try {
+            auto config=developer::ReadSettings();
+            if (config.enabled) {
+                config.allowFixture=false;
+                config.allowAuthored=authored;
+                api_=std::make_unique<developer::DeveloperApi>(std::move(config),"client",JUCE_APPLICATION_VERSION_STRING,commands);
+                api_->Start();
+            }
+        } catch (const developer::Failure& failure) {
+            api_.reset();
+            Status(String(failure.message));
+        }
+    }
+
+    void EnterRemote(const juce::var& request)
+    {
+        const auto world=ReadString(request,"world",launch_.world);
+        const auto host=ReadString(request,"host");
+        const auto player=ReadString(request,"player");
+        const auto port=static_cast<int>(Get(request,"port"));
+        const auto credential=ReadString(request,"credential",
+            juce::SystemStats::getEnvironmentVariable("DJEHUTI_GAMEPLAY_SECRET",{}));
+        if (host.isEmpty() || host.length()>250 || !Token(world,64) || !Token(player,64) ||
+            port<0 || port>65535 || credential.getNumBytesAsUTF8()<24) {
+            Status("A server address, world, player and gameplay credential are required.");
+            return;
+        }
+        if (!Leave()) return;
+        gameplay::ClientSettings settings{host,port==0 ? launch_.package->profile.port.getIntValue() : port,world,player,credential,{}};
+        state_="remote";
+        auto content=gameplay::MakePackagedRemote(std::move(settings),launch_,output_,
+            static_cast<bool>(Get(request,"vr")),Bridge());
+        setContentOwned(content.release(),false);
+    }
+
+    void ShowError(const String& error)
+    {
+        state_="error";
+        Status(error.isEmpty() ? String("The game could not start.") : error);
+        auto panel=std::make_unique<juce::Label>();
+        panel->setJustificationType(juce::Justification::centred);
+        panel->setText(error_,juce::dontSendNotification);
+        if (!launch_.package->profile.startup.isEmpty()) {
+            panel->setTooltip("Press Escape to return to the menu.");
+            auto keys=std::make_unique<ErrorKeys>(this);
+            keys->setText(error_+"\n\nPress Escape to return to the menu.",juce::dontSendNotification);
+            keys->setJustificationType(juce::Justification::centred);
+            setContentOwned(keys.release(),false);
+            getContentComponent()->grabKeyboardFocus();
+        } else setContentOwned(panel.release(),false);
+    }
+
+    struct ErrorKeys final : juce::Label {
+        explicit ErrorKeys(PlayerWindow* window) : owner(window) { setWantsKeyboardFocus(true); }
+        bool keyPressed(const juce::KeyPress& key) override {
+            if (key!=juce::KeyPress::escapeKey || !owner) return false;
+            const auto target=owner;
+            juce::MessageManager::callAsync([target]{if (target) target->ShowMenu();});
+            return true;
+        }
+        juce::Component::SafePointer<PlayerWindow> owner;
+    };
+
+    void timerCallback() override
+    {
+        if (menu_) menu_->update();
+        if (api_) api_->PumpOwner();
+        if (stopFile_!=juce::File{} && stopFile_.existsAsFile()) {
+            stopFile_=juce::File{};
+            closeButtonPressed();
+            return;
+        }
+        if (output_==juce::File{} || ++frames_%6!=0 || state_=="remote") return;
+        auto diagnostic=Object();
+        Put(diagnostic,"state",state_); Put(diagnostic,"error",error_); Put(diagnostic,"loadMs",loadMs_);
+        if (auto* local=dynamic_cast<runtime::GameClientContent*>(getContentComponent())) Put(diagnostic,"local",local->Inspect());
+        if (menu_) Put(diagnostic,"gameUi",menu_->inspect());
+        output_.replaceWithText(juce::JSON::toString(diagnostic,true));
+    }
+
+    ClientLaunch launch_;
+    juce::ArgumentList arguments_;
+    gameui::ProjectUi uiResources_;
+    gameui::Session* menu_{};
+    audio::AudioPreviewPlayer audio_;
+    juce::File output_,stopFile_;
+    developer::RuntimeCommands menuCommands_{MenuOperations()};
+    std::unique_ptr<developer::DeveloperApi> api_;
+    juce::String state_{"startup"},error_;
+    std::uint64_t frames_{};
+    double loadMs_{};
+};
+
+class Player final : public juce::JUCEApplication {
+public:
+    const juce::String getApplicationName() override { return title_.isEmpty() ? "Djehuti Game Player" : title_; }
+    const juce::String getApplicationVersion() override { return version_; }
+    bool moreThanOneInstanceAllowed() override { return true; }
+    void initialise(const juce::String& command) override
+    {
+        const juce::ArgumentList args(getApplicationName(),command);
+        juce::String error;
+        const auto file=juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+        auto package=Package::Open(file.getParentDirectory(),error);
+        if (!package || package->role!="client") { Fail(error.isEmpty() ? "Expected a client distribution." : error,args); return; }
+        title_=package->profile.title;
+        version_=package->profile.version;
+        if (args.containsOption("--validate-package")) { Result(args,0,{}); quit(); return; }
+        const auto data=ResolveDataDirectory(*package,Option(args,"--data-dir"),error);
+        if (data==juce::File{}) { Fail(error,args); return; }
+        if (package->profile.logging!="quiet") {
+            const auto logs=data.getChildFile("logs");
+            if (logs.createDirectory()) {
+                log_=std::make_unique<juce::FileLogger>(logs.getChildFile("game.log"),title_,1024*1024);
+                juce::Logger::setCurrentLogger(log_.get());
+            }
+        }
+        auto world=Option(args,"--world");
+        if (world.isEmpty()) world=package->profile.world;
+        const bool simulated=developmentRuntime && package->profile.diagnostics && args.containsOption("--vr-sim") && vr::SimulationEnabled();
+        window_=std::make_unique<PlayerWindow>(ClientLaunch{std::move(package),data,world,simulated},args);
+        window_->open();
+    }
+    void shutdown() override
+    {
+        window_.reset();
+        juce::Logger::setCurrentLogger(nullptr);
+        log_.reset();
+    }
+    void systemRequestedQuit() override { if (window_) window_->closeButtonPressed(); else quit(); }
+
+private:
+    static void Result(const juce::ArgumentList& args,int code,const juce::String& error)
+    {
+        const auto path=Option(args,"--result");
+        if (path.isEmpty()) return;
+        auto output=Object(); Put(output,"code",code); Put(output,"error",error);
+        juce::File::getCurrentWorkingDirectory().getChildFile(path).replaceWithText(juce::JSON::toString(output,true));
+    }
+    void Fail(const juce::String& error,const juce::ArgumentList& args)
+    {
+        Result(args,2,error);
+        setApplicationReturnValue(2);
+        if (!args.containsOption("--validate-package")) {
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Could not start game",error,"Close",nullptr,
+                juce::ModalCallbackFunction::create([this](int){quit();}));
+        } else quit();
+    }
+
+    juce::String title_,version_{"1"};
+    std::unique_ptr<juce::FileLogger> log_;
+    std::unique_ptr<PlayerWindow> window_;
+};
+}
+}
+START_JUCE_APPLICATION(ce::deployment::Player)

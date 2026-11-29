@@ -150,7 +150,18 @@ bool AssetCatalog::LoadAssetPack(const juce::String& packId, const juce::String&
     if (! assets::AssetPackStore::readManifest(packId, version, manifest, errorMessage)) return false;
     juce::File cacheDirectory;
     if (! assets::AssetPackStore::materializePack(packId, version, cacheDirectory, errorMessage)) return false;
-
+    return LoadAssetPackFiles(manifest,cacheDirectory,errorMessage);
+}
+bool AssetCatalog::LoadAssetPackFiles(const assets::AssetPackStore::Manifest& manifest,const juce::File& cacheDirectory,
+                                      juce::String& errorMessage)
+{
+    const auto& packId=manifest.id;
+    const auto& version=manifest.version;
+    const auto key=(packId+"@"+version).toStdString();
+    {
+        const std::lock_guard lock(mutex_);
+        if (loadedPacks_.contains(key)) return true;
+    }
     for (const auto& declared : manifest.assets)
     {
         const auto cacheKey = PackAssetKey(packId, version, declared.id);

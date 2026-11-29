@@ -33,6 +33,7 @@ struct SessionPolicy {
     std::function<bool(const juce::String& player, const juce::String& entity)> relevant;
     std::function<bool(const juce::String& key, std::int64_t value)> persistentValue;
     SpatialSettings spatial;
+    Compatibility game;
 };
 
 struct Input {

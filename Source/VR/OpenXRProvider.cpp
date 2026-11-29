@@ -55,6 +55,10 @@ void LogVR(const std::string& message)
     const auto timestamp = juce::Time::getCurrentTime().formatted("%Y-%m-%d %H:%M:%S");
     const auto line = "[" + timestamp + "] [vr] " + juce::String(message);
     std::cerr << line << std::endl;
+#if CE_STANDALONE_RUNTIME
+    juce::Logger::writeToLog(line);
+    return;
+#endif
     // Diagnostics belong with the launched Engine binary, never in a
     // machine-specific user directory. The shared debug executable therefore
     // writes under its configured D: location, while an installed build keeps

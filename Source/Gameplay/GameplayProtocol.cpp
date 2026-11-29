@@ -7,6 +7,16 @@
 
 namespace ce::gameplay
 {
+Message Compatibility::Encode() const
+{
+    return Object({{"application",application},{"version",version},{"content",content}});
+}
+bool Compatibility::Matches(const Message& value) const
+{
+    return ExactFields(value,{"application","version","content"}) &&
+        Get(value,"application")==juce::var(application) &&
+        Get(value,"version")==juce::var(version) && Get(value,"content")==juce::var(content);
+}
 Message Object(std::initializer_list<std::pair<const char*, Message>> fields)
 {
     auto object = juce::DynamicObject::Ptr(new juce::DynamicObject);

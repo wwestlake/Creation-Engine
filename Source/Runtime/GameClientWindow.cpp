@@ -1,6 +1,8 @@
 #include "GameClientWindow.h"
 
+#if !CE_STANDALONE_RUNTIME
 #include <creation/ui/CreationSuiteLogos.h>
+#endif
 #include <juce_cryptography/juce_cryptography.h>
 
 #include "Scene/EngineSceneSerializer.h"
@@ -15,21 +17,27 @@ namespace ce::runtime
 GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneState,
                                      project::GameDocumentInfo game, project::SceneDocumentInfo scene,
                                      creation::assets::ProjectSession projectSession,
-                                     creation::suite::SuiteSettings suiteSettings, bool autoStart, bool requestVr)
+                                     creation::suite::SuiteSettings suiteSettings, bool autoStart, bool requestVr,deployment::ClientLaunch launch)
     : clientNumber_(clientNumber), projectSession_(std::move(projectSession)), suiteSettings_(std::move(suiteSettings)),
       game_(std::move(game)), scene_(std::move(scene)), initialState_(std::move(sceneState)),
-      viewport_(world_, interactions_, viewport_), requestVr_(requestVr)
+      viewport_(world_, interactions_, viewport_), requestVr_(requestVr), deployment_(std::move(launch))
 {
     physicsWorld_.AttachToWorld(world_);
     frustHost_.setInputActionSystem(&inputActionSystem_);
-    if (projectSession_.isValid())
+    if (deployment_) {
+        game_.vr=deployment::Presentation(deployment_.package->profile,game_.vr);
+        const auto& package=*deployment_.package;
+        viewport_.UsePackageAssets(package.resources,deployment_.data.getChildFile("cache").getChildFile(package.contentId.substring(0,16)));
+        inputActionSystem_.LoadForGame(package.resources,game_,inputMappingError_,"gameplay");
+    } else if (projectSession_.isValid())
         inputActionSystem_.LoadForGame(projectSession_, game_, inputMappingError_, "gameplay");
 
     addAndMakeVisible(viewport_);
     hud_.setColour(juce::Label::textColourId, juce::Colours::white);
     hud_.setColour(juce::Label::backgroundColourId, juce::Colour(0xaa10141a));
     hud_.setJustificationType(juce::Justification::centredLeft);
-    addAndMakeVisible(hud_);
+    addChildComponent(hud_);
+    hud_.setVisible(!deployment_);
     gameUi_.attach(viewport_,world_);
     addAndMakeVisible(gameUi_.surface());
     gameUi_.runtime().setRequest([this](const auto& action,const auto& target){
@@ -83,11 +91,43 @@ developer::RuntimeOperations GameClientContent::RuntimeOperations()
     };
 }
 
+bool GameClientContent::Launch()
+{
+    try {
+        runtimeCommands_.Execute(developer::RuntimeAction::start);
+        return true;
+    } catch (const developer::Failure& failure) {
+        if (LastError().isEmpty()) launchError_=juce::String(failure.message);
+        return false;
+    }
+}
+juce::String GameClientContent::LastError() const
+{
+    if (launchError_.isNotEmpty()) return launchError_;
+    if (authority_ && authority_->Error().isNotEmpty()) return authority_->Error();
+    return runtimeWorldRunner_.LastError();
+}
+juce::var GameClientContent::Inspect() const
+{
+    auto result=RuntimeDiagnostics(runtimeWorldRunner_,const_cast<engine::World&>(world_),fixture_);
+    developer::Put(result,"lastError",LastError());
+    developer::Put(result,"gameUi",gameUi_.inspect());
+    developer::Put(result,"vr",gameplayVr_.inspect());
+    developer::Put(result,"tick",static_cast<juce::int64>(world_.CurrentTick()));
+    developer::Put(result,"generatedMeshes",viewport_.GeneratedMeshCount());
+    if (authority_) {
+        developer::Put(result,"gameplay",authority_->Diagnostics());
+        developer::Put(result,"world",authority_->InspectLocal());
+    }
+    return result;
+}
+
 bool GameClientContent::Start(developer::Source requested)
 {
-    fixture_ = requested == developer::Source::fixture;
-    auto scene = scene_;
-    auto source = fixture_ ? DeveloperFixture() : FromProject(projectSession_, game_);
+    launchError_.clear();
+    fixture_=requested==developer::Source::fixture && !deployment_;
+    auto scene=scene_;
+    auto source=fixture_ ? DeveloperFixture() : deployment_ ? FromResources(deployment_.package->resources,game_) : FromProject(projectSession_,game_);
     if (fixture_ && !source.game.scenes.isEmpty())
         scene = source.game.scenes.getFirst();
     const auto prepare = [this](juce::String&) { PrepareScene(); return true; };
@@ -99,22 +139,29 @@ bool GameClientContent::Start(developer::Source requested)
     } else {
         if (!authority_) {
             const auto environment = [](const char* key) { return juce::SystemStats::getEnvironmentVariable(key, {}); };
-            auto worldId = environment("DJEHUTI_LOCAL_WORLD");
+            const auto* profile=deployment_ ? &deployment_.package->profile : nullptr;
+            auto worldId=profile ? deployment_.world : environment("DJEHUTI_LOCAL_WORLD");
             if (worldId.isEmpty()) {
                 const auto key = projectSession_.getProjectId() + "/" + game_.id;
                 const auto hash = juce::SHA256(key.toRawUTF8(), key.getNumBytesAsUTF8()).toHexString();
                 worldId = "local-" + hash.substring(0, 32);
             }
-            auto provider = environment("DJEHUTI_LOCAL_PROVIDER");
-            if (provider.isEmpty()) provider = "memory";
-            gameplayStore_ = std::make_unique<gameplay::GameplayStore>(
-                gameplay::StoreSettings{std::move(worldId), std::move(provider), environment("DJEHUTI_LOCAL_STORE"), 30});
+            auto provider=profile ? profile->provider : environment("DJEHUTI_LOCAL_PROVIDER");
+            if (provider.isEmpty()) provider="memory";
+            auto storePath=environment("DJEHUTI_LOCAL_STORE");
+            if (profile) {
+                const auto store=deployment_.data.getChildFile("worlds").getChildFile("local");
+                if (provider!="memory" && !deployment::CheckWorldVersion(*deployment_.package,store,worldId,launchError_)) return false;
+                storePath=store.getFullPathName();
+            }
+            gameplayStore_=std::make_unique<gameplay::GameplayStore>(
+                gameplay::StoreSettings{std::move(worldId),std::move(provider),std::move(storePath),30});
             gameplay::SessionPolicy policy;
-            const auto regionSize = environment("DJEHUTI_LOCAL_REGION_SIZE");
-            const auto radius = environment("DJEHUTI_LOCAL_STREAM_RADIUS");
+            const auto regionSize=profile ? profile->regionSize : environment("DJEHUTI_LOCAL_REGION_SIZE");
+            const auto radius=profile ? profile->streamRadius : environment("DJEHUTI_LOCAL_STREAM_RADIUS");
             if (regionSize.isNotEmpty()) {
                 if (!gameplay::ConfigureSpatialSettings(policy.spatial, regionSize, radius,
-                        environment("DJEHUTI_LOCAL_STREAM_SHAPE"))) {
+                        profile ? profile->neighborhood : environment("DJEHUTI_LOCAL_STREAM_SHAPE"))) {
                     hud_.setText("Invalid spatial streaming settings.", juce::dontSendNotification);
                     return false;
                 }
@@ -131,10 +178,11 @@ bool GameClientContent::Start(developer::Source requested)
     phase_ = developer::Phase::running;
     viewport_.SetPlaying(true);
     auto settings=game_.vr;
-    const bool simulated=fixture_ && vr::SimulationEnabled();
+    const bool simulated=(fixture_ && vr::SimulationEnabled()) || (deployment_ && deployment_.simulated);
     if (simulated) settings.presentation=engine::vr::Presentation::both;
     gameplayVr_.start(settings,requestVr_ || simulated || settings.presentation==engine::vr::Presentation::immersive,simulated);
-    auto assets=std::make_shared<gameui::ProjectUi>(projectSession_,game_);
+    auto assets=deployment_ ? std::make_shared<gameui::ProjectUi>(deployment_.package->resources,game_)
+        : std::make_shared<gameui::ProjectUi>(projectSession_,game_);
     gameui::Definition ui;
     juce::String uiError;
     const bool demo=fixture_ &&
@@ -175,7 +223,7 @@ bool GameClientContent::Stop()
 
 void GameClientContent::PrepareScene()
 {
-    if (projectSession_.isValid())
+    if (deployment_ || projectSession_.isValid())
         viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
 }
 
@@ -315,7 +363,9 @@ GameClientWindow::GameClientWindow(int clientNumber, juce::ValueTree sceneState,
 {
     setUsingNativeTitleBar(true);
     setResizable(true, true);
+#if !CE_STANDALONE_RUNTIME
     setIcon(creation::ui::getSuiteLogoImage(creation::ui::SuiteLogoId::engine));
+#endif
     setContentOwned(new GameClientContent(clientNumber, std::move(sceneState), std::move(game), std::move(scene),
                                           std::move(projectSession), std::move(suiteSettings), autoStart, requestVr), true);
     centreWithSize(1280, 720);

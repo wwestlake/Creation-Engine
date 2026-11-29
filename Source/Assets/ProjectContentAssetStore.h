@@ -32,6 +32,7 @@ public:
     // Materializes a managed project model only long enough for the Engine
     // decoder to parse it. The caller turns the returned CPU model into GPU
     // resources on the viewport's GL thread.
+    static bool decodeRenderable(const juce::File&,ce::LoadedModel&,juce::String&);
     static bool loadRenderable(const creation::assets::ProjectSession& session,
                                const creation::suite::SuiteSettings& settings,
                                const juce::String& assetId,

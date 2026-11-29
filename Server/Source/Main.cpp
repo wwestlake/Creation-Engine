@@ -12,6 +12,7 @@
 #include "DeveloperApi/DeveloperApi.h"
 #include "Gameplay/WorldSession.h"
 #include "GameplayProcess.h"
+#include "Deployment/ClientLaunch.h"
 
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/suite/SuiteSettings.h>
@@ -85,26 +86,47 @@ int main(int argc, char* argv[]) {
     juce::ScopedJuceInitialiser_GUI juceInit; // pulls in message loop/timer plumbing engine_core relies on.
 
     const juce::ArgumentList args(argc, argv);
-    if (args.containsOption("--join")) return RunGameplayClientProbe(args);
+    namespace deploy=ce::deployment;
+    const auto explicitPackage=GameplayOption(args,"--package");
+    const auto beside=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+    const auto packageRoot=explicitPackage.isEmpty() ? beside : juce::File::getCurrentWorkingDirectory().getChildFile(explicitPackage);
+    std::shared_ptr<const deploy::Package> package;
+    juce::File dataDirectory;
+    juce::String packageError;
+    if (explicitPackage.isNotEmpty() || packageRoot.getChildFile(deploy::manifestName).existsAsFile()) {
+        package=deploy::Package::Open(packageRoot,packageError);
+        if (!package || package->role!="server") {
+            std::cerr << "[server] " << (packageError.isEmpty() ? juce::String("Expected a server distribution.") : packageError) << std::endl;
+            return 2;
+        }
+        if (args.containsOption("--project") || args.containsOption("--gameplay-fixture") || args.containsOption("--join")) {
+            std::cerr << "[server] Use the installed game's authored data and a server launch command." << std::endl;
+            return 2;
+        }
+        dataDirectory=deploy::ResolveDataDirectory(*package,GameplayOption(args,"--data-dir"),packageError);
+        if (dataDirectory==juce::File{}) { std::cerr << "[server] " << packageError << std::endl; return 2; }
+    } else if (args.containsOption("--join")) return RunGameplayClientProbe(args);
     InstallGameplaySignalHandlers();
     ServerConfig config = ParseArgs(args);
-    const auto worldId = GameplayOption(args, "--world");
-    const bool local = args.containsOption("--local");
-    const bool remote = args.containsOption("--gameplay-port");
+    auto worldId=GameplayOption(args,"--world");
+    if (package && worldId.isEmpty()) worldId=package->profile.world;
+    const bool local=args.containsOption("--local");
+    const bool remote=args.containsOption("--gameplay-port") || (package && config.ticks<0 && !local);
     const auto fixturePath = GameplayOption(args, "--gameplay-fixture");
     const auto shutdownPath = GameplayOption(args, "--stop-file");
     const auto shutdownFile = shutdownPath.isEmpty() ? juce::File{}
         : juce::File::getCurrentWorkingDirectory().getChildFile(shutdownPath);
     const auto stopping = [&] { return GameplayStopping() || (shutdownFile != juce::File{} && shutdownFile.existsAsFile()); };
     if ((local && (remote || config.ticks < 0)) || ((local || remote || fixturePath.isNotEmpty()) && worldId.isEmpty())
-        || (worldId.isNotEmpty() && config.projectId.isEmpty() && fixturePath.isEmpty())) {
+        || (worldId.isNotEmpty() && config.projectId.isEmpty() && fixturePath.isEmpty() && !package)) {
         std::cerr << "[server] Gameplay requires --world and an authored --project. Local console runs also require --ticks." << std::endl;
         return 2;
     }
     using namespace ce::developer;
     Settings developerSettings;
     try {
-        developerSettings = ReadSettings();
+        if (!package || (deploy::developmentRuntime && package->profile.diagnostics)) developerSettings=ReadSettings();
+        if (package) { developerSettings.allowAuthored=false; developerSettings.allowFixture=false; }
     } catch (const Failure& failure) {
         std::cerr << "[server] " << failure.message << std::endl;
         return 2;
@@ -121,10 +143,20 @@ int main(int argc, char* argv[]) {
     std::unique_ptr<ce::gameplay::GameplayStore> store;
     std::unique_ptr<ce::gameplay::WorldSession> authority;
     if (worldId.isNotEmpty()) {
-        const auto provider = GameplayOption(args, "--provider");
-        const auto interval = GameplayOption(args, "--checkpoint-ticks");
-        ce::gameplay::StoreSettings storage{worldId, provider.isEmpty() ? juce::String("memory") : provider,
-            GameplayOption(args, "--store"), interval.isEmpty() ? 30 : interval.getIntValue()};
+        auto provider=GameplayOption(args,"--provider");
+        if (provider.isEmpty()) provider=package ? package->profile.provider : juce::String("memory");
+        const auto interval=GameplayOption(args,"--checkpoint-ticks");
+        auto storePath=GameplayOption(args,"--store");
+        if (package && provider!="memory") {
+            const auto directory=storePath.isEmpty() ? dataDirectory.getChildFile("worlds").getChildFile("server")
+                : juce::File::getCurrentWorkingDirectory().getChildFile(storePath);
+            if (!deploy::CheckWorldVersion(*package,directory,worldId,loadError)) {
+                std::cerr << "[server] " << loadError << std::endl;
+                return 2;
+            }
+            storePath=directory.getFullPathName();
+        }
+        ce::gameplay::StoreSettings storage{worldId,provider,storePath,interval.isEmpty() ? 30 : interval.getIntValue()};
         store = std::make_unique<ce::gameplay::GameplayStore>(std::move(storage));
         if (!store->Open(loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
         ce::gameplay::SessionPolicy policy;
@@ -136,24 +168,37 @@ int main(int argc, char* argv[]) {
                 return 2;
             }
         }
-        const auto regionSize = GameplayOption(args, "--region-size");
-        const auto streamRadius = GameplayOption(args, "--stream-radius");
-        if (args.containsOption("--region-size")) {
-            if (!ce::gameplay::ConfigureSpatialSettings(policy.spatial, regionSize, streamRadius,
-                    GameplayOption(args, "--stream-shape"))) {
+        const auto setting=[&](const char* key,const juce::String& fallback) {
+            const auto value=GameplayOption(args,key);
+            return value.isEmpty() ? fallback : value;
+        };
+        const auto regionSize=setting("--region-size",package ? package->profile.regionSize : juce::String{});
+        const auto streamRadius=setting("--stream-radius",package ? package->profile.streamRadius : juce::String{});
+        const auto shape=setting("--stream-shape",package ? package->profile.neighborhood : juce::String{});
+        if (package) policy.game={package->profile.applicationId,package->profile.version,package->contentId};
+        if (regionSize.isNotEmpty()) {
+            if (!ce::gameplay::ConfigureSpatialSettings(policy.spatial,regionSize,streamRadius,shape)) {
                 std::cerr << "[server] Invalid spatial streaming settings." << std::endl;
                 return 2;
             }
         }
         if (remote) {
             const auto configFile = juce::File::getCurrentWorkingDirectory().getChildFile(GameplayOption(args, "--credentials"));
-            policy.authenticate = ce::gameplay::DevelopmentIdentities(configFile, loadError);
+            if (package && (configFile==package->directory || configFile.isAChildOf(package->directory))) {
+                std::cerr << "[server] Keep operator credentials outside the distribution." << std::endl;
+                return 2;
+            }
+            policy.authenticate=ce::gameplay::DevelopmentIdentities(configFile,loadError);
             if (!policy.authenticate) { std::cerr << "[server] " << loadError << std::endl; return 2; }
         }
         authority = std::make_unique<ce::gameplay::WorldSession>(world, physics, frustHost, worldRuntime, *store, std::move(policy));
         if (remote) {
-            const auto listen = GameplayOption(args, "--bind");
-            const auto value = GameplayOption(args, "--gameplay-port");
+            const auto listen=GameplayOption(args,"--bind");
+            if (package && listen.isNotEmpty() && listen!="127.0.0.1" && !args.containsOption("--trusted-network")) {
+                std::cerr << "[server] A non-loopback bind requires --trusted-network. Use a trusted LAN or encrypted tunnel." << std::endl;
+                return 2;
+            }
+            const auto value=setting("--gameplay-port",package ? package->profile.port : juce::String{});
             const bool valid = value.isNotEmpty() && value.containsOnly("0123456789") && value.getLargeIntValue() <= 65535;
             if (!valid || !authority->Listen(listen.isEmpty() ? juce::String("127.0.0.1") : listen, value.getIntValue(), loadError)) {
                 std::cerr << "[server] Could not start the gameplay listener. " << loadError << std::endl;
@@ -165,7 +210,12 @@ int main(int argc, char* argv[]) {
         ce::runtime::RuntimeGameSource source;
         ce::project::SceneDocumentInfo scene;
         loadError.clear();
-        if (requested == Source::authored && fixturePath.isNotEmpty()) {
+        if (package) {
+            scene=*package->entry();
+            auto game=package->game;
+            game.vr=deploy::Presentation(package->profile,game.vr);
+            source=ce::runtime::FromResources(package->resources,std::move(game));
+        } else if (requested == Source::authored && fixturePath.isNotEmpty()) {
             source = AuthoredGameplayFixture(juce::File::getCurrentWorkingDirectory().getChildFile(fixturePath));
             scene = source.game.scenes.getFirst();
             if (args.containsOption("--vr-fixture")) {

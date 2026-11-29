@@ -5,6 +5,7 @@
 #include "Gameplay/WorldSession.h"
 #include "GameUi/GameUiSession.h"
 #include "VR/GameplayVr.h"
+#include "Deployment/ClientLaunch.h"
 #include "Interaction/EditorInteraction.h"
 #include "Frust/EngineFrustHost.h"
 #include "Input/InputActionSystem.h"
@@ -27,10 +28,15 @@ class GameClientContent final : public juce::Component, private juce::Timer
 public:
     GameClientContent(int clientNumber, juce::ValueTree sceneState, project::GameDocumentInfo game,
                       project::SceneDocumentInfo scene, creation::assets::ProjectSession projectSession,
-                      creation::suite::SuiteSettings suiteSettings, bool autoStart, bool requestVr);
+                      creation::suite::SuiteSettings suiteSettings, bool autoStart, bool requestVr,deployment::ClientLaunch launch={});
     ~GameClientContent() override;
     void Close();
     developer::RuntimeCommands& Commands() { return runtimeCommands_; }
+    void SetApplicationBridge(gameui::Session::ApplicationBridge bridge) { gameUi_.setApplicationBridge(std::move(bridge)); }
+    juce::String LastError() const;
+    juce::var Inspect() const;
+    bool Launch();
+    bool CommitAndStop() { return phase_==developer::Phase::stopped || Stop(); }
     void resized() override;
     void paint(juce::Graphics& g) override;
 
@@ -71,6 +77,8 @@ private:
     gameui::Session gameUi_;
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
     bool requestVr_{};
+    deployment::ClientLaunch deployment_;
+    juce::String launchError_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameClientContent)
 };
