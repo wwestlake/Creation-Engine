@@ -1,0 +1,57 @@
+manifest "{\"name\":\"host_buffers\",\"version\":\"0.1.0\",\"description\":\"Array and Vector across the host boundary\",\"entryPoints\":[],\"intendedApplications\":[\"creation-engine\"],\"requiredHostFunctions\":[{\"name\":\"host_take_vector_f32\",\"description\":\"Receives a Vector<f32>.\"},{\"name\":\"host_take_vector_i64\",\"description\":\"Receives a Vector<i64>.\"},{\"name\":\"host_take_array_f32\",\"description\":\"Receives an Array<f32, 8> and its element count.\"},{\"name\":\"host_fill_array_f32\",\"description\":\"Writes into an Array<f32, 8> the plugin owns.\"}]}";
+
+extern fn host_take_vector_f32(v: Vector<f32>) -> i64;
+extern fn host_take_vector_i64(v: Vector<i64>) -> i64;
+extern fn host_take_array_f32(a: Array<f32, 8>, count: i64) -> i64;
+extern fn host_fill_array_f32(a: Array<f32, 8>, count: i64) -> i64;
+
+pub fn send_vector_f32() -> i64 = {
+    let mut v: Vector<f32> = Vector::new();
+    v.push(1.5);
+    v.push(2.5);
+    v.push(3.5);
+    v.push(4.5);
+    v.push(5.5);
+    host_take_vector_f32(v)
+}
+
+pub fn send_vector_i64() -> i64 = {
+    let mut v: Vector<i64> = Vector::new();
+    v.push(10);
+    v.push(20);
+    v.push(30);
+    host_take_vector_i64(v)
+}
+
+pub fn send_array_f32() -> i64 = {
+    let mut a: Array<f32, 8> = Array::new();
+    a[0] = 0.5;
+    a[1] = 1.5;
+    a[7] = 7.5;
+    host_take_array_f32(a, 8)
+}
+
+pub fn fill_array_f32() -> f32 = {
+    let mut a: Array<f32, 8> = Array::new();
+    host_fill_array_f32(a, 8);
+    a[3]
+}
+
+pub fn read_in_bounds() -> i64 = {
+    let mut v: Vector<i64> = Vector::new();
+    v.push(1);
+    v.push(2);
+    v[1] + v.get(0)
+}
+
+pub fn read_oob_bracket() -> i64 = {
+    let mut v: Vector<i64> = Vector::new();
+    v.push(1);
+    v[3]
+}
+
+pub fn read_oob_get() -> i64 = {
+    let mut v: Vector<i64> = Vector::new();
+    v.push(1);
+    v.get(3)
+}

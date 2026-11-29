@@ -1,4 +1,5 @@
 #include "Frust/EngineFrustHost.h"
+#include "Frust/HostBuffers.h"
 #include "Render/Scene/Vertex.h"
 #include <creation/frust/NodeLibraryLoader.h>
 
@@ -78,6 +79,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_geometry_index", reinterpret_cast<void*>(&EngineFrustHost::geometryIndex));
     runtime.registerHostFunction("engine_geometry_finish", reinterpret_cast<void*>(&EngineFrustHost::geometryFinish));
     runtime.registerHostFunction("engine_geometry_remove", reinterpret_cast<void*>(&EngineFrustHost::geometryRemove));
+    runtime.registerHostFunction("engine_geometry_submit", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmit));
     runtime.registerHostFunction("engine_current_tick", reinterpret_cast<void*>(&EngineFrustHost::currentTick));
     runtime.registerHostFunction("engine_runtime_is_server", reinterpret_cast<void*>(&EngineFrustHost::runtimeIsServer));
     runtime.registerHostFunction("engine_first_transform_entity", reinterpret_cast<void*>(&EngineFrustHost::firstTransformEntity));
@@ -238,7 +240,20 @@ bool EngineFrustHost::loadObjectBehaviorSource(const std::string& podId, const s
 std::int64_t EngineFrustHost::dispatch(EngineFrustEvent event, std::int64_t argument)
 {
     const CallbackScope scope(*this);
-    return runtime.callEvent(static_cast<std::int64_t>(event), argument);
+    std::int64_t result = 0;
+    if (const auto fault = creation::frust::RunGuarded("default", [&] { result = runtime.callEvent(static_cast<std::int64_t>(event), argument); })) {
+        disableFaultedModule("", *fault);
+        return 0;
+    }
+    return result;
+}
+
+void EngineFrustHost::disableFaultedModule(const std::string& key, const creation::frust::InvocationFault& fault)
+{
+    moduleFaults_.push_back((key.empty() ? std::string("default") : key) + ": " + fault.message);
+    juce::Logger::writeToLog("FRust module '" + juce::String(key.empty() ? "default" : key) + "' disabled after a panic: " + juce::String(fault.message));
+    if (key.empty()) runtime.unload();
+    else runtime.unload(key);
 }
 
 void EngineFrustHost::prepareLevel(std::int64_t tick)
@@ -549,6 +564,27 @@ bool EngineFrustHost::geometryFinish(bool commit)
     if (!host || !CallbackScope::current->isDraftOwner || !host->spatial_.finish) return false;
     CallbackScope::current->isDraftOwner = false;
     return host->spatial_.finish(commit);
+}
+bool EngineFrustHost::geometrySubmit(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices)
+{
+    constexpr std::int64_t floatsPerVertex = 8;
+    auto* host = callbackHost();
+    if (!host || !id || !material || !host->spatial_.submit) return false;
+    const auto floats = ReadVector<float>(vertices);
+    const auto triangles = ReadVector<std::int64_t>(indices);
+    if (!floats || !triangles || floats->size() % floatsPerVertex != 0) return false;
+    std::vector<Vertex> copiedVertices(floats->size() / floatsPerVertex);
+    for (std::size_t i = 0; i < copiedVertices.size(); ++i) {
+        const float* source = floats->data() + i * floatsPerVertex;
+        copiedVertices[i] = Vertex{{source[0], source[1], source[2]}, {source[3], source[4], source[5]}, {source[6], source[7]}};
+    }
+    std::vector<std::uint32_t> copiedIndices;
+    copiedIndices.reserve(triangles->size());
+    for (const auto index : *triangles) {
+        if (index < 0 || index >= static_cast<std::int64_t>(copiedVertices.size())) return false;
+        copiedIndices.push_back(static_cast<std::uint32_t>(index));
+    }
+    return host->spatial_.submit(id, kind, material, std::move(copiedVertices), std::move(copiedIndices));
 }
 bool EngineFrustHost::geometryRemove(const char* id, bool collision)
 {
@@ -1117,10 +1153,9 @@ void EngineFrustHost::invokeObjectHook(std::int64_t entityId, const std::string&
 
     const CallbackScope scope(*this, entityId);
     const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, hookName));
-    if (hook != nullptr) {
-        (void)hook(tick);
-    } else {
-        (void)runtime.callEvent(key, static_cast<std::int64_t>(fallbackEvent), tick);
-    }
+    const auto fault = hook != nullptr
+        ? creation::frust::RunGuarded(key, [&] { (void)hook(tick); })
+        : creation::frust::RunGuarded(key, [&] { (void)runtime.callEvent(key, static_cast<std::int64_t>(fallbackEvent), tick); });
+    if (fault) disableFaultedModule(key, *fault);
 }
 } // namespace ce::frust

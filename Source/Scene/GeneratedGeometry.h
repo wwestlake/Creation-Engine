@@ -9,8 +9,8 @@
 
 namespace ce::scene
 {
-inline constexpr std::size_t maximumGeneratedVertices = 4096;
-inline constexpr std::size_t maximumGeneratedIndices = 12288;
+inline constexpr std::size_t maximumGeneratedVertices = 65536;
+inline constexpr std::size_t maximumGeneratedIndices = 196608;
 
 struct GeometryData {
     std::vector<Vertex> vertices;
