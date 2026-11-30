@@ -96,6 +96,7 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
     : world_(world), physics_(physics), frust_(frust), runner_(runner), store_(store), policy_(std::move(policy))
 {
     policy_.capacity = std::clamp(policy_.capacity, 1, maximumConnections);
+    policy_.maximumRequestBytes = std::min(policy_.maximumRequestBytes, maximumPacketBytes);
     frust_.setGameplayBindings({
         [this] { return store_.Settings().worldId.toStdString(); },
         [this] { return currentPlayer_.toStdString(); },
@@ -121,6 +122,40 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         [this](const auto& key) { return KeyedLength(juce::String(key)); },
         [this](const auto& key) { return EraseKeyed(juce::String(key)); }
     });
+    frust_.setArgumentBindings({
+        [this]() -> std::int64_t { return currentArguments_ ? static_cast<std::int64_t>(currentArguments_->size()) : 0; },
+        [this](auto index) -> std::int64_t { const auto* a = CurrentArgument(index); return a ? static_cast<std::int64_t>(a->kind) : -1; },
+        [this](auto index) -> std::int64_t { const auto* a = CurrentArgument(index); return a && a->kind == Argument::Kind::integer ? a->integer : 0; },
+        [this](auto index) -> double {
+            const auto* a = CurrentArgument(index);
+            if (a == nullptr) return 0.0;
+            return a->kind == Argument::Kind::number ? a->number : a->kind == Argument::Kind::integer ? static_cast<double>(a->integer) : 0.0;
+        },
+        [this](auto index) { const auto* a = CurrentArgument(index); return a && a->kind == Argument::Kind::boolean && a->boolean; },
+        [this](auto index) { const auto* a = CurrentArgument(index); return a && a->kind == Argument::Kind::text ? a->text : std::string{}; },
+        [this](auto index) -> std::int64_t {
+            const auto* a = CurrentArgument(index);
+            if (a == nullptr) return -1;
+            switch (a->kind) {
+            case Argument::Kind::text: return static_cast<std::int64_t>(a->text.size());
+            case Argument::Kind::floats: return static_cast<std::int64_t>(a->floats.size());
+            case Argument::Kind::integers: return static_cast<std::int64_t>(a->integers.size());
+            default: return -1;
+            }
+        },
+        [this](auto index, auto kind, std::uint8_t* out, auto capacity) -> std::int64_t {
+            const auto* a = CurrentArgument(index);
+            if (a == nullptr || capacity < 0) return -1;
+            const auto copy = [&](const auto& values) -> std::int64_t {
+                const auto count = std::min<std::int64_t>(capacity, static_cast<std::int64_t>(values.size()));
+                if (out != nullptr && count > 0) std::memcpy(out, values.data(), static_cast<std::size_t>(count) * sizeof(values[0]));
+                return static_cast<std::int64_t>(values.size());
+            };
+            if (kind == 4 && a->kind == Argument::Kind::floats) return copy(a->floats);
+            if (kind == 5 && a->kind == Argument::Kind::integers) return copy(a->integers);
+            return -1;
+        }
+    });
     if (policy_.spatial.edgeMeters != 0.0)
         spatial_ = std::make_unique<SpatialWorld>(world_, physics_, store_, policy_.spatial);
     BindSpatial();
@@ -132,7 +167,14 @@ WorldSession::~WorldSession()
     (void)Stop();
     frust_.setGameplayBindings({});
     frust_.setKeyedBindings({});
+    frust_.setArgumentBindings({});
     frust_.setSpatialBindings({});
+}
+
+const Argument* WorldSession::CurrentArgument(std::int64_t index) const
+{
+    if (currentArguments_ == nullptr || index < 0 || index >= static_cast<std::int64_t>(currentArguments_->size())) return nullptr;
+    return &(*currentArguments_)[static_cast<std::size_t>(index)];
 }
 
 bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocumentInfo scene, juce::ValueTree state,
@@ -292,11 +334,18 @@ void WorldSession::Event(const Transport::Event& event)
         client.lastBudgetReset = now;
         client.budget = 0;
     }
-    if (++client.budget > 100 || event.bytes.size() > 2048) {
+    // Every message is small except a request, whose typed arguments may use the configured request size.
+    constexpr std::size_t ordinaryMessageBytes = 2048;
+    if (++client.budget > 100 || event.bytes.size() > std::max(ordinaryMessageBytes, policy_.maximumRequestBytes)) {
         Deny(event.connection, client, "message_budget");
         return;
     }
     const auto message = Decode(event.bytes);
+    if (event.bytes.size() > ordinaryMessageBytes
+        && !(message && event.lane == Lane::control && Get(*message, "type") == juce::var("request"))) {
+        Deny(event.connection, client, "message_budget");
+        return;
+    }
     if (!message) { Deny(event.connection, client, "malformed"); return; }
     Receive(event.connection, client, event.lane, *message);
 }
@@ -346,18 +395,22 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
         client.input = {static_cast<int>(*x), static_cast<int>(*z), static_cast<bool>(jump)};
         return;
     }
-    if (type == "request" && lane == Lane::control && ExactFields(message, {"type", "seq", "name", "target"})) {
+    const bool plainRequest = ExactFields(message, {"type", "seq", "name", "target"});
+    if (type == "request" && lane == Lane::control && (plainRequest || ExactFields(message, {"type", "seq", "name", "target", "args"}))) {
         const auto seq = Integer(Get(message, "seq"), 1, maximumSequence);
         const auto name = Text(Get(message, "name"), 64), target = Text(Get(message, "target"), 128);
         if (seq && *seq <= client.requestSequence) return;
         if (seq) client.requestSequence = *seq;
-        if (!seq || !name || !target || !Identifier(*name) || !Identifier(*target, 128)
+        // Structure, types and size are checked here; what the values mean is the handler's business.
+        std::optional<Arguments> arguments = Arguments{};
+        if (!plainRequest) arguments = DecodeArguments(Get(message, "args"), policy_.arguments);
+        if (!seq || !name || !target || !Identifier(*name) || !Identifier(*target, 128) || !arguments
             || !client.identity.mayRequest || client.requests.size() >= maximumRequestsPerTick) {
             ++rejected_;
             if (seq) Send(id, Lane::control, Object({{"type", "result"}, {"seq", juce::var(static_cast<juce::int64>(*seq))}, {"ok", false}}));
             return;
         }
-        client.requests.push_back({*name, *target, *seq});
+        client.requests.push_back({*name, *target, *seq, std::move(*arguments)});
         return;
     }
     if (type == "resync" && lane == Lane::control && ExactFields(message, {"type"})) {
@@ -470,12 +523,14 @@ bool WorldSession::SubmitLocal(Input input)
     return true;
 }
 
-bool WorldSession::SubmitLocalRequest(const juce::String& name, const juce::String& entity)
+bool WorldSession::SubmitLocalRequest(const juce::String& name, const juce::String& entity, Arguments arguments)
 {
     const auto found = clients_.find(0);
+    // The local authority applies the same limits a remote request meets.
     if (found == clients_.end() || !Identifier(name) || !Identifier(entity, 128)
-        || found->second.requests.size() >= maximumRequestsPerTick) return false;
-    found->second.requests.push_back({name, entity, 0});
+        || found->second.requests.size() >= maximumRequestsPerTick
+        || (!arguments.empty() && !DecodeArguments(EncodeArguments(arguments), policy_.arguments))) return false;
+    found->second.requests.push_back({name, entity, 0, std::move(arguments)});
     return true;
 }
 
@@ -519,7 +574,7 @@ void WorldSession::CreateController(Client& client)
 }
 
 void WorldSession::Dispatch(const char* event, const juce::String& player, const juce::String& entity,
-                            const juce::String& name, const juce::String& target)
+                            const juce::String& name, const juce::String& target, const Arguments* arguments)
 {
     entt::entity handle = entt::null;
     {
@@ -530,6 +585,7 @@ void WorldSession::Dispatch(const char* event, const juce::String& player, const
     const juce::ScopedValueSetter playerContext(currentPlayer_, player);
     const juce::ScopedValueSetter requestContext(currentRequest_, name);
     const juce::ScopedValueSetter targetContext(currentTarget_, target);
+    const juce::ScopedValueSetter argumentContext(currentArguments_, arguments);
     frust_.gameplayEvent(Handle(handle), event, static_cast<std::int64_t>(world_.CurrentTick()));
 }
 
@@ -622,7 +678,7 @@ bool WorldSession::ApplyRequest(const Client& client, const Request& request)
         const auto dz = origin->position.z - destination->position.z;
         if (dx * dx + dy * dy + dz * dz > policy_.requestDistance * policy_.requestDistance) return false;
     }
-    Dispatch("on_gameplay_request", client.identity.playerId, request.target, request.name, request.target);
+    Dispatch("on_gameplay_request", client.identity.playerId, request.target, request.name, request.target, &request.arguments);
     return true;
 }
 

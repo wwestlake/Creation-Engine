@@ -16,6 +16,18 @@ extern fn engine_geometry_finish(commit: bool) -> bool;
 extern fn engine_field_mesh(id: String, material: String, field: Vector<f32>, materials: Vector<i64>, cx: i64, cy: i64, cz: i64, spacing: f64, ox: f64, oy: f64, oz: f64) -> bool;
 extern fn engine_geometry_submit(id: String, kind: i64, material: String, vertices: Vector<f32>, indices: Vector<i64>) -> bool;
 extern fn engine_physics_set_linear_velocity(entity: i64, x: f64, y: f64, z: f64) -> i64;
+extern fn engine_gameplay_read_int(key: String) -> i64;
+extern fn engine_gameplay_write_int(key: String, value: i64) -> bool;
+extern fn engine_gameplay_write_floats(key: String, values: Vector<f32>) -> bool;
+extern fn engine_gameplay_read_floats(key: String, dest: Array<f32, 1728>, count: i64) -> i64;
+extern fn engine_gameplay_length(key: String) -> i64;
+extern fn engine_gameplay_arg_count() -> i64;
+extern fn engine_gameplay_arg_kind(index: i64) -> i64;
+extern fn engine_gameplay_arg_int(index: i64) -> i64;
+extern fn engine_gameplay_arg_float(index: i64) -> f64;
+extern fn engine_gameplay_arg_bool(index: i64) -> bool;
+extern fn engine_gameplay_arg_length(index: i64) -> i64;
+extern fn engine_gameplay_arg_read_floats(index: i64, dest: Array<f32, 3>, count: i64) -> i64;
 
 fn plane(id: String, kind: i64, extras: i64) -> bool = {
     engine_geometry_begin(id, kind, "");
@@ -68,6 +80,103 @@ fn sphere_field() -> Vector<f32> = {
     field
 }
 
+
+// The terrain edit: a request carrying eight typed arguments. The engine checked structure, types and size; this handler
+// decides what the values mean. Arguments: 0 x, 1 y, 2 z, 3 radius (sample space, numbers), 4 mode (integer: 1 dig, 2 fill),
+// 5 label (text), 6 brush weights (f32 array of 3), 7 commit (boolean; false only validates).
+fn argument_shape_ok() -> i64 = {
+    if (engine_gameplay_arg_count() != 8) { 0 } else {
+        if (engine_gameplay_arg_kind(0) != 1) { 0 } else {
+            if (engine_gameplay_arg_kind(1) != 1) { 0 } else {
+                if (engine_gameplay_arg_kind(2) != 1) { 0 } else {
+                    if (engine_gameplay_arg_kind(3) != 1) { 0 } else {
+                        if (engine_gameplay_arg_kind(4) != 0) { 0 } else {
+                            if (engine_gameplay_arg_kind(5) != 3) { 0 } else {
+                                if (engine_gameplay_arg_kind(6) != 4) { 0 } else {
+                                    if (engine_gameplay_arg_kind(7) != 2) { 0 } else { 1 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn edit_field(cx: f32, cy: f32, cz: f32, radius: f32, mode: i64) -> Vector<f32> = {
+    let mut old: Array<f32, 1728> = Array::new();
+    engine_gameplay_read_floats("field", old, 1728);
+    let mut next: Vector<f32> = Vector::new();
+    let mut solid_before: i64 = 0;
+    let mut solid_after: i64 = 0;
+    let mut i: i64 = 0;
+    while (i < 1728) {
+        let x = (i % 12) as f32;
+        let y = ((i / 12) % 12) as f32;
+        let z = (i / 144) as f32;
+        let d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy) + (z - cz) * (z - cz);
+        let brush = d2 - radius * radius;
+        let before = old[i];
+        let value = if (mode == 1) {
+            if (before > 0.0 - brush) { before } else { 0.0 - brush }
+        } else {
+            if (before < brush) { before } else { brush }
+        };
+        if (before < 0.0) { solid_before = solid_before + 1 } else { solid_before = solid_before };
+        if (value < 0.0) { solid_after = solid_after + 1 } else { solid_after = solid_after };
+        next.push(value);
+        i = i + 1
+    };
+    engine_gameplay_publish_int("solid_before", solid_before);
+    engine_gameplay_publish_int("solid_after", solid_after);
+    next
+}
+
+fn dig_terrain(creator: i64) -> i64 = {
+    let mut weights: Array<f32, 3> = Array::new();
+    let valid = if (argument_shape_ok() == 1) {
+        engine_gameplay_arg_read_floats(6, weights, 3);
+        let radius = engine_gameplay_arg_float(3);
+        let mode = engine_gameplay_arg_int(4);
+        if (radius <= 0.0) { 0 } else {
+            if (radius > 5.0) { 0 } else {
+                if (mode < 1) { 0 } else {
+                    if (mode > 2) { 0 } else {
+                        if (engine_gameplay_arg_length(5) < 1) { 0 } else {
+                            if (engine_gameplay_arg_length(6) != 3) { 0 } else {
+                                if (weights[0] <= 0.0) { 0 } else {
+                                    if (engine_gameplay_length("field") != 1728) { 0 } else { 1 }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else { 0 };
+    if (valid == 0) {
+        let refused = engine_gameplay_read_int("refused") + 1;
+        engine_gameplay_write_int("refused", refused);
+        engine_gameplay_publish_int("refused", refused);
+        0
+    } else {
+        // The field is stored server-side; the brush edits a copy and the whole chunk is re-meshed on a worker.
+        let next = edit_field(engine_gameplay_arg_float(0) as f32, engine_gameplay_arg_float(1) as f32, engine_gameplay_arg_float(2) as f32,
+                              (engine_gameplay_arg_float(3) as f32) * weights[0], engine_gameplay_arg_int(4));
+        if (engine_gameplay_arg_bool(7)) {
+            let edits = engine_gameplay_read_int("edits") + 1;
+            engine_gameplay_write_int("edits", edits);
+            engine_gameplay_publish_int("edits", edits);
+            engine_gameplay_write_floats("field", next);
+            let terrain = pod_get_variable_string(creator, "spatial", "entity");
+            let ids: Vector<i64> = Vector::new();
+            engine_field_mesh(terrain, "", next, ids, 8, 8, 8, 1.0, -7.9, 0.5, 0.1);
+            1
+        } else { 2 }
+    }
+}
+
 pub fn on_gameplay_request(tick: i64) -> i64 = {
     let receiver = engine_current_object_entity();
     let creator = engine_entity_find_by_name("Create");
@@ -96,12 +205,18 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
                     tick
                 } else {
                     if (receiver == engine_entity_find_by_name("Terrain")) {
+                      if (engine_gameplay_arg_count() > 0) {
+                        dig_terrain(creator);
+                        tick
+                      } else {
                         // Builds a terrain chunk on a worker. The Erase request removes it like any other runtime entity.
                         let terrain = engine_runtime_entity_create("terrain-chunk", -7.9, 0.5, 0.1, "");
                         pod_set_variable_string(creator, "spatial", "entity", terrain);
                         let ids: Vector<i64> = Vector::new();
+                        engine_gameplay_write_floats("field", sphere_field());
                         engine_field_mesh(terrain, "", sphere_field(), ids, 8, 8, 8, 1.0, -7.9, 0.5, 0.1);
                         tick
+                      }
                     } else {
                         engine_gameplay_publish_int("right", tick);
                         tick

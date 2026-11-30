@@ -119,6 +119,89 @@ std::optional<double> Number(const Message& value, double limit)
     return result;
 }
 
+std::optional<Arguments> DecodeArguments(const Message& list, const ArgumentLimits& limits)
+{
+    const auto* array = list.getArray();
+    if (array == nullptr || static_cast<std::size_t>(array->size()) > limits.count) return {};
+    Arguments result;
+    result.reserve(static_cast<std::size_t>(array->size()));
+    std::size_t elements = 0, bytes = 0;
+    const auto spendBytes = [&](std::size_t count) { bytes += count; return bytes <= limits.bytes; };
+    for (const auto& value : *array) {
+        if (value.isBool()) {
+            if (!spendBytes(8)) return {};
+            result.push_back(Argument::Boolean(static_cast<bool>(value)));
+        } else if (value.isInt() || value.isInt64()) {
+            if (!spendBytes(8)) return {};
+            result.push_back(Argument::Integer(static_cast<juce::int64>(value)));
+        } else if (value.isDouble()) {
+            const auto number = static_cast<double>(value);
+            if (!std::isfinite(number) || !spendBytes(8)) return {};
+            result.push_back(Argument::Number(number));
+        } else if (value.isString()) {
+            const auto text = value.toString();
+            const auto size = text.getNumBytesAsUTF8();
+            if (size > limits.textBytes || text.containsChar(0) || !spendBytes(size)) return {};
+            result.push_back(Argument::Text(text.toStdString()));
+        } else if (const auto* numbers = value.getArray()) {
+            const auto length = static_cast<std::size_t>(numbers->size());
+            elements += length;
+            if (length == 0 || elements > limits.elements || !spendBytes(length * 8)) return {};
+            bool allIntegers = true;
+            for (const auto& element : *numbers) {
+                if (element.isInt() || element.isInt64()) continue;
+                if (!element.isDouble() || !std::isfinite(static_cast<double>(element))) return {};
+                allIntegers = false;
+            }
+            if (allIntegers) {
+                std::vector<std::int64_t> integers;
+                integers.reserve(static_cast<std::size_t>(numbers->size()));
+                for (const auto& element : *numbers) integers.push_back(static_cast<juce::int64>(element));
+                result.push_back(Argument::Integers(std::move(integers)));
+            } else {
+                std::vector<float> floats;
+                floats.reserve(static_cast<std::size_t>(numbers->size()));
+                for (const auto& element : *numbers) {
+                    const auto narrowed = static_cast<float>(static_cast<double>(element));
+                    if (!std::isfinite(narrowed)) return {};
+                    floats.push_back(narrowed);
+                }
+                result.push_back(Argument::Floats(std::move(floats)));
+            }
+        } else {
+            return {};
+        }
+    }
+    return result;
+}
+
+Message EncodeArguments(const Arguments& arguments)
+{
+    juce::Array<Message> list;
+    for (const auto& argument : arguments) {
+        using Kind = Argument::Kind;
+        switch (argument.kind) {
+        case Kind::integer: list.add(Message(static_cast<juce::int64>(argument.integer))); break;
+        case Kind::number: list.add(Message(argument.number)); break;
+        case Kind::boolean: list.add(Message(argument.boolean)); break;
+        case Kind::text: list.add(Message(juce::String::fromUTF8(argument.text.data(), static_cast<int>(argument.text.size())))); break;
+        case Kind::floats: {
+            juce::Array<Message> values;
+            for (const auto value : argument.floats) values.add(Message(static_cast<double>(value)));
+            list.add(Message(values));
+            break;
+        }
+        case Kind::integers: {
+            juce::Array<Message> values;
+            for (const auto value : argument.integers) values.add(Message(static_cast<juce::int64>(value)));
+            list.add(Message(values));
+            break;
+        }
+        }
+    }
+    return Message(list);
+}
+
 juce::String MakeProof(const juce::String& secret, const juce::String& challenge,
                         const juce::String& world, const juce::String& player)
 {

@@ -42,6 +42,10 @@ struct SessionPolicy {
     std::function<bool(const juce::String& key, std::int64_t value)> persistentValue;
     SpatialSettings spatial;
     Compatibility game;
+    // Resource limits for the typed arguments of a client request, and the largest request message (JSON text) accepted;
+    // it cannot exceed the transport's packet limit. Any other message stays within 2 KiB.
+    ArgumentLimits arguments;
+    std::size_t maximumRequestBytes = 48 * 1024;
 };
 
 struct Input {
@@ -80,7 +84,7 @@ public:
     bool SubmitLocalTracking(const engine::vr::Tracking&);
     bool SubmitLocalVrRequest(engine::vr::Command,int hand);
     Message LocalVrResult() const;
-    bool SubmitLocalRequest(const juce::String& name, const juce::String& entity);
+    bool SubmitLocalRequest(const juce::String& name, const juce::String& entity, Arguments arguments = {});
     juce::String LocalEntity() const;
     std::int64_t LocalHandle() const;
     [[nodiscard]] int Port() const { return transport_.Port(); }
@@ -90,7 +94,7 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
-    struct Request { juce::String name, target; std::int64_t sequence; };
+    struct Request { juce::String name, target; std::int64_t sequence; Arguments arguments; };
     struct CharacterInput { std::int64_t handle; float x, z, jump; };
     struct Client {
         juce::String challenge;
@@ -139,7 +143,8 @@ private:
                               const Poses& poses, const Message& application,
                               const std::map<juce::String, Region>& membership);
     void Dispatch(const char* event, const juce::String& player, const juce::String& entity,
-                  const juce::String& request = {}, const juce::String& target = {});
+                  const juce::String& request = {}, const juce::String& target = {}, const Arguments* arguments = nullptr);
+    const Argument* CurrentArgument(std::int64_t index) const;
     bool SetApplication(const juce::String& key, std::int64_t value, bool replicate);
     std::int64_t GetApplication(const juce::String& key) const;
     juce::String ApplicationKey(const juce::String& key) const;
@@ -185,6 +190,7 @@ private:
     std::size_t keyedBytes_ = 0;
     std::map<juce::String, std::vector<double>> publishedArrays_;
     juce::String currentPlayer_, currentRequest_, currentTarget_, error_;
+    const Arguments* currentArguments_ = nullptr;
     juce::ValueTree fetchedScene_;
     std::int64_t nextBaseline_ = 1;
     std::uint64_t lastCheckpointTick_ = 0, rejected_ = 0, syncFailures_ = 0, checkpoints_ = 0;

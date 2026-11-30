@@ -22,7 +22,12 @@ public:
     void Disconnect();
     void Pump();
     bool Submit(Input input);
-    bool Request(const juce::String& name, const juce::String& target);
+    // A scoped request, optionally with a typed argument list. Refused here when the arguments are malformed or beyond the
+    // default limits; the server applies its own configured limits again.
+    bool Request(const juce::String& name, const juce::String& target, const Arguments& arguments = {});
+    // For protocol conformance tests only: sends `arguments` (a wire `args` value) without checking it, so the server's own
+    // validation can be exercised.
+    bool RequestUnchecked(const juce::String& name, const juce::String& target, const Message& arguments);
     bool SubmitTracking(const engine::vr::Tracking&);
     bool RequestVr(engine::vr::Command,int hand,const engine::vr::Tracking&);
     const Message& VrResult() const { return vrResult_; }
@@ -51,6 +56,7 @@ private:
     bool ReadApplication(const Message& message);
     void RequestSynchronization();
     bool Send(Lane lane, const Message& message);
+    bool SendRequest(const juce::String& name, const juce::String& target, const Message& arguments);
     void Reject(const juce::String& reason);
 
     ClientSettings settings_;

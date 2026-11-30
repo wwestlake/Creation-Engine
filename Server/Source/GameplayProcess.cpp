@@ -36,8 +36,8 @@ juce::File ExplicitFile(const juce::ArgumentList& args, const char* option)
 
 gameplay::Message ReadCommands(const juce::File& file)
 {
-    if (!file.existsAsFile() || file.getSize() > 2048) return {};
-    const auto payload = gameplay::Decode(file.loadFileAsString().toStdString());
+    if (!file.existsAsFile() || file.getSize() > 48 * 1024) return {};
+    const auto payload = gameplay::Decode(file.loadFileAsString().toStdString(), 48 * 1024);
     return payload ? *payload : gameplay::Message{};
 }
 
@@ -176,7 +176,17 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
             if (next > lastRequest) {
                 const auto name = gameplay::Get(command, "name").toString();
                 const auto target = gameplay::Get(command, "target").toString();
-                if (client.Request(name, target)) {
+                // "args" is a wire argument array. "unchecked" sends it without the client's own validation, so a
+                // conformance test can put malformed or oversized lists in front of the server.
+                const auto args = gameplay::Get(command, "args");
+                const bool sent = !args.isVoid() && static_cast<bool>(gameplay::Get(command, "unchecked"))
+                    ? client.RequestUnchecked(name, target, args)
+                    : args.isVoid() ? client.Request(name, target)
+                    : [&] {
+                          const auto decoded = gameplay::DecodeArguments(args, gameplay::ArgumentLimits{});
+                          return decoded && client.Request(name, target, *decoded);
+                      }();
+                if (sent) {
                     if (static_cast<bool>(gameplay::Get(command, "duplicate"))) client.RetryLastRequest();
                     lastRequest = next;
                 }
@@ -198,8 +208,12 @@ int RunLocalGameplayProbe(gameplay::WorldSession& world, const juce::ArgumentLis
     if (!world.AdmitLocal()) return 3;
     const auto commands = ReadCommands(ExplicitFile(arguments, "--commands"));
     const auto target = gameplay::Get(commands, "target").toString();
-    if (target.isNotEmpty())
-        world.SubmitLocalRequest(gameplay::Get(commands, "name").toString(), target);
+    if (target.isNotEmpty()) {
+        const auto args = gameplay::Get(commands, "args");
+        const auto decoded = args.isVoid() ? std::optional<gameplay::Arguments>(gameplay::Arguments{})
+                                           : gameplay::DecodeArguments(args, gameplay::ArgumentLimits{});
+        if (decoded) world.SubmitLocalRequest(gameplay::Get(commands, "name").toString(), target, *decoded);
+    }
     for (int i = 0; i < ticks; ++i) {
         world.SubmitLocal(ReadInput(commands));
         world.Tick();

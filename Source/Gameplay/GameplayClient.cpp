@@ -267,11 +267,29 @@ bool GameplayClient::Submit(Input input)
     return Send(Lane::state, Object({{"type", "input"}, {"seq", Wire(++sequence_)}, {"x", input.x}, {"z", input.z}, {"jump", input.jump}}));
 }
 
-bool GameplayClient::Request(const juce::String& name, const juce::String& target)
+bool GameplayClient::Request(const juce::String& name, const juce::String& target, const Arguments& arguments)
 {
     if (state_ != State::active || requestSequence_ >= std::numeric_limits<std::int32_t>::max()
         || !Identifier(name) || !Identifier(target, 128)) return false;
+    Message encoded;
+    if (!arguments.empty()) {
+        // Refuse here what the server would refuse. The server's own limits may be tighter and remain authoritative.
+        encoded = EncodeArguments(arguments);
+        if (!DecodeArguments(encoded, ArgumentLimits{})) return false;
+    }
+    return SendRequest(name, target, encoded);
+}
+
+bool GameplayClient::RequestUnchecked(const juce::String& name, const juce::String& target, const Message& arguments)
+{
+    return state_ == State::active && requestSequence_ < std::numeric_limits<std::int32_t>::max()
+        && SendRequest(name, target, arguments);
+}
+
+bool GameplayClient::SendRequest(const juce::String& name, const juce::String& target, const Message& arguments)
+{
     lastRequest_ = Object({{"type", "request"}, {"seq", Wire(++requestSequence_)}, {"name", name}, {"target", target}});
+    if (!arguments.isVoid()) Put(lastRequest_, "args", arguments);
     return Send(Lane::control, lastRequest_);
 }
 

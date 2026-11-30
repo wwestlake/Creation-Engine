@@ -3,7 +3,9 @@
 #include <juce_core/juce_core.h>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace ce::gameplay
 {
@@ -37,6 +39,41 @@ std::optional<std::int64_t> Integer(const Message& value, std::int64_t low, std:
 std::optional<juce::String> Text(const Message& value, int maximum, bool allowEmpty = false);
 bool Identifier(const juce::String& value, int maximum = 64);
 std::optional<double> Number(const Message& value, double limit);
+// A request's typed argument list. The engine checks structure, types and size; what the values mean is the FRust handler's
+// business. On the wire `args` is a JSON array whose elements are an integer, a number, a boolean, a string, or a non-empty
+// array of numbers (integers when every element is an integer, otherwise floats).
+struct Argument {
+    enum class Kind { integer = 0, number = 1, boolean = 2, text = 3, floats = 4, integers = 5 };
+    Kind kind = Kind::integer;
+    std::int64_t integer = 0;
+    double number = 0.0;
+    bool boolean = false;
+    std::string text;
+    std::vector<float> floats;
+    std::vector<std::int64_t> integers;
+
+    static Argument Integer(std::int64_t v) { Argument a; a.kind = Kind::integer; a.integer = v; return a; }
+    static Argument Number(double v) { Argument a; a.kind = Kind::number; a.number = v; return a; }
+    static Argument Boolean(bool v) { Argument a; a.kind = Kind::boolean; a.boolean = v; return a; }
+    static Argument Text(std::string v) { Argument a; a.kind = Kind::text; a.text = std::move(v); return a; }
+    static Argument Floats(std::vector<float> v) { Argument a; a.kind = Kind::floats; a.floats = std::move(v); return a; }
+    static Argument Integers(std::vector<std::int64_t> v) { Argument a; a.kind = Kind::integers; a.integers = std::move(v); return a; }
+};
+using Arguments = std::vector<Argument>;
+
+// Resource limits for one request's arguments. A session policy can configure them; the defaults suit a game.
+struct ArgumentLimits {
+    std::size_t count = 32;          // arguments per request
+    std::size_t textBytes = 1024;    // UTF-8 bytes in one text argument
+    std::size_t elements = 4096;     // array elements across all arguments
+    std::size_t bytes = 32 * 1024;   // decoded size across all arguments (8 per scalar or element, plus text bytes)
+};
+
+// Validates and decodes a wire `args` array; empty when anything is malformed or over a limit.
+std::optional<Arguments> DecodeArguments(const Message& list, const ArgumentLimits& limits);
+// The wire form of an argument list (a JSON array).
+Message EncodeArguments(const Arguments& arguments);
+
 juce::String MakeProof(const juce::String& secret, const juce::String& challenge,
                         const juce::String& world, const juce::String& player);
 bool VerifyProof(const juce::String& expected, const juce::String& received);

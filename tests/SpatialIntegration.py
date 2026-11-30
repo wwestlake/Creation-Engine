@@ -84,9 +84,10 @@ class Controlled:
         self.seq = 0
         self.identity = player.active()["entity"]
 
-    def request(self, target, allowed=True):
+    def request(self, target, allowed=True, args=None, unchecked=False):
         self.seq += 1
-        self.player.commands(request=self.seq, target=target, name="fixture-operation")
+        extra = {} if args is None else {"args": args, "unchecked": unchecked}
+        self.player.commands(request=self.seq, target=target, name="fixture-operation", **extra)
         response = current(self.player, lambda state: state.get("resultSeq") == self.seq)
         assert response["resultOk"] == allowed, response
 
@@ -282,6 +283,135 @@ def verify_remote(executable, root, provider):
           flush=True)
 
 
+BRUSH = [6.0, 6.0, 8.0, 3.0, 1, "carve", [1.0, 0.5, 0.25], True]
+
+
+def triangles(running):
+    value = spatial(running)
+    return int(value["surfaceTriangles"]), int(value["colliderTriangles"])
+
+
+def terrain_state(player):
+    return next(item for item in player.state()["surfaces"] if item["name"] == "terrain-chunk")
+
+
+def settle(running, wanted_delivered):
+    """Waits for the worker's result to install: the delivered count reaches the wanted value and nothing is queued."""
+    def done():
+        jobs = running.diagnostics()["jobs"]
+        assert int(jobs["failed"]) == 0 and not jobs["fieldError"], jobs
+        return jobs if int(jobs["delivered"]) >= wanted_delivered and not int(jobs["queued"]) and not int(jobs["running"]) else None
+    return poll(done, duration=30)
+
+
+def verify_terrain_edit(executable, root, provider):
+    """Client request with typed arguments -> server validation -> FRust field edit -> worker remesh -> collision
+    reconstruction -> replication -> persistence."""
+    root.mkdir()
+    password = secrets.token_hex(24)
+    accounts = root / "accounts.json"
+    accounts.write_text(json.dumps({"alice": {"secret": password, "move": True, "request": True}}), encoding="utf-8")
+    passwords = {"alice": password}
+
+    with server(executable, root, "edit", provider, accounts, 3600, options=OPTIONS, fixture=FIXTURE) as running:
+        with ExitStack() as stack:
+            alice = Controlled(launch(stack, running, root, passwords, "alice", "edit"))
+            alice.request("terrain-marker")
+            wait_count(running, "surfaces", 1)
+            wait_count(running, "colliders", 1)
+            first = settle(running, 1)
+            current(alice.player, lambda state: any(item["name"] == "terrain-chunk" and item["bytes"] > 8192 for item in state["surfaces"]))
+            before_bytes = terrain_state(alice.player)["bytes"]
+            before_surface, before_collider = triangles(running)
+            assert before_surface == before_collider > 0, (before_surface, before_collider)
+            rejected_before = int(running.diagnostics()["rejected"])
+
+            # Eight typed arguments: more than four, covering number, integer, text, an f32 array and a boolean.
+            alice.request("terrain-marker", args=BRUSH)
+            applied = current(alice.player, lambda state: state["application"].get("edits") == 1)
+            assert applied["application"]["solid_after"] < applied["application"]["solid_before"], applied["application"]
+            settle(running, int(first["delivered"]) + 1)
+            current(alice.player, lambda state: terrain_state(alice.player)["bytes"] != before_bytes)
+            edited_surface, edited_collider = triangles(running)
+            assert edited_surface == edited_collider and edited_surface != before_surface, (before_surface, edited_surface, edited_collider)
+            assert int(running.diagnostics()["rejected"]) == rejected_before
+
+            # A validate-only request (the boolean is false): handled, nothing changes.
+            alice.request("terrain-marker", args=[*BRUSH[:7], False])
+            time.sleep(1.5)
+            assert triangles(running) == (edited_surface, edited_collider)
+            assert alice.player.state()["application"]["edits"] == 1
+
+            # The engine accepts any well-formed list; the handler owns the meaning and refuses these.
+            refusals = [
+                [6.0, 6.0, 8.0, 9.0, 1, "too-large", [1.0, 0.5, 0.25], True],   # radius out of range
+                [6, 6.0, 8.0, 3.0, 1, "wrong-kind", [1.0, 0.5, 0.25], True],    # an integer where a number is expected
+                [6.0, 6.0, 8.0, 3.0, 1, "", [1.0, 0.5, 0.25], True],            # empty label
+                [6.0, 6.0, 8.0, 3.0, 1, "short", [1.0, 0.5], True],             # brush weights of the wrong length
+                list(range(32)),                                                  # the count limit itself
+            ]
+            for index, args in enumerate(refusals, start=1):
+                alice.request("terrain-marker", args=args)
+                current(alice.player, lambda state, wanted=index: state["application"].get("refused") == wanted)
+            assert triangles(running) == (edited_surface, edited_collider)
+            assert alice.player.state()["application"]["edits"] == 1
+            assert int(running.diagnostics()["rejected"]) == rejected_before
+
+            # The engine itself refuses malformed or oversized lists: the result carries ok = false and no handler runs.
+            malformed = [
+                {"not": "a list"},
+                [{"nested": 1}],
+                [[1, "x"]],
+                [[]],
+                [[[1]]],
+                [None],
+                list(range(33)),                                    # one past the argument-count limit
+                ["x" * 1025],                                       # one past the text limit
+                [list(range(4097))],                                # one past the element limit
+                [list(range(4096)), "x"],                           # inside the element limit, one byte past the byte limit
+            ]
+            for args in malformed:
+                alice.request("terrain-marker", allowed=False, args=args, unchecked=True)
+            assert int(running.diagnostics()["rejected"]) == rejected_before + len(malformed)
+            assert triangles(running) == (edited_surface, edited_collider)
+            assert alice.player.state()["application"]["refused"] == len(refusals)
+
+            # Fill part of it back in.
+            alice.request("terrain-marker", args=[6.0, 6.0, 8.5, 2.0, 2, "fill", [1.0, 0.0, 0.0], True])
+            current(alice.player, lambda state: state["application"].get("edits") == 2)
+            settle(running, int(first["delivered"]) + 2)
+            final_surface, final_collider = triangles(running)
+            assert final_surface == final_collider and final_surface != edited_surface, (edited_surface, final_surface, final_collider)
+            solid_after = alice.player.state()["application"]["solid_after"]
+            jobs = running.diagnostics()["jobs"]
+            assert int(jobs["failed"]) == 0 and not jobs["fieldError"], jobs
+        assert running.stop() == 0
+
+    persisted = "persistence checked on the disk providers"
+    if provider != "memory":
+        with server(executable, root, "edit-restart", provider, accounts, 3600, options=OPTIONS, fixture=FIXTURE) as running:
+            with ExitStack() as stack:
+                alice = Controlled(launch(stack, running, root, passwords, "alice", "edit-restart"))
+                wait_count(running, "surfaces", 1)
+                wait_count(running, "colliders", 1)
+                # The edited surface and its rebuilt collision came back from the checkpoint.
+                assert triangles(running) == (final_surface, final_collider)
+                before_bytes = terrain_state(alice.player)["bytes"]
+                delivered = int(running.diagnostics()["jobs"]["delivered"])
+                alice.request("terrain-marker", args=[5.0, 6.0, 4.0, 2.0, 1, "after-restart", [1.0, 1.0, 1.0], True])
+                after = current(alice.player, lambda state: state["application"].get("edits") == 3)
+                # The stored field survived: the edit began from the field the last session ended with.
+                assert after["application"]["solid_before"] == solid_after, (after["application"], solid_after)
+                settle(running, delivered + 1)
+                current(alice.player, lambda state: terrain_state(alice.player)["bytes"] != before_bytes)
+                changed_surface, changed_collider = triangles(running)
+                assert changed_surface == changed_collider and changed_surface != final_surface
+            assert running.stop() == 0
+        persisted = "persisted across a restart"
+    print(f"{provider}: terrain edit with 8 typed arguments, {len(malformed)} malformed lists refused, "
+          f"{before_surface} -> {edited_surface} -> {final_surface} triangles, collision rebuilt, {persisted}.", flush=True)
+
+
 def verify_gpu(executable, editor, root):
     root.mkdir()
     passwords = {name: secrets.token_hex(24) for name in ("alice", "bob")}
@@ -329,6 +459,7 @@ def main():
         for provider in args.provider or ("memory", "sqlite", "rocksdb"):
             verify_local(args.server.resolve(), root / f"{provider}-local", provider)
             verify_remote(args.server.resolve(), root / provider, provider)
+            verify_terrain_edit(args.server.resolve(), root / f"{provider}-edit", provider)
 
 
 if __name__ == "__main__":

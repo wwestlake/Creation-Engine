@@ -126,11 +126,28 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
 
     // One quad per crossing edge the chunk owns, joining the four cells that share the edge.
     const auto vertex = [&](int cx, int cy, int cz) { return vertexOfCell[cellIndex(cx, cy, cz)]; };
+    // A field that touches the iso value exactly at lattice samples (an integer grid, a clamped distance) puts neighbouring
+    // cell vertices on the same point. The triangle between them has no area: it draws nothing and a collision cook rejects it,
+    // so it is dropped here instead of failing the whole chunk. The threshold stays above the one geometry validation applies.
+    const auto area_is_usable = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+        const float* p = &mesh.positions[static_cast<std::size_t>(a) * 3];
+        const float* q = &mesh.positions[static_cast<std::size_t>(b) * 3];
+        const float* r = &mesh.positions[static_cast<std::size_t>(c) * 3];
+        const double ux = q[0] - p[0], uy = q[1] - p[1], uz = q[2] - p[2];
+        const double vx = r[0] - p[0], vy = r[1] - p[1], vz = r[2] - p[2];
+        const double x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx;
+        return x * x + y * y + z * z >= 1.0e-14;
+    };
     const auto emit = [&](std::int32_t a, std::int32_t b, std::int32_t c, std::int32_t d, bool flip) {
         if (a < 0 || b < 0 || c < 0 || d < 0) return;
         const std::uint32_t quad[4] = {static_cast<std::uint32_t>(a), static_cast<std::uint32_t>(b), static_cast<std::uint32_t>(c), static_cast<std::uint32_t>(d)};
-        if (flip) { mesh.indices.insert(mesh.indices.end(), {quad[0], quad[2], quad[1], quad[0], quad[3], quad[2]}); }
-        else { mesh.indices.insert(mesh.indices.end(), {quad[0], quad[1], quad[2], quad[0], quad[2], quad[3]}); }
+        const std::uint32_t triangles[2][3] = {
+            {quad[0], flip ? quad[2] : quad[1], flip ? quad[1] : quad[2]},
+            {quad[0], flip ? quad[3] : quad[2], flip ? quad[2] : quad[3]}};
+        for (const auto& triangle : triangles)
+            if (triangle[0] != triangle[1] && triangle[0] != triangle[2] && triangle[1] != triangle[2]
+                && area_is_usable(triangle[0], triangle[1], triangle[2]))
+                mesh.indices.insert(mesh.indices.end(), {triangle[0], triangle[1], triangle[2]});
     };
     for (int z = 0; z < chunk.cells[2]; ++z)
         for (int y = 0; y < chunk.cells[1]; ++y)
