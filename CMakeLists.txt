@@ -768,6 +768,10 @@ add_executable(CreationEngineJobSchedulerSmoke tests/JobSchedulerSmoke.cpp)
 target_link_libraries(CreationEngineJobSchedulerSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_job_scheduler_smoke COMMAND CreationEngineJobSchedulerSmoke)
 
+add_executable(CreationEngineLargeWorldSmoke tests/LargeWorldSmoke.cpp)
+target_link_libraries(CreationEngineLargeWorldSmoke PRIVATE engine_core)
+add_test(NAME creation_engine_large_world_smoke COMMAND CreationEngineLargeWorldSmoke)
+
 add_executable(CreationEngineDeterministicMathSmoke tests/DeterministicMathSmoke.cpp)
 target_link_libraries(CreationEngineDeterministicMathSmoke PRIVATE engine_core creation_suite_frust_plugin_runtime)
 target_compile_definitions(CreationEngineDeterministicMathSmoke PRIVATE
@@ -814,6 +818,14 @@ add_executable(CreationEngineCharacterControllerSmoke
 target_include_directories(CreationEngineCharacterControllerSmoke PRIVATE Source)
 target_link_libraries(CreationEngineCharacterControllerSmoke PRIVATE Jolt::Jolt engine_core)
 add_test(NAME creation_engine_character_controller_smoke COMMAND CreationEngineCharacterControllerSmoke)
+
+add_executable(CreationEngineZonePhysicsSmoke
+    tests/ZonePhysicsSmoke.cpp
+    Source/Physics/PhysicsWorld.cpp
+)
+target_include_directories(CreationEngineZonePhysicsSmoke PRIVATE Source)
+target_link_libraries(CreationEngineZonePhysicsSmoke PRIVATE Jolt::Jolt engine_core)
+add_test(NAME creation_engine_zone_physics_smoke COMMAND CreationEngineZonePhysicsSmoke)
 
 add_executable(CreationEngineTerrainCollisionSmoke
     tests/TerrainCollisionSmoke.cpp

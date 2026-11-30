@@ -396,6 +396,7 @@ def verify_terrain_edit(executable, root, provider):
                 wait_count(running, "colliders", 1)
                 # The edited surface and its rebuilt collision came back from the checkpoint.
                 assert triangles(running) == (final_surface, final_collider)
+                current(alice.player, lambda state: any(item["name"] == "terrain-chunk" for item in state["surfaces"]))
                 before_bytes = terrain_state(alice.player)["bytes"]
                 delivered = int(running.diagnostics()["jobs"]["delivered"])
                 alice.request("terrain-marker", args=[5.0, 6.0, 4.0, 2.0, 1, "after-restart", [1.0, 1.0, 1.0], True])

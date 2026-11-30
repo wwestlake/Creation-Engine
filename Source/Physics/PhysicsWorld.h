@@ -9,7 +9,7 @@
 #include <memory>
 #include <vector>
 
-namespace ce::engine { class World; }
+namespace ce::engine { class World; struct FrameShift; }
 
 namespace ce::scene { struct GeneratedCollider; }
 
@@ -97,6 +97,15 @@ public:
     // factor between the previous and current physics buffer.
     float Advance(ce::engine::World& world, float realElapsedSeconds);
 
+    // Simulation zones (engine/large_world.h). Every body, character and query belongs to the zone of its entity's
+    // engine::ZoneMember, and zones never interact. A zone's gravity strength is configured here (default 9.81 m/s^2 down
+    // in the zone's local frame, whose +Y points away from the ground).
+    void SetZoneGravity(ce::engine::World& world, std::uint32_t zone, float metersPerSecondSquared);
+    [[nodiscard]] float ZoneGravity(std::uint32_t zone) const;
+    // Applies a frame change to everything in a zone in one step: transforms, interpolation buffers, bodies (with
+    // velocities) and characters. Absolute positions do not change; only the zone's local coordinates do.
+    void ApplyZoneShift(ce::engine::World& world, std::uint32_t zone, const ce::engine::FrameShift& shift);
+
     // Writes every entity's Transform as an alpha-interpolated blend of its
     // PhysicsRenderState previous/current buffer (Decision 4) -- call once
     // per render frame, after Advance(), passing the alpha it returned.
@@ -117,7 +126,7 @@ public:
     // constraint).
     RaycastHit CastRay(float originX, float originY, float originZ,
                        float dirX, float dirY, float dirZ, float maxDistance,
-                       ce::engine::World* world = nullptr, std::int64_t exclude = -1);
+                       ce::engine::World* world = nullptr, std::int64_t exclude = -1, std::uint32_t zone = 0);
     std::int64_t FindInInteractionSphere(ce::engine::World&,ce::engine::Vec3 center,float radius,
                                          std::int64_t exclude,bool dynamicOnly) const;
     bool TeleportWithClearance(ce::engine::World&,std::int64_t entity,ce::engine::Vec3 feet);

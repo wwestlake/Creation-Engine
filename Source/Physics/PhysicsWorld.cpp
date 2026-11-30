@@ -2,6 +2,7 @@
 #include "Scene/GeneratedGeometry.h"
 
 #include "engine/core_components.h"
+#include "engine/large_world.h"
 #include "engine/world.h"
 
 #include <entt/entt.hpp>
@@ -47,11 +48,14 @@ namespace
 // need to be found by a moving-object broadphase sweep; that's the whole
 // reason engines split these two layers rather than using one for
 // everything.
+// Simulation zones share this one Jolt system. The object layer encodes the zone (zone * 2 + moving); the pair filter lets
+// only layers of the same zone collide and every query passes a zone filter, so zones whose local spaces overlap never see
+// each other. tests/PhysicsZoneIsolationSpike.cpp proves the mechanism. Zone 0 is the default zone.
 namespace Layers
 {
-    constexpr JPH::ObjectLayer NON_MOVING = 0;
-    constexpr JPH::ObjectLayer MOVING = 1;
-    constexpr JPH::ObjectLayer NUM_LAYERS = 2;
+    constexpr JPH::ObjectLayer For(std::uint32_t zone, bool moving) { return static_cast<JPH::ObjectLayer>(zone * 2u + (moving ? 1u : 0u)); }
+    constexpr std::uint32_t ZoneOf(JPH::ObjectLayer layer) { return layer >> 1; }
+    constexpr std::uint32_t maximumZones = 32768; // ObjectLayer is 16 bits
 }
 namespace BroadPhaseLayers
 {
@@ -63,19 +67,11 @@ namespace BroadPhaseLayers
 class BPLayerInterfaceImpl final : public JPH::BroadPhaseLayerInterface
 {
 public:
-    BPLayerInterfaceImpl()
-    {
-        objectToBroadPhase_[Layers::NON_MOVING] = BroadPhaseLayers::NON_MOVING;
-        objectToBroadPhase_[Layers::MOVING] = BroadPhaseLayers::MOVING;
-    }
     JPH::uint GetNumBroadPhaseLayers() const override { return BroadPhaseLayers::NUM_LAYERS; }
     JPH::BroadPhaseLayer GetBroadPhaseLayer(JPH::ObjectLayer inLayer) const override
     {
-        return objectToBroadPhase_[inLayer];
+        return (inLayer & 1) != 0 ? BroadPhaseLayers::MOVING : BroadPhaseLayers::NON_MOVING;
     }
-
-private:
-    JPH::BroadPhaseLayer objectToBroadPhase_[Layers::NUM_LAYERS];
 };
 
 class ObjectVsBroadPhaseLayerFilterImpl final : public JPH::ObjectVsBroadPhaseLayerFilter
@@ -87,8 +83,24 @@ public:
 class ObjectLayerPairFilterImpl final : public JPH::ObjectLayerPairFilter
 {
 public:
-    bool ShouldCollide(JPH::ObjectLayer, JPH::ObjectLayer) const override { return true; }
+    bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override { return Layers::ZoneOf(a) == Layers::ZoneOf(b); }
 };
+
+// Restricts a query to one zone's bodies.
+class ZoneLayerFilter final : public JPH::ObjectLayerFilter
+{
+public:
+    explicit ZoneLayerFilter(std::uint32_t zone) : zone_(zone) {}
+    bool ShouldCollide(JPH::ObjectLayer layer) const override { return Layers::ZoneOf(layer) == zone_; }
+private:
+    std::uint32_t zone_;
+};
+
+std::uint32_t ZoneOfEntity(const entt::registry& registry, entt::entity entity)
+{
+    const auto* member = registry.valid(entity) ? registry.try_get<ce::engine::ZoneMember>(entity) : nullptr;
+    return member != nullptr ? member->zone : 0u;
+}
 
 constexpr float kFixedStepSeconds = 1.0f / 60.0f;
 constexpr float kMaxAccumulatedSeconds = 0.25f; // avoids a spiral of death after a long stall.
@@ -220,6 +232,9 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
     BPLayerInterfaceImpl broadPhaseLayerInterface;
     ObjectVsBroadPhaseLayerFilterImpl objectVsBroadPhaseLayerFilter;
     ObjectLayerPairFilterImpl objectLayerPairFilter;
+    // Gravity strength per zone (m/s^2). The system gravity stays 9.81 down; a zone scales it through each body gravity factor.
+    std::unordered_map<std::uint32_t, float> zoneGravity;
+    float GravityOf(std::uint32_t zone) const { const auto found = zoneGravity.find(zone); return found == zoneGravity.end() ? 9.81f : found->second; }
     JPH::JobSystemThreadPool jobSystem;
     JPH::TempAllocatorImpl tempAllocator;
     JPH::PhysicsSystem physicsSystem;
@@ -426,7 +441,7 @@ float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
             }
             if (shape == nullptr) continue;
             const JPH::ObjectLayer objectLayer =
-                rigidBody.motionType == MotionType::Static ? Layers::NON_MOVING : Layers::MOVING;
+                Layers::For(ZoneOfEntity(registry, entity), rigidBody.motionType != MotionType::Static);
 
             JPH::BodyCreationSettings settings(
                 shape.GetPtr(),
@@ -436,6 +451,7 @@ float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
                                                   transform.eulerRotationRadians.z)),
                 ToJoltMotionType(rigidBody.motionType),
                 objectLayer);
+            settings.mGravityFactor = impl_->GravityOf(ZoneOfEntity(registry, entity)) / 9.81f;
             settings.mFriction = rigidBody.friction;
             settings.mRestitution = rigidBody.restitution;
             settings.mLinearDamping = rigidBody.linearDamping;
@@ -586,7 +602,8 @@ JPH::BodyID BodyToExclude(const ce::engine::World& world,std::int64_t id)
 }
 }
 RaycastHit PhysicsWorld::CastRay(float originX, float originY, float originZ,
-                                 float dirX, float dirY, float dirZ, float maxDistance,ce::engine::World* world,std::int64_t exclude)
+                                 float dirX, float dirY, float dirZ, float maxDistance,ce::engine::World* world,std::int64_t exclude,
+                                 std::uint32_t zone)
 {
     RaycastHit result;
     const JPH::RVec3 origin(originX, originY, originZ);
@@ -599,8 +616,9 @@ RaycastHit PhysicsWorld::CastRay(float originX, float originY, float originZ,
         std::lock_guard lock(world->RegistryMutex());
         filter.excluded=BodyToExclude(*world,exclude);
         filter.ignoreSensors=true;
+        if (exclude >= 0) zone = ZoneOfEntity(world->Registry(), static_cast<entt::entity>(exclude));
     }
-    if (!impl_->physicsSystem.GetNarrowPhaseQuery().CastRay(ray,hit,{},{},filter))
+    if (!impl_->physicsSystem.GetNarrowPhaseQuery().CastRay(ray,hit,{},ZoneLayerFilter(zone),filter))
         return result;
 
     result.hit = true;
@@ -630,9 +648,11 @@ std::int64_t PhysicsWorld::FindInInteractionSphere(ce::engine::World& world,ce::
                                                    std::int64_t exclude,bool dynamicOnly) const
 {
     SolidBodyFilter filter;
+    std::uint32_t zone = 0;
     {
         std::lock_guard lock(world.RegistryMutex());
         filter.excluded=BodyToExclude(world,exclude);
+        zone = ZoneOfEntity(world.Registry(), static_cast<entt::entity>(exclude));
     }
     filter.ignoreSensors=true;
     filter.dynamicOnly=dynamicOnly;
@@ -640,7 +660,7 @@ std::int64_t PhysicsWorld::FindInInteractionSphere(ce::engine::World& world,ce::
     const JPH::RVec3 position(center.x,center.y,center.z);
     JPH::ClosestHitCollisionCollector<JPH::CollideShapeCollector> overlap;
     impl_->physicsSystem.GetNarrowPhaseQuery().CollideShape(&sphere,JPH::Vec3::sReplicate(1.0f),
-        JPH::RMat44::sTranslation(position),{},position,overlap,{},{},filter);
+        JPH::RMat44::sTranslation(position),{},position,overlap,{},ZoneLayerFilter(zone),filter);
     if (!overlap.HadHit()) return -1;
     std::lock_guard lock(impl_->eventMutex);
     const auto found=impl_->bodyToEntity.find(overlap.mHit.mBodyID2);
@@ -651,11 +671,13 @@ bool PhysicsWorld::TeleportWithClearance(ce::engine::World& world,std::int64_t e
 {
     const auto handle=static_cast<entt::entity>(entity);
     SolidBodyFilter filter;
+    std::uint32_t zone = 0;
     {
         std::lock_guard lock(world.RegistryMutex());
         if (!world.Registry().valid(handle)) return false;
         filter.excluded=BodyToExclude(world,entity);
         filter.ignoreSensors=true;
+        zone = ZoneOfEntity(world.Registry(), handle);
     }
     auto character=impl_->characters.find(handle);
     JPH::RefConst<JPH::Shape> shape;
@@ -671,7 +693,7 @@ bool PhysicsWorld::TeleportWithClearance(ce::engine::World& world,std::int64_t e
     const JPH::RVec3 position(feet.x,feet.y+0.045f,feet.z);
     JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> overlap;
     impl_->physicsSystem.GetNarrowPhaseQuery().CollideShape(shape,JPH::Vec3::sReplicate(1.0f),
-        JPH::RMat44::sTranslation(position+JPH::RVec3(offset)),{},position,overlap,{},{},filter);
+        JPH::RMat44::sTranslation(position+JPH::RVec3(offset)),{},position,overlap,{},ZoneLayerFilter(zone),filter);
     if (overlap.HadHit()) return false;
     if (!SetPosition(world,entity,feet.x,feet.y+0.045f,feet.z)) return false;
     if (character!=impl_->characters.end()) {
@@ -757,6 +779,72 @@ RestoredBodyMotion PhysicsWorld::CaptureBodyMotion(ce::engine::World& world, std
     return {linear.GetX(), linear.GetY(), linear.GetZ(), angular.GetX(), angular.GetY(), angular.GetZ()};
 }
 
+void PhysicsWorld::SetZoneGravity(ce::engine::World& world, std::uint32_t zone, float metersPerSecondSquared)
+{
+    if (!(metersPerSecondSquared >= 0.0f) || zone >= Layers::maximumZones) return;
+    impl_->zoneGravity[zone] = metersPerSecondSquared;
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    auto& bodies = impl_->physicsSystem.GetBodyInterface();
+    for (const auto entity : registry.view<RigidBodyComponent>())
+        if (ZoneOfEntity(registry, entity) == zone) {
+            const auto& body = registry.get<RigidBodyComponent>(entity);
+            if (!body.jphBody.IsInvalid()) bodies.SetGravityFactor(body.jphBody, metersPerSecondSquared / 9.81f);
+        }
+}
+
+float PhysicsWorld::ZoneGravity(std::uint32_t zone) const { return impl_->GravityOf(zone); }
+
+void PhysicsWorld::ApplyZoneShift(ce::engine::World& world, std::uint32_t zone, const ce::engine::FrameShift& shift)
+{
+    using ce::engine::Vec3;
+    const JPH::Quat relative(shift.rotation[1], shift.rotation[2], shift.rotation[3], shift.rotation[0]);
+    const auto position = [&](Vec3 local) {
+        const JPH::Vec3 moved = relative * JPH::Vec3(local.x - shift.translation.x, local.y - shift.translation.y, local.z - shift.translation.z);
+        return Vec3{moved.GetX(), moved.GetY(), moved.GetZ()};
+    };
+    const auto euler = [&](float x, float y, float z) {
+        return (relative * JPH::Quat::sEulerAngles(JPH::Vec3(x, y, z))).GetEulerAngles();
+    };
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    auto& bodies = impl_->physicsSystem.GetBodyInterface();
+    for (const auto entity : registry.view<ce::engine::Transform>()) {
+        if (ZoneOfEntity(registry, entity) != zone) continue;
+        auto& transform = registry.get<ce::engine::Transform>(entity);
+        transform.position = position(transform.position);
+        const auto rotation = euler(transform.eulerRotationRadians.x, transform.eulerRotationRadians.y, transform.eulerRotationRadians.z);
+        transform.eulerRotationRadians = {rotation.GetX(), rotation.GetY(), rotation.GetZ()};
+        if (auto* state = registry.try_get<PhysicsRenderState>(entity)) {
+            const auto previous = position({state->previousX, state->previousY, state->previousZ});
+            const auto current = position({state->currentX, state->currentY, state->currentZ});
+            state->previousX = previous.x; state->previousY = previous.y; state->previousZ = previous.z;
+            state->currentX = current.x; state->currentY = current.y; state->currentZ = current.z;
+            const auto previousRotation = euler(state->previousRotX, state->previousRotY, state->previousRotZ);
+            const auto currentRotation = euler(state->currentRotX, state->currentRotY, state->currentRotZ);
+            state->previousRotX = previousRotation.GetX(); state->previousRotY = previousRotation.GetY(); state->previousRotZ = previousRotation.GetZ();
+            state->currentRotX = currentRotation.GetX(); state->currentRotY = currentRotation.GetY(); state->currentRotZ = currentRotation.GetZ();
+        }
+        if (const auto* body = registry.try_get<RigidBodyComponent>(entity); body != nullptr && !body->jphBody.IsInvalid()) {
+            JPH::RVec3 bodyPosition; JPH::Quat bodyRotation;
+            bodies.GetPositionAndRotation(body->jphBody, bodyPosition, bodyRotation);
+            const auto moved = position({static_cast<float>(bodyPosition.GetX()), static_cast<float>(bodyPosition.GetY()), static_cast<float>(bodyPosition.GetZ())});
+            const bool moving = body->motionType != MotionType::Static;
+            const JPH::Vec3 linear = relative * bodies.GetLinearVelocity(body->jphBody);
+            const JPH::Vec3 angular = relative * bodies.GetAngularVelocity(body->jphBody);
+            bodies.SetPositionAndRotation(body->jphBody, JPH::RVec3(moved.x, moved.y, moved.z), (relative * bodyRotation).Normalized(),
+                                          moving ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+            if (moving) { bodies.SetLinearVelocity(body->jphBody, linear); bodies.SetAngularVelocity(body->jphBody, angular); }
+        }
+        if (const auto character = impl_->characters.find(entity); character != impl_->characters.end()) {
+            const auto feet = character->second->GetPosition();
+            const auto moved = position({static_cast<float>(feet.GetX()), static_cast<float>(feet.GetY()), static_cast<float>(feet.GetZ())});
+            character->second->SetPosition(JPH::RVec3(moved.x, moved.y, moved.z));
+            character->second->SetLinearVelocity(relative * character->second->GetLinearVelocity());
+        }
+    }
+}
+
 bool PhysicsWorld::CreateCharacter(ce::engine::World& world, std::int64_t entity,
                                    float capsuleRadius, float capsuleHalfHeight,
                                    float maxSlopeAngleDegrees)
@@ -766,6 +854,7 @@ bool PhysicsWorld::CreateCharacter(ce::engine::World& world, std::int64_t entity
         return false;
 
     JPH::RVec3 startPosition(0, 0, 0);
+    std::uint32_t zone = 0;
     {
         std::lock_guard<std::mutex> lock(world.RegistryMutex());
         auto& registry = world.Registry();
@@ -773,6 +862,7 @@ bool PhysicsWorld::CreateCharacter(ce::engine::World& world, std::int64_t entity
             return false;
         if (const auto* transform = registry.try_get<ce::engine::Transform>(entityHandle))
             startPosition = JPH::RVec3(transform->position.x, transform->position.y, transform->position.z);
+        zone = ZoneOfEntity(registry, entityHandle);
         registry.emplace_or_replace<CharacterControllerTag>(entityHandle);
     }
 
@@ -787,6 +877,7 @@ bool PhysicsWorld::CreateCharacter(ce::engine::World& world, std::int64_t entity
     JPH::CharacterVirtualSettings settings;
     settings.mShape = offsetCapsule;
     settings.mMaxSlopeAngle = JPH::DegreesToRadians(maxSlopeAngleDegrees);
+    settings.mInnerBodyLayer = Layers::For(zone, true);
 
     auto character = new JPH::CharacterVirtual(&settings, startPosition, JPH::Quat::sIdentity(),
                                                static_cast<JPH::uint64>(entt::to_integral(entityHandle)),
@@ -812,8 +903,13 @@ void PhysicsWorld::UpdateCharacter(ce::engine::World& world, std::int64_t entity
     if (found == impl_->characters.end() || dt <= 0.0f)
         return;
     auto& character = *found->second;
+    std::uint32_t characterZone = 0;
+    {
+        std::lock_guard lock(world.RegistryMutex());
+        characterZone = ZoneOfEntity(world.Registry(), entityHandle);
+    }
 
-    const JPH::Vec3 gravity(0.0f, -9.81f, 0.0f);
+    const JPH::Vec3 gravity(0.0f, -impl_->GravityOf(characterZone), 0.0f);
     const JPH::Vec3 horizontalIntent(desiredHorizontalX, 0.0f, desiredHorizontalZ);
     JPH::Vec3 newVelocity;
     if (character.IsSupported())
@@ -837,7 +933,7 @@ void PhysicsWorld::UpdateCharacter(ce::engine::World& world, std::int64_t entity
 
     JPH::CharacterVirtual::ExtendedUpdateSettings updateSettings;
     character.ExtendedUpdate(dt, gravity, updateSettings,
-                             JPH::BroadPhaseLayerFilter{}, JPH::ObjectLayerFilter{},
+                             JPH::BroadPhaseLayerFilter{}, ZoneLayerFilter(characterZone),
                              JPH::BodyFilter{}, JPH::ShapeFilter{}, impl_->tempAllocator);
 
     // Derive Begin/End collision events for this character from Jolt's own

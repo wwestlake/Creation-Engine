@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 
@@ -12,6 +13,12 @@ namespace ce::engine {
 // (juce::Vector3D<float>) and unreachable from CreationEngineServer or
 // EngineCore. It is shared with the scene composition layer through a type
 // alias so host capabilities and editor controls update one component pool.
+// The simulation zone an entity belongs to (see large_world.h). An entity without one is in zone 0, whose frame is the world
+// origin, so worlds that never create a zone behave exactly as before. A Transform is local to its zone's frame.
+struct ZoneMember {
+    std::uint32_t zone = 0;
+};
+
 struct Transform {
     Vec3 position;
     Vec3 eulerRotationRadians;
