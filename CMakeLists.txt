@@ -819,6 +819,14 @@ target_include_directories(CreationEngineCharacterControllerSmoke PRIVATE Source
 target_link_libraries(CreationEngineCharacterControllerSmoke PRIVATE Jolt::Jolt engine_core)
 add_test(NAME creation_engine_character_controller_smoke COMMAND CreationEngineCharacterControllerSmoke)
 
+add_executable(CreationEngineZonePhysicsSmoke
+    tests/ZonePhysicsSmoke.cpp
+    Source/Physics/PhysicsWorld.cpp
+)
+target_include_directories(CreationEngineZonePhysicsSmoke PRIVATE Source)
+target_link_libraries(CreationEngineZonePhysicsSmoke PRIVATE Jolt::Jolt engine_core)
+add_test(NAME creation_engine_zone_physics_smoke COMMAND CreationEngineZonePhysicsSmoke)
+
 add_executable(CreationEngineTerrainCollisionSmoke
     tests/TerrainCollisionSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
