@@ -353,10 +353,21 @@ bool PhysicsWorld::SetPosition(ce::engine::World& world, std::int64_t entity, fl
     return true;
 }
 
-bool PhysicsWorld::ReplaceGeneratedCollision(ce::engine::World& world, std::int64_t entity,
-                                            const scene::GeneratedCollider* collision)
+struct PhysicsWorld::CookedCollision { JPH::RefConst<JPH::Shape> shape; };
+
+PhysicsWorld::CookedCollisionPtr PhysicsWorld::CookGeneratedCollision(const scene::GeneratedCollider& collision)
 {
-    auto shape = collision != nullptr ? CookGenerated(*collision) : JPH::RefConst<JPH::Shape>{};
+    auto shape = CookGenerated(collision);
+    if (shape == nullptr) return {};
+    auto cooked = std::make_shared<CookedCollision>();
+    cooked->shape = std::move(shape);
+    return cooked;
+}
+
+bool PhysicsWorld::ReplaceGeneratedCollision(ce::engine::World& world, std::int64_t entity,
+                                            const scene::GeneratedCollider* collision, CookedCollisionPtr cooked)
+{
+    auto shape = collision == nullptr ? JPH::RefConst<JPH::Shape>{} : cooked ? cooked->shape : CookGenerated(*collision);
     if (collision != nullptr && shape == nullptr) return false;
     auto motion = CaptureBodyMotion(world, entity);
     std::lock_guard lock(world.RegistryMutex());

@@ -16,7 +16,7 @@
 #include <utility>
 #include <vector>
 
-namespace engine
+namespace ce::engine
 {
 // Background work for the shared runtime (editor, Player, Server): terrain meshing, collision cooking, region loads and other
 // work that must not run on the simulation or render thread.
@@ -136,4 +136,4 @@ private:
     JobStats stats_;
     double totalRunMicros_ = 0.0;
 };
-} // namespace engine
+} // namespace ce::engine

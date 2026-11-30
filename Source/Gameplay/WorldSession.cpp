@@ -170,6 +170,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
         error_ = "Configure spatial addressing before opening this gameplay world.";
         return false;
     }
+    runner_.SetPreloadAllBehaviors(spatial_ != nullptr); // regions stream in during play; compile behaviors before the first tick
     const auto loadState = state;
     if (!runner_.Start(std::move(source), std::move(scene), std::move(state), [&](juce::String& error) {
         AssignIdentities();
@@ -728,6 +729,12 @@ Message WorldSession::Diagnostics() const
         {"droppedPackets", count(transport.droppedPackets)}, {"cappedPumps", count(transport.cappedPumps)},
         {"maxTickMicros", count(maxTickMicros_)}, {"meanTickMicros", count(tickCount_ == 0 ? 0 : totalTickMicros_ / tickCount_)}});
     if (spatial_) Put(diagnostics, "spatial", spatial_->Inspect());
+    const auto jobs = jobs_.Stats();
+    Put(diagnostics, "jobs", Object({{"workers", static_cast<int>(jobs_.WorkerCount())}, {"submitted", count(jobs.submitted)},
+        {"delivered", count(jobs.delivered)}, {"cancelled", count(jobs.cancelled)}, {"failed", count(jobs.failed + fieldFailures_)},
+        {"queued", static_cast<int>(jobs.queued)}, {"running", static_cast<int>(jobs.running)},
+        {"meanRunMicros", static_cast<juce::int64>(jobs.meanRunMicros)}, {"maxRunMicros", static_cast<juce::int64>(jobs.maxRunMicros)},
+        {"fieldError", fieldError_}}));
     return diagnostics;
 }
 } // namespace ce::gameplay

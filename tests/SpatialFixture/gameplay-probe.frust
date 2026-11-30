@@ -13,6 +13,7 @@ extern fn engine_geometry_begin(id: String, kind: i64, material: String) -> bool
 extern fn engine_geometry_vertex(x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f64, u: f64, v: f64) -> bool;
 extern fn engine_geometry_index(index: i64) -> bool;
 extern fn engine_geometry_finish(commit: bool) -> bool;
+extern fn engine_field_mesh(id: String, material: String, field: Vector<f32>, materials: Vector<i64>, cx: i64, cy: i64, cz: i64, spacing: f64, ox: f64, oy: f64, oz: f64) -> bool;
 extern fn engine_geometry_submit(id: String, kind: i64, material: String, vertices: Vector<f32>, indices: Vector<i64>) -> bool;
 extern fn engine_physics_set_linear_velocity(entity: i64, x: f64, y: f64, z: f64) -> i64;
 
@@ -48,6 +49,25 @@ fn plane_bulk(id: String, kind: i64) -> bool = {
     engine_geometry_submit(id, kind, "", vertices, indices)
 }
 
+// A sphere sampled into an 8-cell chunk (12 samples per axis, x fastest). Solid inside: the field is negative there.
+fn sphere_field() -> Vector<f32> = {
+    let mut field: Vector<f32> = Vector::new();
+    let mut z: f32 = 0.0;
+    while (z < 12.0) {
+        let mut y: f32 = 0.0;
+        while (y < 12.0) {
+            let mut x: f32 = 0.0;
+            while (x < 12.0) {
+                field.push((x - 6.0) * (x - 6.0) + (y - 6.0) * (y - 6.0) + (z - 6.0) * (z - 6.0) - 10.24);
+                x = x + 1.0
+            };
+            y = y + 1.0
+        };
+        z = z + 1.0
+    };
+    field
+}
+
 pub fn on_gameplay_request(tick: i64) -> i64 = {
     let receiver = engine_current_object_entity();
     let creator = engine_entity_find_by_name("Create");
@@ -75,8 +95,17 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
                     engine_runtime_entity_destroy(id);
                     tick
                 } else {
-                    engine_gameplay_publish_int("right", tick);
-                    tick
+                    if (receiver == engine_entity_find_by_name("Terrain")) {
+                        // Builds a terrain chunk on a worker. The Erase request removes it like any other runtime entity.
+                        let terrain = engine_runtime_entity_create("terrain-chunk", -7.9, 0.5, 0.1, "");
+                        pod_set_variable_string(creator, "spatial", "entity", terrain);
+                        let ids: Vector<i64> = Vector::new();
+                        engine_field_mesh(terrain, "", sphere_field(), ids, 8, 8, 8, 1.0, -7.9, 0.5, 0.1);
+                        tick
+                    } else {
+                        engine_gameplay_publish_int("right", tick);
+                        tick
+                    }
                 }
             }
         }

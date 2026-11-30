@@ -70,8 +70,17 @@ public:
     void AttachToWorld(ce::engine::World& world);
     void ResetTimeline();
     bool SetPosition(ce::engine::World& world, std::int64_t entity, float x, float y, float z);
+    // Cooking a collision mesh (a Jolt triangle mesh or convex hull) is the expensive part of installing generated collision.
+    // CookGeneratedCollision is pure and thread-safe, so a worker can cook while the simulation runs; the result is installed
+    // later on the simulation thread. Returns null if the geometry cannot be cooked.
+    struct CookedCollision;
+    using CookedCollisionPtr = std::shared_ptr<const CookedCollision>;
+    [[nodiscard]] static CookedCollisionPtr CookGeneratedCollision(const scene::GeneratedCollider& collision);
+
+    // Installs generated collision on an entity. `cooked` must come from CookGeneratedCollision for the same collider; when it
+    // is null the collider is cooked here.
     bool ReplaceGeneratedCollision(ce::engine::World& world, std::int64_t entity,
-                                   const scene::GeneratedCollider* collision);
+                                   const scene::GeneratedCollider* collision, CookedCollisionPtr cooked = {});
 
     // Disconnects registry callbacks and removes the registry context entry
     // before this PhysicsWorld is destroyed or moved to another World.

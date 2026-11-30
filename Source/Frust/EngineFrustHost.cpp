@@ -80,6 +80,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_geometry_finish", reinterpret_cast<void*>(&EngineFrustHost::geometryFinish));
     runtime.registerHostFunction("engine_geometry_remove", reinterpret_cast<void*>(&EngineFrustHost::geometryRemove));
     runtime.registerHostFunction("engine_geometry_submit", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmit));
+    runtime.registerHostFunction("engine_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::fieldMesh));
     runtime.registerHostFunction("engine_current_tick", reinterpret_cast<void*>(&EngineFrustHost::currentTick));
     runtime.registerHostFunction("engine_runtime_is_server", reinterpret_cast<void*>(&EngineFrustHost::runtimeIsServer));
     runtime.registerHostFunction("engine_first_transform_entity", reinterpret_cast<void*>(&EngineFrustHost::firstTransformEntity));
@@ -503,10 +504,11 @@ void EngineFrustHost::gameplayEvent(std::int64_t recipient, const char* name, st
 {
     for (const auto& [entityId, pod] : attachedObjectBehaviors()) {
         if (recipient != -1 && recipient != entityId) continue;
-        const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(behaviorKey(pod), name));
+        const auto key = behaviorKey(pod);
+        const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, name));
         if (hook == nullptr || isBehaviorPaused(entityId)) continue;
         const CallbackScope scope(*this, entityId);
-        (void)hook(tick);
+        if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)hook(tick); })) disableFaultedModule(key, *fault);
     }
 }
 
@@ -585,6 +587,26 @@ bool EngineFrustHost::geometrySubmit(const char* id, std::int64_t kind, const ch
         copiedIndices.push_back(static_cast<std::uint32_t>(index));
     }
     return host->spatial_.submit(id, kind, material, std::move(copiedVertices), std::move(copiedIndices));
+}
+bool EngineFrustHost::fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
+                                std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ)
+{
+    auto* host = callbackHost();
+    if (!host || !id || !material || !host->spatial_.fieldMesh) return false;
+    const auto samples = ReadVector<float>(field);
+    const auto ids = ReadVector<std::int64_t>(materials);
+    if (!samples || !ids || (!ids->empty() && ids->size() != samples->size())) return false;
+    std::vector<std::uint16_t> copiedIds;
+    copiedIds.reserve(ids->size());
+    for (const auto value : *ids) {
+        if (value < 0 || value > 65535) return false;
+        copiedIds.push_back(static_cast<std::uint16_t>(value));
+    }
+    const auto axis = [](std::int64_t cells) { return cells >= 1 && cells <= 64 ? static_cast<int>(cells) : 0; };
+    const std::array<int, 3> cells{axis(cellsX), axis(cellsY), axis(cellsZ)};
+    if (cells[0] == 0 || cells[1] == 0 || cells[2] == 0) return false;
+    return host->spatial_.fieldMesh(id, material, std::vector<float>(samples->begin(), samples->end()), std::move(copiedIds), cells,
+                                    spacing, {originX, originY, originZ});
 }
 bool EngineFrustHost::geometryRemove(const char* id, bool collision)
 {

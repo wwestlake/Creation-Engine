@@ -767,6 +767,10 @@ add_executable(CreationEngineJobSchedulerSmoke tests/JobSchedulerSmoke.cpp)
 target_link_libraries(CreationEngineJobSchedulerSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_job_scheduler_smoke COMMAND CreationEngineJobSchedulerSmoke)
 
+add_executable(CreationEngineScalarFieldMesherSmoke tests/ScalarFieldMesherSmoke.cpp)
+target_link_libraries(CreationEngineScalarFieldMesherSmoke PRIVATE engine_core)
+add_test(NAME creation_engine_scalar_field_mesher_smoke COMMAND CreationEngineScalarFieldMesherSmoke)
+
 # Phase 1 of the Jolt vendoring plan -- prove Jolt links and runs at all,
 # isolated from any engine wrapper code. See Jolt_DIR
 # above.
@@ -799,6 +803,14 @@ add_executable(CreationEngineCharacterControllerSmoke
 target_include_directories(CreationEngineCharacterControllerSmoke PRIVATE Source)
 target_link_libraries(CreationEngineCharacterControllerSmoke PRIVATE Jolt::Jolt engine_core)
 add_test(NAME creation_engine_character_controller_smoke COMMAND CreationEngineCharacterControllerSmoke)
+
+add_executable(CreationEngineTerrainCollisionSmoke
+    tests/TerrainCollisionSmoke.cpp
+    Source/Physics/PhysicsWorld.cpp
+)
+target_include_directories(CreationEngineTerrainCollisionSmoke PRIVATE Source)
+target_link_libraries(CreationEngineTerrainCollisionSmoke PRIVATE Jolt::Jolt engine_core)
+add_test(NAME creation_engine_terrain_collision_smoke COMMAND CreationEngineTerrainCollisionSmoke)
 
 # DefaultScene is authored starter content, not a runtime auto-collider
 # exception. Keep its visible geometry and explicit static collision setup in

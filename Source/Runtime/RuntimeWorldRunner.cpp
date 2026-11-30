@@ -149,7 +149,7 @@ void RuntimeWorldRunner::Stop()
 bool RuntimeWorldRunner::LoadBehaviors()
 {
     const auto ids = frust_.behaviorIds();
-    if (ids.empty())
+    if (ids.empty() && (!preloadAllBehaviors_ || !source_.readPods))
         return true;
 
     frust::PodCatalog catalog;
@@ -173,6 +173,17 @@ bool RuntimeWorldRunner::LoadBehaviors()
             || !frust_.loadObjectBehaviorSource(id, source, source_.readModule, error)) {
             error_ = "Behavior " + juce::String(id) + ": " + juce::String(error);
             return false;
+        }
+    }
+    if (preloadAllBehaviors_) {
+        for (const auto& name : catalog.Names(frust::PodKind::Behavior)) {
+            const auto id = name.toStdString();
+            if (frust_.isObjectBehaviorLoaded(id)) continue;
+            auto* entry = catalog.FindEntry(name);
+            std::string source, error;
+            if (entry == nullptr || !frust::CompilePodSource(id, *entry, entry->graph, frust_.nodeLibraries(), source, error)
+                || !frust_.loadObjectBehaviorSource(id, source, source_.readModule, error))
+                juce::Logger::writeToLog("Behavior " + name + " was not preloaded: " + juce::String(error));
         }
     }
     return true;
