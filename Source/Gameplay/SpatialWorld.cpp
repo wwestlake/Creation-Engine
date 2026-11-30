@@ -607,7 +607,13 @@ Message SpatialWorld::Inspect() const
 
     std::lock_guard lock(world_.RegistryMutex());
     const auto& registry = world_.Registry();
-    return Object({{"edgeMeters", grid_.Edge()}, {"radius", radius_}, {"directoryCount", static_cast<int>(cells_.size())},
+    std::uint64_t surfaceTriangles = 0, colliderTriangles = 0;
+    for (const auto entity : registry.view<const scene::GeneratedSurface>())
+        if (const auto& data = registry.get<const scene::GeneratedSurface>(entity).data) surfaceTriangles += data->indices.size() / 3;
+    for (const auto entity : registry.view<const scene::GeneratedCollider>())
+        if (const auto& data = registry.get<const scene::GeneratedCollider>(entity).data) colliderTriangles += data->indices.size() / 3;
+    return Object({{"edgeMeters", grid_.Edge()}, {"radius", radius_},
+        {"surfaceTriangles", metric(surfaceTriangles)}, {"colliderTriangles", metric(colliderTriangles)}, {"directoryCount", static_cast<int>(cells_.size())},
         {"shape", neighborhood_ == engine::RegionNeighborhood::cube ? "cube" : "face-distance"},
         {"resident", Message(std::move(resident))}, {"membership", Message(std::move(entities))},
         {"pending", static_cast<int>(pending_.size())}, {"loads", metric(loads_)}, {"unloads", metric(unloads_)},

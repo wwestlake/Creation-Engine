@@ -42,7 +42,7 @@ public:
     EngineFrustHost& host;
     const std::int64_t entity;
     std::string variableValue, animationClip, gameId, sceneId;
-    std::array<std::string, 4> gameplayText;
+    std::array<std::string, 5> gameplayText;
     std::string address, membership, newEntity;
     bool isDraftOwner = false;
     static thread_local CallbackScope* current;
@@ -76,6 +76,15 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_read_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedReadInts));
     runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
     runtime.registerHostFunction("engine_gameplay_erase", reinterpret_cast<void*>(&EngineFrustHost::keyedErase));
+    runtime.registerHostFunction("engine_gameplay_arg_count", reinterpret_cast<void*>(&EngineFrustHost::argumentCount));
+    runtime.registerHostFunction("engine_gameplay_arg_kind", reinterpret_cast<void*>(&EngineFrustHost::argumentKind));
+    runtime.registerHostFunction("engine_gameplay_arg_int", reinterpret_cast<void*>(&EngineFrustHost::argumentInteger));
+    runtime.registerHostFunction("engine_gameplay_arg_float", reinterpret_cast<void*>(&EngineFrustHost::argumentNumber));
+    runtime.registerHostFunction("engine_gameplay_arg_bool", reinterpret_cast<void*>(&EngineFrustHost::argumentBoolean));
+    runtime.registerHostFunction("engine_gameplay_arg_text", reinterpret_cast<void*>(&EngineFrustHost::argumentText));
+    runtime.registerHostFunction("engine_gameplay_arg_length", reinterpret_cast<void*>(&EngineFrustHost::argumentLength));
+    runtime.registerHostFunction("engine_gameplay_arg_read_floats", reinterpret_cast<void*>(&EngineFrustHost::argumentReadFloats));
+    runtime.registerHostFunction("engine_gameplay_arg_read_ints", reinterpret_cast<void*>(&EngineFrustHost::argumentReadInts));
     runtime.registerHostFunction("engine_spatial_address", reinterpret_cast<void*>(&EngineFrustHost::regionAt));
     runtime.registerHostFunction("engine_spatial_entity_region", reinterpret_cast<void*>(&EngineFrustHost::entityRegion));
     runtime.registerHostFunction("engine_runtime_entity_create", reinterpret_cast<void*>(&EngineFrustHost::createRuntimeEntity));
@@ -566,6 +575,61 @@ bool EngineFrustHost::keyedErase(const char* key)
 {
     const auto* host = callbackHost();
     return host != nullptr && key != nullptr && host->keyed_.erase && host->keyed_.erase(key);
+}
+
+std::int64_t EngineFrustHost::argumentCount()
+{
+    const auto* host = callbackHost();
+    return host != nullptr && host->arguments_.count ? host->arguments_.count() : 0;
+}
+std::int64_t EngineFrustHost::argumentKind(std::int64_t index)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && host->arguments_.kind ? host->arguments_.kind(index) : -1;
+}
+std::int64_t EngineFrustHost::argumentInteger(std::int64_t index)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && host->arguments_.integer ? host->arguments_.integer(index) : 0;
+}
+double EngineFrustHost::argumentNumber(std::int64_t index)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && host->arguments_.number ? host->arguments_.number(index) : 0.0;
+}
+bool EngineFrustHost::argumentBoolean(std::int64_t index)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && host->arguments_.boolean && host->arguments_.boolean(index);
+}
+const char* EngineFrustHost::argumentText(std::int64_t index)
+{
+    auto* host = callbackHost();
+    if (host == nullptr) return "";
+    auto& value = CallbackScope::current->gameplayText[4];
+    value = host->arguments_.text ? host->arguments_.text(index) : std::string{};
+    return value.c_str();
+}
+std::int64_t EngineFrustHost::argumentLength(std::int64_t index)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && host->arguments_.length ? host->arguments_.length(index) : -1;
+}
+std::int64_t EngineFrustHost::argumentReadFloats(std::int64_t index, void* destination, std::int64_t count)
+{
+    const auto* host = callbackHost();
+    if (host == nullptr || !host->arguments_.read) return -1;
+    if (count == 0) return host->arguments_.read(index, 4, nullptr, 0);
+    const auto target = WriteArray<float>(destination, count, keyedElementLimit);
+    return target ? host->arguments_.read(index, 4, reinterpret_cast<std::uint8_t*>(target->data()), count) : -1;
+}
+std::int64_t EngineFrustHost::argumentReadInts(std::int64_t index, void* destination, std::int64_t count)
+{
+    const auto* host = callbackHost();
+    if (host == nullptr || !host->arguments_.read) return -1;
+    if (count == 0) return host->arguments_.read(index, 5, nullptr, 0);
+    const auto target = WriteArray<std::int64_t>(destination, count, keyedElementLimit);
+    return target ? host->arguments_.read(index, 5, reinterpret_cast<std::uint8_t*>(target->data()), count) : -1;
 }
 
 void EngineFrustHost::gameplayEvent(std::int64_t recipient, const char* name, std::int64_t tick)

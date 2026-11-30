@@ -142,6 +142,21 @@ public:
         std::function<bool(const std::string& key)> erase;
     };
     void setKeyedBindings(KeyedBindings bindings) { keyed_ = std::move(bindings); }
+    // The typed arguments of the request being handled (engine_gameplay_arg_*). The session validated structure and size;
+    // `kind` is 0 integer, 1 number, 2 boolean, 3 text, 4 f32 array, 5 i64 array, or -1 for an index out of range.
+    struct ArgumentBindings {
+        std::function<std::int64_t()> count;
+        std::function<std::int64_t(std::int64_t index)> kind;
+        std::function<std::int64_t(std::int64_t index)> integer;
+        std::function<double(std::int64_t index)> number;
+        std::function<bool(std::int64_t index)> boolean;
+        std::function<std::string(std::int64_t index)> text;
+        // Text bytes or array elements; -1 for a scalar.
+        std::function<std::int64_t(std::int64_t index)> length;
+        // Copies up to `capacity` elements of an array argument of `kind` (4 or 5); returns its element count, or -1.
+        std::function<std::int64_t(std::int64_t index, std::int64_t kind, std::uint8_t* out, std::int64_t capacity)> read;
+    };
+    void setArgumentBindings(ArgumentBindings bindings) { arguments_ = std::move(bindings); }
     void gameplayEvent(std::int64_t entity, const char* hook, std::int64_t tick);
 
     bool RefreshComboEventNodes(const std::vector<std::string>& comboNames, std::string& error);
@@ -169,6 +184,16 @@ private:
     static std::int64_t keyedReadInts(const char* key, void* destination, std::int64_t count);
     static std::int64_t keyedLength(const char* key);
     static bool keyedErase(const char* key);
+    // Request arguments. Reads outside the request, out of range, or of the wrong kind return 0 / false / "" / -1.
+    static std::int64_t argumentCount();
+    static std::int64_t argumentKind(std::int64_t index);
+    static std::int64_t argumentInteger(std::int64_t index);
+    static double argumentNumber(std::int64_t index);
+    static bool argumentBoolean(std::int64_t index);
+    static const char* argumentText(std::int64_t index);
+    static std::int64_t argumentLength(std::int64_t index);
+    static std::int64_t argumentReadFloats(std::int64_t index, void* destination, std::int64_t count);
+    static std::int64_t argumentReadInts(std::int64_t index, void* destination, std::int64_t count);
     static const char* regionAt(double x, double y, double z);
     static const char* entityRegion(const char* id);
     static const char* createRuntimeEntity(const char* name, double x, double y, double z, const char* behavior);
@@ -196,6 +221,7 @@ private:
 
     GameplayBindings gameplay_;
     KeyedBindings keyed_;
+    ArgumentBindings arguments_;
 
     static std::int64_t currentTick();
     static std::int64_t runtimeIsServer();

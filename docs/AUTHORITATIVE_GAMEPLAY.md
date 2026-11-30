@@ -44,6 +44,37 @@ A game stores bulk data under a key (a terrain chunk's sample field, an edit lis
 
 Limits: 4,096 stored arrays and 256 MB per world. Stored arrays are written at checkpoints, only the ones that changed, within one checkpoint's budget of 1,024 rows and 32 MB. Anything beyond that drains over the following checkpoints and at graceful shutdown. They share the checkpoint's fate otherwise: a crash restores the last committed checkpoint and loses later writes. Stored arrays are server-side state. They are not sent to clients; publish what a client needs to see. Published values and keys share a limit of 64 per world.
 
+## Request arguments
+
+A client request is `{type: "request", seq, name, target}` and may carry one more field, `args`: a typed, variable-length list. A request without it is unchanged. The engine validates structure, types and size; what the values mean is the FRust handler's business, and a handler that dislikes them simply declines to act. The server stays authoritative: the client asks, the handler decides.
+
+| JSON element | Kind (`engine_gameplay_arg_kind`) |
+|---|---|
+| integer | 0 |
+| non-integer number | 1 |
+| boolean | 2 |
+| string | 3 |
+| non-empty array of integers | 5 (`i64`) |
+| non-empty array of numbers | 4 (`f32`) |
+
+Nulls, objects, nested arrays, mixed arrays, non-finite numbers and strings containing a NUL are malformed. A malformed or over-limit request is refused before any handler runs: the client gets `ok = false` and the session counts a rejection.
+
+Limits (`SessionPolicy::arguments`, `maximumRequestBytes`): 32 arguments per request, 1,024 UTF-8 bytes per string, 4,096 array elements and 32 KiB decoded across all arguments, and 48 KiB for the request message itself (never above the 64 KiB packet limit). Every other message type stays within 2 KiB. The client refuses what the default limits would refuse before sending.
+
+| FRust function | Use |
+|---|---|
+| `engine_gameplay_arg_count() -> i64` | Number of arguments (0 outside a request). |
+| `engine_gameplay_arg_kind(i) -> i64` | Kind in the table above, or -1 out of range. |
+| `engine_gameplay_arg_int(i) -> i64`, `engine_gameplay_arg_float(i) -> f64`, `engine_gameplay_arg_bool(i) -> bool` | Scalar value. An integer reads as a float too; any other mismatch reads as 0 / false. |
+| `engine_gameplay_arg_text(i) -> String`, `engine_gameplay_arg_length(i) -> i64` | String and its byte length; for an array the element count (-1 for a scalar). |
+| `engine_gameplay_arg_read_floats(i, Array<f32, N>, count) -> i64`, `engine_gameplay_arg_read_ints(i, Array<i64, N>, count) -> i64` | Copy up to `count` elements of an array argument; returns its element count, or -1 for another kind. |
+
+The client sends them with `GameplayClient::Request(name, target, arguments)`, and a local authority with `WorldSession::SubmitLocalRequest(name, entity, arguments)`; both build the list from `Argument::Integer / Number / Boolean / Text / Floats / Integers`. Arguments belong to the request being handled: a request an `engine_gameplay_submit` queues carries none.
+
+### An authoritative terrain edit
+
+The spatial fixture (`tests/SpatialFixture/gameplay-probe.frust`) edits a terrain chunk with eight typed arguments: brush position and radius (numbers), mode (integer), label (text), brush weights (an `f32` array) and a commit flag (boolean). The handler checks them, edits the sampled field it keeps with `engine_gameplay_write_floats`, and calls `engine_field_mesh`. A worker re-meshes the chunk and cooks its collision; both install on the simulation thread. The surface replicates to clients through the usual region synchronization, and the field and edit counter persist with the checkpoint. `creation_engine_spatial_streaming` runs it on every provider: it checks that the triangle count of the replicated surface and of the server's collision both change, that a validate-only request and five handler refusals change nothing, that ten malformed or oversized lists are refused by the engine, and (on the disk providers) that after a restart the edited surface and collision return and the next edit starts from the stored field.
+
 ## FRust and inspection
 
 Authoritative Pods can read `engine_runtime_is_server` and access `engine_gameplay_world_id`, `engine_gameplay_player_id`, `engine_gameplay_request_name` and `engine_gameplay_target_id`. The local gameplay authority reports the authoritative environment as well. Optional hooks include `on_world_started`, `on_world_stopping`, `on_player_joined`, `on_player_left` and `on_gameplay_request`. Player and request hooks run with the relevant context on the world owner thread. `engine_gameplay_submit` queues an authorized scoped request for a subsequent tick. `engine_gameplay_read_int` and `engine_gameplay_write_int` use persistent state. `engine_gameplay_publish_int` exposes an explicit transient value to clients. Remote game windows run presentation against server snapshots.

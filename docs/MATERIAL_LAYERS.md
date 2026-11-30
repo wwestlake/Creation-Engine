@@ -41,7 +41,7 @@ Generated geometry's serialized format is now version 2 (64 bytes per vertex). V
 
 ## Limitations
 
-- Authored material graphs are not yet persisted (MATERIAL_SYSTEM_PLAN, Stage 3): a graph lives in the editor's Material panel session, so a Player or Server does not load one yet.
+- **Outstanding engineering requirement:** durable material graph persistence and runtime availability. Authored material graphs are not yet persisted (MATERIAL_SYSTEM_PLAN, Stage 3): a graph lives in the editor's Material panel session, so a Player or Server does not load one yet, and a layered terrain material cannot ship in a standalone build until it does. A graph must save as a named VFS asset, load in the editor, Player and Server, and compile on load. Recorded as required by the Executive Director, 2026-11-30.
 - Layer paths are absolute file paths, as Texture Sample's are.
 - Per-vertex blending addresses 8 layers; no height-based blending or normal-map layers yet.
 - The CreationTexture app shares the compiler but its preview host does not bind layer sets or define the vertex-layer globals; a texture graph using these nodes will not preview there.

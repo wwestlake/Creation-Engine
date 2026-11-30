@@ -25,6 +25,10 @@ extern fn engine_field_mesh(id: String, material: String, field: Vector<f32>, ma
 
 Job statistics (workers, submitted, delivered, failed, queue depth, run times) appear under `jobs` in the gameplay diagnostics, with the last field-mesh error.
 
+Samples that land exactly on the iso value (an integer lattice, a clamped distance, a brush edit in squared-distance form) can place neighbouring cell vertices on one point. The mesher drops the zero-area triangles that would result, because geometry validation and the collision cook both reject them and a single one would otherwise fail the chunk.
+
+A client can edit a stored field through an authoritative request with typed arguments; see "An authoritative terrain edit" in [AUTHORITATIVE_GAMEPLAY.md](AUTHORITATIVE_GAMEPLAY.md).
+
 ## Collision
 
 `PhysicsWorld::CookGeneratedCollision` is pure and thread-safe, so cooking happens on a worker while the simulation keeps stepping. `ReplaceGeneratedCollision` accepts the cooked result and only installs it. `creation_engine_terrain_collision_smoke` cooks a 6,500-triangle terrain on a worker and walks a character over its hills.
