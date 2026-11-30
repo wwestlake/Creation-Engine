@@ -1875,6 +1875,12 @@ void ViewportComponent::renderOpenGL() {
             program->setUniform(uniformName.c_str(), materialTextureUnit);
             ++materialTextureUnit;
         }
+        for (const auto& [uniformName, layerSet] : renderable.material->layerBindings) {
+            if (layerSet == nullptr || !layerSet->IsValid()) continue;
+            layerSet->Bind(static_cast<unsigned int>(materialTextureUnit));
+            program->setUniform(uniformName.c_str(), materialTextureUnit);
+            ++materialTextureUnit;
+        }
 
         program->setUniform("uSunLight.direction", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y,
                              sunLightSnapshot.direction.z);

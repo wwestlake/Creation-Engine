@@ -22,6 +22,12 @@ struct Vertex {
     float uv[2];
     float boneIndices[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     float boneWeights[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    // Per-vertex material blend (locations 5 and 6): up to four texture
+    // layer ids with weights that sum to 1. Ids are floats for the same
+    // reason as boneIndices. All-zero weights mean "not blended" and the
+    // layered shader falls back to layer 0.
+    float materialIds[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float materialWeights[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 };
 
 } // namespace ce

@@ -6,6 +6,7 @@
 #include <JuceHeader.h>
 
 #include "Render/GL/Texture2D.h"
+#include "Render/GL/Texture2DArray.h"
 #include "Render/Shaders/ShaderComposer.h"
 
 namespace ce {
@@ -93,6 +94,11 @@ public:
     // exactly like parameterFloatValues/parameterColorValues above: one
     // glBindTexture + one sampler uniform per entry, every frame.
     std::unordered_map<std::string, std::shared_ptr<gl::Texture2D>> textureBindings;
+
+    // A compiled graph's Layer Texture Sample / Triplanar Sample texture arrays
+    // (MaterialCompileResult::source.layerSets), keyed by sampler2DArray uniform name and
+    // bound beside textureBindings every frame.
+    std::unordered_map<std::string, std::shared_ptr<gl::Texture2DArray>> layerBindings;
 
     juce::OpenGLShaderProgram* Resolve(ShaderComposer& composer, const juce::OpenGLContext& context);
 

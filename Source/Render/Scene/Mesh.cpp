@@ -22,6 +22,8 @@ void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>
     // bone data the moment it exists without any Mesh-side changes.
     vertexArray_.SetAttribute(3, 4, sizeof(Vertex), offsetof(Vertex, boneIndices));
     vertexArray_.SetAttribute(4, 4, sizeof(Vertex), offsetof(Vertex, boneWeights));
+    vertexArray_.SetAttribute(5, 4, sizeof(Vertex), offsetof(Vertex, materialIds));
+    vertexArray_.SetAttribute(6, 4, sizeof(Vertex), offsetof(Vertex, materialWeights));
     gl::VertexArray::Unbind();
 
     indexCount_ = static_cast<GLsizei>(indices.size());

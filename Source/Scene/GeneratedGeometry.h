@@ -11,6 +11,7 @@ namespace ce::scene
 {
 inline constexpr std::size_t maximumGeneratedVertices = 65536;
 inline constexpr std::size_t maximumGeneratedIndices = 196608;
+inline constexpr std::size_t maximumMaterialLayers = 8; // texture layers a per-vertex material id can name
 
 struct GeometryData {
     std::vector<Vertex> vertices;

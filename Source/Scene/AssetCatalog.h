@@ -236,6 +236,10 @@ public:
     // doesn't decode as an image.
     std::shared_ptr<gl::Texture2D> GetOrLoadTexture(const juce::File& file);
 
+    // A texture array for a Layer Texture Sample / Triplanar Sample node: one image per layer, in the order
+    // given. Cached by the joined paths; same GL-context requirement and nullptr-on-failure as GetOrLoadTexture.
+    std::shared_ptr<gl::Texture2DArray> GetOrLoadLayerSet(const std::vector<std::string>& paths);
+
 private:
     void AddProcedural(const juce::String& name, const std::vector<Vertex>& vertices,
                         const std::vector<GLuint>& indices, juce::Vector3D<float> albedo);
@@ -258,6 +262,7 @@ private:
     std::vector<juce::String> names_;
     std::unordered_map<std::string, std::shared_ptr<Material>> materials_;
     std::unordered_map<std::string, std::shared_ptr<gl::Texture2D>> loadedTextures_;
+    std::unordered_map<std::string, std::shared_ptr<gl::Texture2DArray>> loadedLayerSets_;
 };
 
 } // namespace ce::scene
