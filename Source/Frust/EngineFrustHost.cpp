@@ -1,5 +1,6 @@
 #include "Frust/EngineFrustHost.h"
 #include "Frust/HostBuffers.h"
+#include "engine/deterministic_math.h"
 #include "Render/Scene/Vertex.h"
 #include <creation/frust/NodeLibraryLoader.h>
 
@@ -76,6 +77,11 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_read_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedReadInts));
     runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
     runtime.registerHostFunction("engine_gameplay_erase", reinterpret_cast<void*>(&EngineFrustHost::keyedErase));
+    {
+        std::size_t count = 0;
+        const auto* functions = engine::dm::HostFunctions(count);
+        for (std::size_t i = 0; i < count; ++i) runtime.registerHostFunction(functions[i].name, functions[i].function);
+    }
     runtime.registerHostFunction("engine_gameplay_arg_count", reinterpret_cast<void*>(&EngineFrustHost::argumentCount));
     runtime.registerHostFunction("engine_gameplay_arg_kind", reinterpret_cast<void*>(&EngineFrustHost::argumentKind));
     runtime.registerHostFunction("engine_gameplay_arg_int", reinterpret_cast<void*>(&EngineFrustHost::argumentInteger));
