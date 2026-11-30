@@ -28,7 +28,21 @@ The development identity implementation uses keyed SHA-256 challenge proofs. Gam
 
 The engine opens the configured native provider and mounts the same session for read-only Developer API inspection. A single transaction commits the world head and tick, current scene payload, player-to-slot bindings, and application values. Scene payloads reuse the scene serializer and preserve dynamic rigid body linear and angular velocity. Each previously visited scene retains its last checkpoint. The runtime checkpoints before leaving a scene, periodically during play, after assigning a new persistent player, and during graceful shutdown. The interval defaults to 30 ticks and can be changed with `--checkpoint-ticks`. A process crash restores the last successful commit and can discard changes made after it. The SQLite provider uses FULL WAL synchronization and RocksDB uses synchronous WAL writes. The in-memory provider lasts for the lifetime of the local provider instance.
 
-An authored world and its stable Instance IDs determine the relationships across restarts. The engine derives native records in the `gameplay` namespace. Games choose application keys and can validate them through the session policy. The current FRust binding supports signed integer values, scoped to the world or the current player. Jolt restores body poses and velocities, while transient contacts and character-controller internals are rebuilt.
+An authored world and its stable Instance IDs determine the relationships across restarts. The engine derives native records in the `gameplay` namespace. Games choose application keys and can validate them through the session policy. The FRust binding stores signed integer values and typed arrays (`f32` or `i64`), scoped to the world or the current player; see "Keyed arrays" below. Jolt restores body poses and velocities, while transient contacts and character-controller internals are rebuilt.
+
+## Keyed arrays
+
+A game stores bulk data under a key (a terrain chunk's sample field, an edit list, an inventory table) with the same scoping as integer values: a key is in the world's scope, or in the current player's scope while a player's request or event is running. An array is a `Vector<f32>` or `Vector<i64>` of 1 to 1,048,576 elements.
+
+| Function | Use |
+|---|---|
+| `engine_gameplay_write_floats(key, Vector<f32>) -> bool`, `engine_gameplay_write_ints(key, Vector<i64>) -> bool` | Store (replace) an array. False when a limit or the key refuses it. Writing the identical array again changes nothing. |
+| `engine_gameplay_length(key) -> i64` | Stored element count, or -1 when there is no such key. Use it to size the `Array` for a read. |
+| `engine_gameplay_read_floats(key, Array<f32, N>, count) -> i64`, `engine_gameplay_read_ints(key, Array<i64, N>, count) -> i64` | Copy up to `count` elements into the caller's array; returns the stored element count, or -1 when absent or stored as the other type. |
+| `engine_gameplay_erase(key) -> bool` | Remove a key. |
+| `engine_gameplay_publish_floats(key, Vector<f32>) -> bool` | Replicate up to 256 finite floats to every client with each state message. Transient, never persisted, like `engine_gameplay_publish_int`; clients see the array in the published application values. |
+
+Limits: 4,096 stored arrays and 256 MB per world. Stored arrays are written at checkpoints, only the ones that changed, within one checkpoint's budget of 1,024 rows and 32 MB. Anything beyond that drains over the following checkpoints and at graceful shutdown. They share the checkpoint's fate otherwise: a crash restores the last committed checkpoint and loses later writes. Stored arrays are server-side state. They are not sent to clients; publish what a client needs to see. Published values and keys share a limit of 64 per world.
 
 ## FRust and inspection
 

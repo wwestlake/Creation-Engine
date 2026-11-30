@@ -1,6 +1,7 @@
 #include "GameplayClient.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 
 namespace ce::gameplay
@@ -239,8 +240,15 @@ bool GameplayClient::ReadApplication(const Message& value)
 {
     const auto* object = value.getDynamicObject();
     if (object == nullptr || object->getProperties().size() > 64) return false;
-    for (const auto& field : object->getProperties())
-        if (!Identifier(field.name.toString()) || (!field.value.isInt() && !field.value.isInt64())) return false;
+    for (const auto& field : object->getProperties()) {
+        if (!Identifier(field.name.toString())) return false;
+        if (field.value.isInt() || field.value.isInt64()) continue;
+        // A published float array: a few hundred finite numbers.
+        const auto* list = field.value.getArray();
+        if (list == nullptr || list->size() > 256) return false;
+        for (const auto& element : *list)
+            if (!(element.isDouble() || element.isInt() || element.isInt64()) || !std::isfinite(static_cast<double>(element))) return false;
+    }
     application_ = value;
     return true;
 }

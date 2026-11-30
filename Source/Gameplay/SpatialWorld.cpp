@@ -16,7 +16,7 @@ namespace
 {
 constexpr persistence::PersistencePolicy checkpointPolicy;
 constexpr auto checkpointRecordLimit = std::min(checkpointPolicy.pageEntries, checkpointPolicy.recordsPerTransaction);
-constexpr std::size_t reservedCheckpointRows = 2 + 2 * maximumPlayers; // World, scene, players and application.
+constexpr std::size_t reservedCheckpointRows = 2 + 2 * maximumPlayers + keyedRowsPerCheckpoint; // World, scene, players, application and keyed arrays.
 static_assert(checkpointRecordLimit > reservedCheckpointRows);
 constexpr auto maxRegions = checkpointRecordLimit - reservedCheckpointRows;
 constexpr int maxRegionEntities = 1024;

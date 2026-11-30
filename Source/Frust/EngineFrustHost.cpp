@@ -69,6 +69,13 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_write_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayWrite));
     runtime.registerHostFunction("engine_gameplay_publish_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayPublish));
     runtime.registerHostFunction("engine_gameplay_submit", reinterpret_cast<void*>(&EngineFrustHost::gameplaySubmit));
+    runtime.registerHostFunction("engine_gameplay_write_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedWriteFloats));
+    runtime.registerHostFunction("engine_gameplay_write_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedWriteInts));
+    runtime.registerHostFunction("engine_gameplay_publish_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedPublishFloats));
+    runtime.registerHostFunction("engine_gameplay_read_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedReadFloats));
+    runtime.registerHostFunction("engine_gameplay_read_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedReadInts));
+    runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
+    runtime.registerHostFunction("engine_gameplay_erase", reinterpret_cast<void*>(&EngineFrustHost::keyedErase));
     runtime.registerHostFunction("engine_spatial_address", reinterpret_cast<void*>(&EngineFrustHost::regionAt));
     runtime.registerHostFunction("engine_spatial_entity_region", reinterpret_cast<void*>(&EngineFrustHost::entityRegion));
     runtime.registerHostFunction("engine_runtime_entity_create", reinterpret_cast<void*>(&EngineFrustHost::createRuntimeEntity));
@@ -499,6 +506,66 @@ bool EngineFrustHost::gameplaySubmit(const char* name, const char* target)
 {
     const auto* host = callbackHost();
     return host != nullptr && name != nullptr && target != nullptr && host->gameplay_.submit && host->gameplay_.submit(name, target);
+}
+
+namespace
+{
+constexpr std::int64_t keyedElementLimit = std::int64_t{1} << 20; // the session enforces its own, stricter, limits
+
+template <typename T>
+bool WriteKeyed(const EngineFrustHost::KeyedBindings& keyed, const char* key, std::int64_t kind, const void* values, bool publish)
+{
+    if (key == nullptr || !keyed.write) return false;
+    const auto elements = ReadVector<T>(values, keyedElementLimit);
+    if (!elements || elements->empty()) return false;
+    const auto* first = reinterpret_cast<const std::uint8_t*>(elements->data());
+    return keyed.write(key, kind, std::vector<std::uint8_t>(first, first + elements->size_bytes()), publish);
+}
+
+template <typename T>
+std::int64_t ReadKeyed(const EngineFrustHost::KeyedBindings& keyed, const char* key, std::int64_t kind, void* destination, std::int64_t count)
+{
+    if (key == nullptr || !keyed.read) return -1;
+    if (count == 0) return keyed.read(key, kind, nullptr, 0);
+    const auto target = WriteArray<T>(destination, count, keyedElementLimit);
+    return target ? keyed.read(key, kind, reinterpret_cast<std::uint8_t*>(target->data()), count) : -1;
+}
+} // namespace
+
+bool EngineFrustHost::keyedWriteFloats(const char* key, const void* values)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && WriteKeyed<float>(host->keyed_, key, 0, values, false);
+}
+bool EngineFrustHost::keyedWriteInts(const char* key, const void* values)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && WriteKeyed<std::int64_t>(host->keyed_, key, 1, values, false);
+}
+bool EngineFrustHost::keyedPublishFloats(const char* key, const void* values)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && WriteKeyed<float>(host->keyed_, key, 0, values, true);
+}
+std::int64_t EngineFrustHost::keyedReadFloats(const char* key, void* destination, std::int64_t count)
+{
+    const auto* host = callbackHost();
+    return host != nullptr ? ReadKeyed<float>(host->keyed_, key, 0, destination, count) : -1;
+}
+std::int64_t EngineFrustHost::keyedReadInts(const char* key, void* destination, std::int64_t count)
+{
+    const auto* host = callbackHost();
+    return host != nullptr ? ReadKeyed<std::int64_t>(host->keyed_, key, 1, destination, count) : -1;
+}
+std::int64_t EngineFrustHost::keyedLength(const char* key)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && key != nullptr && host->keyed_.length ? host->keyed_.length(key) : -1;
+}
+bool EngineFrustHost::keyedErase(const char* key)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && key != nullptr && host->keyed_.erase && host->keyed_.erase(key);
 }
 
 void EngineFrustHost::gameplayEvent(std::int64_t recipient, const char* name, std::int64_t tick)

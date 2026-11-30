@@ -250,6 +250,10 @@ def verify_remote(executable, root, provider, wire_checks):
             assert not rejected["resultOk"], rejected
             alice.commands(request=1, name="push", target="shared", duplicate=True)
             poll(lambda: alice.state().get("resultSeq") == 1 and alice.state().get("resultOk"))
+            # A published float array reaches every client, and nothing was stored before this first request.
+            poll(lambda: (alice.state().get("application") or {}).get("wave") == [1.5, 2.5, 3.5]
+                 and (bob.state().get("application") or {}).get("wave") == [1.5, 2.5, 3.5])
+            assert alice.state()["application"]["stored"] == -1
             poll(lambda: total(bob.state()) == 1 and pose(bob.state(), "shared")[1] > 0.65)
             poll(lambda: total(alice.state()) == 1)
             def comparable_poses():
@@ -286,9 +290,14 @@ def verify_remote(executable, root, provider, wire_checks):
             assert total(state_a) == total(state_b) == 1
             assert abs(pose(state_a, state_a["entity"])[0] - pose(rejoined, rejoined["entity"])[0]) < 0.0001
             assert active.record("application", "player.5.alice.requests")
+            # Keyed arrays were written at shutdown, in the player's scope, and are the typed bytes the game stored.
+            assert active.record("keyed", "player.5.alice.samples") and active.record("keyed", "player.5.alice.counts")
             committed = active.diagnostics()["revision"]
             alice.commands(request=1, name="push", target="shared")
             poll(lambda: total(bob.state()) == 2 and alice.state()["application"]["personal"] == 2)
+            # The game read its stored array back after the restart (3 elements) and built on it (1.5 + 1.5).
+            poll(lambda: alice.state()["application"].get("wave") == [3.0, 2.5, 3.5])
+            assert alice.state()["application"]["stored"] == 3
             assert active.diagnostics()["revision"] == committed
             active.stop(crash=True)
 
@@ -301,6 +310,9 @@ def verify_remote(executable, root, provider, wire_checks):
                 assert total(state_a) == total(state_b) == 1
                 alice.commands(request=1, name="push", target="shared")
                 poll(lambda: total(bob.state()) == 2 and (alice.state().get("application") or {}).get("personal") == 2)
+                # After a crash the array is the last checkpointed one, not the unsaved write.
+                poll(lambda: (alice.state().get("application") or {}).get("wave") == [3.0, 2.5, 3.5])
+                assert alice.state()["application"]["stored"] == 3
             assert active.stop() == 0
 
     print(f"{provider}: gameplay and configured recovery passed. Movement observation median "
