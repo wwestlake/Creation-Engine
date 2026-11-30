@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <limits>
 
 namespace ce::gameplay
@@ -114,6 +115,12 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
             return false;
         }
     });
+    frust_.setKeyedBindings({
+        [this](const auto& key, auto kind, auto&& bytes, auto publish) { return WriteKeyed(juce::String(key), kind, std::move(bytes), publish); },
+        [this](const auto& key, auto kind, auto* out, auto capacity) { return ReadKeyed(juce::String(key), kind, out, capacity); },
+        [this](const auto& key) { return KeyedLength(juce::String(key)); },
+        [this](const auto& key) { return EraseKeyed(juce::String(key)); }
+    });
     if (policy_.spatial.edgeMeters != 0.0)
         spatial_ = std::make_unique<SpatialWorld>(world_, physics_, store_, policy_.spatial);
     BindSpatial();
@@ -124,6 +131,7 @@ WorldSession::~WorldSession()
 {
     (void)Stop();
     frust_.setGameplayBindings({});
+    frust_.setKeyedBindings({});
     frust_.setSpatialBindings({});
 }
 
@@ -155,6 +163,12 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     players_ = std::move(restored.players);
     persistent_ = std::move(restored.application);
     published_.clear();
+    publishedArrays_.clear();
+    keyed_ = std::move(restored.keyed);
+    dirtyKeyed_.clear();
+    erasedKeyed_.clear();
+    keyedBytes_ = 0;
+    for (const auto& [key, array] : keyed_) keyedBytes_ += array.bytes.size();
     auto readAuthored = std::move(source.readScene);
     source.readScene = [this, readAuthored](const auto& target, auto& document, auto& error) {
         if (!store_.ReadScene(target.id, document, error)) return false;
@@ -198,6 +212,9 @@ bool WorldSession::Stop()
             Dispatch("on_player_left", client.identity.playerId, players_.at(client.identity.playerId).entityId);
     }
     if (!CheckpointNow()) return false;
+    // Keyed arrays beyond one checkpoint's budget drain over further checkpoints.
+    for (int pass = 0; pass < 4096 && (!dirtyKeyed_.empty() || !erasedKeyed_.empty()); ++pass)
+        if (!CheckpointNow()) return false;
     for (auto& [id, client] : clients_) {
         (void)client;
         if (id != 0) {
@@ -219,8 +236,11 @@ bool WorldSession::CheckpointNow()
     ce::gameplay::Checkpoint checkpoint{runner_.Game().id, runner_.Scene().id, world_.CurrentTick(),
         Snapshot(), players_, persistent_, {}};
     error_.clear();
+    TakeKeyedForCheckpoint(checkpoint);
     if (spatial_ && !spatial_->PrepareCheckpoint(checkpoint.state, checkpoint.regions, error_)) return false;
     if (!store_.Commit(checkpoint, error_)) return false;
+    for (const auto& [key, array] : checkpoint.keyed) dirtyKeyed_.erase(key);
+    for (const auto& key : checkpoint.erased) erasedKeyed_.erase(key);
     if (spatial_) spatial_->CheckpointCommitted(checkpoint.regions);
     lastCheckpointTick_ = checkpoint.tick;
     ++checkpoints_;
@@ -617,7 +637,7 @@ bool WorldSession::SetApplication(const juce::String& key, std::int64_t value, b
 {
     if (!Identifier(key, 64)) return false;
     if (replicate) {
-        if (published_.size() >= 64 && !published_.contains(key)) return false;
+        if (published_.size() + publishedArrays_.size() >= 64 && !published_.contains(key)) return false;
         published_[key] = value;
         return true;
     }
@@ -632,6 +652,93 @@ std::int64_t WorldSession::GetApplication(const juce::String& key) const
 {
     const auto found = persistent_.find(ApplicationKey(key));
     return found == persistent_.end() ? 0 : found->second;
+}
+
+bool WorldSession::WriteKeyed(const juce::String& key, std::int64_t kind, std::vector<std::uint8_t>&& bytes, bool publish)
+{
+    if (!Identifier(key, 64) || (kind != StoredArray::floats && kind != StoredArray::ints) || bytes.empty()) return false;
+    StoredArray array{kind, std::move(bytes)};
+    if (array.bytes.size() % array.ElementSize() != 0) return false;
+
+    if (publish) {
+        // Replicated to every client with each state message, so small: a few hundred numbers, never persisted.
+        constexpr std::size_t maximumPublishedElements = 256;
+        if (kind != StoredArray::floats || array.Count() > maximumPublishedElements
+            || (!publishedArrays_.contains(key) && published_.size() + publishedArrays_.size() >= 64)) return false;
+        std::vector<float> floats(array.Count());
+        std::memcpy(floats.data(), array.bytes.data(), array.bytes.size());
+        std::vector<double> values;
+        values.reserve(floats.size());
+        for (const float value : floats) {
+            if (!std::isfinite(value)) return false;
+            values.push_back(value);
+        }
+        publishedArrays_[key] = std::move(values);
+        return true;
+    }
+
+    const auto scoped = ApplicationKey(key);
+    if (scoped.isEmpty() || array.Count() > maximumKeyedElements) return false;
+    const auto found = keyed_.find(scoped);
+    const std::size_t existing = found == keyed_.end() ? 0 : found->second.bytes.size();
+    if ((found == keyed_.end() && keyed_.size() >= maximumKeyedArrays)
+        || keyedBytes_ - existing + array.bytes.size() > maximumKeyedBytes) return false;
+    if (found != keyed_.end() && found->second.kind == array.kind && found->second.bytes == array.bytes) return true; // unchanged
+    keyedBytes_ = keyedBytes_ - existing + array.bytes.size();
+    keyed_[scoped] = std::move(array);
+    dirtyKeyed_.insert(scoped);
+    erasedKeyed_.erase(scoped);
+    return true;
+}
+
+std::int64_t WorldSession::ReadKeyed(const juce::String& key, std::int64_t kind, std::uint8_t* out, std::int64_t capacity) const
+{
+    const auto scoped = ApplicationKey(key);
+    const auto found = scoped.isEmpty() ? keyed_.end() : keyed_.find(scoped);
+    if (found == keyed_.end() || found->second.kind != kind) return -1;
+    const auto count = static_cast<std::int64_t>(found->second.Count());
+    if (out != nullptr && capacity > 0)
+        std::memcpy(out, found->second.bytes.data(), static_cast<std::size_t>(std::min(count, capacity)) * found->second.ElementSize());
+    return count;
+}
+
+std::int64_t WorldSession::KeyedLength(const juce::String& key) const
+{
+    const auto scoped = ApplicationKey(key);
+    const auto found = scoped.isEmpty() ? keyed_.end() : keyed_.find(scoped);
+    return found == keyed_.end() ? -1 : static_cast<std::int64_t>(found->second.Count());
+}
+
+bool WorldSession::EraseKeyed(const juce::String& key)
+{
+    if (const auto published = publishedArrays_.find(key); published != publishedArrays_.end()) {
+        publishedArrays_.erase(published);
+        return true;
+    }
+    const auto scoped = ApplicationKey(key);
+    const auto found = scoped.isEmpty() ? keyed_.end() : keyed_.find(scoped);
+    if (found == keyed_.end()) return false;
+    keyedBytes_ -= found->second.bytes.size();
+    keyed_.erase(found);
+    dirtyKeyed_.erase(scoped);
+    erasedKeyed_.insert(scoped);
+    return true;
+}
+
+void WorldSession::TakeKeyedForCheckpoint(Checkpoint& checkpoint)
+{
+    std::size_t bytes = 0;
+    for (const auto& key : erasedKeyed_) {
+        if (checkpoint.erased.size() >= keyedRowsPerCheckpoint) break;
+        checkpoint.erased.insert(key);
+    }
+    for (const auto& key : dirtyKeyed_) {
+        const auto& array = keyed_.at(key);
+        if (checkpoint.keyed.size() + checkpoint.erased.size() >= keyedRowsPerCheckpoint) break;
+        if (!checkpoint.keyed.empty() && bytes + array.bytes.size() > keyedBytesPerCheckpoint) break;
+        bytes += array.bytes.size();
+        checkpoint.keyed.emplace(key, array);
+    }
 }
 
 void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)

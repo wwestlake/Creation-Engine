@@ -7,6 +7,11 @@ extern fn engine_gameplay_read_int(key: String) -> i64;
 extern fn engine_gameplay_write_int(key: String, value: i64) -> bool;
 extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
 extern fn engine_physics_apply_impulse(entity: i64, x: f64, y: f64, z: f64) -> i64;
+extern fn engine_gameplay_write_floats(key: String, values: Vector<f32>) -> bool;
+extern fn engine_gameplay_write_ints(key: String, values: Vector<i64>) -> bool;
+extern fn engine_gameplay_publish_floats(key: String, values: Vector<f32>) -> bool;
+extern fn engine_gameplay_read_floats(key: String, dest: Array<f32, 3>, count: i64) -> i64;
+extern fn engine_gameplay_length(key: String) -> i64;
 
 pub fn on_tick(tick: i64) -> i64 = {
     let entity = engine_current_object_entity();
@@ -23,5 +28,21 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
     pod_set_variable_int(entity, "gameplay-probe", "total", total + 1);
     engine_gameplay_write_int("requests", personal);
     engine_gameplay_publish_int("personal", personal);
+
+    // Keyed arrays: what is stored from earlier requests (and from before a restart) is read back, then replaced.
+    let stored = engine_gameplay_length("samples");
+    engine_gameplay_publish_int("stored", stored);
+    let mut previous: Array<f32, 3> = Array::new();
+    engine_gameplay_read_floats("samples", previous, 3);
+    let mut samples: Vector<f32> = Vector::new();
+    samples.push(previous[0] + 1.5);
+    samples.push(2.5);
+    samples.push(3.5);
+    engine_gameplay_write_floats("samples", samples);
+    engine_gameplay_publish_floats("wave", samples);
+    let mut counts: Vector<i64> = Vector::new();
+    counts.push(personal);
+    counts.push(personal + personal);
+    engine_gameplay_write_ints("counts", counts);
     engine_physics_apply_impulse(entity, 0.25, 3.0, 0.0)
 }

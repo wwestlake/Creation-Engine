@@ -172,6 +172,11 @@ Message WorldSession::PublishedApplication() const
     auto application=Object();
     for (const auto& [key,value] : published_)
         application.getDynamicObject()->setProperty(key,juce::var(static_cast<juce::int64>(value)));
+    for (const auto& [key,values] : publishedArrays_) {
+        juce::Array<juce::var> list;
+        for (const auto value : values) list.add(juce::var(value));
+        application.getDynamicObject()->setProperty(key,juce::var(list));
+    }
     return application;
 }
 

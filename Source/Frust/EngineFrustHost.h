@@ -129,6 +129,19 @@ public:
         std::function<bool(const std::string&, const std::string&)> submit;
     };
     void setGameplayBindings(GameplayBindings bindings) { gameplay_ = std::move(bindings); }
+
+    // Keyed typed arrays (engine_gameplay_write_floats and friends). `kind` is 0 for f32, 1 for i64; elements travel as
+    // raw little-endian bytes. The session owns scoping (world or current player), limits, persistence and replication.
+    struct KeyedBindings {
+        // Stores (or, with `publish`, replicates to clients without storing) an array; false when a limit or the scope refuses it.
+        std::function<bool(const std::string& key, std::int64_t kind, std::vector<std::uint8_t>&& bytes, bool publish)> write;
+        // Copies up to `capacity` elements into `out`; returns the stored element count, or -1 when absent or of another kind.
+        std::function<std::int64_t(const std::string& key, std::int64_t kind, std::uint8_t* out, std::int64_t capacity)> read;
+        // Stored element count, or -1 when absent.
+        std::function<std::int64_t(const std::string& key)> length;
+        std::function<bool(const std::string& key)> erase;
+    };
+    void setKeyedBindings(KeyedBindings bindings) { keyed_ = std::move(bindings); }
     void gameplayEvent(std::int64_t entity, const char* hook, std::int64_t tick);
 
     bool RefreshComboEventNodes(const std::vector<std::string>& comboNames, std::string& error);
@@ -147,6 +160,15 @@ private:
     static bool gameplayWrite(const char* key, std::int64_t value);
     static bool gameplayPublish(const char* key, std::int64_t value);
     static bool gameplaySubmit(const char* name, const char* target);
+    // Keyed arrays. Writes take a Vector<f32> / Vector<i64>; reads fill the caller's Array<T, N> (`count` is its length) and
+    // return the stored element count, so a caller sizes its Array with engine_gameplay_length first.
+    static bool keyedWriteFloats(const char* key, const void* values);
+    static bool keyedWriteInts(const char* key, const void* values);
+    static bool keyedPublishFloats(const char* key, const void* values);
+    static std::int64_t keyedReadFloats(const char* key, void* destination, std::int64_t count);
+    static std::int64_t keyedReadInts(const char* key, void* destination, std::int64_t count);
+    static std::int64_t keyedLength(const char* key);
+    static bool keyedErase(const char* key);
     static const char* regionAt(double x, double y, double z);
     static const char* entityRegion(const char* id);
     static const char* createRuntimeEntity(const char* name, double x, double y, double z, const char* behavior);
@@ -173,6 +195,7 @@ private:
     SpatialBindings spatial_;
 
     GameplayBindings gameplay_;
+    KeyedBindings keyed_;
 
     static std::int64_t currentTick();
     static std::int64_t runtimeIsServer();

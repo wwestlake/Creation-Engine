@@ -143,6 +143,12 @@ private:
     bool SetApplication(const juce::String& key, std::int64_t value, bool replicate);
     std::int64_t GetApplication(const juce::String& key) const;
     juce::String ApplicationKey(const juce::String& key) const;
+    bool WriteKeyed(const juce::String& key, std::int64_t kind, std::vector<std::uint8_t>&& bytes, bool publish);
+    std::int64_t ReadKeyed(const juce::String& key, std::int64_t kind, std::uint8_t* out, std::int64_t capacity) const;
+    std::int64_t KeyedLength(const juce::String& key) const;
+    bool EraseKeyed(const juce::String& key);
+    // Takes the keyed arrays a checkpoint should write now (those changed, within its row and byte budget) and erasures.
+    void TakeKeyedForCheckpoint(Checkpoint& checkpoint);
     void BindPlayers();
     void BindSpatial();
     void UpdateSpatial(bool waitForPreparation = false);
@@ -172,6 +178,12 @@ private:
     std::vector<CharacterInput> characterInputs_;
     std::map<juce::String, PlayerState> players_;
     std::map<juce::String, std::int64_t> persistent_, published_;
+    // Keyed typed arrays: stored (and persisted at checkpoints), or published to clients. `dirtyKeyed_` and `erasedKeyed_`
+    // are what the next checkpoint still owes the store.
+    std::map<juce::String, StoredArray> keyed_;
+    std::set<juce::String> dirtyKeyed_, erasedKeyed_;
+    std::size_t keyedBytes_ = 0;
+    std::map<juce::String, std::vector<double>> publishedArrays_;
     juce::String currentPlayer_, currentRequest_, currentTarget_, error_;
     juce::ValueTree fetchedScene_;
     std::int64_t nextBaseline_ = 1;

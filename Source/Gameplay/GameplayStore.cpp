@@ -15,6 +15,7 @@ const CollectionKey worlds{{"gameplay"}, {"worlds"}};
 const CollectionKey scenes{{"gameplay"}, {"scenes"}};
 const CollectionKey players{{"gameplay"}, {"players"}};
 const CollectionKey application{{"gameplay"}, {"application"}};
+const CollectionKey keyedValues{{"gameplay"}, {"keyed"}};
 
 juce::String RegionRecordId(const juce::String& scene, Region region)
 {
@@ -32,7 +33,8 @@ SessionSchema Schema()
         {worlds, {{1}, {{{"game"}, {FieldType::String}}, {{"scene"}, {FieldType::String}}, {{"tick"}, {FieldType::Integer}}}, {}}},
         {scenes, {{1}, {}, {}}},
         {players, {{1}, {{{"entity"}, {FieldType::String}}, {{"slot"}, {FieldType::String}}}, {}}},
-        {application, {{1}, {{{"value"}, {FieldType::Integer}}}, {}}}
+        {application, {{1}, {{{"value"}, {FieldType::Integer}}}, {}}},
+        {keyedValues, {{1}, {{{"kind"}, {FieldType::Integer}}}, {}}}
     };
 }
 
@@ -50,7 +52,7 @@ bool Error(juce::String& error, const OperationError& result)
 }
 
 bool InspectCollection(Session& session, const CollectionKey& collection, juce::String& error,
-                       const std::function<bool(const Record&)>& read)
+                       const std::function<bool(const Record&)>& read, std::size_t maximumRecords = maximumPlayers)
 {
     auto snapshot = session.OpenSnapshot();
     if (!snapshot) return Error(error, snapshot.Error());
@@ -61,7 +63,7 @@ bool InspectCollection(Session& session, const CollectionKey& collection, juce::
         auto page = snapshot.Value()->Query(query);
         if (!page) return Error(error, page.Error());
         for (const auto& record : page.Value().records) {
-            if (++count > maximumPlayers || !read(record)) {
+            if (++count > maximumRecords || !read(record)) {
                 error = "Invalid or oversized gameplay persistence records.";
                 return false;
             }
@@ -178,7 +180,15 @@ bool GameplayStore::Restore(Checkpoint& checkpoint, juce::String& error)
         const juce::String key(entry.id.value);
         if (value == nullptr || !Identifier(key, 160)) return false;
         return checkpoint.application.try_emplace(key, *value).second;
-    });
+    }) && InspectCollection(*session_, keyedValues, error, [&](const auto& entry) {
+        const auto* kind = Field<std::int64_t>(entry, "kind");
+        const juce::String key(entry.id.value);
+        if (kind == nullptr || (*kind != StoredArray::floats && *kind != StoredArray::ints) || !entry.data.binary
+            || !Identifier(key, 160)) return false;
+        StoredArray array{*kind, *entry.data.binary};
+        if (array.bytes.empty() || array.bytes.size() % array.ElementSize() != 0 || array.Count() > maximumKeyedElements) return false;
+        return checkpoint.keyed.try_emplace(key, std::move(array)).second;
+    }, maximumKeyedArrays);
 }
 
 bool GameplayStore::Commit(const Checkpoint& checkpoint, juce::String& error)
@@ -216,6 +226,16 @@ bool GameplayStore::Commit(const Checkpoint& checkpoint, juce::String& error)
         add(Key(players, id), {{1}, {{{"entity"}, player.entityId.toStdString()}, {{"slot"}, player.slotId.toStdString()}}, {}});
     for (const auto& [key, value] : checkpoint.application)
         add(Key(application, key), {{1}, {{{"value"}, value}}, {}});
+    std::size_t keyedBytes = 0;
+    for (const auto& [key, array] : checkpoint.keyed) {
+        keyedBytes += array.bytes.size();
+        if (array.bytes.empty() || array.bytes.size() % array.ElementSize() != 0 || array.Count() > maximumKeyedElements
+            || checkpoint.keyed.size() + checkpoint.erased.size() > keyedRowsPerCheckpoint || keyedBytes > keyedBytesPerCheckpoint) {
+            error = "The keyed arrays exceed their checkpoint bounds.";
+            return false;
+        }
+        add(Key(keyedValues, key), {{1}, {{{"kind"}, array.kind}}, Binary(array.bytes)});
+    }
 
     auto current = session_->GetMany(keys);
     if (!current) return Error(error, current.Error());
@@ -226,6 +246,15 @@ bool GameplayStore::Commit(const Checkpoint& checkpoint, juce::String& error)
         if (prior && prior->data == data[i]) continue;
         transaction.mutations.push_back({prior ? MutationKind::Replace : MutationKind::Create,
             std::move(keys[i]), std::move(data[i]), prior ? std::optional(prior->version) : std::nullopt});
+    }
+    if (!checkpoint.erased.empty()) {
+        std::vector<RecordKey> erasedKeys;
+        for (const auto& key : checkpoint.erased) erasedKeys.push_back(Key(keyedValues, key));
+        auto priors = session_->GetMany(erasedKeys);
+        if (!priors) return Error(error, priors.Error());
+        for (std::size_t i = 0; i < erasedKeys.size(); ++i)
+            if (priors.Value()[i])
+                transaction.mutations.push_back({MutationKind::Erase, std::move(erasedKeys[i]), std::nullopt, priors.Value()[i]->version});
     }
     if (transaction.mutations.empty()) return true;
     auto committed = session_->Commit(transaction);
