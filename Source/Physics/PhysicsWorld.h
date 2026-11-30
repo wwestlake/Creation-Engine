@@ -104,6 +104,11 @@ public:
     [[nodiscard]] float ZoneGravity(std::uint32_t zone) const;
     // Applies a frame change to everything in a zone in one step: transforms, interpolation buffers, bodies (with
     // velocities) and characters. Absolute positions do not change; only the zone's local coordinates do.
+    // Moves an entity's body into another zone: layer, gravity and position (its Transform is already in the new frame).
+    // Returns false for entities that cannot change zone (characters), which then stay where they are.
+    bool MoveEntityToZone(ce::engine::World& world, entt::entity entity, std::uint32_t from, std::uint32_t to, const ce::engine::FrameShift& shift);
+    // Re-expresses one entity's transform, body, character and render state in a shifted frame. The registry lock must be held.
+    void ShiftEntityFrame(entt::registry& registry, entt::entity entity, const ce::engine::FrameShift& shift);
     void ApplyZoneShift(ce::engine::World& world, std::uint32_t zone, const ce::engine::FrameShift& shift);
 
     // Writes every entity's Transform as an alpha-interpolated blend of its

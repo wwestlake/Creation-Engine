@@ -19,7 +19,14 @@ Status as of 2026-11-30. Each capability is generic; game-specific geology stays
 
 ### 10. Large-world precision and chunk residency
 
-Chunk residency exists (regions, streaming, eviction, checkpoints). Precision does not: transforms and Jolt are single precision.
+Chunk residency exists (regions, streaming, eviction, checkpoints). Local simulation stays single precision; absolute precision now comes from frames and zones.
+
+Done and tested (`EngineCore/include/engine/large_world.h`, `zones.h`, `Source/Physics`):
+- Double-precision frames, spatial bodies and surface frames with parallel transport (a 1257-rebase circumnavigation of a 20 km body returns unchanged).
+- Zone-aware Jolt: per-zone object layers, same-zone collision, zone-scoped queries and characters, per-zone gravity, rebase with rotation.
+- `ZoneManager` with `WorldPosition` and `ZoneAnchor`: zones created where entities are placed, one per separated player; an anchor that strays rebases its zone through the physics shift hook; entities left behind move to the nearest zone; static ground in a zone nobody is in is adopted by a zone that a player nears; empty zones are released; limits (`ZoneLimits`) shrink to a fraction of a body's radius near a body. `tests/ZoneManagerSmoke.cpp` walks a player 3.6 km across rebases at 4e9 m from the origin with absolute movement continuous to 0.02 m per tick while a second player 7e10 m away is untouched.
+
+Still to wire: region assignment and the spatial position limit (SpatialWorld, FRust absolute spawn and move), persistence of absolute positions, replication of per-zone keyframes.
 
 Approved direction: double-precision absolute positions (`WorldPosition`), single-precision local simulation, and independent local origins per **simulation zone** so geographically separated players each keep precision. Zones belong to a **celestial body** (absolute centre, extent and gravity, all supplied by FRust, with no size restriction; bedrock and editability are FRust rules), and a zone's local frame is tangent to the body so one global Jolt gravity is correct everywhere. See the game note `notes/Planetary_Worlds_2026-11-30.md`.
 

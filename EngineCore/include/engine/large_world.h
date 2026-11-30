@@ -94,15 +94,21 @@ struct Frame {
     // Moves the frame to a new origin and orientation and reports what that does to local coordinates, so every body and
     // transform in the frame can be shifted in one step. Positions stay exact in double precision; only the float local
     // coordinates are recomputed.
-    FrameShift MoveTo(DVec3 newOrigin, DQuat newRotation) noexcept
+    // What moving this frame to a new origin and orientation would do to local coordinates, without moving it.
+    [[nodiscard]] FrameShift ShiftTo(DVec3 newOrigin, DQuat newRotation) const noexcept
     {
         FrameShift shift;
         shift.translation = ToLocalPoint(newOrigin);
-        const DQuat relative = (rotation.Conjugate() * newRotation).Conjugate(); // old local -> new local
+        const DQuat relative = (rotation.Conjugate() * newRotation.Normalized()).Conjugate(); // old local -> new local
         shift.rotation[0] = static_cast<float>(relative.w);
         shift.rotation[1] = static_cast<float>(relative.x);
         shift.rotation[2] = static_cast<float>(relative.y);
         shift.rotation[3] = static_cast<float>(relative.z);
+        return shift;
+    }
+    FrameShift MoveTo(DVec3 newOrigin, DQuat newRotation) noexcept
+    {
+        const FrameShift shift = ShiftTo(newOrigin, newRotation);
         origin = newOrigin;
         rotation = newRotation.Normalized();
         return shift;

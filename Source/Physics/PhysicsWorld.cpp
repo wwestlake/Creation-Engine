@@ -795,7 +795,7 @@ void PhysicsWorld::SetZoneGravity(ce::engine::World& world, std::uint32_t zone, 
 
 float PhysicsWorld::ZoneGravity(std::uint32_t zone) const { return impl_->GravityOf(zone); }
 
-void PhysicsWorld::ApplyZoneShift(ce::engine::World& world, std::uint32_t zone, const ce::engine::FrameShift& shift)
+void PhysicsWorld::ShiftEntityFrame(entt::registry& registry, entt::entity entity, const ce::engine::FrameShift& shift)
 {
     using ce::engine::Vec3;
     const JPH::Quat relative(shift.rotation[1], shift.rotation[2], shift.rotation[3], shift.rotation[0]);
@@ -806,43 +806,61 @@ void PhysicsWorld::ApplyZoneShift(ce::engine::World& world, std::uint32_t zone, 
     const auto euler = [&](float x, float y, float z) {
         return (relative * JPH::Quat::sEulerAngles(JPH::Vec3(x, y, z))).GetEulerAngles();
     };
+    auto& bodies = impl_->physicsSystem.GetBodyInterface();
+    auto& transform = registry.get<ce::engine::Transform>(entity);
+    transform.position = position(transform.position);
+    const auto rotation = euler(transform.eulerRotationRadians.x, transform.eulerRotationRadians.y, transform.eulerRotationRadians.z);
+    transform.eulerRotationRadians = {rotation.GetX(), rotation.GetY(), rotation.GetZ()};
+    if (auto* state = registry.try_get<PhysicsRenderState>(entity)) {
+        const auto previous = position({state->previousX, state->previousY, state->previousZ});
+        const auto current = position({state->currentX, state->currentY, state->currentZ});
+        state->previousX = previous.x; state->previousY = previous.y; state->previousZ = previous.z;
+        state->currentX = current.x; state->currentY = current.y; state->currentZ = current.z;
+        const auto previousRotation = euler(state->previousRotX, state->previousRotY, state->previousRotZ);
+        const auto currentRotation = euler(state->currentRotX, state->currentRotY, state->currentRotZ);
+        state->previousRotX = previousRotation.GetX(); state->previousRotY = previousRotation.GetY(); state->previousRotZ = previousRotation.GetZ();
+        state->currentRotX = currentRotation.GetX(); state->currentRotY = currentRotation.GetY(); state->currentRotZ = currentRotation.GetZ();
+    }
+    if (const auto* body = registry.try_get<RigidBodyComponent>(entity); body != nullptr && !body->jphBody.IsInvalid()) {
+        JPH::RVec3 bodyPosition; JPH::Quat bodyRotation;
+        bodies.GetPositionAndRotation(body->jphBody, bodyPosition, bodyRotation);
+        const auto moved = position({static_cast<float>(bodyPosition.GetX()), static_cast<float>(bodyPosition.GetY()), static_cast<float>(bodyPosition.GetZ())});
+        const bool moving = body->motionType != MotionType::Static;
+        const JPH::Vec3 linear = relative * bodies.GetLinearVelocity(body->jphBody);
+        const JPH::Vec3 angular = relative * bodies.GetAngularVelocity(body->jphBody);
+        bodies.SetPositionAndRotation(body->jphBody, JPH::RVec3(moved.x, moved.y, moved.z), (relative * bodyRotation).Normalized(),
+                                      moving ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+        if (moving) { bodies.SetLinearVelocity(body->jphBody, linear); bodies.SetAngularVelocity(body->jphBody, angular); }
+    }
+    if (const auto character = impl_->characters.find(entity); character != impl_->characters.end()) {
+        const auto feet = character->second->GetPosition();
+        const auto moved = position({static_cast<float>(feet.GetX()), static_cast<float>(feet.GetY()), static_cast<float>(feet.GetZ())});
+        character->second->SetPosition(JPH::RVec3(moved.x, moved.y, moved.z));
+        character->second->SetLinearVelocity(relative * character->second->GetLinearVelocity());
+    }
+}
+
+void PhysicsWorld::ApplyZoneShift(ce::engine::World& world, std::uint32_t zone, const ce::engine::FrameShift& shift)
+{
     std::lock_guard lock(world.RegistryMutex());
     auto& registry = world.Registry();
-    auto& bodies = impl_->physicsSystem.GetBodyInterface();
-    for (const auto entity : registry.view<ce::engine::Transform>()) {
-        if (ZoneOfEntity(registry, entity) != zone) continue;
-        auto& transform = registry.get<ce::engine::Transform>(entity);
-        transform.position = position(transform.position);
-        const auto rotation = euler(transform.eulerRotationRadians.x, transform.eulerRotationRadians.y, transform.eulerRotationRadians.z);
-        transform.eulerRotationRadians = {rotation.GetX(), rotation.GetY(), rotation.GetZ()};
-        if (auto* state = registry.try_get<PhysicsRenderState>(entity)) {
-            const auto previous = position({state->previousX, state->previousY, state->previousZ});
-            const auto current = position({state->currentX, state->currentY, state->currentZ});
-            state->previousX = previous.x; state->previousY = previous.y; state->previousZ = previous.z;
-            state->currentX = current.x; state->currentY = current.y; state->currentZ = current.z;
-            const auto previousRotation = euler(state->previousRotX, state->previousRotY, state->previousRotZ);
-            const auto currentRotation = euler(state->currentRotX, state->currentRotY, state->currentRotZ);
-            state->previousRotX = previousRotation.GetX(); state->previousRotY = previousRotation.GetY(); state->previousRotZ = previousRotation.GetZ();
-            state->currentRotX = currentRotation.GetX(); state->currentRotY = currentRotation.GetY(); state->currentRotZ = currentRotation.GetZ();
-        }
-        if (const auto* body = registry.try_get<RigidBodyComponent>(entity); body != nullptr && !body->jphBody.IsInvalid()) {
-            JPH::RVec3 bodyPosition; JPH::Quat bodyRotation;
-            bodies.GetPositionAndRotation(body->jphBody, bodyPosition, bodyRotation);
-            const auto moved = position({static_cast<float>(bodyPosition.GetX()), static_cast<float>(bodyPosition.GetY()), static_cast<float>(bodyPosition.GetZ())});
-            const bool moving = body->motionType != MotionType::Static;
-            const JPH::Vec3 linear = relative * bodies.GetLinearVelocity(body->jphBody);
-            const JPH::Vec3 angular = relative * bodies.GetAngularVelocity(body->jphBody);
-            bodies.SetPositionAndRotation(body->jphBody, JPH::RVec3(moved.x, moved.y, moved.z), (relative * bodyRotation).Normalized(),
-                                          moving ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
-            if (moving) { bodies.SetLinearVelocity(body->jphBody, linear); bodies.SetAngularVelocity(body->jphBody, angular); }
-        }
-        if (const auto character = impl_->characters.find(entity); character != impl_->characters.end()) {
-            const auto feet = character->second->GetPosition();
-            const auto moved = position({static_cast<float>(feet.GetX()), static_cast<float>(feet.GetY()), static_cast<float>(feet.GetZ())});
-            character->second->SetPosition(JPH::RVec3(moved.x, moved.y, moved.z));
-            character->second->SetLinearVelocity(relative * character->second->GetLinearVelocity());
-        }
+    for (const auto entity : registry.view<ce::engine::Transform>())
+        if (ZoneOfEntity(registry, entity) == zone) ShiftEntityFrame(registry, entity, shift);
+}
+
+bool PhysicsWorld::MoveEntityToZone(ce::engine::World& world, entt::entity entity, std::uint32_t, std::uint32_t to, const ce::engine::FrameShift& shift)
+{
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    if (impl_->characters.contains(entity)) return false;
+    ShiftEntityFrame(registry, entity, shift);
+    const auto* body = registry.try_get<RigidBodyComponent>(entity);
+    if (body != nullptr && !body->jphBody.IsInvalid()) {
+        auto& bodies = impl_->physicsSystem.GetBodyInterface();
+        bodies.SetObjectLayer(body->jphBody, Layers::For(to, body->motionType != MotionType::Static));
+        bodies.SetGravityFactor(body->jphBody, impl_->GravityOf(to) / 9.81f);
     }
+    return true;
 }
 
 bool PhysicsWorld::CreateCharacter(ce::engine::World& world, std::int64_t entity,
