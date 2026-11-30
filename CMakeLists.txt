@@ -781,6 +781,10 @@ add_test(NAME creation_engine_scalar_field_mesher_smoke COMMAND CreationEngineSc
 # Phase 1 of the Jolt vendoring plan -- prove Jolt links and runs at all,
 # isolated from any engine wrapper code. See Jolt_DIR
 # above.
+add_executable(CreationEnginePhysicsZoneIsolationSpike tests/PhysicsZoneIsolationSpike.cpp)
+target_link_libraries(CreationEnginePhysicsZoneIsolationSpike PRIVATE Jolt::Jolt)
+add_test(NAME creation_engine_physics_zone_isolation COMMAND CreationEnginePhysicsZoneIsolationSpike)
+
 add_executable(CreationEnginePhysicsJoltLinkSmoke
     tests/PhysicsJoltLinkSmoke.cpp
 )
