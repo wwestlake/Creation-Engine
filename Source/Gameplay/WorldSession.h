@@ -4,6 +4,7 @@
 #include "GameplayTransport.h"
 #include "VrProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
+#include "engine/job_scheduler.h"
 #include "engine/math.h"
 
 #include <chrono>
@@ -160,6 +161,10 @@ private:
     engine::vr::GameplaySettings vr_;
     Transport transport_;
     std::unique_ptr<SpatialWorld> spatial_;
+    // Declared after spatial_ so it is destroyed first: queued work is dropped before the things its results would touch.
+    engine::JobScheduler jobs_;
+    std::uint64_t fieldFailures_ = 0;
+    juce::String fieldError_;
     struct GeometryDraft { juce::String entity; std::int64_t kind; scene::GeometryData data; };
     std::optional<GeometryDraft> draft_;
     bool addedRuntimeEntities_ = false;

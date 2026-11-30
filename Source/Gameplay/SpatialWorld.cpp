@@ -572,7 +572,8 @@ bool SpatialWorld::SubmitSurface(const juce::String& id, scene::GeometryData* da
     return true;
 }
 
-bool SpatialWorld::SubmitCollider(const juce::String& id, scene::GeometryData* data, scene::GeneratedCollisionKind kind)
+bool SpatialWorld::SubmitCollider(const juce::String& id, scene::GeometryData* data, scene::GeneratedCollisionKind kind,
+                                  physics::PhysicsWorld::CookedCollisionPtr cooked)
 {
     const auto time = Clock::now();
     scene::GeneratedCollider collider{{}, kind};
@@ -583,7 +584,7 @@ bool SpatialWorld::SubmitCollider(const juce::String& id, scene::GeometryData* d
         entity = Find(id);
         if (entity == entt::null || !world_.Registry().all_of<scene::RuntimeCreated>(entity)) return false;
     }
-    if (!physics_.ReplaceGeneratedCollision(world_, Handle(entity), data ? &collider : nullptr)) {
+    if (!physics_.ReplaceGeneratedCollision(world_, Handle(entity), data ? &collider : nullptr, std::move(cooked))) {
         error_ = "Jolt rejected generated collision geometry.";
         return false;
     }

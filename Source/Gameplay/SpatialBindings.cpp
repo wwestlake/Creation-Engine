@@ -2,12 +2,52 @@
 
 #include "Frust/EngineFrustHost.h"
 #include "Scene/Components.h"
+#include "Scene/GeometryDocument.h"
+#include "engine/scalar_field_mesher.h"
 #include <cmath>
+#include <stdexcept>
 
 namespace ce::gameplay
 {
 namespace
 {
+// What a worker produces for one volumetric chunk; installed on the simulation thread.
+struct FieldBuild
+{
+    bool empty = true;
+    scene::Geometry surface;
+    scene::Geometry collision;
+    physics::PhysicsWorld::CookedCollisionPtr cooked;
+};
+
+FieldBuild BuildFieldChunk(const engine::FieldChunk& chunk, const std::string& material)
+{
+    engine::FieldMesh mesh;
+    std::string error;
+    if (!engine::MeshScalarField(chunk, mesh, error)) throw std::runtime_error(error);
+    FieldBuild build;
+    if (mesh.indices.empty()) return build;
+    scene::GeometryData data;
+    data.material = material;
+    data.vertices.resize(mesh.VertexCount());
+    for (std::size_t i = 0; i < data.vertices.size(); ++i) {
+        auto& vertex = data.vertices[i];
+        for (int axis = 0; axis < 3; ++axis) { vertex.position[axis] = mesh.positions[i * 3 + axis]; vertex.normal[axis] = mesh.normals[i * 3 + axis]; }
+        vertex.uv[0] = vertex.position[0];
+        vertex.uv[1] = vertex.position[2];
+    }
+    data.indices = std::move(mesh.indices);
+    juce::String validation;
+    auto validated = scene::ValidateGeometry(std::move(data), validation);
+    if (!validated) throw std::runtime_error(validation.toStdString());
+    build.empty = false;
+    build.surface = validated;
+    build.collision = validated;
+    build.cooked = physics::PhysicsWorld::CookGeneratedCollision({validated, scene::GeneratedCollisionKind::staticTriangles});
+    if (!build.cooked) throw std::runtime_error("The terrain chunk could not be cooked into collision.");
+    return build;
+}
+
 std::optional<engine::Vec3> Position(double x, double y, double z)
 {
     const auto valid = [](double value) { return std::isfinite(value) && std::abs(value) <= 16000000.0; };
@@ -82,6 +122,40 @@ void WorldSession::BindSpatial()
             return collision ? spatial_->SubmitCollider(juce::String(id), nullptr, scene::GeneratedCollisionKind::staticTriangles)
                              : spatial_->SubmitSurface(juce::String(id), nullptr);
         },
+        [this](const std::string& id, const std::string& material, std::vector<float>&& field, std::vector<std::uint16_t>&& materialIds,
+               std::array<int, 3> cells, double spacing, std::array<double, 3> origin) {
+            if (!runner_.IsPlaying() || !Identifier(juce::String(id), 128) || material.size() > 256 || !std::isfinite(spacing)
+                || spacing <= 0.0 || spacing > 1000.0) return false;
+            for (const auto value : origin) if (!std::isfinite(value)) return false;
+            const auto count = static_cast<std::size_t>(engine::FieldSamplesPerAxis(cells[0])) * engine::FieldSamplesPerAxis(cells[1])
+                * engine::FieldSamplesPerAxis(cells[2]);
+            if (field.size() != count || (!materialIds.empty() && materialIds.size() != count)) return false;
+            for (const auto value : field) if (!std::isfinite(value)) return false;
+            const juce::String entity(id);
+            jobs_.Submit<FieldBuild>(0,
+                [field = std::move(field), materialIds = std::move(materialIds), cells, spacing, origin, material](const engine::JobCancellation& cancel) {
+                    if (cancel.Requested()) return FieldBuild{};
+                    engine::FieldChunk chunk;
+                    chunk.cells = cells;
+                    chunk.spacing = static_cast<float>(spacing);
+                    chunk.origin = origin;
+                    chunk.values = field;
+                    chunk.materials = materialIds;
+                    return BuildFieldChunk(chunk, material);
+                },
+                [this, entity](FieldBuild&& build) {
+                    if (build.empty) {
+                        spatial_->SubmitSurface(entity, nullptr);
+                        spatial_->SubmitCollider(entity, nullptr, scene::GeneratedCollisionKind::staticTriangles);
+                        return;
+                    }
+                    scene::GeometryData surface = *build.surface, collision = *build.collision;
+                    if (spatial_->SubmitSurface(entity, &surface))
+                        spatial_->SubmitCollider(entity, &collision, scene::GeneratedCollisionKind::staticTriangles, std::move(build.cooked));
+                },
+                [this](const std::string& message) { ++fieldFailures_; fieldError_ = juce::String(message); });
+            return true;
+        },
         [this](const std::string& id, std::int64_t kind, const std::string& material,
                std::vector<Vertex>&& vertices, std::vector<std::uint32_t>&& indices) {
             if (!runner_.IsPlaying() || !Identifier(juce::String(id), 128) || kind < 0 || kind > 2 || material.size() > 256
@@ -114,6 +188,7 @@ std::optional<engine::Vec3> WorldSession::PlayerAnchor(const juce::String& id) c
 void WorldSession::UpdateSpatial(bool waitForPreparation)
 {
     if (!spatial_) return;
+    jobs_.PumpCompletions(2); // finished terrain chunks install here, on the simulation thread
     std::vector<engine::Vec3> anchors;
     for (const auto& [id, client] : clients_) {
         (void)id;

@@ -57,6 +57,11 @@ public:
     // run on the runtime owner's thread. Device acquisition is host-owned.
     void Tick(const Hooks& hooks = {});
     bool PrepareAddedEntities();
+    // A streamed world adds entities as regions load, so a behavior can first be needed in the middle of a tick. Compiling a
+    // behavior takes long enough to stall a tick (and drop the connected clients), so with this set every Behavior Pod the game
+    // defines is loaded when the world starts, not when its first entity appears. A Pod that fails to load here is reported
+    // and skipped; it only fails the world when an entity actually attaches it.
+    void SetPreloadAllBehaviors(bool enabled) noexcept { preloadAllBehaviors_ = enabled; }
 
     [[nodiscard]] const juce::String& ContextId() const noexcept { return contextId_; }
     [[nodiscard]] const project::GameDocumentInfo& Game() const noexcept { return source_.game; }
@@ -67,6 +72,7 @@ public:
 
 private:
     bool LoadBehaviors();
+    bool preloadAllBehaviors_ = false;
     void ApplyTransition(const Hooks& hooks);
 
     engine::World& world_;

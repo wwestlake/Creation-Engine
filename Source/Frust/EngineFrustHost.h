@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <array>
 #include <entt/entt.hpp>
 #include <creation/frust/PanicGuard.h>
 #include <creation/frust/PluginRuntime.h>
@@ -113,6 +114,9 @@ public:
         std::function<bool(std::int64_t)> index;
         std::function<bool(bool)> finish;
         std::function<bool(const std::string&, bool)> remove;
+        // Volumetric chunk: (entity, material, field samples, per-sample material ids, cells per axis, spacing, origin).
+        std::function<bool(const std::string&, const std::string&, std::vector<float>&&, std::vector<std::uint16_t>&&,
+                           std::array<int, 3>, double, std::array<double, 3>)> fieldMesh;
         // Whole-mesh submission: validates, copies and installs the vertices and triangle indices in one call.
         std::function<bool(const std::string&, std::int64_t, const std::string&, std::vector<Vertex>&&, std::vector<std::uint32_t>&&)> submit;
     };
@@ -155,6 +159,11 @@ private:
     static bool geometryRemove(const char* id, bool collision);
     // Bulk path: `vertices` is a Vector<f32> of interleaved position(3) normal(3) uv(2); `indices` is a Vector<i64>.
     static bool geometrySubmit(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices);
+    // Meshes a sampled scalar field on a worker and installs the surface and static collision on the entity when it finishes.
+    // `field` is a Vector<f32> of (cells + 4)^3 samples, x fastest; `materials` is an optional Vector<i64> of the same length
+    // holding a material id per sample (pass an empty Vector for none). See engine/scalar_field_mesher.h for the layout.
+    static bool fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
+                          std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ);
     SpatialBindings spatial_;
 
     GameplayBindings gameplay_;

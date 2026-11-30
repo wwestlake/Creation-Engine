@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <chrono>
 
-namespace engine
+namespace ce::engine
 {
 namespace
 {
@@ -137,4 +137,4 @@ JobStats JobScheduler::Stats() const
     stats.awaitingDelivery = inOrder_.size();
     return stats;
 }
-} // namespace engine
+} // namespace ce::engine

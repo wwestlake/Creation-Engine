@@ -10,7 +10,7 @@
 #include <set>
 #include <juce_data_structures/juce_data_structures.h>
 
-namespace ce::physics { class PhysicsWorld; }
+#include "Physics/PhysicsWorld.h"
 
 namespace ce::gameplay
 {
@@ -62,7 +62,9 @@ public:
     bool QueueDestroy(const juce::String& entity);
     bool Transform(const juce::String& entity, engine::Vec3 position);
     bool SubmitSurface(const juce::String& entity, scene::GeometryData* data);
-    bool SubmitCollider(const juce::String& entity, scene::GeometryData* data, scene::GeneratedCollisionKind kind);
+    // `cooked` (optional) is collision a worker already cooked for exactly this geometry; it saves cooking on this thread.
+    bool SubmitCollider(const juce::String& entity, scene::GeometryData* data, scene::GeneratedCollisionKind kind,
+                        physics::PhysicsWorld::CookedCollisionPtr cooked = {});
 
 private:
     struct Cell {

@@ -17,6 +17,7 @@
       <Transform posX="-6" posY="0.1" posZ="1" />
       <RigidBody motionType="0" /><Collider shape="0" halfExtentX="1.8" halfExtentY="0.1" halfExtentZ="1.8" />
     </Entity>
+    <Entity id="12" instanceId="terrain-marker" name="Terrain"><Transform posX="-6" posY="1" posZ="1" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
     <Entity id="100" instanceId="cold-0" name="Cold 0"><Transform posX="96" posY="1" posZ="1" /></Entity>
     <Entity id="101" instanceId="cold-1" name="Cold 1"><Transform posX="100" posY="1" posZ="1" /></Entity>
     <Entity id="102" instanceId="cold-2" name="Cold 2"><Transform posX="104" posY="1" posZ="1" /></Entity>

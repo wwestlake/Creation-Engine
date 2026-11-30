@@ -148,7 +148,7 @@ def verify_local(executable, root, provider):
     assert state["spatial"]["shape"] == "face-distance", state
     assert state["spatial"]["surfaces"] == 1 and state["spatial"]["colliders"] == 1, state
     runtime = next(entry for entry in state["spatial"]["membership"] if entry["entity"] not in {
-        "driver-a", "driver-b", "left-marker", "replace-marker", "move-marker", "erase-marker", "physics-probe", "ground"})
+        "driver-a", "driver-b", "left-marker", "replace-marker", "move-marker", "erase-marker", "terrain-marker", "physics-probe", "ground"})
     assert runtime["region"] == "-2,0,0", runtime
     set_commands(commands)
     run(executable, args, dict(os.environ, DJEHUTI_DEV_ENABLE="0"))
@@ -196,6 +196,17 @@ def verify_remote(executable, root, provider):
             wait_count(running, "surfaces", 0)
             wait_count(running, "colliders", 0)
             current(alice.player, lambda state: not state["surfaces"])
+            # A volumetric chunk: FRust hands a Vector<f32> field to the engine, a worker meshes it and cooks its collision, and the
+            # result installs on the simulation thread. The client receives the surface; the server keeps the collision.
+            alice.request("terrain-marker")
+            wait_count(running, "surfaces", 1)
+            wait_count(running, "colliders", 1)
+            current(alice.player, lambda state: any(item["name"] == "terrain-chunk" and item["bytes"] > 8192 for item in state["surfaces"]))
+            jobs = running.diagnostics()["jobs"]
+            assert int(jobs["delivered"]) >= 1 and int(jobs["failed"]) == 0 and not jobs["fieldError"], jobs
+            alice.request("erase-marker")
+            wait_count(running, "surfaces", 0)
+            wait_count(running, "colliders", 0)
             for _ in range(3):
                 alice.request("left-marker")
                 surface(alice.player)
