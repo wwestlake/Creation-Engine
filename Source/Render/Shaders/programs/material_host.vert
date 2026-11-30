@@ -20,6 +20,9 @@ out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUV;
 
+// Tells the compiled material text it is running in the vertex stage, where screen-space derivatives do not exist.
+#define CE_VERTEX_STAGE
+
 // Filled with the SAME compiled text material_host.frag receives (see
 // ShaderComposer::GetProgram splicing the identical materialSource into
 // both stages, and Material::Resolve() requesting this file + it
@@ -30,6 +33,16 @@ out vec2 vUV;
 // already computes vWorldPos/vNormal -- genuinely valid per-vertex
 // quantities, not fragment-only approximations.
 //$MATERIAL_SOURCE$
+
+// Per-vertex material blend, present only when the compiled graph reads it (it defines CE_USES_VERTEX_LAYERS and
+// declares vertexLayerWeights0/1). Ids cannot be interpolated across a triangle, so each vertex's (id, weight)
+// pairs become one weight per layer, which can: layers 0-3 in the first vec4, 4-7 in the second.
+#ifdef CE_USES_VERTEX_LAYERS
+layout(location = 5) in vec4 aMaterialIds;
+layout(location = 6) in vec4 aMaterialWeights;
+out vec4 vLayerWeights0;
+out vec4 vLayerWeights1;
+#endif
 
 void main() {
     vec4 localPosition = vec4(aPosition, 1.0);
@@ -50,6 +63,17 @@ void main() {
     // it (analytic surface derivatives, or resampling neighboring
     // vertices) is real additional work, deferred rather than faked here.
     worldPos.xyz += EvaluateWorldPositionOffset(localPosition.xyz, worldPos.xyz, worldNormal, cameraVector, uTime, aUV);
+
+#ifdef CE_USES_VERTEX_LAYERS
+    vLayerWeights0 = vec4(0.0);
+    vLayerWeights1 = vec4(0.0);
+    for (int slot = 0; slot < 4; ++slot) {
+        int layer = int(aMaterialIds[slot] + 0.5);
+        float weight = aMaterialWeights[slot];
+        if (layer < 4) vLayerWeights0[layer] += weight;
+        else if (layer < 8) vLayerWeights1[layer - 4] += weight;
+    }
+#endif
 
     vWorldPos = worldPos.xyz;
     vNormal = worldNormal;

@@ -35,9 +35,19 @@ out vec4 fragColor;
 // unless something (e.g. Normal From Height) actually wrote to it.
 //$MATERIAL_SOURCE$
 
+// Interpolated per-layer weights from the vertex stage; only present when the graph reads vertex material data.
+#ifdef CE_USES_VERTEX_LAYERS
+in vec4 vLayerWeights0;
+in vec4 vLayerWeights1;
+#endif
+
 void main() {
     vec3 geometricNormal = normalize(vNormal);
     vec3 V = normalize(uCameraPos - vWorldPos);
+#ifdef CE_USES_VERTEX_LAYERS
+    vertexLayerWeights0 = vLayerWeights0;
+    vertexLayerWeights1 = vLayerWeights1;
+#endif
 
     vec3 albedo;
     float metallic;

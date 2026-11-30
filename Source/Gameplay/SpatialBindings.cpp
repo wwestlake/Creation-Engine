@@ -35,6 +35,12 @@ FieldBuild BuildFieldChunk(const engine::FieldChunk& chunk, const std::string& m
         for (int axis = 0; axis < 3; ++axis) { vertex.position[axis] = mesh.positions[i * 3 + axis]; vertex.normal[axis] = mesh.normals[i * 3 + axis]; }
         vertex.uv[0] = vertex.position[0];
         vertex.uv[1] = vertex.position[2];
+        if (!mesh.materials.empty()) {
+            for (int slot = 0; slot < 4; ++slot) {
+                vertex.materialIds[slot] = static_cast<float>(mesh.materials[i].ids[slot]);
+                vertex.materialWeights[slot] = mesh.materials[i].weights[slot];
+            }
+        }
     }
     data.indices = std::move(mesh.indices);
     juce::String validation;

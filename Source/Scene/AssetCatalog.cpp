@@ -505,6 +505,25 @@ std::shared_ptr<gl::Texture2D> AssetCatalog::GetOrLoadTexture(const juce::File& 
     return slot;
 }
 
+std::shared_ptr<gl::Texture2DArray> AssetCatalog::GetOrLoadLayerSet(const std::vector<std::string>& paths)
+{
+    std::string key;
+    for (const auto& path : paths) key += path + '\n';
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto it = loadedLayerSets_.find(key); it != loadedLayerSets_.end()) return it->second;
+    }
+    std::vector<juce::File> files;
+    for (const auto& path : paths) files.emplace_back(juce::String(path));
+    auto layerSet = std::make_shared<gl::Texture2DArray>();
+    if (!layerSet->LoadFromFiles(files)) return nullptr;
+
+    const std::lock_guard<std::mutex> lock(mutex_);
+    auto& slot = loadedLayerSets_[key];
+    if (slot == nullptr) slot = std::move(layerSet);
+    return slot;
+}
+
 bool AssetCatalog::AssignMaterial(const juce::String& meshAssetName, const juce::String& materialName) {
     std::shared_ptr<Material> material;
     {

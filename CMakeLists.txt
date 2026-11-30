@@ -371,6 +371,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Render/GL/VertexArray.cpp
     Source/Render/GL/Texture2D.h
     Source/Render/GL/Texture2D.cpp
+    Source/Render/GL/Texture2DArray.cpp
     Source/Render/Scene/Camera.h
     Source/Render/Scene/Camera.cpp
     Source/Render/Scene/FreeCamera.h
@@ -811,6 +812,32 @@ add_executable(CreationEngineTerrainCollisionSmoke
 target_include_directories(CreationEngineTerrainCollisionSmoke PRIVATE Source)
 target_link_libraries(CreationEngineTerrainCollisionSmoke PRIVATE Jolt::Jolt engine_core)
 add_test(NAME creation_engine_terrain_collision_smoke COMMAND CreationEngineTerrainCollisionSmoke)
+
+# Renders the material graph's layer nodes (per-vertex blend, triplanar) through the real host shaders and reads the
+# pixels back. Needs a window and an OpenGL context, so it is not part of the default test run.
+juce_add_console_app(CreationEngineLayeredMaterialRenderSmoke PRODUCT_NAME "LayeredMaterialRenderSmoke")
+juce_generate_juce_header(CreationEngineLayeredMaterialRenderSmoke)
+target_sources(CreationEngineLayeredMaterialRenderSmoke PRIVATE
+    tests/LayeredMaterialRenderSmoke.cpp
+    Source/Render/Shaders/ShaderComposer.cpp
+    Source/Render/GL/Buffer.cpp
+    Source/Render/GL/VertexArray.cpp
+    Source/Render/GL/Texture2D.cpp
+    Source/Render/GL/Texture2DArray.cpp
+    Source/Render/Scene/Mesh.cpp
+    Source/Render/Scene/Material.cpp
+)
+target_include_directories(CreationEngineLayeredMaterialRenderSmoke PRIVATE Source third_party)
+target_compile_definitions(CreationEngineLayeredMaterialRenderSmoke PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0 JUCE_MODAL_LOOPS_PERMITTED=1
+    CE_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Source/Render/Shaders"
+    CE_SMOKE_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(CreationEngineLayeredMaterialRenderSmoke PRIVATE
+    creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
+    juce::juce_gui_basics juce::juce_opengl
+    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+creation_engine_stage_package_dlls(CreationEngineLayeredMaterialRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+creation_engine_stage_package_dlls(CreationEngineLayeredMaterialRenderSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
 
 # DefaultScene is authored starter content, not a runtime auto-collider
 # exception. Keep its visible geometry and explicit static collision setup in

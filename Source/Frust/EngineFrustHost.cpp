@@ -80,6 +80,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_geometry_finish", reinterpret_cast<void*>(&EngineFrustHost::geometryFinish));
     runtime.registerHostFunction("engine_geometry_remove", reinterpret_cast<void*>(&EngineFrustHost::geometryRemove));
     runtime.registerHostFunction("engine_geometry_submit", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmit));
+    runtime.registerHostFunction("engine_geometry_submit_blended", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmitBlended));
     runtime.registerHostFunction("engine_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::fieldMesh));
     runtime.registerHostFunction("engine_current_tick", reinterpret_cast<void*>(&EngineFrustHost::currentTick));
     runtime.registerHostFunction("engine_runtime_is_server", reinterpret_cast<void*>(&EngineFrustHost::runtimeIsServer));
@@ -569,16 +570,38 @@ bool EngineFrustHost::geometryFinish(bool commit)
 }
 bool EngineFrustHost::geometrySubmit(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices)
 {
-    constexpr std::int64_t floatsPerVertex = 8;
+    return submitGeometry(id, kind, material, vertices, indices, nullptr);
+}
+bool EngineFrustHost::geometrySubmitBlended(const char* id, std::int64_t kind, const char* material, const void* vertices,
+                                            const void* indices, const void* blends)
+{
+    return blends != nullptr && submitGeometry(id, kind, material, vertices, indices, blends);
+}
+bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices,
+                                     const void* blends)
+{
+    constexpr std::int64_t floatsPerVertex = 8, blendFloatsPerVertex = 8;
     auto* host = callbackHost();
     if (!host || !id || !material || !host->spatial_.submit) return false;
     const auto floats = ReadVector<float>(vertices);
     const auto triangles = ReadVector<std::int64_t>(indices);
     if (!floats || !triangles || floats->size() % floatsPerVertex != 0) return false;
+    std::optional<std::span<const float>> blendFloats;
+    if (blends != nullptr) {
+        blendFloats = ReadVector<float>(blends);
+        if (!blendFloats || blendFloats->size() != floats->size() / floatsPerVertex * blendFloatsPerVertex) return false;
+    }
     std::vector<Vertex> copiedVertices(floats->size() / floatsPerVertex);
     for (std::size_t i = 0; i < copiedVertices.size(); ++i) {
         const float* source = floats->data() + i * floatsPerVertex;
         copiedVertices[i] = Vertex{{source[0], source[1], source[2]}, {source[3], source[4], source[5]}, {source[6], source[7]}};
+        if (blendFloats) {
+            const float* blend = blendFloats->data() + i * blendFloatsPerVertex;
+            for (int slot = 0; slot < 4; ++slot) {
+                copiedVertices[i].materialIds[slot] = blend[slot];
+                copiedVertices[i].materialWeights[slot] = blend[4 + slot];
+            }
+        }
     }
     std::vector<std::uint32_t> copiedIndices;
     copiedIndices.reserve(triangles->size());

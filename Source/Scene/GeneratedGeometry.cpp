@@ -31,6 +31,20 @@ Geometry ValidateGeometry(GeometryData input, juce::String& error)
             error = "Geometry contains a non-finite or out-of-range attribute.";
             return {};
         }
+        float weightTotal = 0.0f;
+        for (int slot = 0; slot < 4; ++slot) {
+            const float id = vertex.materialIds[slot], weight = vertex.materialWeights[slot];
+            if (!std::isfinite(id) || id < 0.0f || id >= static_cast<float>(maximumMaterialLayers) || id != std::floor(id)
+                || !std::isfinite(weight) || weight < 0.0f || weight > 1.0f) {
+                error = "Geometry contains an invalid material id or weight.";
+                return {};
+            }
+            weightTotal += weight;
+        }
+        if (weightTotal != 0.0f && std::abs(weightTotal - 1.0f) > 0.01f) {
+            error = "Geometry material weights must sum to 1.";
+            return {};
+        }
         input.minimum.x = std::min(input.minimum.x, vertex.position[0]);
         input.minimum.y = std::min(input.minimum.y, vertex.position[1]);
         input.minimum.z = std::min(input.minimum.z, vertex.position[2]);
@@ -68,10 +82,12 @@ juce::ValueTree WriteGeometry(const juce::Identifier& tag, const GeometryData& d
         for (auto value : vertex.position) bytes.writeFloat(value);
         for (auto value : vertex.normal) bytes.writeFloat(value);
         for (auto value : vertex.uv) bytes.writeFloat(value);
+        for (auto value : vertex.materialIds) bytes.writeFloat(value);
+        for (auto value : vertex.materialWeights) bytes.writeFloat(value);
     }
     for (auto index : data.indices) bytes.writeInt(static_cast<int>(index));
     juce::ValueTree descriptor(tag);
-    descriptor.setProperty("version", 1, nullptr);
+    descriptor.setProperty("version", 2, nullptr);
     descriptor.setProperty("material", juce::String(data.material), nullptr);
     descriptor.setProperty("bytes", juce::Base64::toBase64(bytes.getData(), bytes.getDataSize()), nullptr);
     return descriptor;
@@ -80,8 +96,8 @@ juce::ValueTree WriteGeometry(const juce::Identifier& tag, const GeometryData& d
 Geometry ReadGeometry(const juce::ValueTree& state, juce::String& error)
 {
     const auto wire = state.getProperty("bytes").toString();
-    constexpr auto maximumBytes = 8 + maximumGeneratedVertices * 32 + maximumGeneratedIndices * 4;
-    if (static_cast<int>(state.getProperty("version", 0)) != 1 || wire.isEmpty()
+    constexpr auto maximumBytes = 8 + maximumGeneratedVertices * 64 + maximumGeneratedIndices * 4;
+    if (static_cast<int>(state.getProperty("version", 0)) != 2 || wire.isEmpty()
         || wire.getNumBytesAsUTF8() > ((maximumBytes + 2) / 3) * 4) {
         error = "Invalid generated geometry payload.";
         return {};
@@ -96,7 +112,7 @@ Geometry ReadGeometry(const juce::ValueTree& state, juce::String& error)
     const auto vertexCount = static_cast<std::size_t>(bytes.readInt());
     const auto indexCount = static_cast<std::size_t>(bytes.readInt());
     if (vertexCount > maximumGeneratedVertices || indexCount > maximumGeneratedIndices
-        || data.getDataSize() != 8 + vertexCount * 32 + indexCount * 4) {
+        || data.getDataSize() != 8 + vertexCount * 64 + indexCount * 4) {
         error = "Inconsistent generated geometry length.";
         return {};
     }
@@ -109,6 +125,8 @@ Geometry ReadGeometry(const juce::ValueTree& state, juce::String& error)
         for (auto& value : vertex.position) value = bytes.readFloat();
         for (auto& value : vertex.normal) value = bytes.readFloat();
         for (auto& value : vertex.uv) value = bytes.readFloat();
+        for (auto& value : vertex.materialIds) value = bytes.readFloat();
+        for (auto& value : vertex.materialWeights) value = bytes.readFloat();
     }
     for (auto& index : input.indices) index = static_cast<std::uint32_t>(bytes.readInt());
     return ValidateGeometry(std::move(input), error);

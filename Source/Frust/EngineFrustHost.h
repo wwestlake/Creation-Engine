@@ -159,6 +159,12 @@ private:
     static bool geometryRemove(const char* id, bool collision);
     // Bulk path: `vertices` is a Vector<f32> of interleaved position(3) normal(3) uv(2); `indices` is a Vector<i64>.
     static bool geometrySubmit(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices);
+    // As geometrySubmit, plus `blends`: a Vector<f32> of 8 floats per vertex, four texture-layer ids then their four weights
+    // (weights sum to 1, ids below 8). The ids pick layers in a material's Layer Texture Sample / Triplanar Sample nodes.
+    static bool geometrySubmitBlended(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices,
+                                      const void* blends);
+    static bool submitGeometry(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices,
+                               const void* blends);
     // Meshes a sampled scalar field on a worker and installs the surface and static collision on the entity when it finishes.
     // `field` is a Vector<f32> of (cells + 4)^3 samples, x fastest; `materials` is an optional Vector<i64> of the same length
     // holding a material id per sample (pass an empty Vector for none). See engine/scalar_field_mesher.h for the layout.

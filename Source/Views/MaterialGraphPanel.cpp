@@ -162,7 +162,8 @@ void MaterialGraphPanel::compileAndSave()
     // doesn't have -- hop via RunOnGLThread, same pattern Source/Import's
     // importers already use for the identical reason.
     material->textureBindings.clear();
-    if (!result.source.textures.empty()) {
+    material->layerBindings.clear();
+    if (!result.source.textures.empty() || !result.source.layerSets.empty()) {
         juce::String missingPaths;
         viewport_.RunOnGLThread([&] {
             for (const auto& tex : result.source.textures) {
@@ -172,6 +173,14 @@ void MaterialGraphPanel::compileAndSave()
                     continue;
                 }
                 material->textureBindings[tex.uniformName] = texture;
+            }
+            for (const auto& set : result.source.layerSets) {
+                auto layerSet = viewport_.Catalog().GetOrLoadLayerSet(set.paths);
+                if (layerSet == nullptr) {
+                    missingPaths += "layer set " + juce::String(set.uniformName) + "\n";
+                    continue;
+                }
+                material->layerBindings[set.uniformName] = layerSet;
             }
         }, /*blockUntilFinished=*/true);
         if (missingPaths.isNotEmpty()) {
