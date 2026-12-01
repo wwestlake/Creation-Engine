@@ -26,17 +26,9 @@ Done and tested (`EngineCore/include/engine/large_world.h`, `zones.h`, `Source/P
 - Zone-aware Jolt: per-zone object layers, same-zone collision, zone-scoped queries and characters, per-zone gravity, rebase with rotation.
 - `ZoneManager` with `WorldPosition` and `ZoneAnchor`: zones created where entities are placed, one per separated player; an anchor that strays rebases its zone through the physics shift hook; entities left behind move to the nearest zone; static ground in a zone nobody is in is adopted by a zone that a player nears; empty zones are released; limits (`ZoneLimits`) shrink to a fraction of a body's radius near a body. `tests/ZoneManagerSmoke.cpp` walks a player 3.6 km across rebases at 4e9 m from the origin with absolute movement continuous to 0.02 m per tick while a second player 7e10 m away is untouched.
 
-Still to wire: region assignment and the spatial position limit (SpatialWorld, FRust absolute spawn and move), persistence of absolute positions, replication of per-zone keyframes.
+Wired into the session (stage 2): `WorldSession` owns the `ZoneManager` and runs it after every physics step; controlled characters are placed by absolute position and anchor their zone (zone 0 included, so a first player is not limited either); `SpatialWorld` assigns regions, creates and moves entities by absolute `DVec3` positions (the old +-16,000,000 limit is gone; only the region grid's address range limits); scene regions are saved with absolute double positions and placed into zones on load. Authoritative gameplay, spatial streaming (restart persistence included), VR, runtime parity and desktop client suites pass.
 
-Approved direction: double-precision absolute positions (`WorldPosition`), single-precision local simulation, and independent local origins per **simulation zone** so geographically separated players each keep precision. Zones belong to a **celestial body** (absolute centre, extent and gravity, all supplied by FRust, with no size restriction; bedrock and editability are FRust rules), and a zone's local frame is tangent to the body so one global Jolt gravity is correct everywhere. See the game note `notes/Planetary_Worlds_2026-11-30.md`.
-
-Order of work:
-1. Spike: do Jolt collision groups with a group filter isolate overlapping zones, including ray, overlap and character queries? Fallback: one Jolt system per zone.
-2. `WorldPosition` (double) as the authority; `Transform` derived; scene serializer writes doubles; FRust spawn and move take absolute coordinates.
-3. Zones: creation, assignment, rebase (origin shift and frame rotation), merge and split through the existing evict and load path.
-4. Replication: per-zone keyframes as local offsets plus a double origin; rebase carried in the snapshot.
-5. Configurable limits with stated reasons (rebase radius, zone separation, maximum zones).
-6. Tests: conversions to 1e12 m; two players 1e9 m apart with sub-millimetre local precision; walking across region boundaries and rebases; persistence restart; replication continuity.
+Still to do: poses still replicate as absolute floats, so a client far from the origin loses precision; the next step is a per-client frame (origin and rotation carried in the snapshot) for poses and region documents. FRust reads of entity position are local floats; absolute reads are needed. An end-to-end test with a region and players far from the origin (4e9 m and beyond) is not yet written, so far-world behaviour through the full server is untested; it is verified only at the zone-manager and physics level.
 
 ### 11. Instancing and LOD
 

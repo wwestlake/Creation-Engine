@@ -102,10 +102,14 @@ public:
     // entity must not already be simulated in a physics world under another zone (use Move for that).
     std::optional<std::uint32_t> Place(World& world, entt::entity entity, DVec3 absolute)
     {
+        std::lock_guard lock(world.RegistryMutex());
+        return PlaceLocked(world.Registry(), entity, absolute);
+    }
+    // The same, for a caller that already holds the registry lock (a scene load, for instance).
+    std::optional<std::uint32_t> PlaceLocked(entt::registry& registry, entt::entity entity, DVec3 absolute)
+    {
         const auto zone = ZoneFor(absolute);
         if (!zone) return std::nullopt;
-        std::lock_guard lock(world.RegistryMutex());
-        auto& registry = world.Registry();
         registry.get_or_emplace<ZoneMember>(entity).zone = *zone;
         registry.get_or_emplace<Transform>(entity).position = zones_[*zone].frame.ToLocalPoint(absolute);
         registry.get_or_emplace<WorldPosition>(entity).position = absolute;
@@ -195,21 +199,32 @@ public:
             if (!to) to = ZoneFor(absolute);
             if (!to || *to == from) continue;
             if (*to >= population.size()) { population.resize(*to + 1, 0); anchored.resize(*to + 1, false); }
-            const FrameShift shift = zones_[from].frame.ShiftTo(zones_[*to].frame.origin, zones_[*to].frame.rotation);
-            bool moved = true;
-            if (moveHook_) moved = moveHook_(world, entity, from, *to, shift);
-            else DefaultShift(world, entity, shift);
-            if (moved) {
-                std::lock_guard lock(world.RegistryMutex());
-                world.Registry().get<ZoneMember>(entity).zone = *to;
-                --population[from];
-                ++population[*to];
-            }
+            if (Reassign(world, entity, *to)) { --population[from]; ++population[*to]; }
         }
         // A zone nobody is in is released, so zone slots are not used up by places everyone has left.
         for (std::uint32_t zone = 1; zone < zones_.size(); ++zone)
             if (zones_[zone].alive && zone < population.size() && population[zone] == 0 && !anchored[zone]) zones_[zone].alive = false;
         return rebases;
+    }
+
+    // Moves an entity into another zone, keeping its absolute position: the move hook (physics) or the default shift re-expresses
+    // it in the new frame. Returns false if the entity cannot change zone (a character, for instance).
+    bool Reassign(World& world, entt::entity entity, std::uint32_t to)
+    {
+        if (!Exists(to)) return false;
+        std::uint32_t from = 0;
+        {
+            std::lock_guard lock(world.RegistryMutex());
+            const auto* member = world.Registry().try_get<ZoneMember>(entity);
+            from = member != nullptr ? member->zone : 0;
+        }
+        if (from == to) return true;
+        const FrameShift shift = zones_[from].frame.ShiftTo(zones_[to].frame.origin, zones_[to].frame.rotation);
+        if (moveHook_ ? !moveHook_(world, entity, from, to, shift) : false) return false;
+        if (!moveHook_) DefaultShift(world, entity, shift);
+        std::lock_guard lock(world.RegistryMutex());
+        world.Registry().get_or_emplace<ZoneMember>(entity).zone = to;
+        return true;
     }
 
     // Moves a zone's frame by hand (a game moving a body, or a test). Everything in the zone is shifted through the hook.

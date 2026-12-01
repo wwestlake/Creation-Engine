@@ -118,8 +118,8 @@ bool ConfigureSpatialSettings(SpatialSettings& settings, const juce::String& edg
     return true;
 }
 
-SpatialWorld::SpatialWorld(engine::World& world, physics::PhysicsWorld& physics, const GameplayStore& store, SpatialSettings settings)
-    : world_(world), physics_(physics), store_(store), grid_(settings.edgeMeters), radius_(settings.radius),
+SpatialWorld::SpatialWorld(engine::World& world, physics::PhysicsWorld& physics, engine::ZoneManager& zones, const GameplayStore& store, SpatialSettings settings)
+    : world_(world), physics_(physics), zones_(zones), store_(store), grid_(settings.edgeMeters), radius_(settings.radius),
       neighborhood_(settings.neighborhood)
 {
 }
@@ -137,15 +137,10 @@ void SpatialWorld::Reset()
     ++generation_;
 }
 
-std::optional<Region> SpatialWorld::Locate(engine::Vec3 position) const
-{
-    return grid_.Locate(position.x, position.y, position.z);
-}
-
-RegionSet SpatialWorld::Interest(const std::optional<engine::Vec3>& anchor) const
+RegionSet SpatialWorld::Interest(const std::optional<engine::DVec3>& anchor) const
 {
     RegionSet results;
-    if (const auto region = Locate(anchor.value_or(engine::Vec3{}))) {
+    if (const auto region = Locate(anchor.value_or(engine::DVec3{}))) {
         auto neighbors = grid_.Neighbors(*region, radius_, neighborhood_);
         results.insert(neighbors.begin(), neighbors.end());
     }
@@ -270,9 +265,8 @@ std::map<juce::String, Region> SpatialWorld::ResidentMembership() const
             if (!parent || !registry.valid(parent->value) || registry.all_of<scene::SceneRoot>(parent->value)) break;
             entity = parent->value;
         }
-        const auto* transform = registry.try_get<engine::Transform>(entity);
-        if (transform) {
-            if (const auto region = Locate(transform->position)) result.emplace(id, *region);
+        if (registry.all_of<engine::Transform>(entity)) {
+            if (const auto region = Locate(engine::ZoneManager::PositionOf(zones_, registry, entity))) result.emplace(id, *region);
         }
     }
     return result;
@@ -362,7 +356,7 @@ void SpatialWorld::Activate(Region region, const juce::ValueTree& document, Cloc
         }
     }
     const auto prepared = Compose(entries);
-    if (!scene::EngineSceneSerializer::appendScene(world_, prepared)) {
+    if (!scene::EngineSceneSerializer::appendScene(world_, prepared, &zones_)) {
         error_ = "Could not materialize region " + RegionName(region);
         return;
     }
@@ -419,7 +413,7 @@ void SpatialWorld::Unload(const RegionSet& scope, const Hooks& hooks)
     ++generation_;
 }
 
-void SpatialWorld::Update(const std::vector<engine::Vec3>& anchors, const Hooks& hooks, bool waitForPreparation)
+void SpatialWorld::Update(const std::vector<engine::DVec3>& anchors, const Hooks& hooks, bool waitForPreparation)
 {
     DestroyQueued(hooks);
     RegionSet desired;
@@ -490,7 +484,7 @@ entt::entity SpatialWorld::Find(const juce::String& id) const
     return entt::null;
 }
 
-juce::String SpatialWorld::Create(const juce::String& name, engine::Vec3 position, const juce::String& behavior)
+juce::String SpatialWorld::Create(const juce::String& name, engine::DVec3 position, const juce::String& behavior)
 {
     const auto time = Clock::now();
     const auto region = Locate(position);
@@ -505,7 +499,7 @@ juce::String SpatialWorld::Create(const juce::String& name, engine::Vec3 positio
     registry.emplace<scene::RuntimeCreated>(entity);
     registry.emplace<scene::InstanceId>(entity, id);
     registry.emplace<scene::Name>(entity, name);
-    registry.emplace<engine::Transform>(entity).position = position;
+    if (!zones_.PlaceLocked(registry, entity, position)) { registry.destroy(entity); return {}; }
     if (behavior.isNotEmpty()) registry.emplace<scene::BehaviorAttachments>(entity, scene::BehaviorAttachments{{behavior}});
     cells_.try_emplace(*region, Cell{Scene(), false, true});
     managed_.insert(id);
@@ -543,7 +537,7 @@ void SpatialWorld::DestroyQueued(const Hooks& hooks)
     }
 }
 
-bool SpatialWorld::Transform(const juce::String& id, engine::Vec3 position)
+bool SpatialWorld::Transform(const juce::String& id, engine::DVec3 position)
 {
     if (!Locate(position)) return false;
     entt::entity entity;
@@ -552,7 +546,14 @@ bool SpatialWorld::Transform(const juce::String& id, engine::Vec3 position)
         entity = Find(id);
         if (entity == entt::null || !world_.Registry().all_of<scene::RuntimeCreated>(entity)) return false;
     }
-    return physics_.SetPosition(world_, Handle(entity), position.x, position.y, position.z);
+    // The destination may belong to another zone; the entity follows it there, then is set in that zone's local coordinates.
+    const auto zone = zones_.ZoneFor(position);
+    if (!zone || !zones_.Reassign(world_, entity, *zone)) return false;
+    const auto local = zones_.FrameOf(*zone).ToLocalPoint(position);
+    if (!physics_.SetPosition(world_, Handle(entity), local.x, local.y, local.z)) return false;
+    std::lock_guard lock(world_.RegistryMutex());
+    world_.Registry().get_or_emplace<engine::WorldPosition>(entity).position = position;
+    return true;
 }
 
 bool SpatialWorld::SubmitSurface(const juce::String& id, scene::GeometryData* data)

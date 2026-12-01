@@ -97,6 +97,15 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
 {
     policy_.capacity = std::clamp(policy_.capacity, 1, maximumConnections);
     policy_.maximumRequestBytes = std::min(policy_.maximumRequestBytes, maximumPacketBytes);
+    {
+        auto limits = zones_.Limits();
+        limits.rebaseZoneZero = true; // every player's zone, including the first, follows them
+        zones_.SetLimits(limits);
+        zones_.SetShiftHook([this](engine::World& w, std::uint32_t zone, const engine::FrameShift& shift) { physics_.ApplyZoneShift(w, zone, shift); });
+        zones_.SetMoveHook([this](engine::World& w, entt::entity e, std::uint32_t from, std::uint32_t to, const engine::FrameShift& shift) {
+            return physics_.MoveEntityToZone(w, e, from, to, shift);
+        });
+    }
     frust_.setGameplayBindings({
         [this] { return store_.Settings().worldId.toStdString(); },
         [this] { return currentPlayer_.toStdString(); },
@@ -157,7 +166,7 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         }
     });
     if (policy_.spatial.edgeMeters != 0.0)
-        spatial_ = std::make_unique<SpatialWorld>(world_, physics_, store_, policy_.spatial);
+        spatial_ = std::make_unique<SpatialWorld>(world_, physics_, zones_, store_, policy_.spatial);
     BindSpatial();
 
 }
@@ -569,6 +578,14 @@ void WorldSession::CreateController(Client& client)
         radius = size("capsuleRadiusMeters", radius);
         halfHeight = size("capsuleHalfHeightMeters", halfHeight);
     }
+    {
+        // A controlled character anchors a zone: it is placed by absolute position, and its zone follows it as it moves.
+        std::lock_guard lock(world_.RegistryMutex());
+        auto& registry = world_.Registry();
+        const auto absolute = engine::ZoneManager::PositionOf(zones_, registry, handle);
+        if (!zones_.PlaceLocked(registry, handle, absolute)) return;
+        registry.emplace_or_replace<engine::ZoneAnchor>(handle);
+    }
     if (physics_.CreateCharacter(world_, Handle(handle), radius, halfHeight))
         client.character = Handle(handle);
 }
@@ -663,7 +680,7 @@ bool WorldSession::ApplyRequest(const Client& client, const Request& request)
     const auto& player = players_.at(client.identity.playerId);
     if (spatial_) {
         const auto where = spatial_->EntityRegion(request.target);
-        if (where && !spatial_->Interest(PlayerAnchor(player.entityId)).contains(*where)) return false;
+        if (where && !spatial_->Interest(PlayerAbsolute(player.entityId)).contains(*where)) return false;
     }
     {
         std::lock_guard lock(world_.RegistryMutex());
@@ -807,6 +824,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
             physics_.UpdateCharacter(world_, input.handle, input.x, input.z, input.jump, dt);
             if (policy_.presentCharacter) policy_.presentCharacter(input.handle, input.x, input.z, dt);
         }
+        zones_.Update(world_);
         ApplyRequests();
         ApplyVrRequests();
         if (hooks.afterPhysics) hooks.afterPhysics(dt);

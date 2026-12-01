@@ -157,7 +157,10 @@ private:
     void BindPlayers();
     void BindSpatial();
     void UpdateSpatial(bool waitForPreparation = false);
+    // A player's position in the frame they simulate in (for physics), and in absolute coordinates (for regions and interest).
     std::optional<engine::Vec3> PlayerAnchor(const juce::String& id) const;
+    std::optional<engine::DVec3> PlayerAbsolute(const juce::String& id) const;
+    [[nodiscard]] std::optional<engine::DVec3> ToAbsolute(const juce::String& id, engine::Vec3 local) const;
     void AssignIdentities();
     juce::ValueTree Snapshot() const;
     void RestoreBodyMotion(const juce::ValueTree& document);
@@ -171,6 +174,7 @@ private:
     SessionPolicy policy_;
     engine::vr::GameplaySettings vr_;
     Transport transport_;
+    engine::ZoneManager zones_;
     std::unique_ptr<SpatialWorld> spatial_;
     // Declared after spatial_ so it is destroyed first: queued work is dropped before the things its results would touch.
     engine::JobScheduler jobs_;

@@ -144,7 +144,7 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
     if (target.isEmpty() || (policy_.relevant && !policy_.relevant(client.identity.playerId,target))) return false;
     if (spatial_) {
         const auto where=spatial_->EntityRegion(target);
-        if (where && !spatial_->Interest(*anchor).contains(*where)) return false;
+        if (where && !spatial_->Interest(PlayerAbsolute(player.entityId)).contains(*where)) return false;
     }
 
     switch (request.command) {
@@ -153,8 +153,9 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
             if (hit.normalY<0.72f || movable || std::abs(feet.y-anchor->y)>2.5f
                 || v::Length(v::Subtract(feet,*anchor))>vr_.travel) return false;
             if (spatial_) {
-                const auto cell=spatial_->Locate(feet);
-                if (!cell || !spatial_->Interest(*anchor).contains(*cell)) return false;
+                const auto absolute=ToAbsolute(player.entityId,feet);
+                const auto cell=absolute?spatial_->Locate(*absolute):std::optional<Region>{};
+                if (!cell || !spatial_->Interest(PlayerAbsolute(player.entityId)).contains(*cell)) return false;
             }
             if (!physics_.TeleportWithClearance(world_,playerHandle,feet)) return false;
             Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.teleport",target);

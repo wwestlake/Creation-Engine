@@ -72,9 +72,16 @@ juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world)
         if (auto* transform = reg.try_get<Transform>(entity))
         {
             juce::ValueTree tNode("Transform");
-            tNode.setProperty("posX", transform->position.x, nullptr);
-            tNode.setProperty("posY", transform->position.y, nullptr);
-            tNode.setProperty("posZ", transform->position.z, nullptr);
+            // An entity with an absolute position saves that (double) position, not its zone-local one.
+            if (const auto* absolute = reg.try_get<ce::engine::WorldPosition>(entity)) {
+                tNode.setProperty("posX", absolute->position.x, nullptr);
+                tNode.setProperty("posY", absolute->position.y, nullptr);
+                tNode.setProperty("posZ", absolute->position.z, nullptr);
+            } else {
+                tNode.setProperty("posX", transform->position.x, nullptr);
+                tNode.setProperty("posY", transform->position.y, nullptr);
+                tNode.setProperty("posZ", transform->position.z, nullptr);
+            }
             tNode.setProperty("rotX", transform->eulerRotationRadians.x, nullptr);
             tNode.setProperty("rotY", transform->eulerRotationRadians.y, nullptr);
             tNode.setProperty("rotZ", transform->eulerRotationRadians.z, nullptr);
@@ -215,12 +222,12 @@ bool EngineSceneSerializer::restoreScene(ce::engine::World& world, const juce::V
     return applyScene(world, state, true);
 }
 
-bool EngineSceneSerializer::appendScene(ce::engine::World& world, const juce::ValueTree& state)
+bool EngineSceneSerializer::appendScene(ce::engine::World& world, const juce::ValueTree& state, ce::engine::ZoneManager* zones)
 {
-    return applyScene(world, state, false);
+    return applyScene(world, state, false, zones);
 }
 
-bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::ValueTree& state, bool replace)
+bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::ValueTree& state, bool replace, ce::engine::ZoneManager* zones)
 {
     if (!state.hasType("CreationEngineScene")) return false;
     const auto entitiesNode = state.getChildWithName("Entities");
@@ -245,6 +252,7 @@ bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::Val
     if (!entitiesNode.isValid()) return true;
 
     std::map<int64_t, entt::entity> idMap;
+    std::vector<std::pair<entt::entity, ce::engine::DVec3>> absolutePlacements;
 
     for (int i = 0; i < entitiesNode.getNumChildren(); ++i)
     {
@@ -291,6 +299,10 @@ bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::Val
             t.scale.y = static_cast<float>(tNode.getProperty("scaleY", 1.0));
             t.scale.z = static_cast<float>(tNode.getProperty("scaleZ", 1.0));
             reg.emplace<Transform>(entity, t);
+            if (zones != nullptr)
+                absolutePlacements.emplace_back(entity, ce::engine::DVec3{static_cast<double>(tNode.getProperty("posX", 0.0)),
+                                                                          static_cast<double>(tNode.getProperty("posY", 0.0)),
+                                                                          static_cast<double>(tNode.getProperty("posZ", 0.0))});
         }
 
         const auto meshAssetId = entityNode.getProperty("meshAssetId").toString();
@@ -466,6 +478,11 @@ bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::Val
         }
     }
 
+    // Root entities take their place in the world by absolute position; children stay local to their parent.
+    if (zones != nullptr)
+        for (const auto& [entity, absolute] : absolutePlacements)
+            if (!reg.all_of<Parent>(entity) || reg.all_of<SceneRoot>(reg.get<Parent>(entity).value))
+                if (!zones->PlaceLocked(reg, entity, absolute)) return false;
     return true;
 }
 }
