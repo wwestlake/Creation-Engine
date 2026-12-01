@@ -1,6 +1,6 @@
 # Order 003 status: shared runtime and editor infrastructure
 
-Status as of 2026-11-30. Each capability is generic; game-specific geology stays in the game.
+Status as of 2026-12-01: 9 of 13 steps merged, Step 10 in review. Each capability is generic; game-specific geology stays in the game.
 
 ## Done and merged
 
@@ -14,10 +14,10 @@ Status as of 2026-11-30. Each capability is generic; game-specific geology stays
 | 6 | Keyed persistence and synchronization (typed arrays) | `AUTHORITATIVE_GAMEPLAY.md` |
 | 7 | Server-authoritative modification: typed, variable-length request arguments; edit, re-mesh, collision, replication, persistence | `AUTHORITATIVE_GAMEPLAY.md` |
 | 8 | FRust deterministic numerics (`engine_math_*`) | `DETERMINISTIC_NUMERICS.md` |
+| 9 | Large-world spatial architecture (zones, bodies and gravity, persistence, per-client frames, rendering view) | this document, below |
+| 10 | Instancing and level of detail: instanced draws, terrain chunk LOD with seam flanges, planner, FRust LOD functions | `INSTANCING_AND_LOD.md` |
 
-## Left to finish, in order
-
-### 10. Large-world precision and chunk residency
+## Step 9 detail: large-world precision and chunk residency (merged)
 
 Chunk residency exists (regions, streaming, eviction, checkpoints). Local simulation stays single precision; absolute precision now comes from frames and zones.
 
@@ -38,25 +38,29 @@ Completed in the spatial-architecture assignment (Step 9 of 13):
 
 Not verified end to end: the full server and clients at 4e9 m (region crossing, restart, replication continuity). Verified at zone-manager and physics level, and by compilation of the server and editor.
 
-### 11. Instancing and LOD
+## Left to finish, in order
 
-Instanced draw for repeated objects and level-of-detail for terrain chunks. Known limit to remove: chunks of different sample spacing are not stitched, so LOD seams show cracks.
-
-### Material graph persistence and standalone availability
+### 11. Material graph persistence and standalone availability
 
 Authored material graphs live only in the editor's Material panel session. Required: save as a named VFS asset, load in the editor, Player and Server, compile on load, and ship in a standalone build. Layer-texture paths are absolute file paths today and must become VFS asset references. A layered terrain material cannot ship standalone until this is done.
 
-### Editor terrain debugger and authoring
+### 12. Editor terrain debugger and authoring
 
 Debug views for generated geometry, materials, chunk boundaries, collision and performance; authoring and configuration with preview. The Developer API has no viewport capture yet; the debugger can add one.
 
-### Integrated terrain demonstration scene and verified-capabilities document
+### 13. Integrated terrain demonstration scene and verified-capabilities document
 
 Accessible through the editor, the standalone Player and VR: textured terrain, elevation changes, character traversal, collision, authoritative terrain modification. Then a document of what is verified and what is not.
 
+## Carried forward, not part of Order 003
+
+- Extreme-coordinate end-to-end verification: the full server and clients at 4e9 m (region crossing, restart, replication continuity) is verified at zone-manager and physics level and by compilation only.
+- Candidates for later engine development, recorded from the game-design discussion of 2026-12-01: simulation of evicted regions (scheduled and analytic catch-up so unattended processes still advance), and persistent physical objects with containment at scale (dormant objects, containment relationships, per-object identity beyond XML region documents).
+
 ## Known limitations to carry into the final document
 
-- LOD seams (above).
+- LOD seams are closed with flanges, not a watertight join, and only terrain chunks have levels (`INSTANCING_AND_LOD.md`).
+- Instancing groups exact matches of mesh, material and tint; skinned objects, per-object material parameter overrides and generated surfaces draw singly.
 - Per-vertex blending addresses 8 layers; field material ids of 8 or more fail validation; the mesher keeps at most four materials per vertex.
 - The CreationTexture preview host does not bind layer sets.
 - A request queued by `engine_gameplay_submit` carries no arguments.

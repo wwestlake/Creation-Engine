@@ -107,6 +107,11 @@ private:
         if (diagnosticFile_ != juce::File{} && (++diagnosticFrame_ % 6 == 0)) {
             auto snapshot = client_.Inspect();
             Put(snapshot, "generatedMeshes", viewport_.GeneratedMeshCount());
+            const auto draw = viewport_.LastDrawStats();
+            Put(snapshot, "drawCalls", draw.drawCalls);
+            Put(snapshot, "instancedDraws", draw.instancedDraws);
+            Put(snapshot, "drawnObjects", draw.objects);
+            Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());
             Put(snapshot, "vr", gameplayVr_.inspect());
             diagnosticFile_.replaceWithText(Encode(snapshot));

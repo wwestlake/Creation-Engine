@@ -10,6 +10,10 @@ layout(location = 4) in vec4 aBoneWeights;
 #endif
 
 uniform mat4 uModel;
+// Instanced draw: the model transform comes from the per-instance attribute, one per drawn copy, instead of from uModel. Mesh
+// supplies the attribute (locations 7 to 10) only for a draw that sets this.
+uniform int uInstanced;
+layout(location = 7) in mat4 aInstanceModel;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat3 uNormalMatrix;
@@ -28,9 +32,11 @@ void main() {
     localNormal = mat3(skin) * localNormal;
 #endif
 
-    vec4 worldPos = uModel * localPosition;
+    mat4 model = uInstanced != 0 ? aInstanceModel : uModel;
+    mat3 normalMatrix = uInstanced != 0 ? transpose(inverse(mat3(aInstanceModel))) : uNormalMatrix;
+    vec4 worldPos = model * localPosition;
     vWorldPos = worldPos.xyz;
-    vNormal = normalize(uNormalMatrix * localNormal);
+    vNormal = normalize(normalMatrix * localNormal);
     vUV = aUV;
     gl_Position = uProjection * uView * worldPos;
 }

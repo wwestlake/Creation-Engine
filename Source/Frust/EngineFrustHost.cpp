@@ -1,6 +1,7 @@
 #include "Frust/EngineFrustHost.h"
 #include "Frust/HostBuffers.h"
 #include "engine/deterministic_math.h"
+#include "engine/terrain_lod.h"
 #include "Render/Scene/Vertex.h"
 #include <creation/frust/NodeLibraryLoader.h>
 
@@ -107,6 +108,9 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_geometry_submit", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmit));
     runtime.registerHostFunction("engine_geometry_submit_blended", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmitBlended));
     runtime.registerHostFunction("engine_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::fieldMesh));
+    runtime.registerHostFunction("engine_lod_level", reinterpret_cast<void*>(&EngineFrustHost::lodLevel));
+    runtime.registerHostFunction("engine_lod_skirt_faces", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtFaces));
+    runtime.registerHostFunction("engine_lod_skirt_depth", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtDepth));
     runtime.registerHostFunction("engine_current_tick", reinterpret_cast<void*>(&EngineFrustHost::currentTick));
     runtime.registerHostFunction("engine_runtime_is_server", reinterpret_cast<void*>(&EngineFrustHost::runtimeIsServer));
     runtime.registerHostFunction("engine_first_transform_entity", reinterpret_cast<void*>(&EngineFrustHost::firstTransformEntity));
@@ -767,7 +771,8 @@ bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const ch
     return host->spatial_.submit(id, kind, material, std::move(copiedVertices), std::move(copiedIndices));
 }
 bool EngineFrustHost::fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
-                                std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ)
+                                std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
+                                std::int64_t skirtFaces, double skirtDepth)
 {
     auto* host = callbackHost();
     if (!host || !id || !material || !host->spatial_.fieldMesh) return false;
@@ -783,8 +788,36 @@ bool EngineFrustHost::fieldMesh(const char* id, const char* material, const void
     const auto axis = [](std::int64_t cells) { return cells >= 1 && cells <= 64 ? static_cast<int>(cells) : 0; };
     const std::array<int, 3> cells{axis(cellsX), axis(cellsY), axis(cellsZ)};
     if (cells[0] == 0 || cells[1] == 0 || cells[2] == 0) return false;
+    if (skirtFaces < 0 || skirtFaces > 63 || !std::isfinite(skirtDepth) || skirtDepth < 0.0 || skirtDepth > 1.0e6) return false;
     return host->spatial_.fieldMesh(id, material, std::vector<float>(samples->begin(), samples->end()), std::move(copiedIds), cells,
-                                    spacing, {originX, originY, originZ});
+                                    spacing, {originX, originY, originZ}, static_cast<std::uint8_t>(skirtFaces), skirtDepth);
+}
+namespace
+{
+engine::LodNeighbours LodNeighboursOf(std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp, std::int64_t zm, std::int64_t zp)
+{
+    const auto level = [](std::int64_t v) { return v < 0 ? -1 : static_cast<int>(std::min<std::int64_t>(v, 16)); };
+    return {level(xm), level(xp), level(ym), level(yp), level(zm), level(zp)};
+}
+} // namespace
+std::int64_t EngineFrustHost::lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current)
+{
+    engine::LodPolicy policy;
+    policy.baseDistance = baseDistance;
+    policy.levels = static_cast<int>(std::clamp<std::int64_t>(levels, 1, 16));
+    policy.hysteresis = hysteresis;
+    return engine::SelectLodLevel(policy, std::isfinite(distance) ? std::max(distance, 0.0) : 0.0, static_cast<int>(std::clamp<std::int64_t>(current, -1, 16)));
+}
+std::int64_t EngineFrustHost::lodSkirtFaces(std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp,
+                                            std::int64_t zm, std::int64_t zp)
+{
+    return engine::LodSkirtFaces(static_cast<int>(std::clamp<std::int64_t>(level, 0, 16)), LodNeighboursOf(xm, xp, ym, yp, zm, zp));
+}
+double EngineFrustHost::lodSkirtDepth(double baseSpacing, std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym,
+                                      std::int64_t yp, std::int64_t zm, std::int64_t zp)
+{
+    return engine::LodSkirtDepth(std::isfinite(baseSpacing) ? baseSpacing : 1.0, static_cast<int>(std::clamp<std::int64_t>(level, 0, 16)),
+                                 LodNeighboursOf(xm, xp, ym, yp, zm, zp));
 }
 bool EngineFrustHost::geometryRemove(const char* id, bool collision)
 {

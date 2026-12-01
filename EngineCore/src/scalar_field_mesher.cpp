@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace ce::engine
 {
@@ -44,6 +45,7 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
     const int cellsX = chunk.cells[0] + 1, cellsY = chunk.cells[1] + 1, cellsZ = chunk.cells[2] + 1; // cells -1 .. cells-1
     const auto cellIndex = [&](int cx, int cy, int cz) { return (static_cast<std::size_t>(cz + 1) * cellsY + (cy + 1)) * cellsX + (cx + 1); };
     std::vector<std::int32_t> vertexOfCell(static_cast<std::size_t>(cellsX) * cellsY * cellsZ, -1);
+    std::vector<std::array<std::int16_t, 3>> cellOfVertex; // the cell each vertex came from, for skirts
 
     const auto inside = [&](float v) { return v < chunk.isoValue; };
     mesh.positions.reserve(4096);
@@ -87,6 +89,7 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
                 if (length > 1e-12f) for (auto& n : normal) n /= length; else normal = {0, 1, 0};
 
                 vertexOfCell[cellIndex(cx, cy, cz)] = static_cast<std::int32_t>(mesh.VertexCount());
+                cellOfVertex.push_back({static_cast<std::int16_t>(cx), static_cast<std::int16_t>(cy), static_cast<std::int16_t>(cz)});
                 mesh.positions.push_back((static_cast<float>(cx) + local[0]) * chunk.spacing);
                 mesh.positions.push_back((static_cast<float>(cy) + local[1]) * chunk.spacing);
                 mesh.positions.push_back((static_cast<float>(cz) + local[2]) * chunk.spacing);
@@ -164,6 +167,73 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
                 if (here != inside(grid.At(gx, gy, gz + 1)))
                     emit(vertex(x - 1, y - 1, z), vertex(x, y - 1, z), vertex(x, y, z), vertex(x - 1, y, z), !here);
             }
+    mesh.surfaceIndexCount = mesh.indices.size();
+    mesh.surfaceVertexCount = mesh.VertexCount();
+    if ((chunk.skirtFaces & 0x3F) != 0 && chunk.skirtDepth > 0.0f && !mesh.indices.empty()) {
+        // The open edges of the surface (used by one triangle only) are where the chunk's faces cut it. Those whose ends both sit in
+        // the outermost cell layer of a face that borders another level of detail get a flange: the surface carried on past the
+        // edge, in its own tangent plane, toward the neighbour.
+        const auto facesOf = [&](std::uint32_t vertexIndex) {
+            const auto& cell = cellOfVertex[vertexIndex];
+            unsigned faces = 0;
+            for (int axis = 0; axis < 3; ++axis) {
+                if (cell[axis] == -1) faces |= 1u << (axis * 2);
+                if (cell[axis] == chunk.cells[axis] - 1) faces |= 2u << (axis * 2);
+            }
+            return faces;
+        };
+        struct Edge { std::uint64_t key; std::uint32_t from, to; };
+        std::vector<Edge> edges;
+        edges.reserve(mesh.surfaceIndexCount);
+        for (std::size_t i = 0; i < mesh.surfaceIndexCount; i += 3)
+            for (int e = 0; e < 3; ++e) {
+                const std::uint32_t a = mesh.indices[i + e], b = mesh.indices[i + (e + 1) % 3];
+                edges.push_back({(static_cast<std::uint64_t>(std::min(a, b)) << 32) | std::max(a, b), a, b});
+            }
+        std::sort(edges.begin(), edges.end(), [](const Edge& x, const Edge& y) { return x.key < y.key; });
+        std::vector<std::int32_t> flangeOf(mesh.surfaceVertexCount, -1);
+        const auto flangeVertex = [&](std::uint32_t source) {
+            if (flangeOf[source] >= 0) return static_cast<std::uint32_t>(flangeOf[source]);
+            const auto created = static_cast<std::uint32_t>(mesh.VertexCount());
+            flangeOf[source] = static_cast<std::int32_t>(created);
+            const float* n = &mesh.normals[static_cast<std::size_t>(source) * 3];
+            // Toward the neighbour along the surface: the outward direction of the faces this vertex touches, with its component
+            // along the surface normal removed. Where the surface lies flat against the face there is no such direction and the
+            // flange collapses to nothing.
+            float outward[3] = {0.0f, 0.0f, 0.0f};
+            const unsigned faces = facesOf(source) & chunk.skirtFaces;
+            for (int axis = 0; axis < 3; ++axis) {
+                if (faces & (1u << (axis * 2))) outward[axis] -= 1.0f;
+                if (faces & (2u << (axis * 2))) outward[axis] += 1.0f;
+            }
+            const float along = outward[0] * n[0] + outward[1] * n[1] + outward[2] * n[2];
+            float direction[3] = {outward[0] - along * n[0], outward[1] - along * n[1], outward[2] - along * n[2]};
+            const float length = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+            const float scale = length > 1.0e-3f ? chunk.skirtDepth / length : 0.0f;
+            for (int axis = 0; axis < 3; ++axis)
+                mesh.positions.push_back(mesh.positions[static_cast<std::size_t>(source) * 3 + axis] + direction[axis] * scale);
+            for (int axis = 0; axis < 3; ++axis) mesh.normals.push_back(n[axis]);
+            if (hasMaterials) mesh.materials.push_back(mesh.materials[source]);
+            return created;
+        };
+        for (std::size_t i = 0; i < edges.size();) {
+            std::size_t j = i;
+            while (j < edges.size() && edges[j].key == edges[i].key) ++j;
+            if (j - i == 1) {
+                const std::uint32_t a = edges[i].from, b = edges[i].to;
+                if ((facesOf(a) & facesOf(b) & chunk.skirtFaces) != 0) {
+                    const std::uint32_t a2 = flangeVertex(a), b2 = flangeVertex(b);
+                    // Across the open edge the neighbouring triangle would run b -> a, so the flange does too.
+                    const std::uint32_t triangles[2][3] = {{b, a, a2}, {b, a2, b2}};
+                    for (const auto& triangle : triangles)
+                        if (triangle[0] != triangle[1] && triangle[0] != triangle[2] && triangle[1] != triangle[2]
+                            && area_is_usable(triangle[0], triangle[1], triangle[2]))
+                            mesh.indices.insert(mesh.indices.end(), {triangle[0], triangle[1], triangle[2]});
+                }
+            }
+            i = j;
+        }
+    }
     return true;
 }
 } // namespace ce::engine

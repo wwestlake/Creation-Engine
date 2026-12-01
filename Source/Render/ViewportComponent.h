@@ -134,6 +134,14 @@ public:
     { return desktopRay(position,origin,direction); }
     int GameUiTextures() const { return gameUiTextureCount_.load(std::memory_order_relaxed); }
     [[nodiscard]] int GeneratedMeshCount() const noexcept { return generatedMeshCount_.load(std::memory_order_relaxed); }
+    // What the last drawn frame cost: mesh draws issued, how many of them were instanced, the objects they stood for, and the
+    // CPU time of the mesh pass in microseconds (command submission, not GPU time).
+    struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0; };
+    [[nodiscard]] DrawStats LastDrawStats() const noexcept
+    {
+        return {drawCalls_.load(std::memory_order_relaxed), instancedDraws_.load(std::memory_order_relaxed),
+                drawnObjects_.load(std::memory_order_relaxed), meshPassMicros_.load(std::memory_order_relaxed)};
+    }
 
     // Authoring is event-driven. Selection and transform/material changes
     // request one new immutable render snapshot instead of rebuilding the
@@ -384,6 +392,7 @@ private:
     // Context-owned GPU resources. Snapshot descriptors are CPU-only and can outlive a context.
     std::map<scene::Geometry, std::unique_ptr<Mesh>, std::owner_less<scene::Geometry>> generatedMeshes_;
     std::atomic<int> generatedMeshCount_{0};
+    std::atomic<int> drawCalls_{0}, instancedDraws_{0}, drawnObjects_{0}, meshPassMicros_{0};
     std::shared_ptr<const std::vector<gameui::WorldPanel>> gameUiPanels_;
     gameui::PlaneRenderer gameUiRenderer_;
     std::atomic<int> gameUiTextureCount_{0};
