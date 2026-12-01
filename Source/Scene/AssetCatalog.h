@@ -15,6 +15,8 @@
 #include "Render/Scene/Vertex.h"
 #include "Scene/Components.h"
 #include "Assets/AssetPackStore.h"
+#include "Assets/GameResources.h"
+#include "Material/MaterialAssets.h"
 
 namespace creation::assets { class VirtualFileSystem; }
 namespace ce {
@@ -236,9 +238,13 @@ public:
     // doesn't decode as an image.
     std::shared_ptr<gl::Texture2D> GetOrLoadTexture(const juce::File& file);
 
-    // A texture array for a Layer Texture Sample / Triplanar Sample node: one image per layer, in the order
-    // given. Cached by the joined paths; same GL-context requirement and nullptr-on-failure as GetOrLoadTexture.
-    std::shared_ptr<gl::Texture2DArray> GetOrLoadLayerSet(const std::vector<std::string>& paths);
+    // Makes a material graph asset (material::LoadedMaterial) the named material of this catalog: its compiled source,
+    // parameters and graph go onto the shared Material object, and its texture references are resolved through `resources`
+    // (the project, or the package), decoded and uploaded. Textures are cached by asset version, so two materials that share
+    // an image share its texture. Needs a current GL context (call it through RunOnGLThread). A reference that cannot be
+    // resolved or decoded leaves that slot unbound, adds a sentence to `problems` and makes the result false; the rest of the
+    // material is still installed. A material that did not compile is not installed.
+    bool InstallMaterial(const material::LoadedMaterial& loaded, const assets::GameResources& resources, std::vector<std::string>& problems);
 
 private:
     void AddProcedural(const juce::String& name, const std::vector<Vertex>& vertices,

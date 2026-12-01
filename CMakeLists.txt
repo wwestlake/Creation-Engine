@@ -305,6 +305,13 @@ target_include_directories(engine_deployment_common PUBLIC Source)
 target_compile_definitions(engine_deployment_common PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
 target_link_libraries(engine_deployment_common PRIVATE engine_core creation_suite_asset_system ZLIB::ZLIB juce::juce_core juce::juce_cryptography)
 
+# Named material graphs as project assets (docs/MATERIAL_GRAPH_ASSETS.md). No GL: the editor, the Player and the headless
+# Server all read, compile and resolve materials through this one library.
+add_library(engine_material_assets STATIC Source/Material/MaterialAssets.cpp)
+target_include_directories(engine_material_assets PUBLIC Source)
+target_compile_definitions(engine_material_assets PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(engine_material_assets PUBLIC creation_suite_material_system creation_suite_asset_system node_system ZLIB::ZLIB juce::juce_core)
+
 set(creation_engine_game_ui_model
     Source/GameUi/GameUiDefinition.cpp
     Source/GameUi/GameUiLayout.cpp
@@ -560,6 +567,7 @@ endif()
 target_link_libraries(CreationEngineEditor PRIVATE
     engine_developer_api
     engine_deployment_common
+    engine_material_assets
     juce::juce_cryptography
     Jolt::Jolt
     engine_core
@@ -786,6 +794,11 @@ add_executable(CreationEngineTerrainLodSmoke tests/TerrainLodSmoke.cpp)
 target_link_libraries(CreationEngineTerrainLodSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_terrain_lod_smoke COMMAND CreationEngineTerrainLodSmoke)
 
+add_executable(CreationEngineMaterialAssetsSmoke tests/MaterialAssetsSmoke.cpp)
+target_compile_definitions(CreationEngineMaterialAssetsSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineMaterialAssetsSmoke PRIVATE engine_material_assets)
+add_test(NAME creation_engine_material_assets_smoke COMMAND CreationEngineMaterialAssetsSmoke)
+
 add_executable(CreationEngineInstancingSmoke tests/InstancingSmoke.cpp)
 target_link_libraries(CreationEngineInstancingSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_instancing_smoke COMMAND CreationEngineInstancingSmoke)
@@ -871,7 +884,7 @@ target_compile_definitions(CreationEngineLayeredMaterialRenderSmoke PRIVATE
     CE_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Source/Render/Shaders"
     CE_SMOKE_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 target_link_libraries(CreationEngineLayeredMaterialRenderSmoke PRIVATE
-    creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
+    engine_material_assets creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
     juce::juce_gui_basics juce::juce_opengl
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 creation_engine_stage_package_dlls(CreationEngineLayeredMaterialRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
@@ -1026,6 +1039,7 @@ target_link_libraries(CreationEngineServer PRIVATE
     enet
     engine_developer_api
     engine_deployment_common
+    engine_material_assets
     ZLIB::ZLIB
     juce::juce_cryptography
     Jolt::Jolt
@@ -1073,7 +1087,7 @@ if(WIN32)
         JUCE_APPLICATION_NAME_STRING="DjehutiGamePlayer"
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:CreationEnginePlayer,JUCE_VERSION>")
     target_link_libraries(CreationEnginePlayer PRIVATE
-        engine_deployment_common engine_developer_api engine_core Jolt::Jolt enet
+        engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
         node_system node_library_loader creation_suite_material_system creation_suite_asset_system
         creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB
         juce::juce_gui_extra juce::juce_opengl juce::juce_cryptography juce::juce_audio_basics
@@ -1206,6 +1220,11 @@ if(Python3_Interpreter_FOUND)
                     --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
             set_tests_properties(creation_engine_standalone_distribution PROPERTIES TIMEOUT 480 RUN_SERIAL TRUE)
         endif()
+        add_test(NAME creation_engine_material_assets_project
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/MaterialAssetsProject.py"
+                --editor "$<TARGET_FILE:CreationEngineEditor>"
+                --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+        set_tests_properties(creation_engine_material_assets_project PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
         add_test(NAME creation_engine_streamed_geometry_desktop
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
                 --server "$<TARGET_FILE:CreationEngineServer>" --editor "$<TARGET_FILE:CreationEngineEditor>"

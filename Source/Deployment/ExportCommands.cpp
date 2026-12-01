@@ -1,6 +1,7 @@
 #include "ExportCommands.h"
 #include "GameUi/GameUiSession.h"
 #include "Assets/EngineAssetPack.h"
+#include "Material/MaterialAssets.h"
 #include "VR/GameplayVrDemo.h"
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/assets/ProjectContainerService.h>
@@ -120,6 +121,56 @@ const Profile* SelectProfile(const std::vector<Profile>& profiles,const String& 
         if (name.isEmpty() || name==candidate.id) return &candidate;
     return nullptr;
 }
+// The fixture's terrain material: a Triplanar Sample over two texture assets of the project, into Surface Output. It gives the
+// standalone verification a real material graph asset with real texture dependencies to export, load and report.
+bool AddLabMaterial(const project::GameDocumentInfo& game,creation::assets::AssetCatalog& catalog,
+                    std::map<String,juce::MemoryBlock>& binaries,String& error)
+{
+    const auto png=[](juce::Colour colour) {
+        juce::Image image(juce::Image::ARGB,8,8,true);
+        for (int y=0;y<8;++y) for (int x=0;x<8;++x) image.setPixelAt(x,y,colour);
+        juce::MemoryOutputStream stream;
+        juce::PNGImageFormat().writeImageToStream(image,stream);
+        return juce::MemoryBlock(stream.getData(),stream.getDataSize());
+    };
+    juce::Array<creation::assets::AssetDependency> dependencies;
+    std::string layers;
+    for (const auto& [name,colour] : {std::pair<const char*,juce::Colour>{"lab-rock",juce::Colour(150,140,130)},
+                                       std::pair<const char*,juce::Colour>{"lab-grass",juce::Colour(60,150,60)}}) {
+        creation::assets::AssetDescriptor texture;
+        texture.id=name; texture.versionId=String(name)+"-1"; texture.displayName=name;
+        texture.kind=creation::assets::AssetKind::texture; texture.mediaType="image/png";
+        texture.logicalPath=game.assetRoot()+"textures/"+name+".png";
+        binaries[texture.logicalPath]=png(colour);
+        catalog.assets.add(texture);
+        dependencies.add({texture.id,texture.versionId});
+        layers+=(layers.empty() ? "" : ";")+material::MakeAssetReference(texture.versionId.toStdString());
+    }
+    node_system::NodeTypeRegistry registry;
+    material::RegisterMaterialNodes(registry);
+    node_system::Graph graph("Material",node_system::GraphTarget::Material);
+    auto* triplanar=node_system::AddRegisteredNode(graph,registry,"material.texture.triplanar");
+    auto* surface=node_system::AddRegisteredNode(graph,registry,"material.surface.output");
+    if (!triplanar || !surface) { error="The lab material nodes are not registered."; return false; }
+    for (const auto& pin : triplanar->Inputs())
+        if (pin.name=="layers") triplanar->FindPin(pin.id)->defaultValue=layers;
+    for (const auto& pin : surface->Inputs())
+        if (pin.name=="baseColor" && !graph.Connect(triplanar->Id(),triplanar->Outputs().front().id,surface->Id(),pin.id).has_value()) {
+            error="The lab material could not be wired.";
+            return false;
+        }
+    const String name="M_LabTerrain";
+    creation::assets::AssetDescriptor descriptor;
+    descriptor.id="lab-terrain-material"; descriptor.versionId="lab-terrain-material-1"; descriptor.displayName=name;
+    descriptor.kind=creation::assets::AssetKind::material; descriptor.mediaType=material::mediaType;
+    descriptor.logicalPath=material::MaterialLogicalPath(game.assetRoot(),name);
+    descriptor.derivationKind=creation::assets::AssetDerivationKind::referential;
+    descriptor.dependencies=dependencies;
+    binaries[descriptor.logicalPath]=material::EncodeMaterialDocument(name,graph);
+    catalog.assets.add(descriptor);
+    return true;
+}
+
 bool VerifyIsolated(const juce::ArgumentList& args,const juce::File& output,juce::var& result,String& error)
 {
     const auto reporter=[](const auto& step){std::cerr << step << std::endl;};
@@ -152,18 +203,22 @@ bool VerifyIsolated(const juce::ArgumentList& args,const juce::File& output,juce
     pod.logicalPath="engine/pods/openxr-gameplay-demo.json";
     (*blobs)[pod.logicalPath]=juce::JSON::toString(behavior,true);
     catalog->assets.add(pod);
+    auto binaries=std::make_shared<std::map<String,juce::MemoryBlock>>();
+    if (!AddLabMaterial(game,*catalog,*binaries,error)) return false;
     assets::GameResources resources{
         std::move(catalog),
-        [blobs](const auto& key,auto& data) {
+        [blobs,binaries](const auto& key,auto& data) {
+            if (const auto binary=binaries->find(key); binary!=binaries->end()) { data=binary->second; return true; }
             const auto found=blobs->find(key);
             if (found==blobs->end()) return false;
             const auto& text=found->second;
             data=juce::MemoryBlock(text.toRawUTF8(),text.getNumBytesAsUTF8());
             return true;
         },
-        [blobs] {
+        [blobs,binaries] {
             juce::StringArray names;
             for (const auto& [key,value] : *blobs) { (void)value; names.add(key); }
+            for (const auto& [key,value] : *binaries) { (void)value; names.add(key); }
             return names;
         },
         [pack](const auto& id,const auto& version,const auto& key,auto& data) {
@@ -186,6 +241,119 @@ bool VerifyIsolated(const juce::ArgumentList& args,const juce::File& output,juce
     if (version.isNotEmpty()) selection.version=version;
     return ExportGame({{},game,std::move(selection),output,Path(args,"--templates"),std::move(resources)},
         args.containsOption("--validate"),result,error,reporter);
+}
+
+std::unique_ptr<node_system::Graph> TriplanarGraph(const std::string& layers)
+{
+    node_system::NodeTypeRegistry registry;
+    material::RegisterMaterialNodes(registry);
+    auto graph=std::make_unique<node_system::Graph>("Material",node_system::GraphTarget::Material);
+    auto* triplanar=node_system::AddRegisteredNode(*graph,registry,"material.texture.triplanar");
+    auto* surface=node_system::AddRegisteredNode(*graph,registry,"material.surface.output");
+    if (!triplanar || !surface) return nullptr;
+    for (const auto& pin : triplanar->Inputs())
+        if (pin.name=="layers") triplanar->FindPin(pin.id)->defaultValue=layers;
+    for (const auto& pin : surface->Inputs())
+        if (pin.name=="baseColor") graph->Connect(triplanar->Id(),triplanar->Outputs().front().id,surface->Id(),pin.id);
+    return graph;
+}
+
+// Material graph persistence against a real project in the VFS: save texture assets and a material graph, refuse graphs with
+// references that cannot resolve, close and reopen the project, and load the material back through the loader a packaged game
+// uses. The textures here are ordinary assets saved with ProjectAssetService; the material is saved with SaveMaterialAsset.
+bool VerifyMaterialAssets(juce::var& result,String& error)
+{
+    creation::suite::SuiteSettingsStore store;
+    auto settings=store.load(error);
+    if (error.isNotEmpty()) return false;
+    creation::assets::ProjectSession project;
+    if (!creation::assets::ProjectWorkspaceService::createProject(settings,creation::assets::SuiteAppDomain::engine,
+            "material persistence "+juce::Uuid().toString().substring(0,8),"1.0","0.0.1",project,error)) return false;
+    const auto id=project.getProjectId();
+    const String root="Games/material-lab/";
+    const auto fail=[&](const String& what) { error=what; return false; };
+    const auto run=[&]() -> bool {
+        const auto png=[](juce::Colour colour) {
+            juce::Image image(juce::Image::ARGB,8,8,true);
+            for (int y=0;y<8;++y) for (int x=0;x<8;++x) image.setPixelAt(x,y,colour);
+            juce::MemoryOutputStream stream;
+            juce::PNGImageFormat().writeImageToStream(image,stream);
+            return juce::MemoryBlock(stream.getData(),stream.getDataSize());
+        };
+        creation::assets::AssetDescriptor rock,grass;
+        for (const auto& [name,colour,out] : {std::tuple<const char*,juce::Colour,creation::assets::AssetDescriptor*>{"lab-rock",juce::Colour(150,140,130),&rock},
+                                              std::tuple<const char*,juce::Colour,creation::assets::AssetDescriptor*>{"lab-grass",juce::Colour(60,150,60),&grass}}) {
+            creation::assets::ProjectAssetService::ImportOptions options;
+            options.kind=creation::assets::AssetKind::texture;
+            options.displayName=name;
+            options.logicalPath=root+"textures/"+name+".png";
+            options.mediaType="image/png";
+            if (!creation::assets::ProjectAssetService::saveGeneratedAsset(project,png(colour),options,*out,error)) return false;
+        }
+        if (!project.commit(error)) return false;
+        const auto ref=[](const creation::assets::AssetDescriptor& a) { return material::MakeAssetReference((a.versionId.isEmpty() ? a.id : a.versionId).toStdString()); };
+
+        node_system::NodeTypeRegistry registry;
+        material::RegisterMaterialNodes(registry);
+        const auto good=TriplanarGraph(ref(rock)+";"+ref(grass));
+        if (!good) return fail("The test graph could not be built.");
+        creation::assets::AssetDescriptor saved;
+        if (!material::SaveMaterialAsset(project,root,"M_Terrain",*good,registry,saved,error)) return false;
+        if (saved.dependencies.size()!=2) return fail("The saved material should list its two textures as dependencies.");
+
+        const auto materialCount=[](const creation::assets::ProjectSession& s) {
+            int count=0;
+            for (const auto& d : s.getManifest().assetCatalog.query({creation::assets::AssetKind::material})) if (d.mediaType==material::mediaType) ++count;
+            return count;
+        };
+        const auto before=materialCount(project);
+        String refused;
+        const auto filePath=TriplanarGraph("C:/textures/rock.png");
+        if (material::SaveMaterialAsset(project,root,"M_FilePath",*filePath,registry,saved,refused) || !refused.contains("file path"))
+            return fail("A graph with a file path should not save. Got: "+refused);
+        const auto missing=TriplanarGraph("asset:no-such-texture");
+        if (material::SaveMaterialAsset(project,root,"M_Missing",*missing,registry,saved,refused) || !refused.contains("No asset"))
+            return fail("A graph with a missing asset should not save. Got: "+refused);
+        if (materialCount(project)!=before || project.containsEntry(material::MaterialLogicalPath(root,"M_FilePath")))
+            return fail("A refused material must leave the project unchanged.");
+
+        // Close the project and open it again, as the editor does after a restart.
+        creation::assets::ProjectSession reopened;
+        if (!creation::assets::ProjectSession::open(settings,id,reopened,error)) return false;
+        auto library=material::LoadMaterialLibrary(assets::ProjectResources(reopened));
+        if (library.materials.size()!=1 || !library.materials[0].usable())
+            return fail("The reopened project should hold one usable material. "+juce::JSON::toString(library.Describe()));
+        if (library.materials[0].graphText!=node_system::SerializeGraph(*good)) return fail("The reopened graph differs from the saved one.");
+        if (library.materials[0].references.size()!=2 || library.materials[0].references[0].asset->id!=rock.id || library.materials[0].references[1].asset->id!=grass.id)
+            return fail("The reopened material does not resolve to the same textures.");
+        juce::MemoryBlock image;
+        std::string readError;
+        if (!material::ReadTexture(assets::ProjectResources(reopened),library.materials[0].references[0],image,readError)) return fail(readError);
+        if (!juce::ImageFileFormat::loadFrom(image.getData(),image.getSize()).isValid()) return fail("The texture's bytes do not decode as an image.");
+
+        // Saving the same name again replaces it: one asset, the new graph.
+        const auto single=TriplanarGraph(ref(rock));
+        if (!material::SaveMaterialAsset(reopened,root,"M_Terrain",*single,registry,saved,error)) return false;
+        creation::assets::ProjectSession again;
+        if (!creation::assets::ProjectSession::open(settings,id,again,error)) return false;
+        library=material::LoadMaterialLibrary(assets::ProjectResources(again));
+        if (materialCount(again)!=1 || library.materials.size()!=1 || library.materials[0].references.size()!=1 || saved.dependencies.size()!=1)
+            return fail("Saving a material again should replace it. "+juce::JSON::toString(library.Describe()));
+
+        auto* object=new juce::DynamicObject();
+        object->setProperty("materials",static_cast<int>(library.materials.size()));
+        object->setProperty("textures",2);
+        object->setProperty("refusedFilePath",refused.isNotEmpty());
+        result=juce::var(object);
+        return true;
+    };
+    const bool success=run();
+    String cleanup;
+    if (!creation::assets::ProjectContainerService::deleteProject(settings,id,cleanup)) {
+        error+=(error.isEmpty() ? "" : "\n")+String("Could not remove the generated verification project: ")+cleanup;
+        return false;
+    }
+    return success;
 }
 
 bool VerifyExport(const juce::ArgumentList& args,juce::var& result,String& error)
@@ -234,14 +402,17 @@ bool InstallExportDemo(creation::assets::ProjectSession& session,project::GameDo
 
 bool IsExportCommand(const juce::ArgumentList& args)
 {
-    return args.containsOption("--export-game") || args.containsOption("--verify-standalone-export");
+    return args.containsOption("--export-game") || args.containsOption("--verify-standalone-export") || args.containsOption("--verify-material-assets");
 }
 int RunExportCommand(const juce::ArgumentList& args)
 {
     juce::var result;
     String error;
     bool ok=false;
-    if (args.containsOption("--verify-standalone-export")) {
+    if (args.containsOption("--verify-material-assets")) {
+        if (juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_EXPORT_FIXTURE",{})=="1") ok=VerifyMaterialAssets(result,error);
+        else error="The material verification fixture is disabled.";
+    } else if (args.containsOption("--verify-standalone-export")) {
         if (juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_EXPORT_FIXTURE",{})=="1")
             ok=VerifyExport(args,result,error);
         else error="The export verification fixture is disabled.";

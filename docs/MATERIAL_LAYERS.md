@@ -12,7 +12,7 @@ General-purpose material graph capabilities in the shared MaterialSystem (`share
 
 World position and normal were already available as **World Position** and **Pixel Normal WS**.
 
-Images in a layer set may differ in size; later layers are resampled to the first one's size. Each layer is stored as RGBA8 with mipmaps. As with Texture Sample, `layers` takes absolute file paths (no asset picker yet).
+Images in a layer set may differ in size; later layers are resampled to the first one's size. Each layer is stored as RGBA8 with mipmaps. `layers` (and Texture Sample's `texture`) take project texture assets written `asset:<id>`; file paths are not accepted. See [MATERIAL_GRAPH_ASSETS.md](MATERIAL_GRAPH_ASSETS.md).
 
 ## Geometry
 
@@ -36,13 +36,12 @@ Generated geometry's serialized format is now version 2 (64 bytes per vertex). V
 ## Verified
 
 - `creation_suite_material_system_smoke`: compiler output for the new nodes, slots and uniforms, and that existing graphs are unchanged.
-- `CreationEngineLayeredMaterialRenderSmoke` (opens a small window and an OpenGL context; not in the default test run): renders through the real host shaders and reads pixels back. A quad blends red / even mix / green across its width from per-vertex weights, with a layer set loaded from image files of different sizes; triplanar shows a checker on a surface whose UVs are constant (pixel range 111..188) where the same texture sampled by those UVs is flat (187..188); a compiled constant-colour graph and the fixed PBR path still render.
+- `CreationEngineLayeredMaterialRenderSmoke` (opens a small window and an OpenGL context; not in the default test run; its images are read through asset references): renders through the real host shaders and reads pixels back. A quad blends red / even mix / green across its width from per-vertex weights, with a layer set loaded from image files of different sizes; triplanar shows a checker on a surface whose UVs are constant (pixel range 111..188) where the same texture sampled by those UVs is flat (187..188); a compiled constant-colour graph and the fixed PBR path still render.
 - Spatial streaming, streamed geometry on a desktop client, runtime parity and the developer API tests pass with the version 2 geometry format.
 
 ## Limitations
 
-- **Outstanding engineering requirement:** durable material graph persistence and runtime availability. Authored material graphs are not yet persisted (MATERIAL_SYSTEM_PLAN, Stage 3): a graph lives in the editor's Material panel session, so a Player or Server does not load one yet, and a layered terrain material cannot ship in a standalone build until it does. A graph must save as a named VFS asset, load in the editor, Player and Server, and compile on load. Recorded as required by the Executive Director, 2026-11-30.
-- Layer paths are absolute file paths, as Texture Sample's are.
+- Material graph persistence is done (Order 003, Step 11): graphs save as named VFS assets, load in the editor, Player and Server and ship in standalone exports with their textures. See [MATERIAL_GRAPH_ASSETS.md](MATERIAL_GRAPH_ASSETS.md).
 - Per-vertex blending addresses 8 layers; no height-based blending or normal-map layers yet.
 - The CreationTexture app shares the compiler but its preview host does not bind layer sets or define the vertex-layer globals; a texture graph using these nodes will not preview there.
 - A field whose material ids reach 8 or more fails geometry validation and the chunk is reported as failed (`jobs` diagnostics) rather than clamped.

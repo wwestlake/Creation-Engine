@@ -76,6 +76,11 @@ def app_ready(path, mode):
     return data if data.get("state") == mode else None
 
 
+def material_ok(report, what):
+    """The exported lab material (a triplanar graph over two texture assets) loaded with its textures and no problems."""
+    assert report.get("usable") == 1 and report.get("failed") == 0 and not report.get("problems"), (what, report)
+
+
 def local(player, root):
     output, shutdown = root / "player.json", root / "exit.txt"
     api, env = launch_api()
@@ -94,6 +99,11 @@ def local(player, root):
         report=poll(lambda: app_ready(output,"local"),duration=45,process=process)
         assert report["local"]["tick"]>=0, report
         poll(lambda: load(output).get("local",{}).get("generatedMeshes",0)>0,duration=25,process=process)
+        # The material graph came out of the package, not a development filesystem: the runner loaded and compiled it, and the
+        # viewport installed it with its textures.
+        poll(lambda: load(output).get("local",{}).get("installedMaterials",{}).get("materials",0)>0,duration=25,process=process)
+        material_ok(load(output)["local"]["materials"], "player runtime")
+        material_ok(load(output)["local"]["installedMaterials"], "player viewport")
         assert any((root / "user" / "cache").glob("*/packs/*/pack.json")), "The authored asset pack was not materialized."
         revision_before=int(load(output)["local"]["gameplay"]["revision"])
         metrics={"startupMs":round(startup_ms,1),"loadMs":round(report["loadMs"],1),
@@ -162,6 +172,7 @@ def multiplayer(player,server,root):
             diagnostics=result(server_api,"runtime.inspect").get("diagnostics",{}).get("gameplay",{})
             return diagnostics if diagnostics.get("port")==port else None
         poll(ready,duration=60,process=active)
+        material_ok(result(server_api,"runtime.inspect").get("diagnostics",{}).get("materials",{}), "server")
         latency=(time.monotonic()-begun)*1000
         server_bytes=working_set(active)
         def join(name,simulated=False,suffix=""):
@@ -179,6 +190,8 @@ def multiplayer(player,server,root):
         vr, alice, alice_process, left=join("alice",True)
         desktop_api, bob, bob_process, right=join("bob")
         assert left!=right,(left,right)
+        poll(lambda: load(bob).get("installedMaterials",{}).get("materials",0)>0,process=bob_process)
+        material_ok(load(bob)["installedMaterials"], "joined client")
         poll(lambda: load(alice).get("vr",{}).get("frames",0)>1,process=alice_process)
         assert load(bob).get("vr",{}).get("presentation")=="desktop"
         def ui_ready():

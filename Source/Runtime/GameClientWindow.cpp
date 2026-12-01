@@ -119,6 +119,7 @@ juce::var GameClientContent::Inspect() const
     developer::Put(result,"vr",gameplayVr_.inspect());
     developer::Put(result,"tick",static_cast<juce::int64>(world_.CurrentTick()));
     developer::Put(result,"generatedMeshes",viewport_.GeneratedMeshCount());
+    developer::Put(result,"installedMaterials",viewport_.MaterialDiagnostics());
     {
         const auto draw=viewport_.LastDrawStats();
         developer::Put(result,"drawCalls",draw.drawCalls);

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "Material/MaterialAssets.h"
 #include "Render/ViewportComponent.h"
 
 namespace ce::views
@@ -17,8 +18,9 @@ node_system::NodeTypeRegistry BuildMaterialRegistry()
 }
 }
 
-MaterialGraphPanel::MaterialGraphPanel(ViewportComponent& viewport)
+MaterialGraphPanel::MaterialGraphPanel(ViewportComponent& viewport, Host host)
     : viewport_(viewport),
+      host_(std::move(host)),
       registry_(BuildMaterialRegistry()),
       palette_(registry_),
       graphView_(graph_, registry_),
@@ -40,9 +42,28 @@ MaterialGraphPanel::MaterialGraphPanel(ViewportComponent& viewport)
                               "Compile creates it if it doesn't exist yet, or updates it if it does.");
     addAndMakeVisible(materialName_);
 
+    compileButton_.setButtonText("Compile and Save");
     compileButton_.onClick = [this] { compileAndSave(); };
-    compileButton_.setTooltip("Validate the graph, generate GLSL, and save it onto the named material above.");
+    compileButton_.setTooltip("Validate the graph and save it as the named material asset in the open project. Its textures must be "
+                              "project texture assets.");
     addAndMakeVisible(compileButton_);
+
+    savedMaterials_.setTextWhenNothingSelected("Saved materials");
+    savedMaterials_.setTooltip("The material graphs saved in this project.");
+    addAndMakeVisible(savedMaterials_);
+    openButton_.onClick = [this] { openSelected(); };
+    openButton_.setTooltip("Load the selected saved material graph for editing.");
+    addAndMakeVisible(openButton_);
+    newButton_.onClick = [this] { newGraph(); };
+    newButton_.setTooltip("Start a new graph.");
+    addAndMakeVisible(newButton_);
+    textureAssets_.setTextWhenNothingSelected("Project textures");
+    textureAssets_.setTooltip("The texture assets in this project. Pick one, select a texture node, then press Use texture.");
+    addAndMakeVisible(textureAssets_);
+    useTextureButton_.onClick = [this] { insertTextureReference(); };
+    useTextureButton_.setTooltip("Add the chosen texture asset to the selected node: it replaces the texture of a Texture Sample node and "
+                                 "is appended as the next layer of a Layer Texture Sample or Triplanar Sample node.");
+    addAndMakeVisible(useTextureButton_);
 
     assignLabel_.setColour(juce::Label::textColourId, juce::Colour(0xff8ea0b7));
     addAndMakeVisible(assignLabel_);
@@ -71,13 +92,113 @@ MaterialGraphPanel::MaterialGraphPanel(ViewportComponent& viewport)
     buildDefaultGraph();
     graphView_.GraphReplaced();
 
-    graphView_.onSelectionChanged = [this](node_system::NodeId id) { inspector_.SetSelectedNode(id); };
+    graphView_.onSelectionChanged = [this](node_system::NodeId id) { selectedNode_ = id; inspector_.SetSelectedNode(id); };
     graphView_.onGraphChanged = [this] { status_.setText("Graph edited", juce::dontSendNotification); };
     addAndMakeVisible(palette_);
     addAndMakeVisible(graphView_);
     addAndMakeVisible(inspector_);
 
     status_.setText(juce::String(static_cast<int>(registry_.Types().size())) + " material nodes available", juce::dontSendNotification);
+}
+
+void MaterialGraphPanel::Report(const juce::String& text, juce::uint32 colour)
+{
+    status_.setText(text, juce::dontSendNotification);
+    status_.setColour(juce::Label::textColourId, juce::Colour(colour));
+}
+
+void MaterialGraphPanel::visibilityChanged()
+{
+    if (isShowing()) refreshLists();
+}
+
+void MaterialGraphPanel::refreshLists()
+{
+    savedMaterials_.clear(juce::dontSendNotification);
+    textureAssets_.clear(juce::dontSendNotification);
+    savedMaterialPaths_.clear();
+    textureAssetReferences_.clear();
+    auto* session = host_.session ? host_.session() : nullptr;
+    if (session == nullptr || !session->isValid()) return;
+    int id = 1;
+    for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::material})) {
+        if (descriptor.mediaType != material::mediaType) continue;
+        savedMaterials_.addItem(descriptor.displayName, id++);
+        savedMaterialPaths_.push_back(descriptor.logicalPath);
+    }
+    id = 1;
+    for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::texture})) {
+        textureAssets_.addItem(descriptor.displayName, id++);
+        textureAssetReferences_.push_back(material::MakeAssetReference((descriptor.versionId.isEmpty() ? descriptor.id : descriptor.versionId).toStdString()));
+    }
+}
+
+void MaterialGraphPanel::newGraph()
+{
+    graph_ = node_system::Graph("Material", node_system::GraphTarget::Material);
+    buildDefaultGraph();
+    graphView_.GraphReplaced();
+    selectedNode_ = 0;
+    inspector_.SetSelectedNode(0);
+    materialName_.setText("M_New", juce::dontSendNotification);
+    Report("New graph", 0xff8ea0b7);
+}
+
+void MaterialGraphPanel::openSelected()
+{
+    auto* session = host_.session ? host_.session() : nullptr;
+    const int index = savedMaterials_.getSelectedItemIndex();
+    if (session == nullptr || !session->isValid() || index < 0 || index >= static_cast<int>(savedMaterialPaths_.size())) {
+        Report("Choose a saved material to open", 0xffffb454);
+        return;
+    }
+    juce::MemoryBlock bytes;
+    if (!session->readEntry(savedMaterialPaths_[static_cast<std::size_t>(index)], bytes)) {
+        Report("Could not read " + savedMaterialPaths_[static_cast<std::size_t>(index)] + " from the project", 0xffff6b6b);
+        return;
+    }
+    juce::String name;
+    std::string graphText, error;
+    std::unique_ptr<node_system::Graph> loaded;
+    if (!material::DecodeMaterialDocument(bytes, name, graphText, loaded, error)) {
+        Report(juce::String(error), 0xffff6b6b);
+        return;
+    }
+    graph_ = std::move(*loaded);
+    graph_.SetTarget(node_system::GraphTarget::Material);
+    graphView_.GraphReplaced();
+    selectedNode_ = 0;
+    inspector_.SetSelectedNode(0);
+    materialName_.setText(name, juce::dontSendNotification);
+    Report("Opened \"" + name + "\"", 0xff67e8a5);
+}
+
+void MaterialGraphPanel::insertTextureReference()
+{
+    const int index = textureAssets_.getSelectedItemIndex();
+    if (index < 0 || index >= static_cast<int>(textureAssetReferences_.size())) {
+        Report("Choose a project texture first", 0xffffb454);
+        return;
+    }
+    auto* node = selectedNode_ != 0 ? graph_.FindNode(selectedNode_) : nullptr;
+    if (node == nullptr) {
+        Report("Select a texture node in the graph first", 0xffffb454);
+        return;
+    }
+    const auto reference = textureAssetReferences_[static_cast<std::size_t>(index)].toStdString();
+    for (const auto& pin : node->Inputs()) {
+        if (pin.name != "texture" && pin.name != "layers") continue;
+        auto* editable = node->FindPin(pin.id);
+        if (editable == nullptr) continue;
+        auto* current = std::get_if<std::string>(&editable->defaultValue);
+        if (pin.name == "texture" || current == nullptr || current->empty()) editable->defaultValue = reference;
+        else editable->defaultValue = *current + ";" + reference;
+        inspector_.SetSelectedNode(selectedNode_);
+        graphView_.repaint();
+        Report("Added " + textureAssets_.getText() + " to the selected node", 0xff67e8a5);
+        return;
+    }
+    Report("The selected node has no texture or layers slot", 0xffffb454);
 }
 
 void MaterialGraphPanel::buildDefaultGraph()
@@ -109,8 +230,7 @@ void MaterialGraphPanel::compileAndSave()
 {
     const auto materialNameText = materialName_.getText().trim();
     if (materialNameText.isEmpty()) {
-        status_.setText("Name the material before compiling", juce::dontSendNotification);
-        status_.setColour(juce::Label::textColourId, juce::Colour(0xffffb454));
+        Report("Name the material before compiling", 0xffffb454);
         return;
     }
 
@@ -119,8 +239,7 @@ void MaterialGraphPanel::compileAndSave()
         juce::String errorText;
         for (const auto& err : result.errors) errorText += juce::String(err) + "\n";
         sourceView_.setText(errorText.isNotEmpty() ? errorText : juce::String("Compile failed."), juce::dontSendNotification);
-        status_.setText("Compile failed", juce::dontSendNotification);
-        status_.setColour(juce::Label::textColourId, juce::Colour(0xffff6b6b));
+        Report("Compile failed", 0xffff6b6b);
         return;
     }
 
@@ -132,66 +251,37 @@ void MaterialGraphPanel::compileAndSave()
                                 + "\n" + juce::String(result.source.vertexFunction);
     sourceView_.setText(generatedSource, juce::dontSendNotification);
 
-    // The material being edited has no idea what, if anything, uses it --
-    // this looks it up (creating it if it's new) purely by name, with no
-    // mesh/object in the picture at all. GetOrCreateMaterial always
-    // returns the SAME shared_ptr for a given name, so every mesh slot
-    // already assigned to this name (AssetCatalog::AssignMaterial) picks
-    // up this update immediately: they share the identical object, not a
-    // copy of it.
-    auto material = viewport_.Catalog().GetOrCreateMaterial(materialNameText);
-
-    material->compiledMaterialSource = generatedSource;
-
-    // Recompiling replaces the parameter set wholesale, same as
-    // compiledMaterialSource above -- any per-entity
-    // engine::MaterialParameterOverrides (FRust-driven) are untouched,
-    // since those live on the entity, not here.
-    material->parameterFloatValues.clear();
-    material->parameterColorValues.clear();
-    for (const auto& param : result.source.parameters) {
-        if (param.type == node_system::DataType::Color)
-            material->parameterColorValues[param.name] = { param.defaultColor.x, param.defaultColor.y, param.defaultColor.z };
-        else
-            material->parameterFloatValues[param.name] = param.defaultFloat;
+    // The graph is saved as a named material asset in the open project and then read back and installed through the loader the
+    // Player and the Server use, so what the editor shows is what a packaged game will load.
+    auto* session = host_.session ? host_.session() : nullptr;
+    const auto assetRoot = host_.assetRoot ? host_.assetRoot() : juce::String();
+    if (session == nullptr || !session->isValid() || assetRoot.isEmpty()) {
+        Report("Open a project and a game first: materials are saved into the project", 0xffffb454);
+        return;
     }
-
-    // Texture Sample nodes reference a file path (see material_nodes.cpp --
-    // no asset picker yet), resolved here into a real GPU texture. Loading
-    // needs a current GL context, which this message-thread button click
-    // doesn't have -- hop via RunOnGLThread, same pattern Source/Import's
-    // importers already use for the identical reason.
-    material->textureBindings.clear();
-    material->layerBindings.clear();
-    if (!result.source.textures.empty() || !result.source.layerSets.empty()) {
-        juce::String missingPaths;
-        viewport_.RunOnGLThread([&] {
-            for (const auto& tex : result.source.textures) {
-                auto texture = viewport_.Catalog().GetOrLoadTexture(juce::File(tex.path));
-                if (texture == nullptr) {
-                    missingPaths += juce::String(tex.path) + "\n";
-                    continue;
-                }
-                material->textureBindings[tex.uniformName] = texture;
-            }
-            for (const auto& set : result.source.layerSets) {
-                auto layerSet = viewport_.Catalog().GetOrLoadLayerSet(set.paths);
-                if (layerSet == nullptr) {
-                    missingPaths += "layer set " + juce::String(set.uniformName) + "\n";
-                    continue;
-                }
-                material->layerBindings[set.uniformName] = layerSet;
-            }
-        }, /*blockUntilFinished=*/true);
-        if (missingPaths.isNotEmpty()) {
-            status_.setText("Compiled, but couldn't load: " + missingPaths.trim(), juce::dontSendNotification);
-            status_.setColour(juce::Label::textColourId, juce::Colour(0xffffb454));
-            return;
-        }
+    creation::assets::AssetDescriptor saved;
+    juce::String error;
+    if (!material::SaveMaterialAsset(*session, assetRoot, materialNameText, graph_, registry_, saved, error)) {
+        sourceView_.setText(error, juce::dontSendNotification);
+        Report("Not saved: " + error.upToFirstOccurrenceOf("\n", false, false), 0xffff6b6b);
+        return;
     }
+    viewport_.ResolveMaterialAssets(assets::ProjectResources(*session));
+    refreshLists();
+    for (int i = 0; i < savedMaterials_.getNumItems(); ++i)
+        if (savedMaterials_.getItemText(i) == materialNameText) savedMaterials_.setSelectedItemIndex(i, juce::dontSendNotification);
 
-    status_.setText("Compiled and saved \"" + materialNameText + "\"", juce::dontSendNotification);
-    status_.setColour(juce::Label::textColourId, juce::Colour(0xff67e8a5));
+    juce::String problems;
+    if (const auto* diagnostics = viewport_.MaterialDiagnostics().getDynamicObject())
+        if (const auto* list = diagnostics->getProperty("problems").getArray())
+            for (const auto& problem : *list)
+                if (problem.toString().contains("\"" + materialNameText + "\"")) problems += problem.toString() + "\n";
+    if (problems.isNotEmpty()) {
+        sourceView_.setText(problems, juce::dontSendNotification);
+        Report("Saved \"" + materialNameText + "\", but it has problems (see below)", 0xffffb454);
+        return;
+    }
+    Report("Compiled and saved \"" + materialNameText + "\" to the project", 0xff67e8a5);
 }
 
 void MaterialGraphPanel::assignToMesh()
@@ -221,12 +311,12 @@ void MaterialGraphPanel::resized()
     title_.setBounds(header.removeFromTop(24));
     hint_.setBounds(header.removeFromTop(24));
 
-    auto footer = area.removeFromBottom(150);
+    auto footer = area.removeFromBottom(180);
     auto footerHeader = footer.removeFromTop(26);
     materialNameLabel_.setBounds(footerHeader.removeFromLeft(90));
     materialName_.setBounds(footerHeader.removeFromLeft(120));
     footerHeader.removeFromLeft(8);
-    compileButton_.setBounds(footerHeader.removeFromLeft(90));
+    compileButton_.setBounds(footerHeader.removeFromLeft(120));
     footerHeader.removeFromLeft(16);
     assignLabel_.setBounds(footerHeader.removeFromLeft(90));
     assignMeshName_.setBounds(footerHeader.removeFromLeft(120));
@@ -234,6 +324,17 @@ void MaterialGraphPanel::resized()
     assignButton_.setBounds(footerHeader.removeFromLeft(80));
     footerHeader.removeFromLeft(8);
     status_.setBounds(footerHeader);
+    footer.removeFromTop(4);
+    auto footerRow = footer.removeFromTop(26);
+    savedMaterials_.setBounds(footerRow.removeFromLeft(190));
+    footerRow.removeFromLeft(6);
+    openButton_.setBounds(footerRow.removeFromLeft(60));
+    footerRow.removeFromLeft(6);
+    newButton_.setBounds(footerRow.removeFromLeft(60));
+    footerRow.removeFromLeft(24);
+    textureAssets_.setBounds(footerRow.removeFromLeft(220));
+    footerRow.removeFromLeft(6);
+    useTextureButton_.setBounds(footerRow.removeFromLeft(110));
     sourceView_.setBounds(footer.reduced(0, 4));
     area.removeFromBottom(8);
 

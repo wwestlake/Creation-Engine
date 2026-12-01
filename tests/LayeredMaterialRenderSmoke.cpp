@@ -5,8 +5,11 @@
 //     texture is flat (the control);
 //   - existing materials still render: a compiled constant-colour graph and the fixed PBR path on geometry
 //     with no blend data.
+// Layer images are project assets, referenced as asset:<id> and read through the same resolver the editor, the Player and the
+// Server use (here over an in-memory project whose images are the files written below).
 #include <JuceHeader.h>
 
+#include "Material/MaterialAssets.h"
 #include "Render/Scene/Material.h"
 #include "Render/Scene/Mesh.h"
 #include "Render/Shaders/ShaderComposer.h"
@@ -189,16 +192,48 @@ private:
 
         ns::NodeTypeRegistry registry;
         ce::material::RegisterMaterialNodes(registry);
+        // The project: three texture assets whose payloads are the files above.
+        auto catalog = std::make_shared<creation::assets::AssetCatalog>();
+        std::map<juce::String, juce::File> payloads;
+        for (const auto& [id, file] : {std::pair<const char*, juce::File>{"red", red}, {"green", green}, {"checker", checker}}) {
+            creation::assets::AssetDescriptor texture;
+            texture.id = id;
+            texture.versionId = juce::String(id) + "-v1";
+            texture.displayName = id;
+            texture.kind = creation::assets::AssetKind::texture;
+            texture.logicalPath = juce::String("textures/") + id + ".png";
+            catalog->assets.add(texture);
+            payloads[texture.logicalPath] = file;
+        }
+        ce::assets::GameResources resources;
+        resources.catalog = catalog;
+        resources.read = [payloads](const juce::String& key, juce::MemoryBlock& data) {
+            const auto found = payloads.find(key);
+            return found != payloads.end() && found->second.loadFileAsData(data);
+        };
+        resources.entries = [payloads] {
+            juce::StringArray names;
+            for (const auto& [key, file] : payloads) { (void)file; names.add(key); }
+            return names;
+        };
         const auto makeMaterial = [&](const ce::material::MaterialCompileResult& compiled) {
             auto material = std::make_unique<ce::Material>();
             if (!compiled.ok) { Fail("a test material graph did not compile"); return material; }
             material->compiledMaterialSource = juce::String(compiled.source.declarations) + "\n" + juce::String(compiled.source.evaluateFunction)
                                              + "\n" + juce::String(compiled.source.vertexFunction);
             for (const auto& set : compiled.source.layerSets) {
-                std::vector<juce::File> files;
-                for (const auto& path : set.paths) files.emplace_back(juce::String(path));
+                std::vector<juce::MemoryBlock> images;
+                std::vector<juce::String> names;
+                for (const auto& reference : set.paths) {
+                    const auto resolved = ce::material::ResolveTextureReference(resources, reference);
+                    juce::MemoryBlock bytes;
+                    std::string error;
+                    Expect(ce::material::ReadTexture(resources, resolved, bytes, error), "the layer's texture asset resolved and was read: " + error);
+                    images.push_back(std::move(bytes));
+                    names.push_back(juce::String(reference));
+                }
                 auto array = std::make_shared<ce::gl::Texture2DArray>();
-                Expect(array->LoadFromFiles(files) && array->LayerCount() == static_cast<int>(files.size()), "the layer set loaded from its image files");
+                Expect(array->LoadFromMemory(images, names) && array->LayerCount() == static_cast<int>(images.size()), "the layer set loaded from its texture assets");
                 material->layerBindings[set.uniformName] = array;
             }
             return material;
@@ -206,7 +241,7 @@ private:
 
         // 1. Per-vertex blend: red on the left, green on the right, both in the middle.
         {
-            const auto layers = red.getFullPathName().toStdString() + ";" + green.getFullPathName().toStdString();
+            const std::string layers = "asset:red-v1;asset:green-v1";
             auto material = makeMaterial(Compile(registry, "material.texture.layersample", layers, -1.0f));
             const auto pixels = Render(*material, true);
             const auto left = At(pixels, 16, 64), middle = At(pixels, 64, 64), right = At(pixels, 112, 64);
@@ -220,9 +255,9 @@ private:
 
         // 2. Triplanar on a surface whose UVs are constant, against an ordinary sample of the same texture.
         {
-            auto triplanar = makeMaterial(Compile(registry, "material.texture.triplanar", checker.getFullPathName().toStdString(), 2.0f));
+            auto triplanar = makeMaterial(Compile(registry, "material.texture.triplanar", "asset:checker-v1", 2.0f));
             const auto projected = Range(Render(*triplanar, false));
-            auto control = makeMaterial(Compile(registry, "material.texture.layersample", checker.getFullPathName().toStdString(), 0.0f));
+            auto control = makeMaterial(Compile(registry, "material.texture.layersample", "asset:checker-v1", 0.0f));
             const auto flat = Range(Render(*control, false));
             std::cout << "triplanar range " << projected.first << ".." << projected.second << ", UV control range " << flat.first << ".." << flat.second << "\n";
             Expect(projected.second - projected.first > 60, "triplanar projection shows the pattern without UVs");

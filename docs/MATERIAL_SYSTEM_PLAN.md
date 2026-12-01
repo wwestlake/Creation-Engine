@@ -1,5 +1,7 @@
 # Material System — Plan
 
+**Persistence update (Order 003, Step 11):** the gap noted below, that a graph lived only in the editor session, is closed. Graphs are named material assets in the project VFS, reopened by the editor and loaded by the Player and Server; see `MATERIAL_GRAPH_ASSETS.md`.
+
 **Status update:** Stages 1–3 below are DONE and tested — the "Materials"
 dock panel is the real node-graph editor described in
 `Source/Views/MaterialGraphPanel.h` (not the `PlaceholderPanel` this doc
