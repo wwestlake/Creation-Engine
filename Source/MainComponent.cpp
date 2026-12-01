@@ -112,7 +112,7 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
       importPanel_(world_, viewport_, projectSession_),
       djehutiImportWatcher_(world_, viewport_, objectDefinitions_),
       lightPanel_(viewport_),
-      materialsPanel_(viewport_),
+      materialsPanel_(viewport_, {[this] { return &projectSession_; }, [this] { return activeGame_.assetRoot(); }}),
       contentBrowserPanel_(viewport_, importPanel_, podCatalog_, objectDefinitions_),
       startupProgressCallback_(std::move(startupProgressCallback)) {
     ReportStartupProgress("Preparing Engine runtime...", 0.10f);

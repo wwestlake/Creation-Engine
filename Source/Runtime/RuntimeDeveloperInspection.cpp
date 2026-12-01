@@ -44,7 +44,7 @@ developer::Value RuntimeDiagnostics(const RuntimeWorldRunner& runner, engine::Wo
     using developer::Object;
     auto diagnostics = Object({{"contextId", runner.ContextId()}, {"gameId", runner.Game().id},
                                {"sceneId", runner.Scene().id}, {"stepSeconds", runner.StepSeconds()},
-                               {"runtimeError", runner.LastError()}});
+                               {"runtimeError", runner.LastError()}, {"materials", runner.MaterialDiagnostics()}});
     if (!fixture || runner.Game().id != "runtime-fixture")
         return diagnostics;
 

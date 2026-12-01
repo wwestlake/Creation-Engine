@@ -26,6 +26,9 @@ public:
     // Decodes each file (one layer each, in order). Returns false and logs why on failure; the array is unchanged.
     bool LoadFromFiles(const std::vector<juce::File>& files);
 
+    // The same, from encoded images already in memory (a project asset's bytes). `names` label the layers in the log.
+    bool LoadFromMemory(const std::vector<juce::MemoryBlock>& images, const std::vector<juce::String>& names);
+
     // Uploads tightly packed RGBA8 layers already in memory: `layers` images of width x height, one after another.
     bool CreateFromPixels(int width, int height, int layers, const std::uint8_t* rgba);
 

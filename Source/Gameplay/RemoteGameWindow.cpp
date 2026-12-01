@@ -107,6 +107,7 @@ private:
         if (diagnosticFile_ != juce::File{} && (++diagnosticFrame_ % 6 == 0)) {
             auto snapshot = client_.Inspect();
             Put(snapshot, "generatedMeshes", viewport_.GeneratedMeshCount());
+            Put(snapshot, "installedMaterials", viewport_.MaterialDiagnostics());
             const auto draw = viewport_.LastDrawStats();
             Put(snapshot, "drawCalls", draw.drawCalls);
             Put(snapshot, "instancedDraws", draw.instancedDraws);

@@ -133,6 +133,14 @@ public:
     bool GameUiRay(juce::Point<float> position,juce::Vector3D<float>& origin,juce::Vector3D<float>& direction) const
     { return desktopRay(position,origin,direction); }
     int GameUiTextures() const { return gameUiTextureCount_.load(std::memory_order_relaxed); }
+    // What the last load of the project's material graph assets found: {"materials", "usable", "failed", "problems"}.
+    [[nodiscard]] juce::var MaterialDiagnostics() const
+    {
+        const std::lock_guard<std::mutex> lock(materialDiagnosticsMutex_);
+        return materialDiagnostics_;
+    }
+    // Reads the project's (or package's) material graph assets and installs each as a named material in the catalog. Message thread.
+    void ResolveMaterialAssets(const assets::GameResources& resources);
     [[nodiscard]] int GeneratedMeshCount() const noexcept { return generatedMeshCount_.load(std::memory_order_relaxed); }
     // What the last drawn frame cost: mesh draws issued, how many of them were instanced, the objects they stood for, and the
     // CPU time of the mesh pass in microseconds (command submission, not GPU time).
@@ -356,6 +364,11 @@ private:
     assets::GameResources packageResources_;
     juce::File packageCache_;
     bool packageResolvePending_{};
+    // Material graph assets installed into the catalog, by name -> asset version, so a scene reopen does not rebuild what is
+    // already there; and what loading them found, for diagnostics.
+    std::map<juce::String, juce::String> installedMaterials_;
+    mutable std::mutex materialDiagnosticsMutex_;
+    juce::var materialDiagnostics_;
     std::set<std::pair<juce::String,juce::String>> resolvedPackagePacks_;
     const creation::assets::ProjectSession* pendingProjectSession_ = nullptr;
     const creation::suite::SuiteSettings* pendingSuiteSettings_ = nullptr;

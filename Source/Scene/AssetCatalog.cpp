@@ -505,23 +505,96 @@ std::shared_ptr<gl::Texture2D> AssetCatalog::GetOrLoadTexture(const juce::File& 
     return slot;
 }
 
-std::shared_ptr<gl::Texture2DArray> AssetCatalog::GetOrLoadLayerSet(const std::vector<std::string>& paths)
+bool AssetCatalog::InstallMaterial(const material::LoadedMaterial& loaded, const assets::GameResources& resources, std::vector<std::string>& problems)
 {
-    std::string key;
-    for (const auto& path : paths) key += path + '\n';
-    {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        if (const auto it = loadedLayerSets_.find(key); it != loadedLayerSets_.end()) return it->second;
+    const auto fail = [&](const std::string& what) { problems.push_back("Material \"" + loaded.name.toStdString() + "\": " + what); };
+    if (!loaded.compiled.ok || loaded.graph == nullptr) {
+        fail("it did not load or compile, so it was not installed.");
+        for (const auto& problem : loaded.problems) fail(problem);
+        return false;
     }
-    std::vector<juce::File> files;
-    for (const auto& path : paths) files.emplace_back(juce::String(path));
-    auto layerSet = std::make_shared<gl::Texture2DArray>();
-    if (!layerSet->LoadFromFiles(files)) return nullptr;
+    bool complete = true;
+    auto target = GetOrCreateMaterial(loaded.name);
+    target->compiledMaterialSource = juce::String(loaded.compiled.source.declarations) + "\n" + juce::String(loaded.compiled.source.evaluateFunction)
+                                   + "\n" + juce::String(loaded.compiled.source.vertexFunction);
+    target->savedGraphSource = loaded.graphText;
+    target->parameterFloatValues.clear();
+    target->parameterColorValues.clear();
+    for (const auto& param : loaded.compiled.source.parameters) {
+        if (param.type == node_system::DataType::Color)
+            target->parameterColorValues[param.name] = { param.defaultColor.x, param.defaultColor.y, param.defaultColor.z };
+        else
+            target->parameterFloatValues[param.name] = param.defaultFloat;
+    }
 
-    const std::lock_guard<std::mutex> lock(mutex_);
-    auto& slot = loadedLayerSets_[key];
-    if (slot == nullptr) slot = std::move(layerSet);
-    return slot;
+    // Reference text -> resolution, as the library already worked it out.
+    const auto resolutionOf = [&](const std::string& reference) -> const material::ResolvedReference* {
+        for (const auto& resolved : loaded.references) if (resolved.reference == reference) return &resolved;
+        return nullptr;
+    };
+    const auto textureOf = [&](const std::string& reference, juce::MemoryBlock& bytes, juce::String& version) {
+        const auto* resolved = resolutionOf(reference);
+        std::string error;
+        if (resolved == nullptr || !material::ReadTexture(resources, *resolved, bytes, error)) {
+            fail(resolved == nullptr ? "the texture reference \"" + reference + "\" was not resolved." : error);
+            return false;
+        }
+        version = (resolved->asset->versionId.isEmpty() ? resolved->asset->id : resolved->asset->versionId) + "#" + juce::String(resolved->asset->revision); // a re-saved texture keeps its version id
+        return true;
+    };
+
+    target->textureBindings.clear();
+    target->layerBindings.clear();
+    for (const auto& slot : loaded.compiled.source.textures) {
+        juce::MemoryBlock bytes;
+        juce::String version;
+        if (!textureOf(slot.path, bytes, version)) { complete = false; continue; }
+        const std::string key = "asset:" + version.toStdString();
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (const auto it = loadedTextures_.find(key); it != loadedTextures_.end()) { target->textureBindings[slot.uniformName] = it->second; continue; }
+        }
+        auto texture = std::make_shared<gl::Texture2D>();
+        if (!texture->LoadFromMemory(bytes.getData(), bytes.getSize(), juce::String(slot.path))) {
+            fail("the image of " + slot.path + " could not be decoded.");
+            complete = false;
+            continue;
+        }
+        const std::lock_guard<std::mutex> lock(mutex_);
+        auto& cached = loadedTextures_[key];
+        if (cached == nullptr) cached = std::move(texture);
+        target->textureBindings[slot.uniformName] = cached;
+    }
+    for (const auto& set : loaded.compiled.source.layerSets) {
+        std::vector<juce::MemoryBlock> images;
+        std::vector<juce::String> names;
+        std::string key = "layers:";
+        bool ready = true;
+        for (const auto& reference : set.paths) {
+            juce::MemoryBlock bytes;
+            juce::String version;
+            if (!textureOf(reference, bytes, version)) { ready = false; continue; }
+            images.push_back(std::move(bytes));
+            names.push_back(juce::String(reference));
+            key += version.toStdString() + "\n";
+        }
+        if (!ready) { complete = false; continue; }
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (const auto it = loadedLayerSets_.find(key); it != loadedLayerSets_.end()) { target->layerBindings[set.uniformName] = it->second; continue; }
+        }
+        auto layerSet = std::make_shared<gl::Texture2DArray>();
+        if (!layerSet->LoadFromMemory(images, names)) {
+            fail("the layer set " + set.uniformName + " could not be built from its images.");
+            complete = false;
+            continue;
+        }
+        const std::lock_guard<std::mutex> lock(mutex_);
+        auto& cached = loadedLayerSets_[key];
+        if (cached == nullptr) cached = std::move(layerSet);
+        target->layerBindings[set.uniformName] = cached;
+    }
+    return complete;
 }
 
 bool AssetCatalog::AssignMaterial(const juce::String& meshAssetName, const juce::String& materialName) {

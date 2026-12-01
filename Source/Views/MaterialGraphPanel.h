@@ -7,6 +7,8 @@
 #include <creation/node_editor_ui/NodeInspector.h>
 #include <creation/node_editor_ui/NodePalette.h>
 
+#include <creation/assets/ProjectSession.h>
+
 #include "node_system/graph.h"
 #include "node_system/type_registry.h"
 
@@ -39,18 +41,28 @@ namespace ce::views
 // convention Unreal/Blender use (there's always something to look at and
 // edit from, never an empty canvas).
 //
-// Scope note: this panel edits ONE graph in memory for the session. It
-// does not yet persist/reload a DIFFERENT named material's own graph
-// (node layout, wiring) -- Compile saves the compiled shader+parameters
-// onto the named material's live Material object (which every mesh slot
-// referencing it shares), but switching to edit a different existing
-// material's graph from scratch is a separate, not-yet-built piece
-// (would need each material's graph serialized via .frgraph and reloaded
-// on open, not just its compiled output).
+// Persistence. "Compile and Save" stores the graph as a named material asset in the open project's VFS (ce::material::
+// SaveMaterialAsset: node layout, wiring and values in the shared .frgraph form, with the textures it references listed as
+// the asset's dependencies), then reads it back through the same loader the Player and the Server use and installs it into
+// the viewport's catalog as the named material. "Open" reloads any saved material graph, so a graph survives closing the
+// editor. Textures are chosen from the project's own texture assets and referenced as `asset:<id>`; the panel never opens a
+// file dialog and a file path in a texture slot is reported, not loaded. See docs/MATERIAL_GRAPH_ASSETS.md.
 class MaterialGraphPanel final : public juce::Component, public juce::DragAndDropContainer
 {
 public:
-    explicit MaterialGraphPanel(ViewportComponent& viewport);
+    // What the panel needs from the editor: the open project (null or invalid when none) and the active game's asset root,
+    // under which materials are stored (empty when no game is active).
+    struct Host
+    {
+        std::function<creation::assets::ProjectSession*()> session;
+        std::function<juce::String()> assetRoot;
+    };
+
+    MaterialGraphPanel(ViewportComponent& viewport, Host host);
+
+    // Re-reads the project's saved materials and texture assets into the pickers.
+    void refreshLists();
+    void visibilityChanged() override;
 
     void resized() override;
     void paint(juce::Graphics& g) override;
@@ -59,8 +71,21 @@ private:
     void buildDefaultGraph();
     void compileAndSave();
     void assignToMesh();
+    void openSelected();
+    void newGraph();
+    void insertTextureReference();
+    void Report(const juce::String& text, juce::uint32 colour);
 
     ViewportComponent& viewport_;
+    Host host_;
+    node_system::NodeId selectedNode_ = 0;
+    std::vector<juce::String> savedMaterialPaths_;
+    std::vector<juce::String> textureAssetReferences_;
+    juce::ComboBox savedMaterials_;
+    juce::TextButton openButton_ { "Open" };
+    juce::TextButton newButton_ { "New" };
+    juce::ComboBox textureAssets_;
+    juce::TextButton useTextureButton_ { "Use texture" };
     node_system::NodeTypeRegistry registry_;
     node_system::Graph graph_ { "Material", node_system::GraphTarget::Material };
 

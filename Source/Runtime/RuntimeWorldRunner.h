@@ -4,6 +4,7 @@
 
 #include <juce_data_structures/juce_data_structures.h>
 
+#include "Material/MaterialAssets.h"
 #include "Project/EngineGameDocument.h"
 
 namespace ce::assets { struct GameResources; }
@@ -23,6 +24,9 @@ struct RuntimeGameSource
     std::function<bool(const std::string&)> assetExists;
     std::function<bool(const std::string&, std::string&)> readModule;
     std::vector<std::string> comboNames;
+    // The game's material graph assets, compiled and with their texture references resolved (no GL needed). Empty for a source
+    // with none.
+    std::function<material::MaterialLibrary()> loadMaterials;
 };
 
 RuntimeGameSource FromResources(assets::GameResources,project::GameDocumentInfo);
@@ -69,9 +73,15 @@ public:
     [[nodiscard]] const juce::String& LastError() const noexcept { return error_; }
     [[nodiscard]] bool IsPlaying() const noexcept { return playing_; }
     [[nodiscard]] float StepSeconds() const noexcept { return stepSeconds_; }
+    // The material graph assets the game was started with and what loading them found. Problems do not stop the world: a
+    // material with an unresolvable texture is reported here and in the log, and the rest of the world runs.
+    [[nodiscard]] const material::MaterialLibrary& Materials() const noexcept { return materials_; }
+    [[nodiscard]] juce::var MaterialDiagnostics() const { return materials_.Describe(); }
 
 private:
     bool LoadBehaviors();
+    void LoadMaterials();
+    material::MaterialLibrary materials_;
     bool preloadAllBehaviors_ = false;
     void ApplyTransition(const Hooks& hooks);
 

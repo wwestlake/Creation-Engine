@@ -44,7 +44,8 @@ RuntimeGameSource FromResources(assets::GameResources resources,project::GameDoc
             source=data.toString().toStdString();
             return true;
         },
-        resources ? input::InputBindingDocumentStore::listComboNames(resources,game) : std::vector<std::string>{}
+        resources ? input::InputBindingDocumentStore::listComboNames(resources,game) : std::vector<std::string>{},
+        [resources]{ return material::LoadMaterialLibrary(resources); }
     };
 }
 
@@ -106,6 +107,7 @@ bool RuntimeWorldRunner::Start(RuntimeGameSource source, project::SceneDocumentI
             physics_.ResetTimeline();
     }
 
+    if (error_.isEmpty()) LoadMaterials();
     if (error_.isEmpty() && LoadBehaviors() && (!prepareHost || prepareHost(error_))) {
         frust_.beginPlay(static_cast<std::int64_t>(initialTick));
         playing_ = true;
@@ -144,6 +146,15 @@ void RuntimeWorldRunner::Stop()
     pendingScene_.clear();
     scene_ = {};
     source_ = {};
+}
+
+void RuntimeWorldRunner::LoadMaterials()
+{
+    materials_ = source_.loadMaterials ? source_.loadMaterials() : material::MaterialLibrary{};
+    for (const auto& problem : materials_.problems) juce::Logger::writeToLog("Djehuti Engine materials: " + juce::String(problem));
+    for (const auto& loaded : materials_.materials)
+        for (const auto& problem : loaded.problems)
+            juce::Logger::writeToLog("Djehuti Engine materials: material \"" + loaded.name + "\": " + juce::String(problem));
 }
 
 bool RuntimeWorldRunner::LoadBehaviors()

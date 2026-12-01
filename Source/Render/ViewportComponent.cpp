@@ -442,10 +442,45 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         if (!packageResources_) creation::assets::AssetMaterializer::releaseLease(lease,releaseError);
     }
 
+    ResolveMaterialAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session));
+
     // A scene load or project-asset resolution changes the set of meshes
     // available to the renderer. In edit mode snapshots are event-driven,
     // so this must explicitly request the first post-load publication.
     MarkFrameSnapshotDirty();
+}
+
+void ViewportComponent::ResolveMaterialAssets(const assets::GameResources& resources)
+{
+    if (!resources) return;
+    auto library = material::LoadMaterialLibrary(resources);
+    std::vector<std::string> problems;
+    for (const auto& loaded : library.materials) {
+        for (const auto& problem : loaded.problems) problems.push_back("Material \"" + loaded.name.toStdString() + "\": " + problem);
+        // Saving a material again keeps its version id and bumps its revision, so both say whether what is installed is current.
+        const auto version = (loaded.asset.versionId.isEmpty() ? loaded.asset.id : loaded.asset.versionId) + "#" + juce::String(loaded.asset.revision);
+        if (!loaded.compiled.ok) continue;
+        if (const auto installed = installedMaterials_.find(loaded.name); installed != installedMaterials_.end() && installed->second == version && loaded.problems.empty())
+            continue;
+        std::vector<std::string> installProblems;
+        bool complete = false;
+        RunOnGLThread([&] { complete = assetCatalog_.InstallMaterial(loaded, resources, installProblems); }, true);
+        // Problems with a reference were already listed by the library; what installing adds is what could not be read or decoded.
+        for (const auto& problem : installProblems)
+            if (std::find(problems.begin(), problems.end(), problem) == problems.end() && loaded.problems.empty()) problems.push_back(problem);
+        if (complete) installedMaterials_[loaded.name] = version;
+        else installedMaterials_.erase(loaded.name);
+    }
+    for (const auto& problem : library.problems) problems.push_back(problem);
+    for (const auto& problem : problems) diagnostics::EngineLog::Error("Material", juce::String(problem));
+    auto description = library.Describe();
+    if (auto* object = description.getDynamicObject()) {
+        juce::Array<juce::var> messages;
+        for (const auto& problem : problems) messages.add(juce::String(problem));
+        object->setProperty("problems", messages);
+    }
+    const std::lock_guard<std::mutex> lock(materialDiagnosticsMutex_);
+    materialDiagnostics_ = description;
 }
 
 void ViewportComponent::resolvePendingProjectAssetsOnMessageThread()

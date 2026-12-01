@@ -1,5 +1,6 @@
 #include "Exporter.h"
 #include "GameUi/GameUi.h"
+#include "Material/MaterialAssets.h"
 #include "Gameplay/GameplayProtocol.h"
 #include "Gameplay/SpatialWorld.h"
 #include <creation/services/SuiteVfsServiceClient.h>
@@ -293,6 +294,21 @@ struct Discovery {
             for (const auto& descriptor : resources.catalog->assets)
                 if ((descriptor.logicalPath.startsWith(gameRoot) || descriptor.logicalPath.startsWith(codeRoot)) &&
                     !PrivatePath(descriptor.logicalPath) && !asset(&descriptor,error)) return false;
+        // Material graphs are exported with every texture they reference. A graph whose reference does not resolve would ship a
+        // material that cannot render, so it stops the export and says which material and which reference.
+        {
+            const auto materials=material::LoadMaterialLibrary(resources);
+            for (const auto& loaded : materials.materials) {
+                if (!loaded.asset.logicalPath.startsWith(gameRoot)) continue;
+                if (!loaded.problems.empty()) {
+                    error="The material \""+loaded.name+"\" cannot be exported: "+juce::String(loaded.problems.front())+
+                          (loaded.problems.size()>1 ? " (and "+juce::String(static_cast<int>(loaded.problems.size())-1)+" more)." : juce::String());
+                    return false;
+                }
+                for (const auto& reference : loaded.references)
+                    if (!asset(reference.asset ? resources.find(reference.asset->id,reference.asset->versionId) : nullptr,error)) return false;
+            }
+        }
         for (const auto& key : projectPaths) {
             if ((!key.startsWith(gameRoot) && !key.startsWith(codeRoot)) || PrivatePath(key)) continue;
             if (!path(key,error)) return false;
