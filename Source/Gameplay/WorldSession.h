@@ -62,6 +62,9 @@ using Poses = std::map<juce::String, Pose>;
 
 Message EncodePoses(const Poses& poses);
 bool DecodePoses(const Message& message, Poses& poses);
+// A client's frame: the absolute (double) position its poses and documents are relative to. Whole metres, so it is exact.
+Message EncodeOrigin(const engine::DVec3& origin);
+bool DecodeOrigin(const Message& message, engine::DVec3& origin);
 
 class WorldSession final
 {
@@ -74,6 +77,8 @@ public:
                const std::function<bool(juce::String&)>& prepareHost = {});
     bool Stop();
     bool CheckpointNow();
+    void PlaceRestoredEntities();
+    void PublishRenderView();
 
     bool Listen(const juce::String& address, int port, juce::String& error);
     void Pump();
@@ -120,6 +125,9 @@ private:
         std::deque<std::string> spatialOutput;
         Clock::time_point spatialDeadline{};
         std::uint64_t spatialGeneration = 0;
+        // The frame this client's poses are relative to; moved (with a full resynchronization) when the player has walked far from it.
+        engine::DVec3 frameOrigin{};
+        bool frameSet = false;
     };
 
     void Event(const Transport::Event& event);
@@ -164,7 +172,8 @@ private:
     void AssignIdentities();
     juce::ValueTree Snapshot() const;
     void RestoreBodyMotion(const juce::ValueTree& document);
-    Poses CapturePoses() const;
+    // Poses in the authoritative coordinates narrowed to float; `absolutes` receives each entity's exact absolute position.
+    Poses CapturePoses(std::map<juce::String, engine::DVec3>* absolutes = nullptr) const;
 
     engine::World& world_;
     physics::PhysicsWorld& physics_;

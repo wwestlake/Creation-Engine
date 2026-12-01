@@ -7,6 +7,7 @@
 #include <juce_opengl/juce_opengl.h>
 
 #include "Scene/Components.h"
+#include "engine/zones.h"
 
 namespace ce::scene {
 
@@ -50,8 +51,18 @@ inline juce::Matrix3D<float> WorldModelMatrix(const entt::registry& registry, en
         const auto* local = registry.try_get<const Transform>(current);
         const auto localMatrix = local != nullptr ? ToModelMatrix(*local) : identity;
         const auto* parent = registry.try_get<const Parent>(current);
-        if (parent == nullptr || parent->value == entt::null)
+        if (parent == nullptr || parent->value == entt::null) {
+            // A host drawing zones sees a root entity in its zone's local coordinates; map it into the viewer's zone.
+            const auto* view = registry.ctx().find<engine::RenderZoneView>();
+            const auto* member = view != nullptr ? registry.try_get<const engine::ZoneMember>(current) : nullptr;
+            if (member != nullptr && member->zone < view->zones.size() && !view->zones[member->zone].identity) {
+                const auto& m = view->zones[member->zone].m;
+                const juce::Matrix3D<float> zoneToViewer(m[0], m[1], m[2], m[3], m[4], m[5], m[6], m[7],
+                                                          m[8], m[9], m[10], m[11], m[12], m[13], m[14], m[15]);
+                return zoneToViewer * localMatrix;
+            }
             return localMatrix;
+        }
 
         return self(self, parent->value) * localMatrix;
     };

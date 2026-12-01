@@ -29,6 +29,17 @@ struct WorldPosition {
     DVec3 position;
 };
 
+// Published into the registry's context by the owner of a zone manager, for hosts that draw the registry: maps each zone's local
+// coordinates into the viewer's zone. `identity` entries (the viewer's own zone) need no change.
+struct RenderZoneView {
+    struct Entry {
+        float m[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+        bool identity = true;
+    };
+    std::vector<Entry> zones;
+    std::uint32_t viewer = 0;
+};
+
 // Marks an entity (a player, usually) whose movement drives its zone: when it strays too far from the zone origin the zone
 // frame is rebased to it, so everything near it keeps small local coordinates.
 struct ZoneAnchor {};
@@ -60,7 +71,21 @@ public:
     void SetMoveHook(MoveHook hook) { moveHook_ = std::move(hook); }
 
     // Spatial bodies give frames a surface to stand on (local +Y away from the centre) and size the zone distances.
-    void AddBody(const SpatialBody& body) { bodies_.push_back(body); }
+    // A body with an id already registered is replaced (its zones keep pointing at the same entry).
+    void AddBody(const SpatialBody& body)
+    {
+        for (auto& existing : bodies_)
+            if (existing.id == body.id) { existing = body; return; }
+        bodies_.push_back(body);
+    }
+    [[nodiscard]] const SpatialBody* BodyById(std::int64_t id) const noexcept
+    {
+        for (const auto& body : bodies_) if (body.id == id) return &body;
+        return nullptr;
+    }
+    // Called when a zone is created or reused: lets the owner set per-zone state (gravity) from the zone's body, or defaults.
+    using CreatedHook = std::function<void(std::uint32_t zone, const SpatialBody* body)>;
+    void SetCreatedHook(CreatedHook hook) { createdHook_ = std::move(hook); }
     [[nodiscard]] const SpatialBody* BodyAt(DVec3 world) const noexcept
     {
         const SpatialBody* best = nullptr;
@@ -75,6 +100,34 @@ public:
 
     [[nodiscard]] std::size_t ZoneCount() const noexcept { return zones_.size(); }
     [[nodiscard]] const Frame& FrameOf(std::uint32_t zone) const noexcept { return zones_[zone < zones_.size() ? zone : 0].frame; }
+
+    // How a host that draws the shared registry sees the zones: each other zone's local coordinates mapped into the viewer's
+    // zone (column-major 4x4, single precision, small because the zones near the viewer are near it). A zone is a computational
+    // partition, so what is drawn must not depend on which zone something happens to be in.
+    [[nodiscard]] RenderZoneView BuildRenderView(std::uint32_t viewer) const
+    {
+        RenderZoneView view;
+        view.viewer = viewer;
+        view.zones.resize(zones_.size());
+        const Frame& from = FrameOf(viewer);
+        for (std::size_t z = 0; z < zones_.size(); ++z) {
+            if (z == viewer || (z != 0 && !zones_[z].alive)) continue;
+            const Frame& frame = zones_[z].frame;
+            const DVec3 t = from.rotation.Conjugate().Rotate(frame.origin - from.origin);
+            const DQuat r = from.rotation.Conjugate() * frame.rotation;
+            const DVec3 columns[3] = {r.Rotate({1, 0, 0}), r.Rotate({0, 1, 0}), r.Rotate({0, 0, 1})};
+            auto& entry = view.zones[z];
+            entry.identity = false;
+            for (int c = 0; c < 3; ++c) {
+                entry.m[c * 4 + 0] = static_cast<float>(columns[c].x);
+                entry.m[c * 4 + 1] = static_cast<float>(columns[c].y);
+                entry.m[c * 4 + 2] = static_cast<float>(columns[c].z);
+                entry.m[c * 4 + 3] = 0.0f;
+            }
+            entry.m[12] = static_cast<float>(t.x); entry.m[13] = static_cast<float>(t.y); entry.m[14] = static_cast<float>(t.z); entry.m[15] = 1.0f;
+        }
+        return view;
+    }
     [[nodiscard]] bool Exists(std::uint32_t zone) const noexcept { return zone < zones_.size() && zones_[zone].alive; }
 
     // The zone that should hold a point: the nearest zone within range, else a new one centred on the point. Returns nullopt
@@ -92,10 +145,12 @@ public:
         }
         if (best) return best;
         for (std::uint32_t i = 1; i < zones_.size(); ++i) // reuse a freed slot
-            if (!zones_[i].alive) { zones_[i] = NewZone(world, body); return i; }
+            if (!zones_[i].alive) { zones_[i] = NewZone(world, body); if (createdHook_) createdHook_(i, body); return i; }
         if (zones_.size() >= limits_.maximumZones) return std::nullopt;
         zones_.push_back(NewZone(world, body));
-        return static_cast<std::uint32_t>(zones_.size() - 1);
+        const auto created = static_cast<std::uint32_t>(zones_.size() - 1);
+        if (createdHook_) createdHook_(created, body);
+        return created;
     }
 
     // Puts an entity at an absolute position: finds or creates its zone and sets ZoneMember, Transform and WorldPosition. The
@@ -159,6 +214,7 @@ public:
         }
         // The hooks take the registry lock themselves.
         for (const auto& [zone, shift] : shifts) ApplyShift(world, zone, shift);
+        MergeNearbyZones(world);
 
         // Which zones have an anchor, how many entities each holds, and every entity that should change zone.
         std::vector<bool> anchored(zones_.size(), false);
@@ -167,9 +223,12 @@ public:
         {
             std::lock_guard lock(world.RegistryMutex());
             auto& registry = world.Registry();
+            std::vector<std::uint32_t> anchorCount(zones_.size(), 0);
             for (const auto entity : registry.view<ZoneAnchor>()) {
                 const auto* member = registry.try_get<ZoneMember>(entity);
-                anchored[member != nullptr ? member->zone : 0] = true;
+                const std::uint32_t zone = member != nullptr ? member->zone : 0;
+                anchored[zone] = true;
+                ++anchorCount[zone];
             }
             for (const auto entity : registry.view<WorldPosition, Transform>()) {
                 const auto* member = registry.try_get<ZoneMember>(entity);
@@ -178,9 +237,15 @@ public:
                 const DVec3 absolute = FrameOf(zone).ToWorldPoint(transform.position);
                 registry.get<WorldPosition>(entity).position = absolute;
                 ++population[zone];
-                if (zone == 0 || registry.all_of<ZoneAnchor>(entity)) continue;
+                const bool anchor = registry.all_of<ZoneAnchor>(entity);
                 const auto& p = transform.position;
                 const double distance = std::sqrt(double(p.x) * p.x + double(p.y) * p.y + double(p.z) * p.z);
+                // An anchor that has wandered far from a zone it shares with others is split out into a zone of its own.
+                if (anchor) {
+                    if (anchorCount[zone] > 1 && distance > RadiusFor(zones_[zone].body) * 1.5) candidates.emplace_back(entity, absolute);
+                    continue;
+                }
+                if (zone == 0 && !limits_.rebaseZoneZero) continue;
                 // Left far behind its zone origin, or sitting in a zone nobody is in and now within reach of one that has a player.
                 if (distance > RadiusFor(zones_[zone].body) * 1.5 || (!anchored[zone] && NearestAnchored(absolute, anchored).has_value()))
                     candidates.emplace_back(entity, absolute);
@@ -205,6 +270,47 @@ public:
         for (std::uint32_t zone = 1; zone < zones_.size(); ++zone)
             if (zones_[zone].alive && zone < population.size() && population[zone] == 0 && !anchored[zone]) zones_[zone].alive = false;
         return rebases;
+    }
+
+    // Players (anchors) whose zones overlap in space must share one zone, or they could not touch each other: collision is
+    // per zone. When two anchored zones' anchors come within half a zone radius, the higher zone is merged into the lower.
+    void MergeNearbyZones(World& world)
+    {
+        struct Anchor { std::uint32_t zone; DVec3 position; };
+        std::vector<Anchor> anchors;
+        {
+            std::lock_guard lock(world.RegistryMutex());
+            auto& registry = world.Registry();
+            for (const auto entity : registry.view<ZoneAnchor, Transform>()) {
+                const auto* member = registry.try_get<ZoneMember>(entity);
+                const std::uint32_t zone = member != nullptr ? member->zone : 0;
+                anchors.push_back({zone, FrameOf(zone).ToWorldPoint(registry.get<Transform>(entity).position)});
+            }
+        }
+        for (std::size_t i = 0; i < anchors.size(); ++i)
+            for (std::size_t j = i + 1; j < anchors.size(); ++j) {
+                const std::uint32_t a = std::min(anchors[i].zone, anchors[j].zone), b = std::max(anchors[i].zone, anchors[j].zone);
+                if (a == b || !Exists(a) || !Exists(b) || zones_[a].body != zones_[b].body) continue;
+                if (Length(anchors[i].position - anchors[j].position) > RadiusFor(zones_[a].body) * 0.5) continue;
+                if (MergeInto(world, a, b)) {
+                    for (auto& anchor : anchors) if (anchor.zone == b) anchor.zone = a;
+                }
+            }
+    }
+
+    // Moves everything in zone `from` into zone `into`. The emptied zone is released by the next Update.
+    bool MergeInto(World& world, std::uint32_t into, std::uint32_t from)
+    {
+        std::vector<entt::entity> members;
+        {
+            std::lock_guard lock(world.RegistryMutex());
+            auto& registry = world.Registry();
+            for (const auto entity : registry.view<ZoneMember>())
+                if (registry.get<ZoneMember>(entity).zone == from) members.push_back(entity);
+        }
+        bool all = true;
+        for (const auto entity : members) all = Reassign(world, entity, into) && all;
+        return all;
     }
 
     // Moves an entity into another zone, keeping its absolute position: the move hook (physics) or the default shift re-expresses
@@ -298,5 +404,6 @@ private:
     std::deque<SpatialBody> bodies_; // stable addresses: zones point at their body
     ShiftHook shiftHook_;
     MoveHook moveHook_;
+    CreatedHook createdHook_;
 };
 } // namespace ce::engine

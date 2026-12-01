@@ -73,7 +73,9 @@ juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world)
         {
             juce::ValueTree tNode("Transform");
             // An entity with an absolute position saves that (double) position, not its zone-local one.
-            if (const auto* absolute = reg.try_get<ce::engine::WorldPosition>(entity)) {
+            // (Only an entity a zone manager has placed: a bare WorldPosition from a load is not kept current by editors.)
+            const auto* absolute = reg.all_of<ce::engine::ZoneMember>(entity) ? reg.try_get<ce::engine::WorldPosition>(entity) : nullptr;
+            if (absolute != nullptr) {
                 tNode.setProperty("posX", absolute->position.x, nullptr);
                 tNode.setProperty("posY", absolute->position.y, nullptr);
                 tNode.setProperty("posZ", absolute->position.z, nullptr);
@@ -299,8 +301,7 @@ bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::Val
             t.scale.y = static_cast<float>(tNode.getProperty("scaleY", 1.0));
             t.scale.z = static_cast<float>(tNode.getProperty("scaleZ", 1.0));
             reg.emplace<Transform>(entity, t);
-            if (zones != nullptr)
-                absolutePlacements.emplace_back(entity, ce::engine::DVec3{static_cast<double>(tNode.getProperty("posX", 0.0)),
+            absolutePlacements.emplace_back(entity, ce::engine::DVec3{static_cast<double>(tNode.getProperty("posX", 0.0)),
                                                                           static_cast<double>(tNode.getProperty("posY", 0.0)),
                                                                           static_cast<double>(tNode.getProperty("posZ", 0.0))});
         }
@@ -479,10 +480,12 @@ bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::Val
     }
 
     // Root entities take their place in the world by absolute position; children stay local to their parent.
-    if (zones != nullptr)
-        for (const auto& [entity, absolute] : absolutePlacements)
-            if (!reg.all_of<Parent>(entity) || reg.all_of<SceneRoot>(reg.get<Parent>(entity).value))
-                if (!zones->PlaceLocked(reg, entity, absolute)) return false;
+    // Without a zone manager the absolute position is kept as WorldPosition; the owner places it into a zone (the session does).
+    for (const auto& [entity, absolute] : absolutePlacements)
+        if (!reg.all_of<Parent>(entity) || reg.all_of<SceneRoot>(reg.get<Parent>(entity).value)) {
+            if (zones != nullptr) { if (!zones->PlaceLocked(reg, entity, absolute)) return false; }
+            else reg.emplace_or_replace<ce::engine::WorldPosition>(entity, ce::engine::WorldPosition{absolute});
+        }
     return true;
 }
 }

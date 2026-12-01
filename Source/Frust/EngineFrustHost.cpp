@@ -96,6 +96,9 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_runtime_entity_create", reinterpret_cast<void*>(&EngineFrustHost::createRuntimeEntity));
     runtime.registerHostFunction("engine_runtime_entity_destroy", reinterpret_cast<void*>(&EngineFrustHost::destroyRuntimeEntity));
     runtime.registerHostFunction("engine_runtime_entity_move", reinterpret_cast<void*>(&EngineFrustHost::moveRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_entity_position", reinterpret_cast<void*>(&EngineFrustHost::entityPosition));
+    runtime.registerHostFunction("engine_body_define", reinterpret_cast<void*>(&EngineFrustHost::defineBody));
+    runtime.registerHostFunction("engine_body_at", reinterpret_cast<void*>(&EngineFrustHost::bodyAt));
     runtime.registerHostFunction("engine_geometry_begin", reinterpret_cast<void*>(&EngineFrustHost::geometryBegin));
     runtime.registerHostFunction("engine_geometry_vertex", reinterpret_cast<void*>(&EngineFrustHost::geometryVertex));
     runtime.registerHostFunction("engine_geometry_index", reinterpret_cast<void*>(&EngineFrustHost::geometryIndex));
@@ -677,6 +680,21 @@ bool EngineFrustHost::moveRuntimeEntity(const char* id, double x, double y, doub
 {
     auto* host = callbackHost();
     return host && id && host->spatial_.transform && host->spatial_.transform(id, x, y, z);
+}
+double EngineFrustHost::entityPosition(const char* id, std::int64_t axis)
+{
+    auto* host = callbackHost();
+    return host && id && axis >= 0 && axis <= 2 && host->zones_.entityPosition ? host->zones_.entityPosition(id, axis) : 0.0;
+}
+bool EngineFrustHost::defineBody(std::int64_t id, double x, double y, double z, double extent, double gravity)
+{
+    auto* host = callbackHost();
+    return host && host->zones_.defineBody && host->zones_.defineBody(id, x, y, z, extent, gravity);
+}
+std::int64_t EngineFrustHost::bodyAt(double x, double y, double z)
+{
+    auto* host = callbackHost();
+    return host && host->zones_.bodyAt ? host->zones_.bodyAt(x, y, z) : -1;
 }
 bool EngineFrustHost::geometryBegin(const char* id, std::int64_t kind, const char* material)
 {

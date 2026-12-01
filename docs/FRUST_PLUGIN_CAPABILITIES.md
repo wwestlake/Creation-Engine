@@ -10,7 +10,10 @@ capabilities registered by `EngineFrustHost`.
 | --- | --- | --- |
 | `engine_current_tick` | `() -> i64` | Reads the authoritative simulation tick. |
 | `engine_first_transform_entity` | `() -> i64` | Returns the first entity with an Engine transform, or `-1`. |
-| `engine_set_position_x` | `(entity: i64, position_x: i64) -> i64` | Sets an entity X position and returns `1` on success. |
+| `engine_set_position_x` | `(entity: i64, position_x: i64) -> i64` | Sets an entity's X position **in its zone's local frame** (single precision, whole metres) and returns `1` on success. The authoritative absolute position follows on the next tick. Use `engine_runtime_entity_move` for absolute placement. |
+| `engine_runtime_entity_position` | `(id: String, axis: i64) -> f64` | Reads a player's authoritative absolute position (axis 0, 1, 2 for X, Y, Z) in double precision, or `0.0` when unknown. |
+| `engine_body_define` | `(id: i64, x: f64, y: f64, z: f64, extent: f64, gravity: f64) -> bool` | Defines a spatial body (a planet or moon) by centre, radius and surface gravity in m/s². Zones on it take its gravity. Define bodies before content that stands on them. |
+| `engine_body_at` | `(x: f64, y: f64, z: f64) -> i64` | Returns the id of the body whose influence contains the absolute position, or `-1`. |
 | `engine_active_game_id` | `() -> String` | Returns the active Game ID. |
 | `engine_active_scene_id` | `() -> String` | Returns the active Scene ID. |
 | `engine_request_scene_transition` | `(scene_reference: String) -> i64` | Queues a transition to a Scene in the active Game. The reference can be the Scene ID or its authored name. |

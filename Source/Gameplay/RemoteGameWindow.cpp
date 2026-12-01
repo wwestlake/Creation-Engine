@@ -138,6 +138,18 @@ private:
                 client_.Disconnect();
                 return;
             }
+            {
+                // The document carries absolute (double) positions. This client works in its server-given frame, so every
+                // root entity is placed relative to the frame's origin before it is narrowed to single precision.
+                std::lock_guard lock(world_.RegistryMutex());
+                auto& registry = world_.Registry();
+                const auto origin = client_.Origin();
+                for (const auto entity : registry.view<engine::WorldPosition, engine::Transform>()) {
+                    const auto offset = registry.get<engine::WorldPosition>(entity).position - origin;
+                    registry.get<engine::Transform>(entity).position = {static_cast<float>(offset.x), static_cast<float>(offset.y), static_cast<float>(offset.z)};
+                }
+                registry.clear<engine::WorldPosition>();
+            }
             if (deployment_ || project_.isValid()) viewport_.ResolveProjectAssets(project_, suite_);
             interactions_.select(entt::null);
             installed_ = client_.Baseline();

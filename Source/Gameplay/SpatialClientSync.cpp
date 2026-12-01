@@ -16,12 +16,13 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
     if (!base) return false;
     if (*base <= baseline_) return true;
     if (type == "spatial_begin") {
-        if (!ExactFields(message, {"type", "base", "tick", "scene", "entity", "count"})) return false;
+        if (!ExactFields(message, {"type", "base", "tick", "scene", "entity", "origin", "count"})) return false;
         const auto tick = Integer(Get(message, "tick"), 0, wireIntegerLimit);
         const auto count = Integer(Get(message, "count"), 0, maximumSpatialSyncParts);
         const auto scene = Text(Get(message, "scene"), 128, true), entity = Text(Get(message, "entity"), 128, true);
-        if (!tick || !count || !scene || !entity) return false;
-        spatialAssembly_ = Assembly{*base, *tick, static_cast<int>(*count), 0, 0, *scene, *entity, {},
+        engine::DVec3 origin;
+        if (!tick || !count || !scene || !entity || !DecodeOrigin(Get(message, "origin"), origin)) return false;
+        spatialAssembly_ = Assembly{*base, *tick, static_cast<int>(*count), 0, 0, *scene, *entity, Get(message, "origin"), {},
                                     Clock::now() + std::chrono::seconds(8)};
         connectDeadline_ = spatialAssembly_->deadline;
         return true;
@@ -77,7 +78,7 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
     const auto result = Synchronize(Object({{"type", "keyframe"},
         {"base", Message(static_cast<juce::int64>(assembly.base))},
         {"tick", Message(static_cast<juce::int64>(assembly.tick))}, {"scene", assembly.scene},
-        {"entity", assembly.entity}, {"document", root.toXmlString()},
+        {"entity", assembly.entity}, {"origin", assembly.origin}, {"document", root.toXmlString()},
         {"poses", EncodePoses(poses)}, {"application", Get(message, "application")}}), maximumSpatialSyncBytes);
     spatialAssembly_.reset();
     return result;

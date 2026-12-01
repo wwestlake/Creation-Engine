@@ -783,7 +783,7 @@ void PhysicsWorld::SetZoneGravity(ce::engine::World& world, std::uint32_t zone, 
 {
     if (!(metersPerSecondSquared >= 0.0f) || zone >= Layers::maximumZones) return;
     impl_->zoneGravity[zone] = metersPerSecondSquared;
-    std::lock_guard lock(world.RegistryMutex());
+    // The caller holds World::RegistryMutex(): the zone manager's created hook runs inside its locked placement and update.
     auto& registry = world.Registry();
     auto& bodies = impl_->physicsSystem.GetBodyInterface();
     for (const auto entity : registry.view<RigidBodyComponent>())
@@ -852,8 +852,13 @@ bool PhysicsWorld::MoveEntityToZone(ce::engine::World& world, entt::entity entit
 {
     std::lock_guard lock(world.RegistryMutex());
     auto& registry = world.Registry();
-    if (impl_->characters.contains(entity)) return false;
     ShiftEntityFrame(registry, entity, shift);
+    if (const auto character = impl_->characters.find(entity); character != impl_->characters.end()) {
+        // A character is simulated through its inner body, which carries the zone in its object layer.
+        const auto inner = character->second->GetInnerBodyID();
+        if (!inner.IsInvalid()) impl_->physicsSystem.GetBodyInterface().SetObjectLayer(inner, Layers::For(to, true));
+        return true;
+    }
     const auto* body = registry.try_get<RigidBodyComponent>(entity);
     if (body != nullptr && !body->jphBody.IsInvalid()) {
         auto& bodies = impl_->physicsSystem.GetBodyInterface();

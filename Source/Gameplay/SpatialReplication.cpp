@@ -52,7 +52,7 @@ bool WorldSession::QueueSpatialBaseline(Client& client, std::int64_t base, engin
     }
     parts.push_front(Encode(Object({{"type", "spatial_begin"}, {"base", IntegerWire(base)},
         {"tick", IntegerWire(static_cast<std::int64_t>(tick))}, {"scene", runner_.Scene().id},
-        {"entity", controlled}, {"count", static_cast<int>(parts.size())}})));
+        {"entity", controlled}, {"origin", EncodeOrigin(client.frameOrigin)}, {"count", static_cast<int>(parts.size())}})));
     parts.push_back(Encode(Object({{"type", "spatial_end"}, {"base", IntegerWire(base)}, {"application", application}})));
     client.spatialGeneration = spatial_->Generation();
     client.spatialOutput = std::move(parts);

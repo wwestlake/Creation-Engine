@@ -14,6 +14,8 @@ namespace
 {
 constexpr engine::Tick sendEveryTicks = 2;
 constexpr engine::Tick keyframeEveryTicks = 120;
+// A client's frame moves when its player is this far from it (single precision is still about a millimetre at this range).
+constexpr double frameRebaseDistance = 2000.0;
 
 bool Equal(const engine::Vec3& a, const engine::Vec3& b)
 {
@@ -141,7 +143,26 @@ void WorldSession::RestoreBodyMotion(const juce::ValueTree& document)
     }
 }
 
-Poses WorldSession::CapturePoses() const
+Message EncodeOrigin(const engine::DVec3& origin)
+{
+    return Message(juce::Array<Message>{origin.x, origin.y, origin.z});
+}
+
+bool DecodeOrigin(const Message& message, engine::DVec3& origin)
+{
+    const auto* row = message.getArray();
+    if (row == nullptr || row->size() != 3) return false;
+    double values[3]{};
+    for (int i = 0; i < 3; ++i) {
+        const auto value = Number(row->getReference(i), 1.0e15);
+        if (!value) return false;
+        values[i] = *value;
+    }
+    origin = {values[0], values[1], values[2]};
+    return true;
+}
+
+Poses WorldSession::CapturePoses(std::map<juce::String, engine::DVec3>* absolutes) const
 {
     Poses result;
     std::vector<std::pair<std::int64_t, juce::String>> motion;
@@ -155,8 +176,8 @@ Poses WorldSession::CapturePoses() const
             if (flags != nullptr && flags->editorOnly) continue;
             const auto& id = view.get<const scene::InstanceId>(entity).value;
             const auto& transform = view.get<const engine::Transform>(entity);
-            // Poses go out in absolute coordinates, as they always have; a client-side frame that keeps these small is the next step.
             const auto absolute = engine::ZoneManager::PositionOf(zones_, registry, entity);
+            if (absolutes != nullptr) absolutes->emplace(id, absolute);
             result.emplace(id, Pose{{static_cast<float>(absolute.x), static_cast<float>(absolute.y), static_cast<float>(absolute.z)}, transform.eulerRotationRadians, {}});
             if (registry.all_of<physics::RigidBodyComponent>(entity))
                 motion.emplace_back(static_cast<std::int64_t>(entt::to_integral(entity)), id);
@@ -191,7 +212,8 @@ void WorldSession::Publish(bool initialOnly)
             return entry.first != 0 && !entry.second.identity.playerId.isEmpty() && (!initialOnly || entry.second.synchronize);
         })) return;
     AssignIdentities();
-    const auto all = CapturePoses();
+    std::map<juce::String, engine::DVec3> absolutes;
+    const auto all = CapturePoses(&absolutes);
     const auto membership = spatial_ ? spatial_->ResidentMembership() : std::map<juce::String, Region>{};
     juce::ValueTree document;
     const auto wireTick = Message(static_cast<juce::int64>(tick));
@@ -207,12 +229,27 @@ void WorldSession::Publish(bool initialOnly)
         }
         const auto& player = players_.at(client.identity.playerId);
         const auto wanted = spatial_ ? spatial_->Interest(PlayerAbsolute(player.entityId)) : RegionSet{};
+        // The client's frame: poses and documents are sent relative to a whole-metre origin near the player, so single precision
+        // stays fine however far from the world origin the player is. Walking far from it moves the frame, which resynchronizes.
+        if (const auto self = PlayerAbsolute(player.entityId)) {
+            if (!client.frameSet || engine::Length(*self - client.frameOrigin) > frameRebaseDistance) {
+                client.frameOrigin = {std::round(self->x), std::round(self->y), std::round(self->z)};
+                client.frameSet = true;
+                client.synchronize = true;
+            }
+        }
         Poses relevant;
         for (const auto& [entity, pose] : all) {
             const auto where = membership.find(entity);
             if (where != membership.end() && !wanted.contains(where->second) && player.entityId != entity) continue;
-            if (!policy_.relevant || player.entityId == entity || policy_.relevant(client.identity.playerId, entity))
-                relevant.emplace(entity, pose);
+            if (!policy_.relevant || player.entityId == entity || policy_.relevant(client.identity.playerId, entity)) {
+                auto relative = pose;
+                if (const auto exact = absolutes.find(entity); exact != absolutes.end()) {
+                    const auto offset = exact->second - client.frameOrigin;
+                    relative.position = {static_cast<float>(offset.x), static_cast<float>(offset.y), static_cast<float>(offset.z)};
+                }
+                relevant.emplace(entity, relative);
+            }
         }
         if (relevant.size() > maximumEntities) {
             ++syncFailures_;
@@ -245,8 +282,8 @@ void WorldSession::Publish(bool initialOnly)
             const bool started = spatial_ ? QueueSpatialBaseline(client, baseline, tick, controlled, visible, relevant, app, membership)
                 : Send(id, Lane::control, Object({{"type", "keyframe"},
                     {"base", Message(static_cast<juce::int64>(baseline))}, {"tick", wireTick},
-                    {"scene", runner_.Scene().id}, {"entity", controlled}, {"document", visible.toXmlString()},
-                    {"poses", EncodePoses(relevant)}, {"application", app}}));
+                    {"scene", runner_.Scene().id}, {"entity", controlled}, {"origin", EncodeOrigin(client.frameOrigin)},
+                    {"document", visible.toXmlString()}, {"poses", EncodePoses(relevant)}, {"application", app}}));
             if (!started) {
                 ++syncFailures_;
                 Deny(id, client, "synchronization_failed");
