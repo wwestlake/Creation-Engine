@@ -54,11 +54,11 @@ FieldBuild BuildFieldChunk(const engine::FieldChunk& chunk, const std::string& m
     return build;
 }
 
-std::optional<engine::Vec3> Position(double x, double y, double z)
+// An absolute world position. The only limit is the spatial address range of the region grid, which rejects what it cannot address.
+std::optional<engine::DVec3> Position(double x, double y, double z)
 {
-    const auto valid = [](double value) { return std::isfinite(value) && std::abs(value) <= 16000000.0; };
-    if (!valid(x) || !valid(y) || !valid(z)) return {};
-    return engine::Vec3{static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)};
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return {};
+    return engine::DVec3{x, y, z};
 }
 
 bool ValidVertex(const Vertex& vertex)
@@ -178,6 +178,31 @@ void WorldSession::BindSpatial()
     });
 }
 
+std::optional<engine::DVec3> WorldSession::PlayerAbsolute(const juce::String& id) const
+{
+    if (id.isEmpty()) return {};
+    std::lock_guard lock(world_.RegistryMutex());
+    const auto& registry = world_.Registry();
+    const auto entities = registry.view<const scene::InstanceId, const engine::Transform>();
+    for (auto entity : entities)
+        if (entities.get<const scene::InstanceId>(entity).value == id) return engine::ZoneManager::PositionOf(zones_, registry, entity);
+    return {};
+}
+
+std::optional<engine::DVec3> WorldSession::ToAbsolute(const juce::String& id, engine::Vec3 local) const
+{
+    if (id.isEmpty()) return {};
+    std::lock_guard lock(world_.RegistryMutex());
+    const auto& registry = world_.Registry();
+    const auto entities = registry.view<const scene::InstanceId, const engine::Transform>();
+    for (auto entity : entities) {
+        if (entities.get<const scene::InstanceId>(entity).value != id) continue;
+        const auto* member = registry.try_get<engine::ZoneMember>(entity);
+        return zones_.FrameOf(member != nullptr ? member->zone : 0).ToWorldPoint(local);
+    }
+    return {};
+}
+
 std::optional<engine::Vec3> WorldSession::PlayerAnchor(const juce::String& id) const
 {
     if (id.isEmpty()) return {};
@@ -195,11 +220,11 @@ void WorldSession::UpdateSpatial(bool waitForPreparation)
 {
     if (!spatial_) return;
     jobs_.PumpCompletions(2); // finished terrain chunks install here, on the simulation thread
-    std::vector<engine::Vec3> anchors;
+    std::vector<engine::DVec3> anchors;
     for (const auto& [id, client] : clients_) {
         (void)id;
         if (client.identity.playerId.isEmpty()) continue;
-        if (const auto position = PlayerAnchor(players_.at(client.identity.playerId).entityId)) anchors.push_back(*position);
+        if (const auto position = PlayerAbsolute(players_.at(client.identity.playerId).entityId)) anchors.push_back(*position);
     }
     spatial_->Update(anchors, {
         [this] { return Snapshot(); },

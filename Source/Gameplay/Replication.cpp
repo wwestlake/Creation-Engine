@@ -155,7 +155,9 @@ Poses WorldSession::CapturePoses() const
             if (flags != nullptr && flags->editorOnly) continue;
             const auto& id = view.get<const scene::InstanceId>(entity).value;
             const auto& transform = view.get<const engine::Transform>(entity);
-            result.emplace(id, Pose{transform.position, transform.eulerRotationRadians, {}});
+            // Poses go out in absolute coordinates, as they always have; a client-side frame that keeps these small is the next step.
+            const auto absolute = engine::ZoneManager::PositionOf(zones_, registry, entity);
+            result.emplace(id, Pose{{static_cast<float>(absolute.x), static_cast<float>(absolute.y), static_cast<float>(absolute.z)}, transform.eulerRotationRadians, {}});
             if (registry.all_of<physics::RigidBodyComponent>(entity))
                 motion.emplace_back(static_cast<std::int64_t>(entt::to_integral(entity)), id);
         }
@@ -204,7 +206,7 @@ void WorldSession::Publish(bool initialOnly)
             continue;
         }
         const auto& player = players_.at(client.identity.playerId);
-        const auto wanted = spatial_ ? spatial_->Interest(PlayerAnchor(player.entityId)) : RegionSet{};
+        const auto wanted = spatial_ ? spatial_->Interest(PlayerAbsolute(player.entityId)) : RegionSet{};
         Poses relevant;
         for (const auto& [entity, pose] : all) {
             const auto where = membership.find(entity);

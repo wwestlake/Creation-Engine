@@ -4,6 +4,7 @@
 #include "Scene/GeneratedGeometry.h"
 #include "engine/spatial_address.h"
 #include "engine/world.h"
+#include "engine/zones.h"
 #include <chrono>
 #include <future>
 #include <map>
@@ -42,25 +43,25 @@ public:
         std::function<void(std::int64_t)> removing;
     };
 
-    SpatialWorld(engine::World& world, physics::PhysicsWorld& physics, const GameplayStore& store, SpatialSettings settings);
+    SpatialWorld(engine::World& world, physics::PhysicsWorld& physics, engine::ZoneManager& zones, const GameplayStore& store, SpatialSettings settings);
     ~SpatialWorld();
 
     bool PrepareScene(const juce::String& scene, juce::ValueTree& source, juce::String& error);
-    void Update(const std::vector<engine::Vec3>& anchors, const Hooks& hooks, bool waitForPreparation = false);
+    void Update(const std::vector<engine::DVec3>& anchors, const Hooks& hooks, bool waitForPreparation = false);
     bool PrepareCheckpoint(juce::ValueTree& state, RegionDocuments& records, juce::String& error);
     void CheckpointCommitted(const RegionDocuments& documents);
     void Reset();
-    [[nodiscard]] RegionSet Interest(const std::optional<engine::Vec3>& anchor) const;
-    [[nodiscard]] std::optional<Region> Locate(engine::Vec3 position) const;
+    [[nodiscard]] RegionSet Interest(const std::optional<engine::DVec3>& anchor) const;
+    [[nodiscard]] std::optional<Region> Locate(engine::DVec3 position) const noexcept { return grid_.Locate(position.x, position.y, position.z); }
     [[nodiscard]] std::optional<Region> Locate(double x, double y, double z) const noexcept { return grid_.Locate(x, y, z); }
     [[nodiscard]] std::optional<Region> EntityRegion(const juce::String& id) const;
     [[nodiscard]] std::map<juce::String, Region> ResidentMembership() const;
     [[nodiscard]] Message Inspect() const;
     [[nodiscard]] std::uint64_t Generation() const noexcept { return generation_; }
 
-    juce::String Create(const juce::String& name, engine::Vec3 position, const juce::String& behavior);
+    juce::String Create(const juce::String& name, engine::DVec3 position, const juce::String& behavior);
     bool QueueDestroy(const juce::String& entity);
-    bool Transform(const juce::String& entity, engine::Vec3 position);
+    bool Transform(const juce::String& entity, engine::DVec3 position);
     bool SubmitSurface(const juce::String& entity, scene::GeometryData* data);
     // `cooked` (optional) is collision a worker already cooked for exactly this geometry; it saves cooking on this thread.
     bool SubmitCollider(const juce::String& entity, scene::GeometryData* data, scene::GeneratedCollisionKind kind,
@@ -93,6 +94,7 @@ private:
 
     engine::World& world_;
     physics::PhysicsWorld& physics_;
+    engine::ZoneManager& zones_;
     const GameplayStore& store_;
     const engine::RegionGrid grid_;
     const int radius_;
