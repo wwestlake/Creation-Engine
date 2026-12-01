@@ -102,10 +102,30 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         limits.rebaseZoneZero = true; // every player's zone, including the first, follows them
         zones_.SetLimits(limits);
         zones_.SetShiftHook([this](engine::World& w, std::uint32_t zone, const engine::FrameShift& shift) { physics_.ApplyZoneShift(w, zone, shift); });
+        zones_.SetCreatedHook([this](std::uint32_t zone, const engine::SpatialBody* body) {
+            physics_.SetZoneGravity(world_, zone, body != nullptr ? static_cast<float>(body->surfaceGravity) : 9.81f);
+        });
         zones_.SetMoveHook([this](engine::World& w, entt::entity e, std::uint32_t from, std::uint32_t to, const engine::FrameShift& shift) {
             return physics_.MoveEntityToZone(w, e, from, to, shift);
         });
     }
+    frust_.setZoneBindings({
+        [this](std::int64_t id, double x, double y, double z, double extent, double gravity) {
+            const auto finite = [](double v) { return std::isfinite(v); };
+            if (id < 0 || !finite(x) || !finite(y) || !finite(z) || !finite(extent) || !finite(gravity) || extent <= 0.0 || gravity < 0.0 || gravity > 1000.0)
+                return false;
+            zones_.AddBody({id, {x, y, z}, {}, extent, gravity});
+            return true;
+        },
+        [this](double x, double y, double z) {
+            const auto* body = zones_.BodyAt({x, y, z});
+            return body != nullptr ? body->id : std::int64_t{-1};
+        },
+        [this](const std::string& id, std::int64_t axis) {
+            const auto position = PlayerAbsolute(juce::String(id));
+            return position ? (axis == 0 ? position->x : axis == 1 ? position->y : position->z) : 0.0;
+        }
+    });
     frust_.setGameplayBindings({
         [this] { return store_.Settings().worldId.toStdString(); },
         [this] { return currentPlayer_.toStdString(); },
@@ -239,6 +259,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     const auto loadState = state;
     if (!runner_.Start(std::move(source), std::move(scene), std::move(state), [&](juce::String& error) {
         AssignIdentities();
+        PlaceRestoredEntities();
         RestoreBodyMotion(loadState.isValid() ? loadState : fetchedScene_);
         return !prepareHost || prepareHost(error);
     }, restored.tick)) {
@@ -251,6 +272,33 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     Dispatch("on_world_started", {}, {});
     UpdateSpatial();
     return true;
+}
+
+// A restored scene carries each root entity's absolute double position; put each into the zone that position belongs to, so
+// players and objects saved far from the origin come back exactly where they were.
+void WorldSession::PlaceRestoredEntities()
+{
+    std::vector<std::pair<entt::entity, engine::DVec3>> pending;
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        auto& registry = world_.Registry();
+        for (const auto entity : registry.view<engine::WorldPosition>(entt::exclude<engine::ZoneMember>))
+            pending.emplace_back(entity, registry.get<engine::WorldPosition>(entity).position);
+    }
+    for (const auto& [entity, position] : pending) zones_.Place(world_, entity, position);
+}
+
+// The local (in-process) client draws this registry directly, so it needs every zone shown in the zone its player stands in.
+void WorldSession::PublishRenderView()
+{
+    const auto local = clients_.find(0);
+    if (local == clients_.end() || local->second.character < 0) return;
+    std::lock_guard lock(world_.RegistryMutex());
+    auto& registry = world_.Registry();
+    const auto entity = static_cast<entt::entity>(local->second.character);
+    if (!registry.valid(entity)) return;
+    const auto* member = registry.try_get<engine::ZoneMember>(entity);
+    registry.ctx().insert_or_assign(zones_.BuildRenderView(member != nullptr ? member->zone : 0));
 }
 
 bool WorldSession::Stop()
@@ -825,6 +873,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
             if (policy_.presentCharacter) policy_.presentCharacter(input.handle, input.x, input.z, dt);
         }
         zones_.Update(world_);
+        PublishRenderView();
         ApplyRequests();
         ApplyVrRequests();
         if (hooks.afterPhysics) hooks.afterPhysics(dt);

@@ -40,6 +40,8 @@ public:
     [[nodiscard]] const juce::String& Scene() const noexcept { return scene_; }
     [[nodiscard]] const juce::ValueTree& Document() const noexcept { return document_; }
     [[nodiscard]] std::int64_t Baseline() const noexcept { return baseline_; }
+    // The absolute position this client's poses and document are relative to; it moves only with a new baseline.
+    [[nodiscard]] const engine::DVec3& Origin() const noexcept { return origin_; }
     [[nodiscard]] std::int64_t Tick() const noexcept { return tick_; }
     [[nodiscard]] const Poses& AuthoritativePoses() const noexcept { return poses_; }
     [[nodiscard]] Poses InterpolatedPoses() const;
@@ -64,6 +66,7 @@ private:
     State state_ = State::disconnected;
     juce::String reason_, entity_, scene_;
     juce::ValueTree document_;
+    engine::DVec3 origin_{};
     ConnectionId connection_ = 0;
     std::int64_t baseline_ = 0, tick_ = 0, sequence_ = 0, requestSequence_ = 0;
     std::int64_t resultSequence_ = 0;
@@ -79,6 +82,7 @@ private:
         int count, next;
         std::size_t bytes;
         juce::String scene, entity;
+        Message origin;
         std::map<juce::String, std::string> cells;
         Clock::time_point deadline;
     };

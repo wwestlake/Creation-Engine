@@ -100,6 +100,7 @@ public:
     // Simulation zones (engine/large_world.h). Every body, character and query belongs to the zone of its entity's
     // engine::ZoneMember, and zones never interact. A zone's gravity strength is configured here (default 9.81 m/s^2 down
     // in the zone's local frame, whose +Y points away from the ground).
+    // Caller must hold world.RegistryMutex() (the zone manager's created hook does).
     void SetZoneGravity(ce::engine::World& world, std::uint32_t zone, float metersPerSecondSquared);
     [[nodiscard]] float ZoneGravity(std::uint32_t zone) const;
     // Applies a frame change to everything in a zone in one step: transforms, interpolation buffers, bodies (with

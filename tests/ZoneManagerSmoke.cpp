@@ -6,6 +6,10 @@
 #include "engine/world.h"
 #include "engine/zones.h"
 
+#include <Jolt/Jolt.h>
+#include <Jolt/Math/Quat.h>
+
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 
@@ -37,6 +41,8 @@ entt::entity Static(World& world, ZoneManager& zones, DVec3 at, float hx, float 
 
 int main()
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT); // a failed run exits instead of waiting on a dialog
     World world;
     PhysicsWorld physics;
     physics.AttachToWorld(world);
@@ -134,6 +140,66 @@ int main()
     const auto farZone = zones.Place(world, sphere, {drop.x + 5000.0, drop.y + 3.0, drop.z});
     expect(farZone && *farZone != sphereZone, "a placement beyond every zone's range creates a new zone");
 
+    // Two players walk toward each other from separate zones: when they come near, their zones merge, and they then share one
+    // world: the same ground, the same objects, able to collide. Walking apart again splits them.
+    {
+        World meetWorld;
+        PhysicsWorld meetPhysics;
+        meetPhysics.AttachToWorld(meetWorld);
+        auto& meetRegistry = meetWorld.Registry();
+        ZoneManager meetZones;
+        meetZones.SetShiftHook([&](World& w, std::uint32_t zone, const FrameShift& shift) { meetPhysics.ApplyZoneShift(w, zone, shift); });
+        meetZones.SetMoveHook([&](World& w, entt::entity e, std::uint32_t from, std::uint32_t to, const FrameShift& shift) { return meetPhysics.MoveEntityToZone(w, e, from, to, shift); });
+        const DVec3 base{2.0e8, 0.0, 3.0e8};
+        for (int tile = -40; tile <= 40; ++tile) Static(meetWorld, meetZones, {base.x + tile * 200.0, base.y - 1.0, base.z}, 100, 1, 200);
+        entt::entity walkers[2];
+        const double startX[2] = {-3000.0, 3000.0};
+        for (int i = 0; i < 2; ++i) {
+            walkers[i] = meetRegistry.create();
+            meetZones.Place(meetWorld, walkers[i], {base.x + startX[i], base.y + 1.0, base.z});
+            meetRegistry.emplace<ZoneAnchor>(walkers[i]);
+            meetPhysics.CreateCharacter(meetWorld, Id(walkers[i]), 0.3f, 0.9f);
+        }
+        const auto zoneOfWalker = [&](int i) { return meetRegistry.get<ZoneMember>(walkers[i]).zone; };
+        expect(zoneOfWalker(0) != zoneOfWalker(1), "players 6 km apart are in separate zones");
+        const auto ball = meetRegistry.create();
+        meetZones.Place(meetWorld, ball, {base.x + 800.0, base.y + 4.0, base.z});
+        meetRegistry.emplace<RigidBodyComponent>(ball).motionType = MotionType::Dynamic;
+        auto& ballCollider = meetRegistry.emplace<ColliderComponent>(ball);
+        ballCollider.shape = ColliderShapeKind::Sphere; ballCollider.radius = 0.4f;
+        const auto run = [&](int steps, float a, float b) {
+            for (int i = 0; i < steps; ++i) {
+                const float alpha = meetPhysics.Advance(meetWorld, 1.0f / 60.0f);
+                meetPhysics.InterpolateTransforms(meetWorld, alpha);
+                meetPhysics.UpdateCharacter(meetWorld, Id(walkers[0]), a, 0.0f, 0.0f, 1.0f / 60.0f);
+                meetPhysics.UpdateCharacter(meetWorld, Id(walkers[1]), b, 0.0f, 0.0f, 1.0f / 60.0f);
+                meetZones.Update(meetWorld);
+            }
+        };
+        run(60, 0.0f, 0.0f);
+        // Walk toward each other at 12 m/s until they are within 20 m.
+        int merged = -1;
+        for (int second = 0; second < 600; ++second) {
+            run(60, 12.0f, -12.0f);
+            const double gap = Length(meetRegistry.get<WorldPosition>(walkers[0]).position - meetRegistry.get<WorldPosition>(walkers[1]).position);
+            if (merged < 0 && zoneOfWalker(0) == zoneOfWalker(1)) merged = second;
+            if (gap < 20.0) break;
+        }
+        const double gap = Length(meetRegistry.get<WorldPosition>(walkers[0]).position - meetRegistry.get<WorldPosition>(walkers[1]).position);
+        std::printf("walkers met: gap %.1f m, merged after %d s, zones %u/%u\n", gap, merged, zoneOfWalker(0), zoneOfWalker(1));
+        expect(merged >= 0, "two players who come near each other end up in one zone");
+        expect(meetPhysics.IsCharacterGrounded(Id(walkers[0])) && meetPhysics.IsCharacterGrounded(Id(walkers[1])), "both players are still on the ground after the merge");
+        expect(gap < 25.0, "the players really met (physics stayed continuous through the merge)");
+        // The same zone means the same world: the ball lying between them belongs to that zone too, and rests on the shared ground.
+        expect(meetRegistry.get<ZoneMember>(ball).zone == zoneOfWalker(0), "the ball between the players is in the players' shared zone");
+        expect(std::fabs(meetRegistry.get<Transform>(ball).position.y - (-1.0f + 1.0f + 0.4f - 1.0f)) < 2.0f, "the ball rests on the ground in the shared zone");
+        // Walk apart: they split again, each keeping continuous footing.
+        run(60 * 270, -12.0f, 12.0f);
+        expect(zoneOfWalker(0) != zoneOfWalker(1), "players who walk far apart split into separate zones again");
+        expect(meetPhysics.IsCharacterGrounded(Id(walkers[0])) && meetPhysics.IsCharacterGrounded(Id(walkers[1])), "both players are grounded after the split");
+        meetPhysics.DetachFromWorld();
+    }
+
     // Rebasing a body-sized zone: standing on a 20 km world, the rebase distance is a fraction of the radius.
     {
         World smallWorld;
@@ -158,6 +224,82 @@ int main()
         expect(Length(up - body.UpAt(before)) < 1e-9, "after the rebase up is radial at the new place");
         expect(Length(planetZones.FrameOf(*zone).origin - before) < 1e-6, "the new origin is where the walker stood");
         smallPhysics.DetachFromWorld();
+    }
+
+    // Walking on a small planet: 20 km radius, its own gravity, ground laid as curved tiles. The walker's frame stands on the
+    // surface, rebases every 200 m and carries up with it; after 3 km (a 225 m drop in a flat world) they are still on the ground,
+    // still on the surface of the sphere, and gravity is the planet's.
+    {
+        World planetWorld;
+        PhysicsWorld planetPhysics;
+        planetPhysics.AttachToWorld(planetWorld);
+        auto& planetRegistry = planetWorld.Registry();
+        ZoneManager planetZones;
+        const DVec3 centre{1.0e9, 2.0e9, -3.0e9};
+        const double radius = 20000.0;
+        std::printf("planet: begin\n");
+        planetZones.AddBody({7, centre, {}, radius, 3.0});
+        planetZones.SetShiftHook([&](World& w, std::uint32_t zone, const FrameShift& shift) { planetPhysics.ApplyZoneShift(w, zone, shift); });
+        planetZones.SetMoveHook([&](World& w, entt::entity e, std::uint32_t from, std::uint32_t to, const FrameShift& shift) { return planetPhysics.MoveEntityToZone(w, e, from, to, shift); });
+        planetZones.SetCreatedHook([&](std::uint32_t zone, const SpatialBody* body) { planetPhysics.SetZoneGravity(planetWorld, zone, body != nullptr ? static_cast<float>(body->surfaceGravity) : 9.81f); });
+
+        const auto surfacePoint = [&](double angle) { return DVec3{centre.x + radius * std::sin(angle), centre.y + radius * std::cos(angle), centre.z}; };
+        // The walker starts at angle 0, the top of the sphere (up = +Y), and walks toward +X, around the great circle in the XY plane.
+        const auto walker = planetRegistry.create();
+        const auto zone = planetZones.Place(planetWorld, walker, {surfacePoint(0.0).x, surfacePoint(0.0).y + 1.0, surfacePoint(0.0).z});
+        expect(zone.has_value() && planetPhysics.ZoneGravity(*zone) == 3.0f, "the zone on a planet takes that planet's gravity");
+        planetRegistry.emplace<ZoneAnchor>(walker);
+        const double step = 200.0 / radius;
+        for (int i = -3; i <= 24; ++i) {
+            const double angle = i * step;
+            const DVec3 point = surfacePoint(angle);
+            const DVec3 up = Normalize(point - centre);
+            const auto tile = planetRegistry.create();
+            const DVec3 below = point - up * 1.0;
+            std::printf("planet: tile %d\n", i);
+            planetZones.Place(planetWorld, tile, below);
+            // Orientation: rotate +Y onto the local up, expressed in the tile's zone frame.
+            const auto frame = planetZones.FrameOf(planetRegistry.get<ZoneMember>(tile).zone);
+            const DQuat local = (frame.rotation.Conjugate() * DQuat::FromTo({0, 1, 0}, up)).Normalized();
+            const auto euler = JPH::Quat(static_cast<float>(local.x), static_cast<float>(local.y), static_cast<float>(local.z), static_cast<float>(local.w)).GetEulerAngles();
+            planetRegistry.get<Transform>(tile).eulerRotationRadians = {euler.GetX(), euler.GetY(), euler.GetZ()};
+            planetRegistry.emplace<RigidBodyComponent>(tile).motionType = MotionType::Static;
+            auto& collider = planetRegistry.emplace<ColliderComponent>(tile);
+            collider.shape = ColliderShapeKind::Box;
+            collider.halfExtentX = 101.0f; collider.halfExtentY = 1.0f; collider.halfExtentZ = 200.0f;
+        }
+        std::printf("planet: tiles placed\n");
+        planetPhysics.CreateCharacter(planetWorld, Id(walker), 0.3f, 0.9f);
+        std::printf("planet: character created\n");
+        const auto planetStep = [&](float speed) {
+            const float alpha = planetPhysics.Advance(planetWorld, 1.0f / 60.0f);
+            planetPhysics.InterpolateTransforms(planetWorld, alpha);
+            planetPhysics.UpdateCharacter(planetWorld, Id(walker), speed, 0.0f, 0.0f, 1.0f / 60.0f);
+            planetZones.Update(planetWorld);
+        };
+        for (int i = 0; i < 120; ++i) planetStep(0.0f);
+        std::printf("planet: settled\n");
+        expect(planetPhysics.IsCharacterGrounded(Id(walker)), "a walker stands on the planet");
+        const DVec3 startPosition = planetRegistry.get<WorldPosition>(walker).position;
+        int rebased = 0;
+        for (int i = 0; i < 60 * 270; ++i) {
+            const float alpha = planetPhysics.Advance(planetWorld, 1.0f / 60.0f);
+            planetPhysics.InterpolateTransforms(planetWorld, alpha);
+            planetPhysics.UpdateCharacter(planetWorld, Id(walker), 12.0f, 0.0f, 0.0f, 1.0f / 60.0f);
+            rebased += planetZones.Update(planetWorld);
+        }
+        const DVec3 endPosition = planetRegistry.get<WorldPosition>(walker).position;
+        const double heightAboveSurface = Length(endPosition - centre) - radius;
+        const double along = std::acos(std::fmin(1.0, Dot(Normalize(startPosition - centre), Normalize(endPosition - centre)))) * radius;
+        std::printf("planet walk: %.0f m along the surface, %d rebases, height above the sphere %.2f m, grounded=%d\n", along, rebased, heightAboveSurface,
+                    planetPhysics.IsCharacterGrounded(Id(walker)) ? 1 : 0);
+        expect(along > 2800.0, "the walker covered kilometres of a curved surface");
+        expect(rebased >= 10, "a small planet rebases often, as designed");
+        expect(planetPhysics.IsCharacterGrounded(Id(walker)), "the walker is still on the ground after the walk");
+        expect(std::fabs(heightAboveSurface) < 3.0, "the walker followed the curve of the planet");
+        const auto up = planetZones.FrameOf(planetRegistry.get<ZoneMember>(walker).zone).ToWorldDirection({0, 1, 0});
+        expect(Length(up - Normalize(endPosition - centre)) < 0.03, "local up is away from the planet's centre (exact at the last rebase, within a rebase distance of arc after it)");
+        planetPhysics.DetachFromWorld();
     }
 
     physics.DetachFromWorld();

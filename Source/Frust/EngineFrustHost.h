@@ -122,6 +122,15 @@ public:
     };
     void setSpatialBindings(SpatialBindings bindings) { spatial_ = std::move(bindings); }
 
+    // Spatial bodies and absolute positions. A body is a place with its own gravity that surface frames stand on; the game defines
+    // them (centre, extent, surface gravity), and defines them before the content that stands on them.
+    struct ZoneBindings {
+        std::function<bool(std::int64_t, double, double, double, double, double)> defineBody;
+        std::function<std::int64_t(double, double, double)> bodyAt;
+        std::function<double(const std::string&, std::int64_t)> entityPosition;
+    };
+    void setZoneBindings(ZoneBindings bindings) { zones_ = std::move(bindings); }
+
     struct GameplayBindings {
         std::function<std::string()> world, player, request, target;
         std::function<std::int64_t(const std::string&)> read;
@@ -199,6 +208,9 @@ private:
     static const char* createRuntimeEntity(const char* name, double x, double y, double z, const char* behavior);
     static bool destroyRuntimeEntity(const char* id);
     static bool moveRuntimeEntity(const char* id, double x, double y, double z);
+    static bool defineBody(std::int64_t id, double x, double y, double z, double extent, double gravity);
+    static std::int64_t bodyAt(double x, double y, double z);
+    static double entityPosition(const char* id, std::int64_t axis);
     static bool geometryBegin(const char* id, std::int64_t kind, const char* material);
     static bool geometryVertex(double x, double y, double z, double nx, double ny, double nz, double u, double v);
     static bool geometryIndex(std::int64_t index);
@@ -218,6 +230,7 @@ private:
     static bool fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
                           std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ);
     SpatialBindings spatial_;
+    ZoneBindings zones_;
 
     GameplayBindings gameplay_;
     KeyedBindings keyed_;

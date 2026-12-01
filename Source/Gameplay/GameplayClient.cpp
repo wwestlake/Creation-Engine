@@ -184,8 +184,10 @@ void GameplayClient::Receive(Lane lane, const Message& message)
 
 bool GameplayClient::Synchronize(const Message& message, std::size_t limit)
 {
-    if (!ExactFields(message, {"type", "base", "tick", "scene", "entity", "document", "poses", "application"}))
+    if (!ExactFields(message, {"type", "base", "tick", "scene", "entity", "origin", "document", "poses", "application"}))
         return false;
+    engine::DVec3 origin;
+    if (!DecodeOrigin(Get(message, "origin"), origin)) return false;
     const auto base = Integer(Get(message, "base"), 1, maximumValue);
     const auto tick = Integer(Get(message, "tick"), 0, maximumValue);
     const auto entity = Text(Get(message, "entity"), 128, true), scene = Text(Get(message, "scene"), 128, true);
@@ -202,6 +204,7 @@ bool GameplayClient::Synchronize(const Message& message, std::size_t limit)
     if (!document.hasType("CreationEngineScene") || !ReadApplication(Get(message, "application"))) return false;
     scene_ = *scene;
     entity_ = *entity;
+    origin_ = origin;
     document_ = document;
     baseline_ = *base;
     tick_ = *tick;
