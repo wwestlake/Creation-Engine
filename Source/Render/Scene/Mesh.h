@@ -22,6 +22,9 @@ public:
 
     void Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices);
     void Draw();
+    // Draws the mesh once for every transform in `matrices` (16 floats each, column-major, the same layout as uModel). The
+    // vertex shader reads them as per-instance attributes at locations 7 to 10 when its uInstanced uniform is set.
+    void DrawInstanced(const float* matrices, std::size_t count);
 
     // CPU-side bounds are retained after upload so placement systems can
     // anchor a visual asset to a physical convention without rereading it.
@@ -30,6 +33,7 @@ public:
 private:
     gl::Buffer vertexBuffer_;
     gl::Buffer indexBuffer_;
+    gl::Buffer instanceBuffer_;
     gl::VertexArray vertexArray_;
     GLsizei indexCount_ = 0;
     Bounds bounds_{};

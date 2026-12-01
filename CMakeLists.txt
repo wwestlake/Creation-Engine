@@ -782,6 +782,14 @@ add_executable(CreationEngineScalarFieldMesherSmoke tests/ScalarFieldMesherSmoke
 target_link_libraries(CreationEngineScalarFieldMesherSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_scalar_field_mesher_smoke COMMAND CreationEngineScalarFieldMesherSmoke)
 
+add_executable(CreationEngineTerrainLodSmoke tests/TerrainLodSmoke.cpp)
+target_link_libraries(CreationEngineTerrainLodSmoke PRIVATE engine_core)
+add_test(NAME creation_engine_terrain_lod_smoke COMMAND CreationEngineTerrainLodSmoke)
+
+add_executable(CreationEngineInstancingSmoke tests/InstancingSmoke.cpp)
+target_link_libraries(CreationEngineInstancingSmoke PRIVATE engine_core)
+add_test(NAME creation_engine_instancing_smoke COMMAND CreationEngineInstancingSmoke)
+
 # Phase 1 of the Jolt vendoring plan -- prove Jolt links and runs at all,
 # isolated from any engine wrapper code. See Jolt_DIR
 # above.
@@ -868,6 +876,31 @@ target_link_libraries(CreationEngineLayeredMaterialRenderSmoke PRIVATE
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 creation_engine_stage_package_dlls(CreationEngineLayeredMaterialRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
 creation_engine_stage_package_dlls(CreationEngineLayeredMaterialRenderSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+
+# Draws repeated objects one by one and as one instanced draw through the real material host shader and compares the pixels,
+# then times both. Needs a window and an OpenGL context, so it is not part of the default test run.
+juce_add_console_app(CreationEngineInstancedRenderSmoke PRODUCT_NAME "InstancedRenderSmoke")
+juce_generate_juce_header(CreationEngineInstancedRenderSmoke)
+target_sources(CreationEngineInstancedRenderSmoke PRIVATE
+    tests/InstancedRenderSmoke.cpp
+    Source/Render/Shaders/ShaderComposer.cpp
+    Source/Render/GL/Buffer.cpp
+    Source/Render/GL/VertexArray.cpp
+    Source/Render/GL/Texture2D.cpp
+    Source/Render/GL/Texture2DArray.cpp
+    Source/Render/Scene/Mesh.cpp
+    Source/Render/Scene/Material.cpp
+)
+target_include_directories(CreationEngineInstancedRenderSmoke PRIVATE Source third_party)
+target_compile_definitions(CreationEngineInstancedRenderSmoke PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0 JUCE_MODAL_LOOPS_PERMITTED=1
+    CE_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Source/Render/Shaders")
+target_link_libraries(CreationEngineInstancedRenderSmoke PRIVATE
+    creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
+    juce::juce_gui_basics juce::juce_opengl
+    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+creation_engine_stage_package_dlls(CreationEngineInstancedRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+creation_engine_stage_package_dlls(CreationEngineInstancedRenderSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
 
 # DefaultScene is authored starter content, not a runtime auto-collider
 # exception. Keep its visible geometry and explicit static collision setup in

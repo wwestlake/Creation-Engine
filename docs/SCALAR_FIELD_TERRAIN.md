@@ -12,13 +12,14 @@ The shared runtime (editor, Player and Server) turns a sampled scalar field into
 - An optional per-sample material id is blended into up to four ids with weights summing to one per vertex, chosen deterministically. A vertex blends the materials of the solid corners of its cell.
 - Output is deterministic. `creation_engine_scalar_field_mesher_smoke` checks a closed watertight surface, outward normals and winding, chunk seams, a chunk 20 million units from the origin, material blending and determinism.
 
-Limitation: chunks that use different sample spacing (level of detail) are not stitched; matching spacing is required for crack-free joins.
+Chunks at different sample spacing (level of detail) meet with flanges, selected by `FieldChunk::skirtFaces`; see [INSTANCING_AND_LOD.md](INSTANCING_AND_LOD.md).
 
 ## From FRust
 
 ```
 extern fn engine_field_mesh(id: String, material: String, field: Vector<f32>, materials: Vector<i64>,
-                            cx: i64, cy: i64, cz: i64, spacing: f64, ox: f64, oy: f64, oz: f64) -> bool;
+                            cx: i64, cy: i64, cz: i64, spacing: f64, ox: f64, oy: f64, oz: f64,
+                            skirt_faces: i64, skirt_depth: f64) -> bool;
 ```
 
 `id` names a runtime entity created with `engine_runtime_entity_create`. `field` is the `(cells + 4)^3` samples, x fastest; `materials` is empty or the same length. The host copies both during the call. The call returns at once: a worker thread (`engine::JobScheduler`, see `RUNTIME_JOBS.md`) meshes the chunk and cooks its Jolt triangle mesh, and the surface and static collision install on the simulation thread, in submission order, when they finish. An empty field removes the entity's surface and collision. Chunks are limited to 64 cells per axis and 65,536 vertices.

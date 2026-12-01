@@ -358,7 +358,7 @@ Message GameplayClient::Inspect() const
     static constexpr const char* states[]{"disconnected", "connecting", "synchronizing", "active", "rejected"};
     return Object({{"state", states[static_cast<int>(state_)]}, {"reason", reason_}, {"player", settings_.player},
         {"world", settings_.world}, {"scene", scene_}, {"entity", entity_}, {"base", Wire(baseline_)},
-        {"tick", Wire(tick_)}, {"poses", EncodePoses(poses_)}, {"application", application_}, {"resultSeq", Wire(resultSequence_)},
+        {"tick", Wire(tick_)}, {"origin", EncodeOrigin(origin_)}, {"poses", EncodePoses(poses_)}, {"application", application_}, {"resultSeq", Wire(resultSequence_)},
         {"resultOk", requestAccepted_},{"vrResult",vrResult_},{"vrPlayers",ObservedVrPlayers()}, {"spatialParts", lastSpatialParts_}, {"surfaces", Message(std::move(surfaces))}});
 }
 } // namespace ce::gameplay

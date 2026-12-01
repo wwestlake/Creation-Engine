@@ -42,14 +42,27 @@ FieldBuild BuildFieldChunk(const engine::FieldChunk& chunk, const std::string& m
             }
         }
     }
+    // Skirts hide level-of-detail seams for the eye; they are not ground, so collision is cooked from the surface alone.
+    scene::GeometryData surfaceOnly;
+    const bool hasSkirts = mesh.surfaceIndexCount < mesh.indices.size();
+    if (hasSkirts) {
+        surfaceOnly.material = data.material;
+        surfaceOnly.vertices.assign(data.vertices.begin(), data.vertices.begin() + static_cast<std::ptrdiff_t>(mesh.surfaceVertexCount));
+        surfaceOnly.indices.assign(mesh.indices.begin(), mesh.indices.begin() + static_cast<std::ptrdiff_t>(mesh.surfaceIndexCount));
+    }
     data.indices = std::move(mesh.indices);
     juce::String validation;
     auto validated = scene::ValidateGeometry(std::move(data), validation);
     if (!validated) throw std::runtime_error(validation.toStdString());
+    scene::Geometry collisionGeometry = validated;
+    if (hasSkirts) {
+        collisionGeometry = scene::ValidateGeometry(std::move(surfaceOnly), validation);
+        if (!collisionGeometry) throw std::runtime_error(validation.toStdString());
+    }
     build.empty = false;
     build.surface = validated;
-    build.collision = validated;
-    build.cooked = physics::PhysicsWorld::CookGeneratedCollision({validated, scene::GeneratedCollisionKind::staticTriangles});
+    build.collision = collisionGeometry;
+    build.cooked = physics::PhysicsWorld::CookGeneratedCollision({collisionGeometry, scene::GeneratedCollisionKind::staticTriangles});
     if (!build.cooked) throw std::runtime_error("The terrain chunk could not be cooked into collision.");
     return build;
 }
@@ -129,7 +142,7 @@ void WorldSession::BindSpatial()
                              : spatial_->SubmitSurface(juce::String(id), nullptr);
         },
         [this](const std::string& id, const std::string& material, std::vector<float>&& field, std::vector<std::uint16_t>&& materialIds,
-               std::array<int, 3> cells, double spacing, std::array<double, 3> origin) {
+               std::array<int, 3> cells, double spacing, std::array<double, 3> origin, std::uint8_t skirtFaces, double skirtDepth) {
             if (!runner_.IsPlaying() || !Identifier(juce::String(id), 128) || material.size() > 256 || !std::isfinite(spacing)
                 || spacing <= 0.0 || spacing > 1000.0) return false;
             for (const auto value : origin) if (!std::isfinite(value)) return false;
@@ -139,7 +152,7 @@ void WorldSession::BindSpatial()
             for (const auto value : field) if (!std::isfinite(value)) return false;
             const juce::String entity(id);
             jobs_.Submit<FieldBuild>(0,
-                [field = std::move(field), materialIds = std::move(materialIds), cells, spacing, origin, material](const engine::JobCancellation& cancel) {
+                [field = std::move(field), materialIds = std::move(materialIds), cells, spacing, origin, material, skirtFaces, skirtDepth](const engine::JobCancellation& cancel) {
                     if (cancel.Requested()) return FieldBuild{};
                     engine::FieldChunk chunk;
                     chunk.cells = cells;
@@ -147,6 +160,8 @@ void WorldSession::BindSpatial()
                     chunk.origin = origin;
                     chunk.values = field;
                     chunk.materials = materialIds;
+                    chunk.skirtFaces = skirtFaces;
+                    chunk.skirtDepth = static_cast<float>(skirtDepth);
                     return BuildFieldChunk(chunk, material);
                 },
                 [this, entity](FieldBuild&& build) {

@@ -119,6 +119,13 @@ juce::var GameClientContent::Inspect() const
     developer::Put(result,"vr",gameplayVr_.inspect());
     developer::Put(result,"tick",static_cast<juce::int64>(world_.CurrentTick()));
     developer::Put(result,"generatedMeshes",viewport_.GeneratedMeshCount());
+    {
+        const auto draw=viewport_.LastDrawStats();
+        developer::Put(result,"drawCalls",draw.drawCalls);
+        developer::Put(result,"instancedDraws",draw.instancedDraws);
+        developer::Put(result,"drawnObjects",draw.objects);
+        developer::Put(result,"meshPassMicros",draw.meshPassMicros);
+    }
     if (authority_) {
         developer::Put(result,"gameplay",authority_->Diagnostics());
         developer::Put(result,"world",authority_->InspectLocal());

@@ -114,9 +114,10 @@ public:
         std::function<bool(std::int64_t)> index;
         std::function<bool(bool)> finish;
         std::function<bool(const std::string&, bool)> remove;
-        // Volumetric chunk: (entity, material, field samples, per-sample material ids, cells per axis, spacing, origin).
+        // Volumetric chunk: (entity, material, field samples, per-sample material ids, cells per axis, spacing, origin,
+        // skirt faces, skirt depth).
         std::function<bool(const std::string&, const std::string&, std::vector<float>&&, std::vector<std::uint16_t>&&,
-                           std::array<int, 3>, double, std::array<double, 3>)> fieldMesh;
+                           std::array<int, 3>, double, std::array<double, 3>, std::uint8_t, double)> fieldMesh;
         // Whole-mesh submission: validates, copies and installs the vertices and triangle indices in one call.
         std::function<bool(const std::string&, std::int64_t, const std::string&, std::vector<Vertex>&&, std::vector<std::uint32_t>&&)> submit;
     };
@@ -227,8 +228,18 @@ private:
     // Meshes a sampled scalar field on a worker and installs the surface and static collision on the entity when it finishes.
     // `field` is a Vector<f32> of (cells + 4)^3 samples, x fastest; `materials` is an optional Vector<i64> of the same length
     // holding a material id per sample (pass an empty Vector for none). See engine/scalar_field_mesher.h for the layout.
+    // `skirtFaces` (bits -x +x -y +y -z +z) and `skirtDepth` hang skirts along the faces that border a chunk of another level of
+    // detail; pass 0 and 0.0 for none. See engine/terrain_lod.h.
     static bool fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
-                          std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ);
+                          std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
+                          std::int64_t skirtFaces, double skirtDepth);
+    // Terrain level of detail (engine/terrain_lod.h): pure functions, exact at any absolute distance. Neighbour levels are -1
+    // where nothing is loaded.
+    static std::int64_t lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current);
+    static std::int64_t lodSkirtFaces(std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp,
+                                      std::int64_t zm, std::int64_t zp);
+    static double lodSkirtDepth(double baseSpacing, std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym,
+                                std::int64_t yp, std::int64_t zm, std::int64_t zp);
     SpatialBindings spatial_;
     ZoneBindings zones_;
 

@@ -11,6 +11,7 @@
 
 #include "engine/core_components.h"
 #include "engine/gameplay_components.h"
+#include "engine/instancing.h"
 #include "Assets/EngineAssetPack.h"
 #include "Assets/ProjectContentAssetStore.h"
 #include "Deployment/Package.h"
@@ -1807,9 +1808,43 @@ void ViewportComponent::renderOpenGL() {
     std::erase_if(generatedMeshes_, [&](const auto& entry) { return !usedGeometry.contains(entry.first); });
     generatedMeshCount_.store(static_cast<int>(generatedMeshes_.size()), std::memory_order_relaxed);
 
+    // Objects that share a mesh, a material and a tint and need no per-object draw state are drawn together, once, with a list of
+    // transforms. Their transforms are the snapshot's world transforms, which already carry the zone view, so a repeated object
+    // is placed the same whether it is instanced or not. The grouping does not depend on the eye, so it is made once per frame.
+    std::vector<engine::InstanceBatch> batches;
+    std::vector<std::vector<float>> batchMatrices;
+    if (frameSnapshot != nullptr) {
+        std::vector<engine::InstanceCandidate> candidates;
+        candidates.reserve(frameSnapshot->renderables.size());
+        const auto channel = [](float value) { return static_cast<std::uint32_t>(juce::jlimit(0.0f, 1.0f, value) * 255.0f + 0.5f); };
+        for (const auto& renderable : frameSnapshot->renderables) {
+            engine::InstanceCandidate candidate;
+            candidate.key.mesh = renderable.mesh.get();
+            candidate.key.material = renderable.material.get();
+            candidate.key.tint = (channel(renderable.tint.x) << 16) | (channel(renderable.tint.y) << 8) | channel(renderable.tint.z);
+            candidate.eligible = !renderable.generated && renderable.mesh && renderable.material && renderable.boneMatrices.empty()
+                && renderable.parameterScalarOverrides.empty() && renderable.parameterColorOverrides.empty();
+            candidates.push_back(candidate);
+        }
+        batches = engine::BuildInstanceBatches(candidates);
+        batchMatrices.resize(batches.size());
+        for (std::size_t b = 0; b < batches.size(); ++b) {
+            if (!batches[b].instanced) continue;
+            batchMatrices[b].reserve(batches[b].members.size() * 16);
+            for (const auto member : batches[b].members) {
+                const auto& matrix = frameSnapshot->renderables[member].worldTransform.mat;
+                batchMatrices[b].insert(batchMatrices[b].end(), matrix, matrix + 16);
+            }
+        }
+    }
+
     auto drawMeshes = [&](const Camera& eyeCamera, const juce::Vector3D<float>& eyePosition) {
     if (frameSnapshot == nullptr) return; // Nothing published yet (first frame at startup).
-    for (const auto& renderable : frameSnapshot->renderables) {
+    const auto passStart = std::chrono::steady_clock::now();
+    int drawCalls = 0, instancedDraws = 0, drawnObjects = 0;
+    for (std::size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
+        const auto& batch = batches[batchIndex];
+        const auto& renderable = frameSnapshot->renderables[batch.members.front()];
         auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
         if (!mesh || !renderable.material) continue;
 
@@ -1823,6 +1858,7 @@ void ViewportComponent::renderOpenGL() {
 
         program->use();
         program->setUniformMat4("uModel", model.mat, 1, GL_FALSE);
+        program->setUniform("uInstanced", batch.instanced ? 1 : 0);
         program->setUniformMat4("uView", eyeCamera.ViewMatrix().mat, 1, GL_FALSE);
         program->setUniformMat4("uProjection", eyeCamera.ProjectionMatrix().mat, 1, GL_FALSE);
         program->setUniformMat3("uNormalMatrix", normalMatrix.data(), 1, GL_FALSE);
@@ -1908,8 +1944,21 @@ void ViewportComponent::renderOpenGL() {
                                      1, GL_FALSE);
         }
 
-        mesh->Draw();
+        if (batch.instanced) {
+            mesh->DrawInstanced(batchMatrices[batchIndex].data(), batch.members.size());
+            ++instancedDraws;
+            drawnObjects += static_cast<int>(batch.members.size());
+        } else {
+            mesh->Draw();
+            ++drawnObjects;
+        }
+        ++drawCalls;
     }
+    drawCalls_.store(drawCalls, std::memory_order_relaxed);
+    instancedDraws_.store(instancedDraws, std::memory_order_relaxed);
+    drawnObjects_.store(drawnObjects, std::memory_order_relaxed);
+    meshPassMicros_.store(static_cast<int>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - passStart).count()),
+                          std::memory_order_relaxed);
     };
 
     std::shared_ptr<const std::vector<gameui::WorldPanel>> uiPanels;

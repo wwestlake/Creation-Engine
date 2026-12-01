@@ -58,7 +58,11 @@ def load(path):
 
 
 def pose(state, entity):
-    return next((row[1:] for row in state.get("poses", []) if row[0] == entity), [])
+    """An entity's [x, y, z, rotation..., velocity...] in absolute coordinates. Poses reach a client relative to its own frame
+    (a whole-metre origin near its player, in state["origin"]); the position is put back here so tests read absolute values."""
+    row = next((row[1:] for row in state.get("poses", []) if row[0] == entity), [])
+    origin = state.get("origin") or [0.0, 0.0, 0.0]
+    return [row[i] + origin[i] if i < 3 else row[i] for i in range(len(row))]
 
 
 def total(state):

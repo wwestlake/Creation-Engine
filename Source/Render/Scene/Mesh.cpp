@@ -46,6 +46,27 @@ void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>
     }
 }
 
+void Mesh::DrawInstanced(const float* matrices, std::size_t count) {
+    if (count == 0) return;
+    instanceBuffer_.Upload(GL_ARRAY_BUFFER, matrices, count * 16 * sizeof(float), GL_STREAM_DRAW);
+    vertexArray_.Bind();
+    instanceBuffer_.Bind(GL_ARRAY_BUFFER);
+    // A mat4 attribute takes four consecutive locations, one column each.
+    for (GLuint column = 0; column < 4; ++column) {
+        const GLuint location = 7 + column;
+        glEnableVertexAttribArray(location);
+        glVertexAttribPointer(location, 4, GL_FLOAT, GL_FALSE, 16 * sizeof(float), reinterpret_cast<const void*>(column * 4 * sizeof(float)));
+        glVertexAttribDivisor(location, 1);
+    }
+    glDrawElementsInstanced(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr, static_cast<GLsizei>(count));
+    // Leave the VAO as an ordinary draw expects it: the per-instance arrays off, so a plain draw reads no instance data.
+    for (GLuint column = 0; column < 4; ++column) {
+        glVertexAttribDivisor(7 + column, 0);
+        glDisableVertexAttribArray(7 + column);
+    }
+    gl::VertexArray::Unbind();
+}
+
 void Mesh::Draw() {
     vertexArray_.Bind();
     glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr);
