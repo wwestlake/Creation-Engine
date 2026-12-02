@@ -997,6 +997,7 @@ set(creation_engine_gameplay_sources
     Source/Character/CharacterMotion.h
     Source/Character/CharacterMotion.cpp
     Source/Plugins/GamePlugins.cpp
+    Source/Plugins/ClientPresentation.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
     Source/Gameplay/TerrainBindings.cpp

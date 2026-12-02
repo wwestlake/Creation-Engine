@@ -150,12 +150,12 @@ def client_args(server, player):
 
 
 class Player:
-    def __init__(self, server, root, name, password):
+    def __init__(self, server, root, name, password, extra=()):
         root.mkdir()
         self.name = name
         self.command, self.output = root / "commands.json", root / "client.json"
         self.log = (root / "client.log").open("w+b")
-        args = [*client_args(server, name), "--commands", self.command, "--client-output", self.output]
+        args = [*client_args(server, name), "--commands", self.command, "--client-output", self.output, *extra]
         self.process = subprocess.Popen([str(server.executable), *map(str, args)],
                                         env=dict(os.environ, DJEHUTI_GAMEPLAY_SECRET=password),
                                         cwd=server.executable.parent, stdout=self.log, stderr=subprocess.STDOUT,

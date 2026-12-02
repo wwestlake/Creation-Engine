@@ -158,6 +158,13 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_physics_raycast_normal_x", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalX));
     runtime.registerHostFunction("engine_physics_raycast_normal_y", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalY));
     runtime.registerHostFunction("engine_physics_raycast_normal_z", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalZ));
+    runtime.registerHostFunction("engine_client_app_length", reinterpret_cast<void*>(&EngineFrustHost::clientAppLength));
+    runtime.registerHostFunction("engine_client_app_value", reinterpret_cast<void*>(&EngineFrustHost::clientAppValue));
+    runtime.registerHostFunction("engine_client_decor_spawn", reinterpret_cast<void*>(&EngineFrustHost::clientDecorSpawn));
+    runtime.registerHostFunction("engine_client_decor_move", reinterpret_cast<void*>(&EngineFrustHost::clientDecorMove));
+    runtime.registerHostFunction("engine_client_decor_destroy", reinterpret_cast<void*>(&EngineFrustHost::clientDecorDestroy));
+    runtime.registerHostFunction("engine_client_decor_count", reinterpret_cast<void*>(&EngineFrustHost::clientDecorCount));
+    runtime.registerHostFunction("engine_client_player_position", reinterpret_cast<void*>(&EngineFrustHost::clientPlayerPosition));
     runtime.registerHostFunction("engine_object_spawn", reinterpret_cast<void*>(&EngineFrustHost::spawnObject));
     runtime.registerHostFunction("engine_object_definition_count", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionCount));
     runtime.registerHostFunction("engine_object_definition_id", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionId));
@@ -1316,6 +1323,42 @@ const char* EngineFrustHost::spawnObject(const char* definition, double x, doubl
     auto* const host = callbackHost();
     if (host == nullptr || definition == nullptr || !host->objects_.spawn) return "";
     return (CallbackScope::current->newEntity = host->objects_.spawn(definition, x, y, z)).c_str();
+}
+
+std::int64_t EngineFrustHost::clientAppLength(const char* key)
+{
+    auto* const host = callbackHost();
+    return host && key && host->client_.appLength ? host->client_.appLength(key) : -1;
+}
+double EngineFrustHost::clientAppValue(const char* key, std::int64_t index)
+{
+    auto* const host = callbackHost();
+    return host && key && host->client_.appValue ? host->client_.appValue(key, index) : 0.0;
+}
+std::int64_t EngineFrustHost::clientDecorSpawn(const char* definition, double x, double y, double z)
+{
+    auto* const host = callbackHost();
+    return host && definition && host->client_.decorSpawn ? host->client_.decorSpawn(definition, x, y, z) : -1;
+}
+bool EngineFrustHost::clientDecorMove(std::int64_t handle, double x, double y, double z)
+{
+    auto* const host = callbackHost();
+    return host && host->client_.decorMove && host->client_.decorMove(handle, x, y, z);
+}
+bool EngineFrustHost::clientDecorDestroy(std::int64_t handle)
+{
+    auto* const host = callbackHost();
+    return host && host->client_.decorDestroy && host->client_.decorDestroy(handle);
+}
+std::int64_t EngineFrustHost::clientDecorCount()
+{
+    auto* const host = callbackHost();
+    return host && host->client_.decorCount ? host->client_.decorCount() : 0;
+}
+double EngineFrustHost::clientPlayerPosition(std::int64_t axis)
+{
+    auto* const host = callbackHost();
+    return host && host->client_.playerPosition ? host->client_.playerPosition(axis) : 0.0;
 }
 
 std::int64_t EngineFrustHost::objectDefinitionCount()

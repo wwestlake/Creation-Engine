@@ -144,6 +144,21 @@ public:
     void setPlayerBindings(PlayerBindings bindings) { players_ = std::move(bindings); }
     void setObjectBindings(ObjectBindings bindings) { objects_ = std::move(bindings); }
 
+    // Client presentation (Order 005, Phase 3): what a client plugin can see and make. It reads what the server already replicates
+    // and creates decorative objects that exist only on this client; nothing here reaches the authoritative world.
+    struct ClientBindings {
+        std::function<std::int64_t(const std::string&)> appLength;                  // elements of a replicated value (1 for a scalar, -1 if absent)
+        std::function<double(const std::string&, std::int64_t)> appValue;            // element i of a replicated value
+        std::function<std::int64_t(const std::string&, double, double, double)> decorSpawn; // a local decorative object, or -1
+        std::function<bool(std::int64_t, double, double, double)> decorMove;
+        std::function<bool(std::int64_t)> decorDestroy;
+        std::function<std::int64_t()> decorCount;
+        std::function<double(std::int64_t)> playerPosition;                          // axis 0..2 of this client's own player
+    };
+    void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
+    // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.
+    void pluginEvent(const char* hook, std::int64_t tick) { callPluginHook(hook, -1, tick); }
+
     // Spatial bodies and absolute positions. A body is a place with its own gravity that surface frames stand on; the game defines
     // them (centre, extent, surface gravity), and defines them before the content that stands on them.
     struct ZoneBindings {
@@ -283,6 +298,14 @@ private:
                                 std::int64_t yp, std::int64_t zm, std::int64_t zp);
     SpatialBindings spatial_;
     ObjectBindings objects_;
+    ClientBindings client_;
+    static std::int64_t clientAppLength(const char* key);
+    static double clientAppValue(const char* key, std::int64_t index);
+    static std::int64_t clientDecorSpawn(const char* definition, double x, double y, double z);
+    static bool clientDecorMove(std::int64_t handle, double x, double y, double z);
+    static bool clientDecorDestroy(std::int64_t handle);
+    static std::int64_t clientDecorCount();
+    static double clientPlayerPosition(std::int64_t axis);
     PlayerBindings players_;
     ZoneBindings zones_;
     TerrainBindings terrain_;

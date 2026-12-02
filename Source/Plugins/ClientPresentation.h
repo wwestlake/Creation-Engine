@@ -1,0 +1,51 @@
+#pragma once
+
+#include <cstdint>
+#include <unordered_map>
+#include <vector>
+
+#include <entt/entt.hpp>
+#include <juce_core/juce_core.h>
+
+#include "Frust/EngineFrustHost.h"
+#include "Runtime/RuntimeWorldRunner.h"
+#include "Scene/ObjectDefinitions.h"
+
+namespace ce::gameplay
+{
+// Client-side presentation scripting (Order 005, Phase 3). It runs the game's client and shared plugins on one client, against what
+// the server has already replicated, and lets them make decorative objects that exist only here: no entity is created on the
+// server, nothing is replicated, and a client plugin cannot reach an authoritative function (the plugin catalog refuses it).
+// A baseline resynchronisation replaces the client's world, so decor is forgotten and the plugins are told to rebuild it.
+class ClientPresentation final
+{
+public:
+    explicit ClientPresentation(engine::World& world);
+    ~ClientPresentation();
+
+    // Loads the client and shared plugins. A game with none is valid and leaves this inactive. On failure, `error` says why.
+    bool Start(const runtime::RuntimeGameSource& source, juce::String& error);
+    void Stop();
+    [[nodiscard]] bool Active() const noexcept { return active_; }
+
+    // The world was replaced by a fresh baseline: forget local decor (it went with the old world) and tell the plugins.
+    void Baseline(std::int64_t tick);
+    // Once per presented frame, with the replicated application values and this player's own position (client frame).
+    void Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition);
+
+    [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
+    [[nodiscard]] juce::var Inspect() const;
+
+private:
+    engine::World& world_;
+    frust::EngineFrustHost host_;
+    scene::ObjectDefinitionCatalog definitions_;
+    std::unordered_map<std::int64_t, entt::entity> decor_;
+    std::int64_t nextHandle_ = 1;
+    juce::var application_;
+    engine::Vec3 player_{};
+    std::vector<std::string> plugins_;
+    bool active_ = false;
+    static constexpr std::size_t decorLimit = 4096;
+};
+} // namespace ce::gameplay

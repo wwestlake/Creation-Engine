@@ -56,7 +56,7 @@ def verify(executable, root, provider):
                                     "bob": {"secret": bob_secret, "move": True, "request": True}}), encoding="utf-8")
 
     with server(executable, root, "first", provider, accounts, 9, options=OPTIONS, fixture=FIXTURE) as running:
-        alice_player = Player(running, root / "alice-first", "alice", secret)
+        alice_player = Player(running, root / "alice-first", "alice", secret, extra=["--client-fixture", FIXTURE])
         try:
             alice_player.active()
             alice = Operator(alice_player)
@@ -132,6 +132,7 @@ def verify(executable, root, provider):
                 assert "my_gift" not in alice_player.state()["application"]
                 assert "my_gift" not in alice_player.state()["application"].keys()
                 # Enumeration, definitions and general transforms.
+                entities_before = runtime_entities(running)
                 alice.request("census-marker")
                 census = alice.published("census")
                 app = alice_player.state()["application"]
@@ -139,6 +140,12 @@ def verify(executable, root, provider):
                 assert app["definitions"] == 6 and app["entities"] >= 12, app
                 assert app["moved_x_mm"] == 40000 and abs(app["moved_ry_mm"] - 1000) <= 1 and app["moved_sx_mm"] == 2000, app
                 # Game plugins: the server plugin ran its lifecycle, tick and request hooks beside the authored behaviors.
+                # Client presentation: decor made on the client from the replicated inventory; the server world is untouched.
+                local = current(alice_player, lambda s: s.get("presentation", {}).get("decor") == 3)["presentation"]
+                assert local["active"] and local["plugins"] == 2 and local["faults"] == 0, local
+                assert runtime_entities(running) == entities_before, "client decor must not become server entities"
+                alice_player.commands(resync=1)
+                current(alice_player, lambda s: s.get("presentation", {}).get("decor") == 3)
                 assert app["plugin_started"] == 1 and app["plugin_ticking"] == 1 and app["plugin_request"] == 1, app
             finally:
                 bob_player.stop()

@@ -1,0 +1,135 @@
+#include "ClientPresentation.h"
+
+#include "Scene/Components.h"
+
+namespace ce::gameplay
+{
+ClientPresentation::ClientPresentation(engine::World& world) : world_(world), host_(world, false)
+{
+    host_.setClientBindings({
+        [this](const std::string& key) -> std::int64_t {
+            const auto* object = application_.getDynamicObject();
+            if (object == nullptr || !object->hasProperty(juce::Identifier(key.c_str()))) return -1;
+            const auto value = object->getProperty(juce::Identifier(key.c_str()));
+            if (const auto* list = value.getArray()) return list->size();
+            return value.isInt() || value.isInt64() || value.isDouble() || value.isBool() ? 1 : -1;
+        },
+        [this](const std::string& key, std::int64_t index) -> double {
+            const auto* object = application_.getDynamicObject();
+            if (object == nullptr) return 0.0;
+            const auto value = object->getProperty(juce::Identifier(key.c_str()));
+            if (const auto* list = value.getArray())
+                return index >= 0 && index < list->size() ? static_cast<double>((*list)[static_cast<int>(index)]) : 0.0;
+            return index == 0 ? static_cast<double>(value) : 0.0;
+        },
+        [this](const std::string& definition, double x, double y, double z) -> std::int64_t {
+            if (decor_.size() >= decorLimit) return -1;
+            juce::String error;
+            auto made = scene::ObjectFactory::instantiate(world_, definitions_, juce::String(definition),
+                engine::Vec3{static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)}, error);
+            if (made.root == entt::null) return -1;
+            // Decor is not a thing the server knows: without an instance id it cannot be selected or named in a request.
+            std::lock_guard lock(world_.RegistryMutex());
+            for (const auto entity : made.entities) world_.Registry().remove<scene::InstanceId>(entity);
+            const auto handle = nextHandle_++;
+            decor_.emplace(handle, made.root);
+            return handle;
+        },
+        [this](std::int64_t handle, double x, double y, double z) {
+            const auto found = decor_.find(handle);
+            if (found == decor_.end()) return false;
+            std::lock_guard lock(world_.RegistryMutex());
+            auto& registry = world_.Registry();
+            auto* transform = registry.valid(found->second) ? registry.try_get<engine::Transform>(found->second) : nullptr;
+            if (transform == nullptr) return false;
+            transform->position = {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)};
+            return true;
+        },
+        [this](std::int64_t handle) {
+            const auto found = decor_.find(handle);
+            if (found == decor_.end()) return false;
+            {
+                std::lock_guard lock(world_.RegistryMutex());
+                auto& registry = world_.Registry();
+                std::vector<entt::entity> doomed{found->second};
+                // The object's parts are children of its root.
+                for (const auto entity : registry.view<scene::Parent>())
+                    if (registry.get<scene::Parent>(entity).value == found->second) doomed.push_back(entity);
+                for (const auto entity : doomed)
+                    if (registry.valid(entity)) world_.DestroyEntity(entity);
+            }
+            decor_.erase(found);
+            return true;
+        },
+        [this]() -> std::int64_t { return static_cast<std::int64_t>(decor_.size()); },
+        [this](std::int64_t axis) -> double { return axis == 0 ? player_.x : axis == 1 ? player_.y : axis == 2 ? player_.z : 0.0; }});
+}
+
+ClientPresentation::~ClientPresentation() { Stop(); }
+
+bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::String& error)
+{
+    Stop();
+    if (!source.readPlugins) return true;
+    plugins::Catalog catalog;
+    if (!source.readPlugins(catalog, error)) return false;
+    const auto order = catalog.LoadOrder(false);
+    if (order.empty()) return true;
+    if (source.readObjectDefinitions && !source.readObjectDefinitions(definitions_, error)) return false;
+    std::string message;
+    if (!host_.isLoaded() && !host_.loadBundled(message)) { error = juce::String(message); return false; }
+    for (const auto* plugin : order) {
+        const auto readSibling = [&source](const std::string& name, std::string& text) {
+            return source.readModule && source.readModule("plugins/" + name, text);
+        };
+        if (!host_.loadGamePlugin(plugin->name, plugin->source, readSibling, message)) {
+            error = "Plugin " + juce::String(plugin->name) + ": " + juce::String(message);
+            Stop();
+            return false;
+        }
+        plugins_.push_back(plugin->name);
+    }
+    active_ = true;
+    return true;
+}
+
+void ClientPresentation::Stop()
+{
+    if (!decor_.empty()) {
+        std::lock_guard lock(world_.RegistryMutex());
+        for (const auto& [handle, entity] : decor_) {
+            (void)handle;
+            if (world_.Registry().valid(entity)) world_.DestroyEntity(entity);
+        }
+    }
+    decor_.clear();
+    host_.unloadObjectBehaviors();
+    plugins_.clear();
+    active_ = false;
+}
+
+void ClientPresentation::Baseline(std::int64_t tick)
+{
+    if (!active_) return;
+    decor_.clear(); // the replaced world took the old decor with it
+    host_.pluginEvent("on_client_baseline", tick);
+}
+
+void ClientPresentation::Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition)
+{
+    if (!active_) return;
+    application_ = application;
+    player_ = playerPosition;
+    host_.pluginEvent("on_client_frame", tick);
+}
+
+juce::var ClientPresentation::Inspect() const
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("active", active_);
+    object->setProperty("plugins", static_cast<int>(plugins_.size()));
+    object->setProperty("decor", static_cast<int>(decor_.size()));
+    object->setProperty("faults", static_cast<int>(host_.moduleFaults().size()));
+    return juce::var(object);
+}
+} // namespace ce::gameplay

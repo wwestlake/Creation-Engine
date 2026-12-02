@@ -2,6 +2,7 @@
 
 #include "Gameplay/GameplayClient.h"
 #include "Frust/PodCatalog.h"
+#include "Plugins/ClientPresentation.h"
 #include "Scene/ObjectDefinitions.h"
 
 #include <csignal>
@@ -136,7 +137,7 @@ runtime::RuntimeGameSource AuthoredGameplayFixture(const juce::File& root)
     source.readPods = [root](auto& pods, auto& error) {
         const auto file = root.getChildFile("gameplay-probe.frust");
         if (!file.existsAsFile()) { error = "The authored gameplay fixture Pod is missing."; return false; }
-        pods.GetOrCreateSource("gameplay-probe", frust::PodKind::Behavior) = file.loadFileAsString();
+        pods.GetOrCreateSource("gameplay-probe", ce::frust::PodKind::Behavior) = file.loadFileAsString();
         return true;
     };
     // Authored object definitions the world can spawn, when the fixture has any.
@@ -187,6 +188,17 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
     if (const auto check = GameplayOption(arguments, "--protocol-check"); check.isNotEmpty())
         return CheckWire(settings, check);
     gameplay::GameplayClient client(std::move(settings));
+    // Optional client presentation: the fixture's client and shared plugins run against what the server replicates, in a world
+    // of their own (the probe has no renderer; decorative objects are counted instead of drawn).
+    engine::World presentationWorld;
+    gameplay::ClientPresentation presentation(presentationWorld);
+    if (const auto fixture = GameplayOption(arguments, "--client-fixture"); fixture.isNotEmpty()) {
+        if (!presentation.Start(AuthoredGameplayFixture(juce::File::getCurrentWorkingDirectory().getChildFile(fixture)), error)) {
+            std::cerr << error << std::endl;
+            return 2;
+        }
+    }
+    std::int64_t presentedBaseline = 0;
     if (!client.Connect(error)) { std::cerr << error << std::endl; return 2; }
     const auto commands = ExplicitFile(arguments, "--commands");
     const auto output = ExplicitFile(arguments, "--client-output");
@@ -221,7 +233,16 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
             const auto sync = static_cast<int>(gameplay::Get(command, "resync"));
             if (sync > lastResync) { client.Resynchronize(); lastResync = sync; }
         }
-        WriteFile(output, client.Inspect());
+        auto snapshot = client.Inspect();
+        if (client.ConnectionState() == State::active && presentation.Active()) {
+            if (client.Baseline() != presentedBaseline) {
+                presentedBaseline = client.Baseline();
+                presentation.Baseline(static_cast<std::int64_t>(client.Tick()));
+            }
+            presentation.Frame(static_cast<std::int64_t>(client.Tick()), client.PublishedApplication(), {});
+        }
+        gameplay::Put(snapshot, "presentation", presentation.Inspect());
+        WriteFile(output, snapshot);
         if (client.ConnectionState() == State::rejected || client.ConnectionState() == State::disconnected)
             return client.ConnectionState() == State::rejected ? 3 : 4;
         juce::Thread::sleep(33);
