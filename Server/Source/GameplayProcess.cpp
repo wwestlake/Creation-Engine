@@ -107,6 +107,9 @@ bool ReadClientOptions(const juce::ArgumentList& arguments, gameplay::ClientSett
     settings.world = GameplayOption(arguments, "--world");
     settings.player = GameplayOption(arguments, "--player");
     settings.secret = juce::SystemStats::getEnvironmentVariable("DJEHUTI_GAMEPLAY_SECRET", {});
+    // A server installed from a game package admits only clients that name the same application, version and content build
+    // (the Player reads them from its own package; the console client is told them).
+    settings.game = {GameplayOption(arguments, "--game-application"), GameplayOption(arguments, "--game-version"), GameplayOption(arguments, "--game-content")};
     if (settings.address.isEmpty() || settings.port < 1 || settings.port > 65535
         || !gameplay::Identifier(settings.world) || !gameplay::Identifier(settings.player)) {
         error = "Specify --join HOST --gameplay-port PORT --world WORLD --player PLAYER.";

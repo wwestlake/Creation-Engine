@@ -188,7 +188,7 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
     if (policy_.spatial.edgeMeters != 0.0)
         spatial_ = std::make_unique<SpatialWorld>(world_, physics_, zones_, store_, policy_.spatial);
     BindSpatial();
-
+    BindTerrain();
 }
 
 WorldSession::~WorldSession()
@@ -198,6 +198,7 @@ WorldSession::~WorldSession()
     frust_.setKeyedBindings({});
     frust_.setArgumentBindings({});
     frust_.setSpatialBindings({});
+    frust_.setTerrainBindings({});
 }
 
 const Argument* WorldSession::CurrentArgument(std::int64_t index) const
@@ -211,6 +212,9 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
 {
     if (runner_.IsPlaying()) return false;
     error_.clear();
+    terrain_.reset();
+    terrainEdits_.clear();
+    terrainStale_.clear();
     vr_=source.game.vr;
     Checkpoint restored;
     if (!store_.Open(error_) || !store_.Restore(restored, error_)) return false;
@@ -325,6 +329,9 @@ bool WorldSession::Stop()
     clients_.clear();
     runner_.Stop();
     if (spatial_) spatial_->Reset();
+    terrain_.reset();
+    terrainEdits_.clear();
+    terrainStale_.clear();
     return true;
 }
 

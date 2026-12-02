@@ -22,7 +22,7 @@ public:
     // and quits immediately, never reaching initialise() itself.
     bool moreThanOneInstanceAllowed() override {
         const juce::ArgumentList args("Djehuti Engine",getCommandLineParameters());
-        return args.containsOption("--join") || args.containsOption("--verify-game-ui-designer") || args.containsOption("--verify-terrain") || ce::deployment::IsExportCommand(args);
+        return args.containsOption("--join") || args.containsOption("--verify-game-ui-designer") || args.containsOption("--verify-terrain") || args.containsOption("--build-terrain-demo") || ce::deployment::IsExportCommand(args);
     }
 
     void initialise(const juce::String& parameters) override {
@@ -65,6 +65,10 @@ public:
         if (arguments.containsOption("--verify-terrain") && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_TERRAIN_FIXTURE", {}) == "1") {
             const int option = arguments.indexOfOption("--verify-terrain");
             if (option + 1 < arguments.size()) terrainVerifyOutput_ = juce::File::getCurrentWorkingDirectory().getChildFile(arguments[option + 1].text);
+        }
+        if (arguments.containsOption("--build-terrain-demo") && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_TERRAIN_FIXTURE", {}) == "1") {
+            const int option = arguments.indexOfOption("--build-terrain-demo");
+            if (option + 1 < arguments.size()) terrainDemoOutput_ = juce::File::getCurrentWorkingDirectory().getChildFile(arguments[option + 1].text);
         }
         splashWindow_ = std::make_unique<StartupSplashWindow>(getApplicationName());
         splashWindow_->report("Preparing Djehuti Engine...", 0.04f);
@@ -157,9 +161,11 @@ private:
         mainWindow_ = std::make_unique<MainWindow>(getApplicationName(), std::move(reportProgress));
         if (terrainVerifyOutput_ != juce::File{})
             if (auto* content = dynamic_cast<MainComponent*>(mainWindow_->getContentComponent())) content->RunTerrainVerification(terrainVerifyOutput_);
+        if (terrainDemoOutput_ != juce::File{})
+            if (auto* content = dynamic_cast<MainComponent*>(mainWindow_->getContentComponent())) content->RunTerrainDemo(terrainDemoOutput_);
     }
 
-    juce::File terrainVerifyOutput_;
+    juce::File terrainVerifyOutput_, terrainDemoOutput_;
     std::unique_ptr<juce::DocumentWindow> remoteWindow_;
     std::unique_ptr<MainWindow> mainWindow_;
     std::unique_ptr<StartupSplashWindow> splashWindow_;

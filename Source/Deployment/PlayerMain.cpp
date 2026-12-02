@@ -1,15 +1,26 @@
 #include <JuceHeader.h>
+#include <atomic>
+#include <memory>
 #include "ClientLaunch.h"
 #include "Audio/AudioPreviewPlayer.h"
 #include "DeveloperApi/DeveloperApi.h"
 #include "Gameplay/RemoteGameWindow.h"
 #include "GameUi/GameUiSession.h"
+#include "Render/ViewportComponent.h"
 #include "Runtime/GameClientWindow.h"
 
 namespace ce::deployment
 {
 namespace
 {
+ViewportComponent* FindViewport(juce::Component& parent)
+{
+    if (auto* viewport=dynamic_cast<ViewportComponent*>(&parent)) return viewport;
+    for (auto* child : parent.getChildren())
+        if (auto* found=FindViewport(*child)) return found;
+    return nullptr;
+}
+
 class PlayerWindow final : public juce::DocumentWindow,private juce::Timer {
 public:
     PlayerWindow(ClientLaunch launch,const juce::ArgumentList& arguments)
@@ -289,6 +300,26 @@ private:
             closeButtonPressed();
             return;
         }
+        // Development runtime only: a file named capture.request beside the client output asks for a viewport capture. Its text is
+        // the name; the frame the user sees is written next to it as <name>.png.
+        if (output_!=juce::File{} && !capturing_->load()) {
+            const auto request=output_.getSiblingFile("capture.request");
+            if (request.existsAsFile()) {
+                const auto name=request.loadFileAsString().trim();
+                request.deleteFile();
+                auto* content=getContentComponent();
+                auto* viewport=content ? FindViewport(*content) : nullptr;
+                if (viewport && Token(name,64)) {
+                    capturing_->store(true);
+                    viewport->CaptureFrame([file=output_.getSiblingFile(name+".png"),done=capturing_](juce::Image image) {
+                        file.deleteFile();
+                        juce::FileOutputStream stream(file);
+                        if (stream.openedOk()) juce::PNGImageFormat().writeImageToStream(image,stream);
+                        done->store(false);
+                    });
+                }
+            }
+        }
         if (localBegan_>=0 && state_=="loading")
             if (auto* local=dynamic_cast<runtime::GameClientContent*>(getContentComponent()); local && local->IsRunning()) {
                 state_=localSession;
@@ -316,6 +347,7 @@ private:
     std::uint64_t frames_{};
     double loadMs_{};
     double localBegan_{-1};
+    std::shared_ptr<std::atomic<bool>> capturing_=std::make_shared<std::atomic<bool>>(false);
 };
 
 class Player final : public juce::JUCEApplication {

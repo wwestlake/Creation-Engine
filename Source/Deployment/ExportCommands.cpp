@@ -3,6 +3,7 @@
 #include "Assets/EngineAssetPack.h"
 #include "Material/MaterialAssets.h"
 #include "VR/GameplayVrDemo.h"
+#include "Deployment/TerrainDemoGame.h"
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/assets/ProjectContainerService.h>
 #include <creation/suite/SuiteSettings.h>
@@ -188,6 +189,13 @@ bool VerifyIsolated(const juce::ArgumentList& args,const juce::File& output,juce
     game.vr.replicateTracking=true;
     auto blobs=std::make_shared<std::map<String,String>>();
     auto catalog=std::make_shared<creation::assets::AssetCatalog>();
+    auto binaries=std::make_shared<std::map<String,juce::MemoryBlock>>();
+    const auto demoFolder=Path(args,"--terrain-demo");
+    if (demoFolder!=juce::File{}) {
+        // The integrated terrain demonstration: what the editor authored and baked, with its material and its Pod.
+        game.id="terrain-demo"; game.name="Cinder Ridge Terrain Demo";
+        if (!AddTerrainDemo(demoFolder,game,*catalog,*blobs,*binaries,error)) return false;
+    } else {
     String mainUi,mainUiSource;
     if (!MakeMenu(mainUi,mainUiSource,error)) return false;
     (*blobs)[game.scenePath("entry")]=vr::GameplayLabScene();
@@ -203,8 +211,8 @@ bool VerifyIsolated(const juce::ArgumentList& args,const juce::File& output,juce
     pod.logicalPath="engine/pods/openxr-gameplay-demo.json";
     (*blobs)[pod.logicalPath]=juce::JSON::toString(behavior,true);
     catalog->assets.add(pod);
-    auto binaries=std::make_shared<std::map<String,juce::MemoryBlock>>();
     if (!AddLabMaterial(game,*catalog,*binaries,error)) return false;
+    }
     assets::GameResources resources{
         std::move(catalog),
         [blobs,binaries](const auto& key,auto& data) {
@@ -237,6 +245,11 @@ bool VerifyIsolated(const juce::ArgumentList& args,const juce::File& output,juce
     const auto* selected=SelectProfile(profiles,Option(args,"--profile"));
     if (!selected) { error="Unknown demonstration export profile."; return false; }
     auto selection=*selected;
+    if (demoFolder!=juce::File{}) {
+        // A streamed world (regions of 64 m, one cell out: the 128 m terrain is four regions, all in every player's view, so crossing a region boundary reloads nothing; the surface geometry is about 3 MB, under the 4 MiB single-view synchronization cap), straight into the game: no menu.
+        selection.title="Cinder Ridge Terrain Demo"; selection.applicationId="com.lagdaemon.terrain-demo";
+        selection.startup=""; selection.regionSize="64"; selection.streamRadius="1"; selection.world="terrain-demo";
+    }
     const auto version=Option(args,"--version");
     if (version.isNotEmpty()) selection.version=version;
     return ExportGame({{},game,std::move(selection),output,Path(args,"--templates"),std::move(resources)},

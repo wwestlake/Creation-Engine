@@ -194,6 +194,7 @@ void WorldSession::UpdateSpatial(bool waitForPreparation)
         [this] { return Snapshot(); },
         [this](const juce::ValueTree& document) {
             RestoreBodyMotion(document);
+            TerrainRegionLoaded(document);
             if (!runner_.PrepareAddedEntities()) error_ = runner_.LastError();
             for (const auto entity : document.getChildWithName("Entities"))
                 Dispatch("on_region_loaded", {}, entity.getProperty("instanceId").toString());

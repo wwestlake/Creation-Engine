@@ -6,6 +6,7 @@
 #include "Runtime/RuntimeWorldRunner.h"
 #include "engine/job_scheduler.h"
 #include "engine/math.h"
+#include "engine/terrain_volume.h"
 
 #include <chrono>
 #include <deque>
@@ -164,6 +165,12 @@ private:
     void TakeKeyedForCheckpoint(Checkpoint& checkpoint);
     void BindPlayers();
     void BindSpatial();
+    void BindTerrain();
+    // The authored terrain this world edits (engine_terrain_load): its volume, the log of authoritative edits that persists it,
+    // and the chunks whose rebuilt geometry could not be installed because their region is not resident.
+    void RebuildTerrain(const std::vector<engine::TerrainChunkCoord>& chunks);
+    void TerrainRegionLoaded(const juce::ValueTree& document);
+    bool PersistTerrainEdits();
     void UpdateSpatial(bool waitForPreparation = false);
     // A player's position in the frame they simulate in (for physics), and in absolute coordinates (for regions and interest).
     std::optional<engine::Vec3> PlayerAnchor(const juce::String& id) const;
@@ -188,6 +195,11 @@ private:
     // Declared after spatial_ so it is destroyed first: queued work is dropped before the things its results would touch.
     engine::JobScheduler jobs_;
     std::uint64_t fieldFailures_ = 0;
+    std::unique_ptr<engine::TerrainVolume> terrain_;
+    std::string terrainName_, terrainMaterial_;
+    std::vector<std::int64_t> terrainEdits_;       // 8 words per edit: op, centre xyz (double bits), radius, strength, material, reserved
+    std::set<engine::TerrainChunkCoord> terrainStale_;
+    std::uint64_t terrainApplied_ = 0, terrainRefused_ = 0, terrainBuilds_ = 0;
     juce::String fieldError_;
     struct GeometryDraft { juce::String entity; std::int64_t kind; scene::GeometryData data; };
     std::optional<GeometryDraft> draft_;

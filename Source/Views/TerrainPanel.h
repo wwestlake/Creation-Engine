@@ -25,7 +25,6 @@ public:
         std::function<creation::assets::ProjectSession*()> session;
         std::function<juce::String()> assetRoot;
     };
-    static constexpr const char* terrainMediaType = "application/x-creation-engine-terrain-volume";
 
     TerrainPanel(terrain::TerrainEditor& editor, ViewportComponent& viewport, Host host);
     ~TerrainPanel() override;
@@ -42,6 +41,9 @@ public:
     void SetBrushTool(bool active, engine::TerrainBrushOp op, double radius, double strengthPerSecond, int material);
     void RefreshLists();
     [[nodiscard]] juce::String StatsText() const;
+    // Sets the Generation fields as typing them in would (automation and the demonstration build).
+    struct Generation { int seed = 1, chunksX = 6, chunksY = 2, chunksZ = 6, chunkCells = 16; double spacing = 1.0, baseHeight = 24.0, amplitude = 14.0, frequency = 0.02; int octaves = 4; bool caves = false; };
+    void SetGeneration(const Generation& generation);
     engine::TerrainGenerator CurrentGenerator() const;
     terrain::Config CurrentConfig() const;
 

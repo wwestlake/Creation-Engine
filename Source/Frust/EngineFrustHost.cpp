@@ -111,6 +111,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_terrain_edit", reinterpret_cast<void*>(&EngineFrustHost::terrainEdit));
     runtime.registerHostFunction("engine_terrain_raycast", reinterpret_cast<void*>(&EngineFrustHost::terrainRaycast));
     runtime.registerHostFunction("engine_terrain_height", reinterpret_cast<void*>(&EngineFrustHost::terrainHeight));
+    runtime.registerHostFunction("engine_terrain_load", reinterpret_cast<void*>(&EngineFrustHost::terrainLoad));
     runtime.registerHostFunction("engine_lod_level", reinterpret_cast<void*>(&EngineFrustHost::lodLevel));
     runtime.registerHostFunction("engine_lod_skirt_faces", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtFaces));
     runtime.registerHostFunction("engine_lod_skirt_depth", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtDepth));
@@ -817,6 +818,11 @@ double EngineFrustHost::terrainHeight(double x, double z)
 {
     auto* host = callbackHost();
     return host && host->terrain_.height ? host->terrain_.height(x, z) : terrainNoHeight;
+}
+bool EngineFrustHost::terrainLoad(const char* name, const char* material)
+{
+    auto* host = callbackHost();
+    return host && name != nullptr && material != nullptr && host->terrain_.load && host->terrain_.load(name, material);
 }
 std::int64_t EngineFrustHost::lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current)
 {

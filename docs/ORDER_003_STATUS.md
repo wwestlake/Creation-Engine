@@ -1,6 +1,6 @@
 # Order 003 status: shared runtime and editor infrastructure
 
-Status as of 2026-12-01: 11 of 13 steps merged, Step 12 in review. Each capability is generic; game-specific geology stays in the game.
+Status as of 2026-12-02: all 13 steps done. The consolidated report is [ORDER_003_COMPLETION_REPORT.md](ORDER_003_COMPLETION_REPORT.md). Each capability is generic; game-specific geology stays in the game.
 
 ## Done and merged
 
@@ -18,6 +18,7 @@ Status as of 2026-12-01: 11 of 13 steps merged, Step 12 in review. Each capabili
 | 10 | Instancing and level of detail: instanced draws, terrain chunk LOD with seam flanges, planner, FRust LOD functions | `INSTANCING_AND_LOD.md` |
 | 11 | Material graph persistence: named VFS material assets, texture asset references, one loader for Editor, Player and Server, export with dependencies | `MATERIAL_GRAPH_ASSETS.md` |
 | 12 | Editor terrain debugger and authoring: terrain volume model, Terrain panel, debug views, brushes, FRust terrain functions, verified in the running editor | `TERRAIN_AUTHORING.md` |
+| 13 | Integrated terrain demonstration: authored terrain baked into a scene, loaded by Editor, Player, Server and VR, edited authoritatively by a running FRust script, with persistence | `TERRAIN_RUNTIME.md`, `ORDER_003_COMPLETION_REPORT.md` |
 
 ## Step 9 detail: large-world precision and chunk residency (merged)
 
@@ -40,11 +41,9 @@ Completed in the spatial-architecture assignment (Step 9 of 13):
 
 Not verified end to end: the full server and clients at 4e9 m (region crossing, restart, replication continuity). Verified at zone-manager and physics level, and by compilation of the server and editor.
 
-## Left to finish, in order
+## Step 13 (merged)
 
-### 13. Integrated terrain demonstration scene and verified-capabilities document
-
-Accessible through the editor, the standalone Player and VR: textured terrain, elevation changes, character traversal, collision, authoritative terrain modification. Then a document of what is verified and what is not.
+Integrated demonstration and verified-capabilities report: `TERRAIN_RUNTIME.md` (the bake and load path), `ORDER_003_COMPLETION_REPORT.md` (capabilities, support matrix, limitations, performance, readiness). Run by `creation_engine_terrain_demo`.
 
 ## Carried forward, not part of Order 003
 

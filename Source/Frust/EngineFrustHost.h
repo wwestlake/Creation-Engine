@@ -138,6 +138,9 @@ public:
         std::function<bool(std::int64_t op, double x, double y, double z, double radius, double strength, std::int64_t material)> edit;
         std::function<double(double ox, double oy, double oz, double dx, double dy, double dz, double maxDistance)> raycast; // distance, or -1
         std::function<double(double x, double z)> height; // surface height, or terrainNoHeight
+        // Makes the authored terrain asset `name` the one the other functions work on (the runtime: from the game's assets);
+        // chunks rebuilt by an edit wear the material graph asset `material`.
+        std::function<bool(const std::string& name, const std::string& material)> load;
     };
     static constexpr double terrainNoHeight = -1.0e30;
     void setTerrainBindings(TerrainBindings bindings) { terrain_ = std::move(bindings); }
@@ -251,6 +254,7 @@ private:
     static bool terrainEdit(std::int64_t op, double x, double y, double z, double radius, double strength, std::int64_t material);
     static double terrainRaycast(double ox, double oy, double oz, double dx, double dy, double dz, double maxDistance);
     static double terrainHeight(double x, double z);
+    static bool terrainLoad(const char* name, const char* material);
     static std::int64_t lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current);
     static std::int64_t lodSkirtFaces(std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp,
                                       std::int64_t zm, std::int64_t zp);
