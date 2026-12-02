@@ -317,6 +317,11 @@ set(creation_engine_game_ui_model
     Source/GameUi/GameUiLayout.cpp
     Source/GameUi/GameUiRuntime.cpp
 )
+add_executable(CreationEngineGamePluginsSmoke tests/GamePluginsSmoke.cpp Source/Plugins/GamePlugins.cpp)
+target_include_directories(CreationEngineGamePluginsSmoke PRIVATE Source)
+target_link_libraries(CreationEngineGamePluginsSmoke PRIVATE juce::juce_core)
+add_test(NAME creation_engine_game_plugins COMMAND CreationEngineGamePluginsSmoke)
+
 add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine_game_ui_model})
 target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
 target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core)
@@ -991,6 +996,7 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/WorldSession.cpp
     Source/Character/CharacterMotion.h
     Source/Character/CharacterMotion.cpp
+    Source/Plugins/GamePlugins.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
     Source/Gameplay/TerrainBindings.cpp

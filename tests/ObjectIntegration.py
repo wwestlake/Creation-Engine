@@ -138,6 +138,8 @@ def verify(executable, root, provider):
                 assert app["players"] == 2 and app["bob_online"] == 1 and app["bob_entity"] == 1, app
                 assert app["definitions"] == 6 and app["entities"] >= 12, app
                 assert app["moved_x_mm"] == 40000 and abs(app["moved_ry_mm"] - 1000) <= 1 and app["moved_sx_mm"] == 2000, app
+                # Game plugins: the server plugin ran its lifecycle, tick and request hooks beside the authored behaviors.
+                assert app["plugin_started"] == 1 and app["plugin_ticking"] == 1 and app["plugin_request"] == 1, app
             finally:
                 bob_player.stop()
 

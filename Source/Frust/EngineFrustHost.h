@@ -57,6 +57,10 @@ public:
     using ReadModule = std::function<bool(const std::string&, std::string&)>;
     bool loadObjectBehaviorSource(const std::string& podId, const std::string& source,
                                   const ReadModule& readModule, std::string& error);
+    // A game plugin (Plugins/GamePlugins.h): a module loaded beside the object behaviors that receives every gameplay event, the
+    // simulation tick, and its own lifecycle hooks. Plugins load in the order given and unload with the behaviors.
+    bool loadGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule, std::string& error);
+    [[nodiscard]] const std::vector<std::string>& gamePlugins() const noexcept { return gamePlugins_; }
     std::int64_t dispatch(EngineFrustEvent event, std::int64_t argument = 0);
     void prepareLevel(std::int64_t tick);
     void releaseLevel(std::int64_t tick);
@@ -458,6 +462,8 @@ private:
     bool serverMode = false;
     std::unordered_map<std::int64_t, ObjectLifecycle> objectLifecycles;
     std::vector<std::string> moduleFaults_;
+    std::vector<std::string> gamePlugins_; // names, in load order
+    void callPluginHook(const char* hook, std::int64_t recipient, std::int64_t tick);
     void disableFaultedModule(const std::string& key, const creation::frust::InvocationFault& fault);
 };
 } // namespace ce::frust

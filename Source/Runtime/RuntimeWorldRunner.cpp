@@ -50,7 +50,22 @@ RuntimeGameSource FromResources(assets::GameResources resources,project::GameDoc
         },
         resources ? input::InputBindingDocumentStore::listComboNames(resources,game) : std::vector<std::string>{},
         [resources]{ return material::LoadMaterialLibrary(resources); },
-        [resources](const std::string& name,std::vector<std::uint8_t>& raw,std::string& error) { return terrain::ReadTerrainAsset(resources,name,raw,error); }
+        [resources](const std::string& name,std::vector<std::uint8_t>& raw,std::string& error) { return terrain::ReadTerrainAsset(resources,name,raw,error); },
+        [resources,codeRoot=game.codeRoot()](plugins::Catalog& catalog,juce::String& error) {
+            if (!resources || !resources.entries) return true;
+            std::vector<std::string> entries;
+            for (const auto& path : resources.entries()) entries.push_back(path.toStdString());
+            std::string message;
+            const auto read=[&resources](const std::string& path,std::string& text) {
+                juce::MemoryBlock data;
+                if (!resources.read(juce::String(path),data)) return false;
+                text=data.toString().toStdString();
+                return true;
+            };
+            if (catalog.Discover(entries,codeRoot.toStdString(),read,message)) return true;
+            error="Plugins: "+juce::String(message);
+            return false;
+        }
     };
 }
 
@@ -123,7 +138,7 @@ bool RuntimeWorldRunner::Start(RuntimeGameSource source, project::SceneDocumentI
     }
 
     if (error_.isEmpty()) LoadMaterials();
-    if (error_.isEmpty() && LoadBehaviors() && (!prepareHost || prepareHost(error_))) {
+    if (error_.isEmpty() && LoadBehaviors() && LoadPlugins() && (!prepareHost || prepareHost(error_))) {
         frust_.beginPlay(static_cast<std::int64_t>(initialTick));
         playing_ = true;
         return true;
@@ -210,6 +225,26 @@ bool RuntimeWorldRunner::LoadBehaviors()
             if (entry == nullptr || !frust::CompilePodSource(id, *entry, entry->graph, frust_.nodeLibraries(), source, error)
                 || !frust_.loadObjectBehaviorSource(id, source, source_.readModule, error))
                 juce::Logger::writeToLog("Behavior " + name + " was not preloaded: " + juce::String(error));
+        }
+    }
+    return true;
+}
+
+// The game's server and shared plugins, dependencies first. A plugin that fails to compile stops the world from starting: it was
+// declared part of the game.
+bool RuntimeWorldRunner::LoadPlugins()
+{
+    if (!source_.readPlugins) return true;
+    plugins::Catalog catalog;
+    if (!source_.readPlugins(catalog, error_)) return false;
+    for (const auto* plugin : catalog.LoadOrder(true)) {
+        std::string error;
+        const auto readSibling = [this](const std::string& name, std::string& text) {
+            return source_.readModule && source_.readModule("plugins/" + name, text);
+        };
+        if (!frust_.loadGamePlugin(plugin->name, plugin->source, readSibling, error)) {
+            error_ = "Plugin " + juce::String(plugin->name) + ": " + juce::String(error);
+            return false;
         }
     }
     return true;

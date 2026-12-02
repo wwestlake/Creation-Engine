@@ -1,0 +1,3 @@
+extern fn engine_current_tick() -> i64;
+
+pub fn on_world_started(tick: i64) -> i64 = engine_current_tick() + 1

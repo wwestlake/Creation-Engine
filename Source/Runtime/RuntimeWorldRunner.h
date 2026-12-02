@@ -5,6 +5,7 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include "Material/MaterialAssets.h"
+#include "Plugins/GamePlugins.h"
 #include "Project/EngineGameDocument.h"
 
 namespace ce::assets { struct GameResources; }
@@ -32,6 +33,9 @@ struct RuntimeGameSource
     std::function<material::MaterialLibrary()> loadMaterials;
     // The raw bytes of the authored terrain asset with this name (docs/TERRAIN_AUTHORING.md); false with a sentence in `error`.
     std::function<bool(const std::string&, std::vector<std::uint8_t>&, std::string&)> loadTerrain;
+    // The game's plugins (Plugins/GamePlugins.h), discovered and validated; a server runtime loads the server and shared ones.
+    // Optional: a game with none has none.
+    std::function<bool(plugins::Catalog&, juce::String&)> readPlugins;
 };
 
 RuntimeGameSource FromResources(assets::GameResources,project::GameDocumentInfo);
@@ -90,6 +94,7 @@ public:
 
 private:
     bool LoadBehaviors();
+    bool LoadPlugins();
     void LoadMaterials();
     material::MaterialLibrary materials_;
     bool preloadAllBehaviors_ = false;

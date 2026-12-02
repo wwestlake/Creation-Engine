@@ -145,6 +145,23 @@ runtime::RuntimeGameSource AuthoredGameplayFixture(const juce::File& root)
         if (!file.existsAsFile()) return true;
         return definitions.restore(juce::ValueTree::fromXml(file.loadFileAsString()), error);
     };
+    // Plugins live in a plugins/ folder beside the fixture, as they do under a game's code root.
+    source.readPlugins = [root](plugins::Catalog& catalog, juce::String& error) {
+        const auto folder = root.getChildFile("plugins");
+        if (!folder.isDirectory()) return true;
+        std::vector<std::string> entries;
+        for (const auto& file : folder.findChildFiles(juce::File::findFiles, false)) entries.push_back("plugins/" + file.getFileName().toStdString());
+        std::string message;
+        const auto read = [&root](const std::string& path, std::string& text) {
+            const auto file = root.getChildFile(juce::String(path));
+            if (!file.existsAsFile()) return false;
+            text = file.loadFileAsString().toStdString();
+            return true;
+        };
+        if (catalog.Discover(entries, "", read, message)) return true;
+        error = "Plugins: " + juce::String(message);
+        return false;
+    };
     return source;
 }
 

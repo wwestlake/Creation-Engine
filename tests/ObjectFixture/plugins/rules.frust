@@ -1,0 +1,16 @@
+extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
+
+pub fn on_world_started(tick: i64) -> i64 = {
+    engine_gameplay_publish_int("plugin_started", 1);
+    1
+}
+
+pub fn on_tick(tick: i64) -> i64 = {
+    engine_gameplay_publish_int("plugin_ticking", 1);
+    1
+}
+
+pub fn on_gameplay_request(tick: i64) -> i64 = {
+    engine_gameplay_publish_int("plugin_request", 1);
+    1
+}

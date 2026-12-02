@@ -294,6 +294,36 @@ bool EngineFrustHost::loadObjectBehaviorSource(const std::string& podId, const s
     return runtime.loadSource(behaviorKey(podId), request, error);
 }
 
+bool EngineFrustHost::loadGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule, std::string& error)
+{
+    const CallbackScope scope(*this);
+    ::frust::CompileRequest request;
+    // Every FRust plugin carries a manifest; a game plugin's is its descriptor, so a module need not repeat it.
+    const auto manifest = source.find("manifest \"") == std::string::npos
+        ? "manifest \"{\\\"name\\\":\\\"" + name + "\\\",\\\"version\\\":\\\"1.0.0\\\",\\\"intendedApplications\\\":[\\\"creation-engine\\\"]}\";\n"
+        : std::string{};
+    request.sources.push_back({ name + ".frust", manifest + source });
+    request.siblingFiles = [&readModule](const std::string& file, std::string& contents) {
+        const auto module = juce::String(file).replaceCharacter('\\', '/').fromLastOccurrenceOf("/", false, false);
+        return module.endsWith(".frust") && !module.containsAnyOf(":") && !module.startsWith(".") && readModule && readModule(module.toStdString(), contents);
+    };
+    const auto key = "game-plugin:" + name;
+    if (!runtime.loadSource(key, request, error)) return false;
+    gamePlugins_.push_back(name);
+    return true;
+}
+
+void EngineFrustHost::callPluginHook(const char* hook, std::int64_t recipient, std::int64_t tick)
+{
+    for (const auto& name : gamePlugins_) {
+        const auto key = "game-plugin:" + name;
+        const auto fn = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, hook));
+        if (fn == nullptr) continue;
+        const CallbackScope scope(*this, recipient);
+        if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)fn(tick); })) disableFaultedModule(key, *fault);
+    }
+}
+
 std::int64_t EngineFrustHost::dispatch(EngineFrustEvent event, std::int64_t argument)
 {
     const CallbackScope scope(*this);
@@ -344,6 +374,7 @@ void EngineFrustHost::prePhysicsTick(std::int64_t tick)
     }
 
     dispatch(EngineFrustEvent::simulationTick, tick);
+    callPluginHook("on_tick", -1, tick);
     // Input Combo Events plan: fetched once per tick() call, not once per
     // (entity, pod) pair below -- InputActionSystem::PollOncePerFrame()
     // already ran this same tick (MainComponent::timerCallback, before
@@ -455,9 +486,10 @@ void EngineFrustHost::unloadObjectBehaviors()
 {
     const CallbackScope scope(*this);
     for (const auto& key : runtime.loadedPluginKeys()) {
-        if (key.starts_with("object-behavior:"))
+        if (key.starts_with("object-behavior:") || key.starts_with("game-plugin:"))
             runtime.unload(key);
     }
+    gamePlugins_.clear();
 }
 
 std::vector<std::string> EngineFrustHost::behaviorIds() const
@@ -673,6 +705,7 @@ std::int64_t EngineFrustHost::argumentReadInts(std::int64_t index, void* destina
 
 void EngineFrustHost::gameplayEvent(std::int64_t recipient, const char* name, std::int64_t tick)
 {
+    callPluginHook(name, recipient, tick);
     for (const auto& [entityId, pod] : attachedObjectBehaviors()) {
         if (recipient != -1 && recipient != entityId) continue;
         const auto key = behaviorKey(pod);
