@@ -20,6 +20,8 @@ juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world)
         // The Scene's own root entity is synthesized fresh on every load,
         // never persisted -- see SceneRoot's own header comment.
         if (!reg.valid(entity) || reg.all_of<SceneRoot>(entity)) continue;
+        // Terrain chunks belong to the editor's terrain tool, which rebuilds them from its volume; they are not scene content.
+        if (reg.all_of<TerrainChunk>(entity)) continue;
 
         juce::ValueTree entityNode("Entity");
         entityNode.setProperty("id", static_cast<int64_t>(entity), nullptr);

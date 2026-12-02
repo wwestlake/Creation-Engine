@@ -13,6 +13,7 @@ add_library(engine_core STATIC
     src/in_memory_persistence.cpp
     src/job_scheduler.cpp
     src/scalar_field_mesher.cpp
+    src/terrain_volume.cpp
     src/deterministic_math.cpp
 )
 target_include_directories(engine_core PUBLIC include)

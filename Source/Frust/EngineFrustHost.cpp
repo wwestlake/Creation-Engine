@@ -108,6 +108,9 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_geometry_submit", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmit));
     runtime.registerHostFunction("engine_geometry_submit_blended", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmitBlended));
     runtime.registerHostFunction("engine_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::fieldMesh));
+    runtime.registerHostFunction("engine_terrain_edit", reinterpret_cast<void*>(&EngineFrustHost::terrainEdit));
+    runtime.registerHostFunction("engine_terrain_raycast", reinterpret_cast<void*>(&EngineFrustHost::terrainRaycast));
+    runtime.registerHostFunction("engine_terrain_height", reinterpret_cast<void*>(&EngineFrustHost::terrainHeight));
     runtime.registerHostFunction("engine_lod_level", reinterpret_cast<void*>(&EngineFrustHost::lodLevel));
     runtime.registerHostFunction("engine_lod_skirt_faces", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtFaces));
     runtime.registerHostFunction("engine_lod_skirt_depth", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtDepth));
@@ -800,6 +803,21 @@ engine::LodNeighbours LodNeighboursOf(std::int64_t xm, std::int64_t xp, std::int
     return {level(xm), level(xp), level(ym), level(yp), level(zm), level(zp)};
 }
 } // namespace
+bool EngineFrustHost::terrainEdit(std::int64_t op, double x, double y, double z, double radius, double strength, std::int64_t material)
+{
+    auto* host = callbackHost();
+    return host && host->terrain_.edit && host->terrain_.edit(op, x, y, z, radius, strength, material);
+}
+double EngineFrustHost::terrainRaycast(double ox, double oy, double oz, double dx, double dy, double dz, double maxDistance)
+{
+    auto* host = callbackHost();
+    return host && host->terrain_.raycast ? host->terrain_.raycast(ox, oy, oz, dx, dy, dz, maxDistance) : -1.0;
+}
+double EngineFrustHost::terrainHeight(double x, double z)
+{
+    auto* host = callbackHost();
+    return host && host->terrain_.height ? host->terrain_.height(x, z) : terrainNoHeight;
+}
 std::int64_t EngineFrustHost::lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current)
 {
     engine::LodPolicy policy;

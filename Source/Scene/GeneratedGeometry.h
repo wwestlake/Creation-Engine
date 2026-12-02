@@ -26,4 +26,14 @@ enum class GeneratedCollisionKind { staticTriangles, dynamicConvex };
 struct GeneratedCollider { Geometry data; GeneratedCollisionKind kind; };
 struct RuntimeCreated {};
 
+// One chunk of the editor's authored terrain (Source/Terrain). The chunk's surface and collider are ordinary GeneratedSurface and
+// GeneratedCollider; this records what produced them, for the debug views and diagnostics. It marks the entity as editor tooling
+// state: scene saves skip it, and the terrain tool recreates the entity from its own volume.
+struct TerrainChunk {
+    int x = 0, y = 0, z = 0;
+    int level = 0;                      // level of detail this mesh was built at (0 = finest)
+    int skirtFaces = 0;                 // faces that carry a seam flange (bits -x +x -y +y -z +z)
+    std::uint32_t surfaceTriangles = 0, flangeTriangles = 0, collisionTriangles = 0;
+};
+
 } // namespace ce::scene

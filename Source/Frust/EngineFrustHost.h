@@ -131,6 +131,16 @@ public:
         std::function<double(const std::string&, std::int64_t)> entityPosition;
     };
     void setZoneBindings(ZoneBindings bindings) { zones_ = std::move(bindings); }
+    // The editor's terrain tool (Source/Terrain), when one is open: a script edits and queries the authored terrain through
+    // the same validated edit path the brush uses. A host with no terrain tool (the Server, the Player) leaves these unset and
+    // the functions refuse.
+    struct TerrainBindings {
+        std::function<bool(std::int64_t op, double x, double y, double z, double radius, double strength, std::int64_t material)> edit;
+        std::function<double(double ox, double oy, double oz, double dx, double dy, double dz, double maxDistance)> raycast; // distance, or -1
+        std::function<double(double x, double z)> height; // surface height, or terrainNoHeight
+    };
+    static constexpr double terrainNoHeight = -1.0e30;
+    void setTerrainBindings(TerrainBindings bindings) { terrain_ = std::move(bindings); }
 
     struct GameplayBindings {
         std::function<std::string()> world, player, request, target;
@@ -235,6 +245,12 @@ private:
                           std::int64_t skirtFaces, double skirtDepth);
     // Terrain level of detail (engine/terrain_lod.h): pure functions, exact at any absolute distance. Neighbour levels are -1
     // where nothing is loaded.
+    // Authored terrain (editor only): op 0 raise, 1 lower, 2 smooth, 3 flatten, 4 paint; the brush arguments are those of
+    // engine::TerrainEdit and are validated the same way. Raycast returns the distance along a unit direction to the ground,
+    // or -1. Height returns the surface height above (x, z), or -1e30.
+    static bool terrainEdit(std::int64_t op, double x, double y, double z, double radius, double strength, std::int64_t material);
+    static double terrainRaycast(double ox, double oy, double oz, double dx, double dy, double dz, double maxDistance);
+    static double terrainHeight(double x, double z);
     static std::int64_t lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current);
     static std::int64_t lodSkirtFaces(std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp,
                                       std::int64_t zm, std::int64_t zp);
@@ -242,6 +258,7 @@ private:
                                 std::int64_t yp, std::int64_t zm, std::int64_t zp);
     SpatialBindings spatial_;
     ZoneBindings zones_;
+    TerrainBindings terrain_;
 
     GameplayBindings gameplay_;
     KeyedBindings keyed_;

@@ -33,6 +33,11 @@ Surface Nets chunks at different spacing do not meet exactly. Whether a gap open
 
 Flange triangles come after the surface triangles in the index list (`FieldMesh::surfaceIndexCount`) and their vertices after the surface vertices (`surfaceVertexCount`). Collision is cooked from the surface alone, so flanges are never ground.
 
+## Corrections made in Step 12
+
+- **Flange normals.** The first flange code kept a pointer into the mesher's normal array while appending to it, so a reallocation left garbage normals on flange vertices (wrong shading, and in some chunks geometry the engine rejected as non-finite). Fixed by copying the normal; `creation_engine_terrain_volume_smoke` now meshes every chunk of an editor-size terrain at every level with flanges (1,728 meshes) and requires finite, in-range geometry.
+- **Flange depth.** A flange now sits 2% of its reach below the surface it continues, so where the neighbouring chunk's own surface overlaps it, the neighbour wins the depth test instead of the two fighting in stripes.
+
 ## Verified
 
 - `creation_engine_instancing_smoke`: grouping (order, separation by material, tint and eligibility, every object drawn once).
