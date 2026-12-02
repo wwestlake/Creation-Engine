@@ -1,5 +1,7 @@
 #include "Views/TerrainPanel.h"
 
+#include "Terrain/TerrainAsset.h"
+
 #include "Material/MaterialAssets.h"
 #include "Render/ViewportComponent.h"
 
@@ -195,10 +197,20 @@ void TerrainPanel::RefreshLists()
     if (materials_.getSelectedId() == 0) materials_.setSelectedId(1, juce::dontSendNotification);
     id = 1;
     for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::binary}))
-        if (descriptor.mediaType == terrainMediaType) {
+        if (descriptor.mediaType == terrain::mediaType) {
             savedTerrains_.addItem(descriptor.displayName, id++);
             savedPaths_.push_back(descriptor.logicalPath);
         }
+}
+
+void TerrainPanel::SetGeneration(const Generation& g)
+{
+    const auto set = [](Row& row, double value) { row.slider.setValue(value, juce::dontSendNotification); };
+    set(seed_, g.seed); set(chunksX_, g.chunksX); set(chunksY_, g.chunksY); set(chunksZ_, g.chunksZ); set(spacing_, g.spacing);
+    set(baseHeight_, g.baseHeight); set(amplitude_, g.amplitude); set(frequency_, g.frequency); set(octaves_, g.octaves);
+    caves_.setToggleState(g.caves, juce::dontSendNotification);
+    for (int i = 1; i <= chunkCells_.getNumItems(); ++i)
+        if (chunkCells_.getItemText(i - 1).getIntValue() == g.chunkCells) chunkCells_.setSelectedId(chunkCells_.getItemId(i - 1), juce::dontSendNotification);
 }
 
 engine::TerrainGenerator TerrainPanel::CurrentGenerator() const
@@ -290,23 +302,17 @@ bool TerrainPanel::SaveTerrain(const juce::String& name, juce::String& error)
     auto* session = host_.session ? host_.session() : nullptr;
     const auto root = host_.assetRoot ? host_.assetRoot() : juce::String();
     if (session == nullptr || !session->isValid() || root.isEmpty()) { error = "Open a project and a game first: terrain is saved into the project."; return false; }
-    const auto raw = editor_.Serialize();
-    juce::MemoryOutputStream packed;
-    {
-        juce::GZIPCompressorOutputStream gzip(packed, 6);
-        gzip.write(raw.data(), raw.size());
-        gzip.flush();
-    }
+    const auto packed = terrain::Pack(editor_.Serialize());
     creation::assets::ProjectAssetService::ImportOptions options;
     options.kind = creation::assets::AssetKind::binary;
     options.displayName = name;
     options.logicalPath = root + "terrain/" + name + ".terrain";
-    options.mediaType = terrainMediaType;
+    options.mediaType = terrain::mediaType;
     options.sourceApp = "Djehuti Engine";
     options.sourceTool = "Terrain Tool";
     options.description = "Djehuti Suite authored terrain volume";
     creation::assets::AssetDescriptor saved;
-    if (!creation::assets::ProjectAssetService::saveGeneratedAsset(*session, juce::MemoryBlock(packed.getData(), packed.getDataSize()), options, saved, error)) return false;
+    if (!creation::assets::ProjectAssetService::saveGeneratedAsset(*session, packed, options, saved, error)) return false;
     if (!session->commit(error)) return false;
     RefreshLists();
     return true;
@@ -318,15 +324,14 @@ bool TerrainPanel::LoadTerrain(const juce::String& name, juce::String& error)
     if (session == nullptr || !session->isValid()) { error = "There is no open project."; return false; }
     juce::String path;
     for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::binary}))
-        if (descriptor.mediaType == terrainMediaType && descriptor.displayName == name) { path = descriptor.logicalPath; break; }
+        if (descriptor.mediaType == terrain::mediaType && descriptor.displayName == name) { path = descriptor.logicalPath; break; }
     if (path.isEmpty()) { error = "No saved terrain named \"" + name + "\" in this project."; return false; }
     juce::MemoryBlock packed;
     if (!session->readEntry(path, packed)) { error = "Could not read " + path + " from the project."; return false; }
-    juce::MemoryInputStream input(packed, false);
-    juce::GZIPDecompressorInputStream gunzip(&input, false, juce::GZIPDecompressorInputStream::gzipFormat);
-    juce::MemoryBlock raw;
-    gunzip.readIntoMemoryBlock(raw);
-    if (!editor_.Load(static_cast<const std::uint8_t*>(raw.getData()), raw.getSize(), error)) return false;
+    std::vector<std::uint8_t> raw;
+    std::string message;
+    if (!terrain::Unpack(packed, raw, message)) { error = juce::String(message); return false; }
+    if (!editor_.Load(raw.data(), raw.size(), error)) return false;
     ApplyDebug();
     ApplyBrush();
     ApplyLod();

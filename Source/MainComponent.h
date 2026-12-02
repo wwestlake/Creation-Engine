@@ -32,6 +32,7 @@
 #include "Views/MaterialGraphPanel.h"
 #include "Views/TerrainPanel.h"
 #include "Terrain/TerrainEditor.h"
+#include "Terrain/TerrainDemo.h"
 #include "Terrain/TerrainVerification.h"
 #include "Views/PlaceholderPanel.h"
 #include "Views/SceneBuiltinsPanel.h"
@@ -73,6 +74,7 @@ public:
     explicit MainComponent(StartupProgressCallback startupProgressCallback);
     // Drives the terrain tool through the real viewport and writes captures and a report to `output` (see TerrainVerification).
     void RunTerrainVerification(const juce::File& output);
+    void RunTerrainDemo(const juce::File& output);
     ~MainComponent() override;
 
     void paint(juce::Graphics&) override;
@@ -367,6 +369,7 @@ private:
     ce::terrain::TerrainEditor terrainEditor_ { world_, physicsWorld_, viewport_ };
     ce::views::TerrainPanel terrainPanel_;
     std::unique_ptr<ce::terrain::TerrainVerification> terrainVerification_;
+    std::unique_ptr<ce::terrain::TerrainDemo> terrainDemo_;
 
     // Tool-local content browser (models/textures/audio this project has
     // imported) -- see docs/architecture/Suite-Asset-Pipeline-Model.md.

@@ -920,6 +920,18 @@ void MainComponent::RunTerrainVerification(const juce::File& output) {
         }});
 }
 
+void MainComponent::RunTerrainDemo(const juce::File& output) {
+    EnsureTerrainPanelOpen();
+    terrainDemo_ = std::make_unique<ce::terrain::TerrainDemo>(ce::terrain::TerrainDemo::Context{
+        terrainEditor_, terrainPanel_, viewport_, physicsWorld_, world_, output,
+        [](bool ok) {
+            if (auto* application = juce::JUCEApplication::getInstance()) {
+                application->setApplicationReturnValue(ok ? 0 : 2);
+                application->quit();
+            }
+        }});
+}
+
 void MainComponent::EnsureTerrainPanelOpen() {
     if (dockManager_ == nullptr) return;
     if (!dockManager_->isRegistered("terrain")) {

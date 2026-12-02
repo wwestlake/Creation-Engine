@@ -11,7 +11,7 @@ Order 003, Step 12 of 13. The editor's Terrain panel (View menu, Terrain) author
 | `JobScheduler` | Meshing and collision cooking run on workers; results install in submission order |
 | Generated surfaces and colliders | A chunk is an entity with `GeneratedSurface` and `GeneratedCollider` (plus `scene::TerrainChunk` for the debug views); physics builds its body when the scene plays |
 | Material graph assets (`MATERIAL_GRAPH_ASSETS.md`) | The surface material is chosen from the project's material assets by name; geological layers reach the shader as the per-vertex blend |
-| Project VFS | A terrain is saved as a project asset (`AssetKind::binary`, media type `application/x-creation-engine-terrain-volume`, gzip) under the game's `terrain/` folder; no file dialogs |
+| Project VFS | A terrain is saved as a project asset (`AssetKind::binary`, media type `application/x-creation-engine-terrain-volume`, zlib) under the game's `terrain/` folder; no file dialogs |
 | FRust host functions | `engine_terrain_edit`, `engine_terrain_raycast`, `engine_terrain_height` (below) |
 
 ## The terrain model
@@ -52,7 +52,7 @@ The viewport's far clip plane defaults to 100 m, too short for a terrain; the to
 
 ## Not part of the scene
 
-Chunk entities carry `scene::TerrainChunk` and are editor tooling state: scene saves skip them, and a Play start or stop that rebuilds the world does not lose them, because the tool re-installs what it holds. A terrain therefore lives in its own project asset, not in a scene.
+Chunk entities carry `scene::TerrainChunk` and are editor tooling state: scene saves skip them, and a Play start or stop that rebuilds the world does not lose them, because the tool re-installs what it holds. A terrain therefore lives in its own project asset, not in a scene, until it is baked: `terrain::BakeTerrain` turns it into scene entities that the Player and the Server load, and the Server's scripts edit the volume by name (`TERRAIN_RUNTIME.md`).
 
 ## Verified
 
@@ -61,8 +61,8 @@ Chunk entities carry `scene::TerrainChunk` and are editor tooling state: scene s
 
 ## Limitations
 
-- Authored terrain is editor state and a project asset; it is not yet a scene's content, so the Player and Server do not load it. Baking chunks into a scene (the scene format already serializes generated surfaces and colliders) is the way in; it is not built.
-- FRust terrain functions exist and are bound in the editor's runtime; they were checked by compilation and by the shared edit path the brush uses, not by a script running in Play.
+- Authored terrain reaches the Player and the Server by baking (`TERRAIN_RUNTIME.md`); the Terrain panel has no Bake button yet, the bake is driven by `--build-terrain-demo`. Baked chunks are all one level of detail.
+- The FRust terrain functions run in the authoritative runtime (Server, local authority) against a loaded volume, verified by a running Pod (`TERRAIN_RUNTIME.md`). In the editor's own Play they are bound to the tool's volume and were checked by compilation and by the shared edit path only.
 - Where a strong edit crosses a level-of-detail boundary, the finer chunk's flange (the surface continued 1.5 coarse cells along its tangent) can rise above the coarser neighbour and show as a stepped band (visible in the capture after a raise). Freezing levels or moving the boundary away avoids it; it is the cost of flanges against a watertight join.
 - Collision is cooked from each chunk's current level, so far chunks collide with their coarser mesh.
 - One terrain per editor session; a terrain is one volume of up to 40 million samples.

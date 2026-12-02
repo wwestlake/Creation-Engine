@@ -4,6 +4,7 @@
 #include "Frust/PodCatalog.h"
 #include "Input/InputBindingDocumentStore.h"
 #include "Physics/PhysicsWorld.h"
+#include "Terrain/TerrainAsset.h"
 #include "engine/foundation_gameplay.h"
 #include "engine/simulation.h"
 
@@ -45,7 +46,8 @@ RuntimeGameSource FromResources(assets::GameResources resources,project::GameDoc
             return true;
         },
         resources ? input::InputBindingDocumentStore::listComboNames(resources,game) : std::vector<std::string>{},
-        [resources]{ return material::LoadMaterialLibrary(resources); }
+        [resources]{ return material::LoadMaterialLibrary(resources); },
+        [resources](const std::string& name,std::vector<std::uint8_t>& raw,std::string& error) { return terrain::ReadTerrainAsset(resources,name,raw,error); }
     };
 }
 

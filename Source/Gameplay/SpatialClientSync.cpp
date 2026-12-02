@@ -28,7 +28,9 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
         return true;
     }
 
-    if (!spatialAssembly_ || spatialAssembly_->base != *base) return false;
+    // A piece of a synchronization that a newer one has superseded (or that already completed) can still arrive: a large view is
+    // hundreds of pieces and the world keeps loading regions while it is sent. It is stale, not malformed, so it is dropped.
+    if (!spatialAssembly_ || spatialAssembly_->base != *base) return !spatialAssembly_ || *base < spatialAssembly_->base;
     auto& assembly = *spatialAssembly_;
     if (type == "spatial_part") {
         if (!ExactFields(message, {"type", "base", "index", "region", "data"})) return false;

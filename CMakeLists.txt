@@ -307,7 +307,7 @@ target_link_libraries(engine_deployment_common PRIVATE engine_core creation_suit
 
 # Named material graphs as project assets (docs/MATERIAL_GRAPH_ASSETS.md). No GL: the editor, the Player and the headless
 # Server all read, compile and resolve materials through this one library.
-add_library(engine_material_assets STATIC Source/Material/MaterialAssets.cpp)
+add_library(engine_material_assets STATIC Source/Material/MaterialAssets.cpp Source/Terrain/TerrainAsset.cpp)
 target_include_directories(engine_material_assets PUBLIC Source)
 target_compile_definitions(engine_material_assets PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
 target_link_libraries(engine_material_assets PUBLIC creation_suite_material_system creation_suite_asset_system node_system ZLIB::ZLIB juce::juce_core)
@@ -469,6 +469,9 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Views/MaterialGraphPanel.cpp
     Source/Views/TerrainPanel.cpp
     Source/Terrain/TerrainEditor.cpp
+    Source/Terrain/TerrainBake.cpp
+    Source/Terrain/TerrainDemo.cpp
+    Source/Deployment/TerrainDemoGame.cpp
     Source/Terrain/TerrainVerification.cpp
     Source/Views/ImportPanel.h
     Source/Views/ImportPanel.cpp
@@ -981,6 +984,7 @@ set(creation_engine_gameplay_sources
     Source/Character/CharacterMotion.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
+    Source/Gameplay/TerrainBindings.cpp
     Source/Gameplay/SpatialReplication.cpp
     Source/Gameplay/SpatialClientSync.cpp
     Source/Gameplay/Replication.cpp
@@ -1234,6 +1238,13 @@ if(Python3_Interpreter_FOUND)
                 --editor "$<TARGET_FILE:CreationEngineEditor>"
                 --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
         set_tests_properties(creation_engine_terrain_editor_desktop PROPERTIES TIMEOUT 420 RUN_SERIAL TRUE)
+        if(WIN32)
+            add_test(NAME creation_engine_terrain_demo
+                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/TerrainDemo.py"
+                    --editor "$<TARGET_FILE:CreationEngineEditor>" --templates "${template_root}/$<CONFIG>"
+                    --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+            set_tests_properties(creation_engine_terrain_demo PROPERTIES TIMEOUT 1500 RUN_SERIAL TRUE)
+        endif()
         add_test(NAME creation_engine_material_assets_project
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/MaterialAssetsProject.py"
                 --editor "$<TARGET_FILE:CreationEngineEditor>"

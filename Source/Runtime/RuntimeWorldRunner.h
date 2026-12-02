@@ -27,6 +27,8 @@ struct RuntimeGameSource
     // The game's material graph assets, compiled and with their texture references resolved (no GL needed). Empty for a source
     // with none.
     std::function<material::MaterialLibrary()> loadMaterials;
+    // The raw bytes of the authored terrain asset with this name (docs/TERRAIN_AUTHORING.md); false with a sentence in `error`.
+    std::function<bool(const std::string&, std::vector<std::uint8_t>&, std::string&)> loadTerrain;
 };
 
 RuntimeGameSource FromResources(assets::GameResources,project::GameDocumentInfo);
@@ -67,6 +69,11 @@ public:
     // and skipped; it only fails the world when an entity actually attaches it.
     void SetPreloadAllBehaviors(bool enabled) noexcept { preloadAllBehaviors_ = enabled; }
 
+    [[nodiscard]] bool LoadTerrain(const std::string& name, std::vector<std::uint8_t>& raw, std::string& error) const
+    {
+        if (!source_.loadTerrain) { error = "This game has no terrain assets."; return false; }
+        return source_.loadTerrain(name, raw, error);
+    }
     [[nodiscard]] const juce::String& ContextId() const noexcept { return contextId_; }
     [[nodiscard]] const project::GameDocumentInfo& Game() const noexcept { return source_.game; }
     [[nodiscard]] const project::SceneDocumentInfo& Scene() const noexcept { return scene_; }
