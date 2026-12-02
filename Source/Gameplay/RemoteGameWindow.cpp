@@ -7,6 +7,9 @@
 #include "Interaction/EditorInteraction.h"
 #include "Render/ViewportComponent.h"
 #include "Scene/EngineSceneSerializer.h"
+#include "Plugins/ClientPresentation.h"
+#include "Runtime/RuntimeWorldRunner.h"
+#include "Assets/GameResources.h"
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/suite/SuiteSettings.h>
 #if !CE_STANDALONE_RUNTIME
@@ -67,6 +70,15 @@ public:
         // A packaged game decodes its content pack (tens of megabytes) on this thread. The gameplay transport is serviced on
         // this thread too, and the server drops a peer that stays silent for a few seconds, so the content is prepared
         // before connecting rather than while the session is live.
+        // The game's client plugins (presentation scripting) come from the same content the world is read from.
+        {
+            juce::String pluginError;
+            const auto resources = deployment_ ? deployment_.package->resources : assets::ProjectResources(project_);
+            if (resources && !presentation_.Start(runtime::FromResources(resources, game), pluginError)) {
+                error_ = pluginError;
+                juce::Logger::writeToLog(pluginError);
+            }
+        }
         connectPending_ = true;
         status_.setText("Loading game content...", juce::dontSendNotification);
         startTimerHz(30);
@@ -115,6 +127,7 @@ private:
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());
             Put(snapshot, "vr", gameplayVr_.inspect());
+            Put(snapshot, "presentation", presentation_.Inspect());
             diagnosticFile_.replaceWithText(Encode(snapshot));
         }
         using State = GameplayClient::State;
@@ -159,6 +172,7 @@ private:
             if (deployment_ || project_.isValid()) viewport_.ResolveProjectAssets(project_, suite_);
             interactions_.select(entt::null);
             installed_ = client_.Baseline();
+            presentation_.Baseline(static_cast<std::int64_t>(client_.Tick()));
         }
 
         const auto poses = client_.InterpolatedPoses();
@@ -183,6 +197,8 @@ private:
             viewport_.SetDirectedCameraPose(target - forward * 5.0f + juce::Vector3D<float>(0.0f, 1.0f, 0.0f), target);
         }
         gameUi_.runtime().setPublished(client_.PublishedApplication());
+        if (own != poses.end()) presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), own->second.position);
+        else presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), {});
         std::optional<Input> immersive;
         if (own!=poses.end())
             immersive=gameplayVr_.update(own->second.position,own->second.rotation.y,{
@@ -232,6 +248,7 @@ private:
     juce::Label status_;
     gameui::ProjectUi uiProject_;
     gameui::Session gameUi_;
+    ClientPresentation presentation_{world_};
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
     deployment::ClientLaunch deployment_;
     bool demo_ = false, uiReady_ = false;

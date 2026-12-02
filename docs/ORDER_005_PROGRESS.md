@@ -5,7 +5,7 @@ This file is the durable record: a context transition is not grounds for redesig
 
 ## Current phase
 
-Phase 2 complete (committed). Starting Phase 3 — Client and Server Plugin Architecture.
+Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; Editor client wiring building/verifying.
 
 ## Completed capabilities
 
@@ -38,6 +38,23 @@ Phase 2 complete (committed). Starting Phase 3 — Client and Server Plugin Archit
 - UI: arrays readable as `published.<key>.<i>`; drag-and-drop via `dragPayload`/`dropTarget` and a `drop` event.
 - Docs: `docs/AUTHORITATIVE_GAMEPLAY.md` section added. Typed requests already existed (arguments).
 
+### Phase 3 (server + headless client verified; Editor window wiring built separately)
+
+- **Plugin model** (`Source/Plugins/GamePlugins.{h,cpp}`): a plugin is `<code root>plugins/<name>.plugin.json` (`name`, `version`,
+  `side` server|client|shared, `module`, `requires`, `capabilities`) plus its `.frust` module. Discovery validates unique names,
+  module path confinement, that every `extern fn` is a declared capability, that every capability is one the side may use
+  (client plugins cannot reach authoritative functions), dependency existence/side compatibility, and cycles. `LoadOrder` gives
+  dependencies first. Plugins under the code root are packaged by the existing exporter automatically.
+- **Server**: `RuntimeGameSource::readPlugins`; `RuntimeWorldRunner::LoadPlugins` loads server+shared plugins before play; a
+  plugin that fails to compile stops the world with a sentence. `EngineFrustHost::loadGamePlugin` (a manifest is synthesized from
+  the descriptor), `callPluginHook`: plugins receive `on_tick` and every gameplay event (`on_world_started`,
+  `on_gameplay_request`, ...) beside the authored behaviors; faults disable only that plugin.
+- **Client** (`Source/Plugins/ClientPresentation.{h,cpp}`): runs client+shared plugins against replicated state with
+  `engine_client_app_length/value`, `engine_client_decor_spawn/move/destroy/count`, `engine_client_player_position`; hooks
+  `on_client_frame`, `on_client_baseline`. Decor is instantiated from object definitions into the client world only, without an
+  instance id (not selectable, never replicated); a baseline resync drops it and the plugin rebuilds it. Wired into the console
+  client probe (`--client-fixture`) and `RemoteGameWindow`.
+
 ## Verification
 
 | Item | Result |
@@ -47,12 +64,14 @@ Phase 2 complete (committed). Starting Phase 3 — Client and Server Plugin Archit
 | `tests/ObjectIntegration.py` (spawn from definitions, overlap/contents/contains, attach, hinge, destroy with parts, restart recovery) | PASSED (Debug, sqlite) |
 | `ObjectIntegration.py` extended: two players, private inventory/stats, scoped grant, enumeration, transforms, private state after restart | PASSED (Debug, sqlite) |
 | `CreationEngineGameUiSmoke` incl. array binding and drag/drop | PASSED (Debug) |
+| `CreationEngineGamePluginsSmoke` (catalog validation, side rules, dependencies, cycles, load order) | PASSED (Debug) |
+| `ObjectIntegration.py` + plugins: server plugin lifecycle/tick/request hooks; client plugin made 3 local decor from the replicated inventory, rebuilt after resync, server entity count unchanged | PASSED (Debug, sqlite) |
 | Not yet re-run: full regression (reserved for final acceptance) | - |
 
 ## Commits and PRs
 
 - `ea656cf` Phase 1 (branch `feat/order-005-engine-completion`, no PR yet; one PR at the end of the order).
-- Phase 2 commit follows.
+- `9c08de0` Phase 2; `8c13335` + following Phase 3 (server, client presentation).
 
 ## Known failures
 
@@ -69,4 +88,4 @@ None recorded.
 
 ## Immediate next action
 
-Phase 3: client/server plugin architecture (see order text); inspect existing plugin loading (`BuiltInPlugins`, `PluginRuntime`, packaging) first.
+Phase 4: CGEF geological generation and terrain (view ceiling, edit-log limit, chunk-boundary defects). Inspect `docs/TERRAIN_AUTHORING.md`, `TerrainBindings.cpp` first.
