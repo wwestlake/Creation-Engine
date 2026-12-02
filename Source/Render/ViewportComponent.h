@@ -11,6 +11,7 @@
 
 #include <JuceHeader.h>
 #include "Assets/GameResources.h"
+#include "Render/TerrainDebug.h"
 
 #include "engine/world.h"
 #include "GameUi/GameUiPlaneRenderer.h"
@@ -142,6 +143,23 @@ public:
     // Reads the project's (or package's) material graph assets and installs each as a named material in the catalog. Message thread.
     void ResolveMaterialAssets(const assets::GameResources& resources);
     [[nodiscard]] int GeneratedMeshCount() const noexcept { return generatedMeshCount_.load(std::memory_order_relaxed); }
+    // Terrain tool hooks (Source/Terrain). The tool sees the desktop pointer first: a ray from the camera through the pointer, and
+    // whether the button is down. It returns true to consume the event, so the viewport neither selects nor drags a gizmo.
+    std::function<bool(const juce::Vector3D<float>& origin, const juce::Vector3D<float>& direction, bool down)> onToolPointer;
+    std::function<void(const juce::Vector3D<float>& origin, const juce::Vector3D<float>& direction)> onToolHover;
+    // Runs the same path a mouse event does (the pointer ray, the tool hook, selection), for automation and tests.
+    void SimulatePointer(juce::Point<float> position, bool down) { handleDesktopPointer(position, down); }
+    // How terrain is drawn for inspection (Render/TerrainDebug.h): the view, the collision overlay and the overlay lines.
+    void SetTerrainDebug(render::TerrainDebugState state);
+    // Reads the next drawn frame back into an image (the colour buffer the user sees), on the render thread. `done` runs there.
+    void CaptureFrame(std::function<void(juce::Image)> done);
+    void mouseMove(const juce::MouseEvent& event) override;
+    // How far the desktop camera sees, in metres (default 100). A terrain larger than that needs more; the terrain tool sets it to fit
+    // what it holds and restores the default when it is cleared. Safe from any thread.
+    void SetFarPlane(float metres) noexcept { farPlane_.store(metres > 1.0f ? metres : 100.0f, std::memory_order_relaxed); }
+    [[nodiscard]] float FarPlane() const noexcept { return farPlane_.load(std::memory_order_relaxed); }
+    // The camera's position, safe from any thread.
+    [[nodiscard]] juce::Vector3D<float> CameraPosition() const { return SpawnPosition(0.0f); }
     // What the last drawn frame cost: mesh draws issued, how many of them were instanced, the objects they stood for, and the
     // CPU time of the mesh pass in microseconds (command submission, not GPU time).
     struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0; };
@@ -363,6 +381,14 @@ private:
     std::mutex pendingAssetResolveMutex_;
     assets::GameResources packageResources_;
     juce::File packageCache_;
+    std::atomic<float> farPlane_{100.0f};
+    std::mutex terrainDebugMutex_;
+    std::shared_ptr<const render::TerrainDebugState> terrainDebug_;
+    juce::OpenGLShaderProgram* terrainDebugProgram_ = nullptr;
+    gl::Buffer terrainLineBuffer_;
+    gl::VertexArray terrainLineArray_;
+    std::mutex captureMutex_;
+    std::function<void(juce::Image)> captureRequest_;
     bool packageResolvePending_{};
     // Material graph assets installed into the catalog, by name -> asset version, so a scene reopen does not rebuild what is
     // already there; and what loading them found, for diagnostics.

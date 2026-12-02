@@ -2,6 +2,7 @@
 
 #include "Frust/EngineFrustHost.h"
 #include "Scene/Components.h"
+#include "Scene/FieldGeometry.h"
 #include "Scene/GeometryDocument.h"
 #include "engine/scalar_field_mesher.h"
 #include <cmath>
@@ -11,61 +12,9 @@ namespace ce::gameplay
 {
 namespace
 {
-// What a worker produces for one volumetric chunk; installed on the simulation thread.
-struct FieldBuild
-{
-    bool empty = true;
-    scene::Geometry surface;
-    scene::Geometry collision;
-    physics::PhysicsWorld::CookedCollisionPtr cooked;
-};
-
-FieldBuild BuildFieldChunk(const engine::FieldChunk& chunk, const std::string& material)
-{
-    engine::FieldMesh mesh;
-    std::string error;
-    if (!engine::MeshScalarField(chunk, mesh, error)) throw std::runtime_error(error);
-    FieldBuild build;
-    if (mesh.indices.empty()) return build;
-    scene::GeometryData data;
-    data.material = material;
-    data.vertices.resize(mesh.VertexCount());
-    for (std::size_t i = 0; i < data.vertices.size(); ++i) {
-        auto& vertex = data.vertices[i];
-        for (int axis = 0; axis < 3; ++axis) { vertex.position[axis] = mesh.positions[i * 3 + axis]; vertex.normal[axis] = mesh.normals[i * 3 + axis]; }
-        vertex.uv[0] = vertex.position[0];
-        vertex.uv[1] = vertex.position[2];
-        if (!mesh.materials.empty()) {
-            for (int slot = 0; slot < 4; ++slot) {
-                vertex.materialIds[slot] = static_cast<float>(mesh.materials[i].ids[slot]);
-                vertex.materialWeights[slot] = mesh.materials[i].weights[slot];
-            }
-        }
-    }
-    // Skirts hide level-of-detail seams for the eye; they are not ground, so collision is cooked from the surface alone.
-    scene::GeometryData surfaceOnly;
-    const bool hasSkirts = mesh.surfaceIndexCount < mesh.indices.size();
-    if (hasSkirts) {
-        surfaceOnly.material = data.material;
-        surfaceOnly.vertices.assign(data.vertices.begin(), data.vertices.begin() + static_cast<std::ptrdiff_t>(mesh.surfaceVertexCount));
-        surfaceOnly.indices.assign(mesh.indices.begin(), mesh.indices.begin() + static_cast<std::ptrdiff_t>(mesh.surfaceIndexCount));
-    }
-    data.indices = std::move(mesh.indices);
-    juce::String validation;
-    auto validated = scene::ValidateGeometry(std::move(data), validation);
-    if (!validated) throw std::runtime_error(validation.toStdString());
-    scene::Geometry collisionGeometry = validated;
-    if (hasSkirts) {
-        collisionGeometry = scene::ValidateGeometry(std::move(surfaceOnly), validation);
-        if (!collisionGeometry) throw std::runtime_error(validation.toStdString());
-    }
-    build.empty = false;
-    build.surface = validated;
-    build.collision = collisionGeometry;
-    build.cooked = physics::PhysicsWorld::CookGeneratedCollision({collisionGeometry, scene::GeneratedCollisionKind::staticTriangles});
-    if (!build.cooked) throw std::runtime_error("The terrain chunk could not be cooked into collision.");
-    return build;
-}
+// What a worker produces for one volumetric chunk; installed on the simulation thread. Built by the same function the editor's
+// terrain tools use.
+using FieldBuild = scene::FieldGeometry;
 
 // An absolute world position. The only limit is the spatial address range of the region grid, which rejects what it cannot address.
 std::optional<engine::DVec3> Position(double x, double y, double z)
@@ -162,7 +111,7 @@ void WorldSession::BindSpatial()
                     chunk.materials = materialIds;
                     chunk.skirtFaces = skirtFaces;
                     chunk.skirtDepth = static_cast<float>(skirtDepth);
-                    return BuildFieldChunk(chunk, material);
+                    return scene::BuildFieldGeometry(chunk, material);
                 },
                 [this, entity](FieldBuild&& build) {
                     if (build.empty) {

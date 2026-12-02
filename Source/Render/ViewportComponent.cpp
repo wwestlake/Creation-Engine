@@ -714,6 +714,31 @@ void ViewportComponent::RefreshDesktopGizmo()
     desktopTransformGizmo_ = gizmo;
 }
 
+void ViewportComponent::SetTerrainDebug(render::TerrainDebugState state)
+{
+    {
+        std::lock_guard lock(terrainDebugMutex_);
+        terrainDebug_ = std::make_shared<const render::TerrainDebugState>(std::move(state));
+    }
+    MarkFrameSnapshotDirty();
+}
+
+void ViewportComponent::CaptureFrame(std::function<void(juce::Image)> done)
+{
+    {
+        std::lock_guard lock(captureMutex_);
+        captureRequest_ = std::move(done);
+    }
+    MarkFrameSnapshotDirty();
+}
+
+void ViewportComponent::mouseMove(const juce::MouseEvent& event)
+{
+    if (!onToolHover) return;
+    juce::Vector3D<float> origin, direction;
+    if (desktopRay(event.position, origin, direction)) onToolHover(origin, direction);
+}
+
 void ViewportComponent::mouseDown(const juce::MouseEvent& event)
 {
     if (!event.mods.isLeftButtonDown() || event.mods.isRightButtonDown()) return;
@@ -751,6 +776,13 @@ int ViewportComponent::HandleAxisIndex(TranslationHandle handle) {
 
 void ViewportComponent::handleDesktopPointer(const juce::Point<float>& screenPos, bool isDown)
 {
+    if (onToolPointer) {
+        juce::Vector3D<float> toolOrigin, toolDirection;
+        if (desktopRay(screenPos, toolOrigin, toolDirection) && onToolPointer(toolOrigin, toolDirection, isDown)) {
+            desktopMouseWasDown_ = isDown;
+            return;
+        }
+    }
     const auto mode = interactions_.gizmoMode();
     VRTransformGizmo gizmo;
     {
@@ -1204,6 +1236,7 @@ void ViewportComponent::newOpenGLContextCreated() {
     #endif
     gridRenderer_.Build(10.0f, 1.0f);
     gridProgram_ = shaderComposer_->GetProgram(openGLContext_, "programs/grid.vert", "programs/grid.frag");
+    terrainDebugProgram_ = shaderComposer_->GetProgram(openGLContext_, "programs/terrain_debug.vert", "programs/terrain_debug.frag");
 
     LogGLErrors("catalog load + grid");
 
@@ -1231,6 +1264,11 @@ void ViewportComponent::PublishFrameSnapshot() {
     lastSnapshotTimeSeconds_ = nowSeconds;
 
     auto snapshot = std::make_shared<render::FrameSnapshot>();
+    {
+        std::lock_guard lock(terrainDebugMutex_);
+        snapshot->terrainDebug = terrainDebug_;
+    }
+    const bool terrainCollisionOverlay = snapshot->terrainDebug && snapshot->terrainDebug->collisionOverlay;
 
     // Everything below touches the World's registry — entities, their
     // Transforms, and the Mesh/Material each MeshRenderer points at — so
@@ -1328,6 +1366,21 @@ void ViewportComponent::PublishFrameSnapshot() {
         if (!renderable.material) renderable.material = generatedMaterial_;
         if (const auto* tint = world_.Registry().try_get<const engine::Tint>(entity))
             renderable.tint = scene::ToJuceVector3D(tint->color);
+        if (const auto* chunk = world_.Registry().try_get<const scene::TerrainChunk>(entity)) {
+            renderable.terrainLevel = chunk->level;
+            renderable.terrainId = static_cast<std::uint32_t>(chunk->x * 73856093) ^ static_cast<std::uint32_t>(chunk->y * 19349663) ^ static_cast<std::uint32_t>(chunk->z * 83492791);
+            // The geometry physics was given, drawn over the surface when the collision view is on.
+            if (const auto* collider = world_.Registry().try_get<const scene::GeneratedCollider>(entity); collider && collider->data && terrainCollisionOverlay) {
+                render::RenderableEntity overlay;
+                overlay.worldTransform = renderable.worldTransform;
+                overlay.generated = collider->data;
+                overlay.material = generatedMaterial_;
+                overlay.terrainLevel = chunk->level;
+                overlay.terrainId = renderable.terrainId;
+                overlay.overlay = true;
+                snapshot->renderables.push_back(std::move(overlay));
+            }
+        }
         snapshot->renderables.push_back(std::move(renderable));
     }
 
@@ -1679,7 +1732,7 @@ void ViewportComponent::renderOpenGL() {
     const float aspect = renderSurfaceHost_.getHeight() > 0
         ? static_cast<float>(renderSurfaceHost_.getWidth()) / static_cast<float>(renderSurfaceHost_.getHeight())
         : 1.0f;
-    camera_.SetPerspective(juce::MathConstants<float>::pi / 4.0f, aspect, 0.1f, 100.0f);
+    camera_.SetPerspective(juce::MathConstants<float>::pi / 4.0f, aspect, 0.1f, farPlane_.load(std::memory_order_relaxed));
     const auto cameraPos = freeCamera_.Position();
     const auto cameraTarget = freeCamera_.Target();
     camera_.SetLookAt(cameraPos, cameraTarget);
@@ -1873,6 +1926,47 @@ void ViewportComponent::renderOpenGL() {
         }
     }
 
+    const auto levelColour = [](int level) {
+        static const float colours[5][3] = {{0.20f, 0.80f, 0.30f}, {0.90f, 0.85f, 0.20f}, {0.95f, 0.50f, 0.15f}, {0.85f, 0.20f, 0.20f}, {0.70f, 0.30f, 0.85f}};
+        return colours[juce::jlimit(0, 4, level)];
+    };
+    const auto chunkColour = [](std::uint32_t id) {
+        const auto hue = static_cast<float>((id * 2654435761u) % 997u) / 997.0f;
+        const auto c = juce::Colour::fromHSV(hue, 0.65f, 0.95f, 1.0f);
+        return std::array<float, 3>{c.getFloatRed(), c.getFloatGreen(), c.getFloatBlue()};
+    };
+    // Draws one terrain mesh through the debug program for `mode`; returns false when the view is the ordinary material.
+    const auto drawTerrainDebugMesh = [&](const Camera& eyeCamera, Mesh& mesh, const render::RenderableEntity& renderable,
+                                          const render::TerrainDebugState& state) {
+        using Mode = render::TerrainDebugMode;
+        if (terrainDebugProgram_ == nullptr || state.mode == Mode::shaded) return false;
+        const auto model = renderable.worldTransform;
+        const auto normalMatrix = ExtractUpperLeft3x3(model);
+        terrainDebugProgram_->use();
+        terrainDebugProgram_->setUniformMat4("uModel", model.mat, 1, GL_FALSE);
+        terrainDebugProgram_->setUniformMat4("uView", eyeCamera.ViewMatrix().mat, 1, GL_FALSE);
+        terrainDebugProgram_->setUniformMat4("uProjection", eyeCamera.ProjectionMatrix().mat, 1, GL_FALSE);
+        terrainDebugProgram_->setUniformMat3("uNormalMatrix", normalMatrix.data(), 1, GL_FALSE);
+        terrainDebugProgram_->setUniform("uLightDirection", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y, sunLightSnapshot.direction.z);
+        int shaderMode = 2;
+        float colour[3] = {0.7f, 0.7f, 0.7f};
+        switch (state.mode) {
+            case Mode::normals: shaderMode = 0; break;
+            case Mode::materials: shaderMode = 1; break;
+            case Mode::chunks: { const auto c = chunkColour(renderable.terrainId); colour[0] = c[0]; colour[1] = c[1]; colour[2] = c[2]; break; }
+            case Mode::levelOfDetail: { const auto* c = levelColour(renderable.terrainLevel); colour[0] = c[0]; colour[1] = c[1]; colour[2] = c[2]; break; }
+            case Mode::wireframe: { shaderMode = 3; const auto* c = levelColour(renderable.terrainLevel); colour[0] = c[0]; colour[1] = c[1]; colour[2] = c[2]; break; }
+            case Mode::collision: colour[0] = colour[1] = colour[2] = 0.42f; break;
+            default: break;
+        }
+        terrainDebugProgram_->setUniform("uMode", shaderMode);
+        terrainDebugProgram_->setUniform("uColor", colour[0], colour[1], colour[2]);
+        if (state.mode == Mode::wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        mesh.Draw();
+        if (state.mode == Mode::wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        return true;
+    };
+
     auto drawMeshes = [&](const Camera& eyeCamera, const juce::Vector3D<float>& eyePosition) {
     if (frameSnapshot == nullptr) return; // Nothing published yet (first frame at startup).
     const auto passStart = std::chrono::steady_clock::now();
@@ -1882,6 +1976,12 @@ void ViewportComponent::renderOpenGL() {
         const auto& renderable = frameSnapshot->renderables[batch.members.front()];
         auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
         if (!mesh || !renderable.material) continue;
+        if (renderable.overlay) continue;   // collision overlays are drawn after the pass, over the surfaces
+        if (renderable.terrainLevel >= 0 && frameSnapshot->terrainDebug && drawTerrainDebugMesh(eyeCamera, *mesh, renderable, *frameSnapshot->terrainDebug)) {
+            ++drawCalls;
+            ++drawnObjects;
+            continue;
+        }
 
         auto* program = renderable.material->Resolve(*shaderComposer_, openGLContext_);
         if (program == nullptr) {
@@ -2006,6 +2106,50 @@ void ViewportComponent::renderOpenGL() {
         gameUiTextureCount_.store(gameUiRenderer_.size(),std::memory_order_relaxed);
     };
     drawMeshes(camera_, camera_.Position());
+    // Terrain inspection overlays: collision geometry over the surface, then chunk bounds and the brush cursor as lines.
+    if (frameSnapshot != nullptr && frameSnapshot->terrainDebug && terrainDebugProgram_ != nullptr) {
+        const auto& debug = *frameSnapshot->terrainDebug;
+        terrainDebugProgram_->use();
+        terrainDebugProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
+        terrainDebugProgram_->setUniformMat4("uProjection", camera_.ProjectionMatrix().mat, 1, GL_FALSE);
+        terrainDebugProgram_->setUniform("uMode", 3);
+        terrainDebugProgram_->setUniform("uColor", 0.15f, 0.95f, 0.45f);
+        glEnable(GL_POLYGON_OFFSET_LINE);
+        glPolygonOffset(-1.0f, -1.0f);
+        glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
+        for (const auto& renderable : frameSnapshot->renderables) {
+            if (!renderable.overlay || !renderable.generated) continue;
+            const auto found = generatedMeshes_.find(renderable.generated);
+            if (found == generatedMeshes_.end()) continue;
+            const auto model = renderable.worldTransform;
+            const auto normalMatrix = ExtractUpperLeft3x3(model);
+            terrainDebugProgram_->setUniformMat4("uModel", model.mat, 1, GL_FALSE);
+            terrainDebugProgram_->setUniformMat3("uNormalMatrix", normalMatrix.data(), 1, GL_FALSE);
+            found->second->Draw();
+        }
+        glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+        glDisable(GL_POLYGON_OFFSET_LINE);
+        if (!debug.lines.empty() && gridProgram_ != nullptr) {
+            std::map<std::array<float, 3>, std::vector<float>> byColour;
+            for (const auto& line : debug.lines) {
+                auto& vertices = byColour[{line.rgb[0], line.rgb[1], line.rgb[2]}];
+                vertices.insert(vertices.end(), {line.a[0], line.a[1], line.a[2], line.b[0], line.b[1], line.b[2]});
+            }
+            gridProgram_->use();
+            gridProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
+            gridProgram_->setUniformMat4("uProjection", camera_.ProjectionMatrix().mat, 1, GL_FALSE);
+            gridProgram_->setUniform("uAlpha", 1.0f);
+            for (const auto& [colour, vertices] : byColour) {
+                terrainLineBuffer_.Upload(GL_ARRAY_BUFFER, vertices.data(), vertices.size() * sizeof(float), GL_DYNAMIC_DRAW);
+                terrainLineArray_.Bind();
+                terrainLineBuffer_.Bind(GL_ARRAY_BUFFER);
+                terrainLineArray_.SetAttribute(0, 3, 3 * sizeof(float), 0);
+                gridProgram_->setUniform("uColor", colour[0], colour[1], colour[2]);
+                glDrawArrays(GL_LINES, 0, static_cast<GLsizei>(vertices.size() / 3));
+                gl::VertexArray::Unbind();
+            }
+        }
+    }
     drawUi();
     if (!gameplay) drawVREditorCart(camera_);
     drawVRWands(camera_);
@@ -2043,6 +2187,29 @@ void ViewportComponent::renderOpenGL() {
     glBindFramebuffer(GL_FRAMEBUFFER,openGLContext_.getFrameBufferID());
     if (vrFrameActive && gameplay && settings.mirror==engine::vr::Mirror::off) glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     LogGLErrors("draw");
+    {
+        std::function<void(juce::Image)> capture;
+        {
+            std::lock_guard lock(captureMutex_);
+            capture = std::move(captureRequest_);
+            captureRequest_ = nullptr;
+        }
+        if (capture) {
+            const auto width = juce::roundToInt(scale * renderSurfaceHost_.getWidth());
+            const auto height = juce::roundToInt(scale * renderSurfaceHost_.getHeight());
+            std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
+            glPixelStorei(GL_PACK_ALIGNMENT, 1);
+            glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            juce::Image image(juce::Image::ARGB, width, height, false);
+            juce::Image::BitmapData data(image, juce::Image::BitmapData::writeOnly);
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x) {
+                    const auto* p = &pixels[(static_cast<std::size_t>(height - 1 - y) * width + x) * 4];
+                    data.setPixelColour(x, y, juce::Colour(p[0], p[1], p[2], static_cast<std::uint8_t>(255)));
+                }
+            capture(std::move(image));
+        }
+    }
     std::int64_t submitTime=0;
     if (vrBegun) {
         const auto submitStart=Clock::now();
@@ -2120,6 +2287,7 @@ void ViewportComponent::openGLContextClosing() {
         }
     }
     gridProgram_ = nullptr;
+    terrainDebugProgram_ = nullptr;
     shaderComposer_.reset();
 }
 

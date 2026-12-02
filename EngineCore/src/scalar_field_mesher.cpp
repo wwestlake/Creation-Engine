@@ -196,7 +196,8 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
             if (flangeOf[source] >= 0) return static_cast<std::uint32_t>(flangeOf[source]);
             const auto created = static_cast<std::uint32_t>(mesh.VertexCount());
             flangeOf[source] = static_cast<std::int32_t>(created);
-            const float* n = &mesh.normals[static_cast<std::size_t>(source) * 3];
+            // Copied: the vectors below grow, and a pointer into `normals` would dangle when one reallocates.
+            const float n[3] = {mesh.normals[static_cast<std::size_t>(source) * 3], mesh.normals[static_cast<std::size_t>(source) * 3 + 1], mesh.normals[static_cast<std::size_t>(source) * 3 + 2]};
             // Toward the neighbour along the surface: the outward direction of the faces this vertex touches, with its component
             // along the surface normal removed. Where the surface lies flat against the face there is no such direction and the
             // flange collapses to nothing.
@@ -210,8 +211,11 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
             float direction[3] = {outward[0] - along * n[0], outward[1] - along * n[1], outward[2] - along * n[2]};
             const float length = std::sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
             const float scale = length > 1.0e-3f ? chunk.skirtDepth / length : 0.0f;
+            // The flange is carried a hair below the surface it continues, so where the neighbouring chunk's own surface overlaps it
+            // (the point of a flange) the neighbour wins the depth test instead of the two fighting in stripes.
+            const float sink = 0.02f * chunk.skirtDepth;
             for (int axis = 0; axis < 3; ++axis)
-                mesh.positions.push_back(mesh.positions[static_cast<std::size_t>(source) * 3 + axis] + direction[axis] * scale);
+                mesh.positions.push_back(mesh.positions[static_cast<std::size_t>(source) * 3 + axis] + direction[axis] * scale - n[axis] * sink);
             for (int axis = 0; axis < 3; ++axis) mesh.normals.push_back(n[axis]);
             if (hasMaterials) mesh.materials.push_back(mesh.materials[source]);
             return created;

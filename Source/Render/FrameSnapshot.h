@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Render/TerrainDebug.h"
+
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -50,10 +52,16 @@ struct RenderableEntity {
     // matching physics' own fixed-tick-not-render-tick cadence).
     std::vector<juce::Matrix3D<float>> boneMatrices;
     scene::Geometry generated;
+    // Terrain chunks (scene::TerrainChunk): their level of detail and an id for the chunk view; -1 for anything else. `overlay`
+    // marks a collision-geometry overlay drawn over a terrain chunk rather than a surface of its own.
+    int terrainLevel = -1;
+    std::uint32_t terrainId = 0;
+    bool overlay = false;
 };
 
 struct FrameSnapshot {
     std::vector<RenderableEntity> renderables;
+    std::shared_ptr<const TerrainDebugState> terrainDebug;
 };
 
 } // namespace ce::render

@@ -67,6 +67,7 @@ constexpr DockPanelMenuEntry kDockPanelMenuEntries[] = {
     { "input-bindings", "Input Bindings" },
     { "lighting", "Lighting" },
     { "materials", "Materials" },
+    { "terrain", "Terrain" },
     { "editor-avatar", "Editor Avatar" },
     { "content-browser", "Content Browser" },
     // "server"/"settings" deliberately not listed here -- both are still
@@ -113,6 +114,7 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
       djehutiImportWatcher_(world_, viewport_, objectDefinitions_),
       lightPanel_(viewport_),
       materialsPanel_(viewport_, {[this] { return &projectSession_; }, [this] { return activeGame_.assetRoot(); }}),
+      terrainPanel_(terrainEditor_, viewport_, {[this] { return &projectSession_; }, [this] { return activeGame_.assetRoot(); }}),
       contentBrowserPanel_(viewport_, importPanel_, podCatalog_, objectDefinitions_),
       startupProgressCallback_(std::move(startupProgressCallback)) {
     ReportStartupProgress("Preparing Engine runtime...", 0.10f);
@@ -274,6 +276,30 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
     });
     frustHost_.setInputActionSystem(&inputActionSystem_);
     runtimeFrustHost_.setInputActionSystem(&inputActionSystem_);
+    // A running script edits and queries the authored terrain through the same validated edit path the brush uses (message
+    // thread: the editor's runtime ticks there).
+    runtimeFrustHost_.setTerrainBindings({
+        [this](std::int64_t op, double x, double y, double z, double radius, double strength, std::int64_t material) {
+            if (op < 0 || op > 4 || material < 0 || material > ce::engine::terrainMaximumMaterial) return false;
+            ce::engine::TerrainEdit edit;
+            edit.op = static_cast<ce::engine::TerrainBrushOp>(op);
+            edit.centre = {x, y, z};
+            edit.radius = radius;
+            edit.strength = strength;
+            edit.material = static_cast<std::uint16_t>(material);
+            std::string error;
+            return terrainEditor_.Edit(edit, error);
+        },
+        [this](double ox, double oy, double oz, double dx, double dy, double dz, double maxDistance) {
+            const auto length = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(length > 1.0e-9) || !std::isfinite(length)) return -1.0;
+            const auto hit = terrainEditor_.Raycast({ox, oy, oz}, {dx / length, dy / length, dz / length}, maxDistance);
+            return hit ? *hit : -1.0;
+        },
+        [this](double x, double z) {
+            const auto height = terrainEditor_.HeightAt(x, z);
+            return height ? *height : ce::frust::EngineFrustHost::terrainNoHeight;
+        }});
     frustHost_.setPhysicsWorld(&physicsWorld_);
 
     headerBar_.setAppTitle("Djehuti Engine");
@@ -623,6 +649,7 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
             if (id == "input-bindings") EnsureInputBindingsPanelOpen();
             else if (id == "lighting") EnsureLightPanelOpen();
             else if (id == "materials") EnsureMaterialsPanelOpen();
+            else if (id == "terrain") EnsureTerrainPanelOpen();
             else dockManager_->activatePanel(id);
         }
         return;
@@ -879,6 +906,32 @@ void MainComponent::EnsureMaterialsPanelOpen() {
         };
     }
     dockManager_->activatePanel("materials");
+}
+
+void MainComponent::RunTerrainVerification(const juce::File& output) {
+    EnsureTerrainPanelOpen();
+    terrainVerification_ = std::make_unique<ce::terrain::TerrainVerification>(ce::terrain::TerrainVerification::Context{
+        terrainEditor_, terrainPanel_, viewport_, physicsWorld_, world_, output,
+        [](bool ok) {
+            if (auto* application = juce::JUCEApplication::getInstance()) {
+                application->setApplicationReturnValue(ok ? 0 : 2);
+                application->quit();
+            }
+        }});
+}
+
+void MainComponent::EnsureTerrainPanelOpen() {
+    if (dockManager_ == nullptr) return;
+    if (!dockManager_->isRegistered("terrain")) {
+        auto* panel = dockManager_->registerPanel("terrain", "Terrain", std::make_unique<NonOwningPanelHost>(terrainPanel_),
+                                                   CreationDock::DockTargetZone::Right);
+        panel->onCloseRequested = [this](CreationDock::DockPanel*) {
+            juce::MessageManager::callAsync([this] {
+                if (dockManager_ != nullptr) dockManager_->unregisterPanel("terrain");
+            });
+        };
+    }
+    dockManager_->activatePanel("terrain");
 }
 
 void MainComponent::ClosePodEditor(const juce::String& podName) {

@@ -30,6 +30,9 @@
 #include "Views/PodInfoPanel.h"
 #include "Views/LightPanel.h"
 #include "Views/MaterialGraphPanel.h"
+#include "Views/TerrainPanel.h"
+#include "Terrain/TerrainEditor.h"
+#include "Terrain/TerrainVerification.h"
 #include "Views/PlaceholderPanel.h"
 #include "Views/SceneBuiltinsPanel.h"
 #include "Views/SceneGraphPanel.h"
@@ -68,6 +71,8 @@ public:
 
     MainComponent();
     explicit MainComponent(StartupProgressCallback startupProgressCallback);
+    // Drives the terrain tool through the real viewport and writes captures and a report to `output` (see TerrainVerification).
+    void RunTerrainVerification(const juce::File& output);
     ~MainComponent() override;
 
     void paint(juce::Graphics&) override;
@@ -147,6 +152,7 @@ private:
     // first got this treatment, a real bug -- Materials was still
     // eagerly registered/shown at startup).
     void EnsureMaterialsPanelOpen();
+    void EnsureTerrainPanelOpen();
 
     // Same lazy-registration shape as the Pod editor pair above, for the
     // (much smaller) Object Definition editor -- opened from
@@ -355,6 +361,12 @@ private:
     // constructor needs a fully-constructed ViewportComponent& to reach
     // the asset catalog it applies compiled materials to.
     ce::views::MaterialGraphPanel materialsPanel_;
+
+    // The terrain tool: one authored terrain shown in the viewport, its debug views, and the dock panel that drives it. The
+    // editor owns the terrain; the panel only operates it. Declared after viewport_ and physicsWorld_, which it uses.
+    ce::terrain::TerrainEditor terrainEditor_ { world_, physicsWorld_, viewport_ };
+    ce::views::TerrainPanel terrainPanel_;
+    std::unique_ptr<ce::terrain::TerrainVerification> terrainVerification_;
 
     // Tool-local content browser (models/textures/audio this project has
     // imported) -- see docs/architecture/Suite-Asset-Pipeline-Model.md.

@@ -467,6 +467,9 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Views/PropertiesPanel.cpp
     Source/Views/MaterialGraphPanel.h
     Source/Views/MaterialGraphPanel.cpp
+    Source/Views/TerrainPanel.cpp
+    Source/Terrain/TerrainEditor.cpp
+    Source/Terrain/TerrainVerification.cpp
     Source/Views/ImportPanel.h
     Source/Views/ImportPanel.cpp
     Source/Views/ContentBrowserPanel.h
@@ -479,6 +482,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Scene/EngineSceneSerializer.h
     Source/Scene/EngineSceneSerializer.cpp
     Source/Scene/GeneratedGeometry.cpp
+    Source/Scene/FieldGeometry.cpp
     Source/Scene/ObjectDefinitions.h
     Source/Scene/ObjectDefinitions.cpp
     Source/Scene/ObjectDefinitionNaming.h
@@ -803,6 +807,10 @@ add_executable(CreationEngineInstancingSmoke tests/InstancingSmoke.cpp)
 target_link_libraries(CreationEngineInstancingSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_instancing_smoke COMMAND CreationEngineInstancingSmoke)
 
+add_executable(CreationEngineTerrainVolumeSmoke tests/TerrainVolumeSmoke.cpp)
+target_link_libraries(CreationEngineTerrainVolumeSmoke PRIVATE engine_core)
+add_test(NAME creation_engine_terrain_volume_smoke COMMAND CreationEngineTerrainVolumeSmoke)
+
 # Phase 1 of the Jolt vendoring plan -- prove Jolt links and runs at all,
 # isolated from any engine wrapper code. See Jolt_DIR
 # above.
@@ -1013,6 +1021,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Scene/EngineSceneSerializer.h
     Source/Scene/EngineSceneSerializer.cpp
     Source/Scene/GeneratedGeometry.cpp
+    Source/Scene/FieldGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Frust/PodCatalog.cpp
     Source/Frust/PodCompiler.cpp
@@ -1220,6 +1229,11 @@ if(Python3_Interpreter_FOUND)
                     --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
             set_tests_properties(creation_engine_standalone_distribution PROPERTIES TIMEOUT 480 RUN_SERIAL TRUE)
         endif()
+        add_test(NAME creation_engine_terrain_editor_desktop
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/TerrainEditorVerification.py"
+                --editor "$<TARGET_FILE:CreationEngineEditor>"
+                --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+        set_tests_properties(creation_engine_terrain_editor_desktop PROPERTIES TIMEOUT 420 RUN_SERIAL TRUE)
         add_test(NAME creation_engine_material_assets_project
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/MaterialAssetsProject.py"
                 --editor "$<TARGET_FILE:CreationEngineEditor>"

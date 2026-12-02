@@ -22,7 +22,7 @@ public:
     // and quits immediately, never reaching initialise() itself.
     bool moreThanOneInstanceAllowed() override {
         const juce::ArgumentList args("Djehuti Engine",getCommandLineParameters());
-        return args.containsOption("--join") || args.containsOption("--verify-game-ui-designer") || ce::deployment::IsExportCommand(args);
+        return args.containsOption("--join") || args.containsOption("--verify-game-ui-designer") || args.containsOption("--verify-terrain") || ce::deployment::IsExportCommand(args);
     }
 
     void initialise(const juce::String& parameters) override {
@@ -59,6 +59,12 @@ public:
                 quit();
             }
             return;
+        }
+        // `--verify-terrain <folder>` runs the editor normally and then drives the terrain tool through the real viewport,
+        // writing captures and a report to the folder (TerrainVerification). Fixture-gated like the other verification modes.
+        if (arguments.containsOption("--verify-terrain") && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_TERRAIN_FIXTURE", {}) == "1") {
+            const int option = arguments.indexOfOption("--verify-terrain");
+            if (option + 1 < arguments.size()) terrainVerifyOutput_ = juce::File::getCurrentWorkingDirectory().getChildFile(arguments[option + 1].text);
         }
         splashWindow_ = std::make_unique<StartupSplashWindow>(getApplicationName());
         splashWindow_->report("Preparing Djehuti Engine...", 0.04f);
@@ -149,8 +155,11 @@ private:
             }
         };
         mainWindow_ = std::make_unique<MainWindow>(getApplicationName(), std::move(reportProgress));
+        if (terrainVerifyOutput_ != juce::File{})
+            if (auto* content = dynamic_cast<MainComponent*>(mainWindow_->getContentComponent())) content->RunTerrainVerification(terrainVerifyOutput_);
     }
 
+    juce::File terrainVerifyOutput_;
     std::unique_ptr<juce::DocumentWindow> remoteWindow_;
     std::unique_ptr<MainWindow> mainWindow_;
     std::unique_ptr<StartupSplashWindow> splashWindow_;
