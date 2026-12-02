@@ -2,6 +2,7 @@
 
 #include "Gameplay/GameplayClient.h"
 #include "Frust/PodCatalog.h"
+#include "Scene/ObjectDefinitions.h"
 
 #include <csignal>
 #include <iostream>
@@ -137,6 +138,12 @@ runtime::RuntimeGameSource AuthoredGameplayFixture(const juce::File& root)
         if (!file.existsAsFile()) { error = "The authored gameplay fixture Pod is missing."; return false; }
         pods.GetOrCreateSource("gameplay-probe", frust::PodKind::Behavior) = file.loadFileAsString();
         return true;
+    };
+    // Authored object definitions the world can spawn, when the fixture has any.
+    source.readObjectDefinitions = [root](auto& definitions, auto& error) {
+        const auto file = root.getChildFile("objects.xml");
+        if (!file.existsAsFile()) return true;
+        return definitions.restore(juce::ValueTree::fromXml(file.loadFileAsString()), error);
     };
     return source;
 }

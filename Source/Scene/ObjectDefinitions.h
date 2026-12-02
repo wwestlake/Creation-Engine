@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -10,8 +11,10 @@
 #include "engine/core_components.h"
 #include "engine/math.h"
 #include "engine/world.h"
+#include "Physics/PhysicsComponents.h"
 
-namespace creation::assets { class ProjectSession; }
+namespace creation::assets { class ProjectSession; class AssetCatalog; }
+namespace ce::assets { struct GameResources; }
 
 namespace ce::scene
 {
@@ -89,6 +92,12 @@ struct ObjectDefinition
     juce::NamedValueSet defaultState;
     std::vector<ObjectComponentEntry> components;
     std::vector<ObjectComponentConnection> connections;
+    // The physics an instance carries (Order 005, Phase 1): a rigid body and its collider, created with the object so a game
+    // can spawn crates, tools, crops or machines that collide, fall, trigger or sit still. A sensor collider makes the instance
+    // a trigger or container volume. Unset: the instance has no body.
+    bool hasPhysics = false;
+    physics::RigidBodyComponent body;
+    physics::ColliderComponent collider;
     // Instances of this definition are excluded from Play (hidden, not
     // despawned) -- see scene::SceneFlags::editorOnly. VR Editor Cart
     // plan Phase 2 (the cart is the first thing that sets this true).
@@ -116,6 +125,10 @@ public:
     // Existing in-memory definitions not backed by a persisted asset are
     // left untouched, same convention as PodCatalog::LoadAll.
     bool LoadAll(creation::assets::ProjectSession& session, juce::String& error);
+    // The same, from any logical-path reader (a project or an exported package): the runtime's source of definitions.
+    bool LoadAll(const ce::assets::GameResources& resources, juce::String& error);
+    bool LoadFrom(const creation::assets::AssetCatalog& catalog,
+                  const std::function<bool(const juce::String&, juce::MemoryBlock&)>& read, juce::String& error);
 
 private:
     std::unordered_map<std::string, ObjectDefinition> definitions;

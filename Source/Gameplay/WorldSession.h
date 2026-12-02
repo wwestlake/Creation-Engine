@@ -4,6 +4,7 @@
 #include "GameplayTransport.h"
 #include "VrProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
+#include "Scene/ObjectDefinitions.h"
 #include "engine/job_scheduler.h"
 #include "engine/math.h"
 #include "engine/terrain_volume.h"
@@ -204,6 +205,8 @@ private:
     struct GeometryDraft { juce::String entity; std::int64_t kind; scene::GeometryData data; };
     std::optional<GeometryDraft> draft_;
     bool addedRuntimeEntities_ = false;
+    // The game's authored object definitions: what engine_object_spawn can create.
+    scene::ObjectDefinitionCatalog objects_;
     std::map<ConnectionId, Client> clients_;
     std::vector<CharacterInput> characterInputs_;
     std::map<juce::String, PlayerState> players_;

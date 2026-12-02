@@ -10,6 +10,7 @@
 namespace ce::assets { struct GameResources; }
 namespace ce::physics { class PhysicsWorld; }
 namespace ce::frust { class EngineFrustHost; class PodCatalog; }
+namespace ce::scene { class ObjectDefinitionCatalog; }
 
 namespace ce::runtime
 {
@@ -21,6 +22,8 @@ struct RuntimeGameSource
     project::GameDocumentInfo game;
     std::function<bool(const project::SceneDocumentInfo&, juce::ValueTree&, juce::String&)> readScene;
     std::function<bool(frust::PodCatalog&, juce::String&)> readPods;
+    // The game's authored object definitions (the runtime-spawnable catalog). Optional: a game with none cannot spawn objects.
+    std::function<bool(scene::ObjectDefinitionCatalog&, juce::String&)> readObjectDefinitions;
     std::function<bool(const std::string&)> assetExists;
     std::function<bool(const std::string&, std::string&)> readModule;
     std::vector<std::string> comboNames;

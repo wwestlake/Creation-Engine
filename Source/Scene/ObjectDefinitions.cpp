@@ -1,4 +1,5 @@
 #include "Scene/ObjectDefinitions.h"
+#include "Assets/GameResources.h"
 
 #include <algorithm>
 #include <unordered_set>
@@ -111,6 +112,23 @@ juce::ValueTree SerializeOne(const ObjectDefinition& definition)
         connections.addChild(entry, -1, nullptr);
     }
     node.addChild(connections, -1, nullptr);
+    if (definition.hasPhysics) {
+        juce::ValueTree physicsNode("Physics");
+        physicsNode.setProperty("motion", static_cast<int>(definition.body.motionType), nullptr);
+        physicsNode.setProperty("mass", definition.body.mass, nullptr);
+        physicsNode.setProperty("friction", definition.body.friction, nullptr);
+        physicsNode.setProperty("restitution", definition.body.restitution, nullptr);
+        physicsNode.setProperty("linearDamping", definition.body.linearDamping, nullptr);
+        physicsNode.setProperty("angularDamping", definition.body.angularDamping, nullptr);
+        physicsNode.setProperty("shape", static_cast<int>(definition.collider.shape), nullptr);
+        physicsNode.setProperty("hx", definition.collider.halfExtentX, nullptr);
+        physicsNode.setProperty("hy", definition.collider.halfExtentY, nullptr);
+        physicsNode.setProperty("hz", definition.collider.halfExtentZ, nullptr);
+        physicsNode.setProperty("radius", definition.collider.radius, nullptr);
+        physicsNode.setProperty("halfHeight", definition.collider.halfHeight, nullptr);
+        physicsNode.setProperty("sensor", definition.collider.isSensor, nullptr);
+        node.addChild(physicsNode, -1, nullptr);
+    }
     return node;
 }
 
@@ -166,6 +184,23 @@ ObjectDefinition RestoreOne(const juce::ValueTree& node)
         connection.targetComponentInstanceId = entry.getProperty("targetComponentInstanceId").toString();
         connection.targetPort = entry.getProperty("targetPort").toString();
         definition.connections.push_back(std::move(connection));
+    }
+
+    if (const auto physicsNode = node.getChildWithName("Physics"); physicsNode.isValid()) {
+        definition.hasPhysics = true;
+        definition.body.motionType = static_cast<physics::MotionType>(static_cast<int>(physicsNode.getProperty("motion", 2)));
+        definition.body.mass = static_cast<float>(physicsNode.getProperty("mass", 1.0));
+        definition.body.friction = static_cast<float>(physicsNode.getProperty("friction", 0.5));
+        definition.body.restitution = static_cast<float>(physicsNode.getProperty("restitution", 0.0));
+        definition.body.linearDamping = static_cast<float>(physicsNode.getProperty("linearDamping", 0.05));
+        definition.body.angularDamping = static_cast<float>(physicsNode.getProperty("angularDamping", 0.05));
+        definition.collider.shape = static_cast<physics::ColliderShapeKind>(static_cast<int>(physicsNode.getProperty("shape", 0)));
+        definition.collider.halfExtentX = static_cast<float>(physicsNode.getProperty("hx", 0.5));
+        definition.collider.halfExtentY = static_cast<float>(physicsNode.getProperty("hy", 0.5));
+        definition.collider.halfExtentZ = static_cast<float>(physicsNode.getProperty("hz", 0.5));
+        definition.collider.radius = static_cast<float>(physicsNode.getProperty("radius", 0.5));
+        definition.collider.halfHeight = static_cast<float>(physicsNode.getProperty("halfHeight", 0.5));
+        definition.collider.isSensor = static_cast<bool>(physicsNode.getProperty("sensor", false));
     }
 
     // Legacy definitions predate component instance ids. Give each loaded
@@ -283,6 +318,10 @@ entt::entity instantiateDefinition(engine::World& world, const ObjectDefinitionC
         }
     }
     registry.emplace<BehaviorAttachments>(entity, std::move(attachments));
+    if (definition.hasPhysics) {
+        registry.emplace<physics::RigidBodyComponent>(entity, definition.body);
+        registry.emplace<physics::ColliderComponent>(entity, definition.collider);
+    }
     result.entities.push_back(entity);
 
     ancestry.insert(definition.id.toStdString());
@@ -462,11 +501,23 @@ bool ObjectDefinitionCatalog::Save(creation::assets::ProjectSession& session, co
 
 bool ObjectDefinitionCatalog::LoadAll(creation::assets::ProjectSession& session, juce::String& error)
 {
-    const auto definitionAssets = session.getManifest().assetCatalog.query({ creation::assets::AssetKind::objectDefinition });
+    return LoadFrom(session.getManifest().assetCatalog, [&session](const juce::String& path, juce::MemoryBlock& data) { return session.readEntry(path, data); }, error);
+}
+
+bool ObjectDefinitionCatalog::LoadAll(const ce::assets::GameResources& resources, juce::String& error)
+{
+    if (!resources.catalog) return true;
+    return LoadFrom(*resources.catalog, resources.read, error);
+}
+
+bool ObjectDefinitionCatalog::LoadFrom(const creation::assets::AssetCatalog& catalog,
+                                       const std::function<bool(const juce::String&, juce::MemoryBlock&)>& read, juce::String& error)
+{
+    const auto definitionAssets = catalog.query({ creation::assets::AssetKind::objectDefinition });
 
     for (const auto& asset : definitionAssets) {
         juce::MemoryBlock data;
-        if (!session.readEntry(asset.logicalPath, data)) {
+        if (!read(asset.logicalPath, data)) {
             error = "Could not read Object Definition asset \"" + asset.displayName + "\" (" + asset.logicalPath + ").";
             return false;
         }

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Physics/Body/BodyID.h>
@@ -60,6 +62,47 @@ struct ColliderComponent
 // directly.
 struct CharacterControllerTag
 {
+};
+
+// Runtime attachment (Order 005, Phase 1). The entity follows `parent` at a fixed offset in the parent's frame: every physics
+// step writes the entity's Transform from the parent's pose, and a body the entity has is made kinematic so it carries its
+// collision with it. Detaching restores the body's motion type. The parent is named by instance id so the relation persists
+// and replicates like any other component; `parentEntity` is the resolved handle (entt::null until resolved).
+struct AttachedComponent
+{
+    std::string parentInstanceId;
+    float localX = 0.0f, localY = 0.0f, localZ = 0.0f;
+    float localRotX = 0.0f, localRotY = 0.0f, localRotZ = 0.0f;
+    // The body's motion type before it was attached (restored on detach).
+    MotionType restoreMotion = MotionType::Dynamic;
+    bool hadBody = false;
+};
+
+// A physical constraint between this entity's body and another's (Order 005, Phase 1), made through Jolt. Pure data: the
+// constraint itself lives in PhysicsWorld and is (re)created whenever both bodies exist, so joints persist and survive a region
+// streaming out and back. Anchors and axes are in each body's own local frame, so they stay correct wherever the bodies are.
+enum class JointKind : std::uint8_t { Fixed, Hinge, Slider, Distance, Point };
+enum class JointMotorMode : std::uint8_t { Off, Velocity, Position };
+
+struct JointSpec
+{
+    int id = 0;
+    JointKind kind = JointKind::Hinge;
+    std::string other;                   // instance id of the other entity
+    float anchorAX = 0, anchorAY = 0, anchorAZ = 0; // local to this entity
+    float anchorBX = 0, anchorBY = 0, anchorBZ = 0; // local to the other entity
+    float axisX = 0, axisY = 1, axisZ = 0;          // hinge or slider axis, local to this entity
+    // Hinge: radians. Slider: metres. Distance: metres from min to max. min > max means unlimited.
+    float limitMin = 1.0f, limitMax = -1.0f;
+    JointMotorMode motor = JointMotorMode::Off;
+    float motorTarget = 0.0f;           // velocity (rad/s or m/s) or position (rad or m)
+    float motorForce = 100.0f;          // the most torque (N m) or force (N) the motor applies
+};
+
+struct JointComponent
+{
+    std::vector<JointSpec> joints;
+    int nextId = 1;
 };
 
 // A restored body receives these velocities when Jolt creates it.

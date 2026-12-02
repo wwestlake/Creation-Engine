@@ -4,6 +4,8 @@
 #include "Frust/PodCatalog.h"
 #include "Input/InputBindingDocumentStore.h"
 #include "Physics/PhysicsWorld.h"
+#include "Scene/Components.h"
+#include "Scene/ObjectDefinitions.h"
 #include "Terrain/TerrainAsset.h"
 #include "engine/foundation_gameplay.h"
 #include "engine/simulation.h"
@@ -33,6 +35,7 @@ RuntimeGameSource FromResources(assets::GameResources resources,project::GameDoc
             return project::EngineGameDocumentStore::decodeScene(bytes,scene,state,error);
         },
         [resources](auto& catalog,auto& error) { return catalog.LoadAll(resources,error); },
+        [resources](auto& definitions,auto& error) { return definitions.LoadAll(resources,error); },
         [resources](const std::string& name) {
             if (!resources.catalog) return false;
             for (const auto& asset : resources.catalog->assets)
@@ -57,6 +60,16 @@ RuntimeWorldRunner::RuntimeWorldRunner(engine::World& world, physics::PhysicsWor
       stepSeconds_(std::isfinite(stepSeconds) && stepSeconds >= 0.0f ? stepSeconds : defaultStepSeconds)
 {
     frust_.setPhysicsWorld(&physics_);
+    // Attachments and joints name entities by instance id so they persist and stream; the physics layer knows no scene types.
+    physics_.SetEntityIdentity({
+        [](entt::registry& registry, entt::entity entity) {
+            const auto* id = registry.try_get<scene::InstanceId>(entity);
+            return id ? id->value.toStdString() : std::string{};
+        },
+        [](entt::registry& registry, std::unordered_map<std::string, entt::entity>& index) {
+            const auto view = registry.view<const scene::InstanceId>();
+            for (const auto entity : view) index.emplace(view.get<const scene::InstanceId>(entity).value.toStdString(), entity);
+        }});
     frust_.setActiveGameIdProvider([this] { return source_.game.id.toStdString(); });
     frust_.setActiveSceneIdProvider([this] { return scene_.id.toStdString(); });
     frust_.setSceneTransitionRequestHandler([this](const std::string& reference) { pendingScene_ = reference; });

@@ -840,6 +840,15 @@ target_include_directories(CreationEnginePhysicsWorldSmoke PRIVATE Source)
 target_link_libraries(CreationEnginePhysicsWorldSmoke PRIVATE Jolt::Jolt engine_core)
 add_test(NAME creation_engine_physics_world_smoke COMMAND CreationEnginePhysicsWorldSmoke)
 
+# Order 005, Phase 1 -- overlap queries, containment, attachment and joints.
+add_executable(CreationEnginePhysicsInteractionSmoke
+    tests/PhysicsInteractionSmoke.cpp
+    Source/Physics/PhysicsWorld.cpp
+)
+target_include_directories(CreationEnginePhysicsInteractionSmoke PRIVATE Source)
+target_link_libraries(CreationEnginePhysicsInteractionSmoke PRIVATE Jolt::Jolt engine_core)
+add_test(NAME creation_engine_physics_interaction_smoke COMMAND CreationEnginePhysicsInteractionSmoke)
+
 # Possessable Designer Character plan, Phase 5 -- proves CharacterVirtual
 # sensor-vs-solid collider behavior (button pass-through with a contact
 # event, vs. a normal wall actually blocking movement).
@@ -1024,6 +1033,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Assets/AssetPackStore.cpp
     Source/Scene/EngineSceneSerializer.h
     Source/Scene/EngineSceneSerializer.cpp
+    Source/Scene/ObjectDefinitions.cpp
     Source/Scene/GeneratedGeometry.cpp
     Source/Scene/FieldGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
@@ -1204,6 +1214,11 @@ if(Python3_Interpreter_FOUND)
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
             --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
     set_tests_properties(creation_engine_spatial_streaming PROPERTIES TIMEOUT 450 RUN_SERIAL TRUE)
+
+    add_test(NAME creation_engine_runtime_objects
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/ObjectIntegration.py"
+            --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+    set_tests_properties(creation_engine_runtime_objects PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
 
     if(WIN32 OR DEFINED ENV{DISPLAY})
         add_test(NAME creation_engine_runtime_parity_desktop

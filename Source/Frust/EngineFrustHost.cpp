@@ -45,7 +45,7 @@ public:
     const std::int64_t entity;
     std::string variableValue, animationClip, gameId, sceneId;
     std::array<std::string, 5> gameplayText;
-    std::string address, membership, newEntity;
+    std::string address, membership, newEntity, instance;
     bool isDraftOwner = false;
     static thread_local CallbackScope* current;
 
@@ -158,6 +158,18 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_physics_raycast_normal_x", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalX));
     runtime.registerHostFunction("engine_physics_raycast_normal_y", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalY));
     runtime.registerHostFunction("engine_physics_raycast_normal_z", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalZ));
+    runtime.registerHostFunction("engine_object_spawn", reinterpret_cast<void*>(&EngineFrustHost::spawnObject));
+    runtime.registerHostFunction("engine_entity_instance_id", reinterpret_cast<void*>(&EngineFrustHost::entityInstanceId));
+    runtime.registerHostFunction("engine_physics_overlap", reinterpret_cast<void*>(&EngineFrustHost::physicsOverlap));
+    runtime.registerHostFunction("engine_physics_contents", reinterpret_cast<void*>(&EngineFrustHost::physicsContents));
+    runtime.registerHostFunction("engine_physics_contains", reinterpret_cast<void*>(&EngineFrustHost::physicsContains));
+    runtime.registerHostFunction("engine_entity_attach", reinterpret_cast<void*>(&EngineFrustHost::entityAttach));
+    runtime.registerHostFunction("engine_entity_detach", reinterpret_cast<void*>(&EngineFrustHost::entityDetach));
+    runtime.registerHostFunction("engine_joint_create", reinterpret_cast<void*>(&EngineFrustHost::jointCreate));
+    runtime.registerHostFunction("engine_joint_destroy", reinterpret_cast<void*>(&EngineFrustHost::jointDestroy));
+    runtime.registerHostFunction("engine_joint_motor", reinterpret_cast<void*>(&EngineFrustHost::jointMotor));
+    runtime.registerHostFunction("engine_joint_position", reinterpret_cast<void*>(&EngineFrustHost::jointPosition));
+    runtime.registerHostFunction("engine_joint_live", reinterpret_cast<void*>(&EngineFrustHost::jointLive));
 
     // Real, pre-existing gap fixed here: control-flow/Event/Variable node
     // types were only ever registered into PodEditorPanel's own palette
@@ -1254,6 +1266,106 @@ double EngineFrustHost::physicsRaycastNormalY()
 {
     auto* const host = callbackHost();
     return host != nullptr ? host->lastRaycastHit_.normalY : 0.0;
+}
+
+const char* EngineFrustHost::spawnObject(const char* definition, double x, double y, double z)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || definition == nullptr || !host->objects_.spawn) return "";
+    return (CallbackScope::current->newEntity = host->objects_.spawn(definition, x, y, z)).c_str();
+}
+
+const char* EngineFrustHost::entityInstanceId(std::int64_t entity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entity < 0) return "";
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    const auto handle = static_cast<entt::entity>(static_cast<std::uint32_t>(entity));
+    auto& registry = host->world.Registry();
+    const auto* id = registry.valid(handle) ? registry.try_get<scene::InstanceId>(handle) : nullptr;
+    return (CallbackScope::current->instance = id ? id->value.toStdString() : std::string{}).c_str();
+}
+
+std::int64_t EngineFrustHost::physicsOverlap(std::int64_t shape, double cx, double cy, double cz, double a, double b, double c,
+                                             double yaw, std::int64_t zone, bool includeSensors, void* destination, std::int64_t capacity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || host->physicsWorld_ == nullptr || shape < 0 || shape > 2 || zone < 0 || capacity < 0) return -1;
+    const auto target = WriteArray<std::int64_t>(destination, capacity, keyedElementLimit);
+    if (!target) return -1;
+    const auto found = host->physicsWorld_->Overlap(host->world, static_cast<physics::PhysicsWorld::QueryShape>(shape),
+        {static_cast<float>(cx), static_cast<float>(cy), static_cast<float>(cz)}, static_cast<float>(a), static_cast<float>(b),
+        static_cast<float>(c), static_cast<float>(yaw), static_cast<std::uint32_t>(zone), includeSensors, target->size());
+    std::copy(found.begin(), found.end(), target->begin());
+    return static_cast<std::int64_t>(found.size());
+}
+
+std::int64_t EngineFrustHost::physicsContents(std::int64_t volume, bool includeSensors, void* destination, std::int64_t capacity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || host->physicsWorld_ == nullptr || volume < 0 || capacity < 0) return -1;
+    const auto target = WriteArray<std::int64_t>(destination, capacity, keyedElementLimit);
+    if (!target) return -1;
+    const auto found = host->physicsWorld_->Contents(host->world, volume, includeSensors, target->size());
+    std::copy(found.begin(), found.end(), target->begin());
+    return static_cast<std::int64_t>(found.size());
+}
+
+bool EngineFrustHost::physicsContains(std::int64_t container, std::int64_t inner)
+{
+    auto* const host = callbackHost();
+    return host && host->physicsWorld_ && container >= 0 && inner >= 0 && host->physicsWorld_->Contains(host->world, container, inner);
+}
+
+bool EngineFrustHost::entityAttach(std::int64_t child, std::int64_t parent, double x, double y, double z, double rx, double ry, double rz)
+{
+    auto* const host = callbackHost();
+    return host && host->physicsWorld_ && child >= 0 && parent >= 0
+        && host->physicsWorld_->Attach(host->world, child, parent,
+            {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)},
+            {static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz)});
+}
+
+bool EngineFrustHost::entityDetach(std::int64_t child)
+{
+    auto* const host = callbackHost();
+    return host && host->physicsWorld_ && child >= 0 && host->physicsWorld_->Detach(host->world, child);
+}
+
+std::int64_t EngineFrustHost::jointCreate(std::int64_t a, std::int64_t b, std::int64_t kind, double ax, double ay, double az, double dx,
+                                          double dy, double dz, double limitMin, double limitMax)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || host->physicsWorld_ == nullptr || a < 0 || b < 0 || kind < 0 || kind > 4) return -1;
+    return host->physicsWorld_->CreateJoint(host->world, a, b, static_cast<physics::JointKind>(kind),
+        {static_cast<float>(ax), static_cast<float>(ay), static_cast<float>(az)},
+        {static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz)}, static_cast<float>(limitMin), static_cast<float>(limitMax));
+}
+
+bool EngineFrustHost::jointDestroy(std::int64_t a, std::int64_t id)
+{
+    auto* const host = callbackHost();
+    return host && host->physicsWorld_ && a >= 0 && id > 0 && host->physicsWorld_->DestroyJoint(host->world, a, static_cast<int>(id));
+}
+
+bool EngineFrustHost::jointMotor(std::int64_t a, std::int64_t id, std::int64_t mode, double target, double force)
+{
+    auto* const host = callbackHost();
+    return host && host->physicsWorld_ && a >= 0 && id > 0 && mode >= 0 && mode <= 2
+        && host->physicsWorld_->SetJointMotor(host->world, a, static_cast<int>(id), static_cast<physics::JointMotorMode>(mode),
+                                              static_cast<float>(target), static_cast<float>(force));
+}
+
+double EngineFrustHost::jointPosition(std::int64_t a, std::int64_t id)
+{
+    auto* const host = callbackHost();
+    return host && host->physicsWorld_ && a >= 0 && id > 0 ? host->physicsWorld_->JointPosition(a, static_cast<int>(id)) : 0.0;
+}
+
+bool EngineFrustHost::jointLive(std::int64_t a, std::int64_t id)
+{
+    auto* const host = callbackHost();
+    return host && host->physicsWorld_ && a >= 0 && id > 0 && host->physicsWorld_->JointLive(a, static_cast<int>(id));
 }
 
 double EngineFrustHost::physicsRaycastNormalZ()

@@ -28,7 +28,7 @@ void StripPrivateState(juce::ValueTree entity)
         const auto type = entity.getChild(i).getType();
         if (type == juce::Identifier("ObjectState") || type == juce::Identifier("Behaviors")
             || type == juce::Identifier("GameplayMotion") || type == juce::Identifier("CharacterInstance")
-            || type == juce::Identifier("GeneratedCollider"))
+            || type == juce::Identifier("GeneratedCollider") || type == juce::Identifier("Joints"))
             entity.removeChild(i, nullptr);
     }
 }

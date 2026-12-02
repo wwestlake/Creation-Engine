@@ -213,6 +213,8 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     if (runner_.IsPlaying()) return false;
     error_.clear();
     terrain_.reset();
+    objects_ = {};
+    if (source.readObjectDefinitions && !source.readObjectDefinitions(objects_, error_)) return false;
     terrainEdits_.clear();
     terrainStale_.clear();
     vr_=source.game.vr;

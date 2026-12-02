@@ -36,6 +36,17 @@ bool ValidVertex(const Vertex& vertex)
 void WorldSession::BindSpatial()
 {
     if (!spatial_) return;
+    frust_.setObjectBindings({
+        [this](const std::string& definition, double x, double y, double z) {
+            const auto position = Position(x, y, z);
+            if (!position || !runner_.IsPlaying()) return std::string{};
+            juce::String error;
+            const auto id = spatial_->Spawn(objects_, juce::String(definition), *position, error);
+            if (id.isEmpty()) { juce::Logger::writeToLog("Object spawn failed: " + error); return std::string{}; }
+            addedRuntimeEntities_ = true;
+            return id.toStdString();
+        }
+    });
     frust_.setSpatialBindings({
         [this](double x, double y, double z) {
             const auto region = spatial_->Locate(x, y, z);

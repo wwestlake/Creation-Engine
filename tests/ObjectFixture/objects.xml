@@ -1,0 +1,26 @@
+<CreationEngineObjectDefinitions>
+  <ObjectDefinition id="crate" displayName="Crate">
+    <Components>
+      <Component componentInstanceId="mesh" kind="Mesh" meshAssetId="crate-model" meshNodeName="Crate" />
+    </Components>
+    <Physics motion="2" mass="2" shape="0" hx="0.4" hy="0.4" hz="0.4" />
+  </ObjectDefinition>
+  <ObjectDefinition id="pallet" displayName="Pallet">
+    <Physics motion="0" shape="0" hx="0.4" hy="0.4" hz="0.4" />
+  </ObjectDefinition>
+  <ObjectDefinition id="volume" displayName="Volume">
+    <Physics motion="0" shape="0" hx="2" hy="2" hz="2" sensor="1" />
+  </ObjectDefinition>
+  <ObjectDefinition id="carrier" displayName="Carrier">
+    <Physics motion="1" shape="0" hx="0.5" hy="0.5" hz="0.5" />
+  </ObjectDefinition>
+  <ObjectDefinition id="beam" displayName="Beam">
+    <Physics motion="0" shape="0" hx="0.25" hy="0.25" hz="0.25" />
+  </ObjectDefinition>
+  <ObjectDefinition id="door" displayName="Door">
+    <Components>
+      <Component componentInstanceId="mesh" kind="Mesh" meshAssetId="door-model" meshNodeName="Door" />
+    </Components>
+    <Physics motion="2" mass="4" shape="0" hx="1" hy="0.5" hz="0.1" />
+  </ObjectDefinition>
+</CreationEngineObjectDefinitions>

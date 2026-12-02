@@ -1,0 +1,152 @@
+"""Order 005, Phase 1: runtime objects from authored definitions, overlap queries, containment, attachment and joints through the
+real authoritative server, client protocol and checkpoint recovery."""
+
+import argparse
+import json
+from pathlib import Path
+import secrets
+import tempfile
+
+from GameplayIntegration import Player, load, poll, pose, server
+
+FIXTURE = Path(__file__).resolve().parent / "ObjectFixture"
+OPTIONS = ["--region-size", "64", "--stream-radius", "1"]
+
+
+def current(player, predicate, duration=25):
+    def sample():
+        state = player.state()
+        return state if state and predicate(state) else None
+    try:
+        return poll(sample, duration=duration, process=player.process)
+    except AssertionError as error:
+        raise AssertionError(f"{error}. Last client state: {player.state()}") from error
+
+
+class Operator:
+    def __init__(self, player):
+        self.player = player
+        self.seq = 0
+
+    def request(self, target):
+        self.seq += 1
+        self.player.commands(request=self.seq, target=target, name="fixture-operation")
+        response = current(self.player, lambda state: state.get("resultSeq") == self.seq)
+        assert response["resultOk"], response
+
+    def published(self, key, wanted=None, duration=25):
+        state = current(self.player, lambda s: key in s["application"] and (wanted is None or wanted(s["application"][key])), duration)
+        return state["application"][key]
+
+
+def runtime_entities(running):
+    return int(running.diagnostics()["spatial"]["runtimeEntities"])
+
+
+def wait_entities(running, count):
+    poll(lambda: runtime_entities(running) == count, duration=25)
+
+
+def verify(executable, root, provider):
+    root.mkdir()
+    secret = secrets.token_hex(24)
+    accounts = root / "accounts.json"
+    accounts.write_text(json.dumps({"alice": {"secret": secret, "move": True, "request": True}}), encoding="utf-8")
+
+    with server(executable, root, "first", provider, accounts, 9, options=OPTIONS, fixture=FIXTURE) as running:
+        alice_player = Player(running, root / "alice-first", "alice", secret)
+        try:
+            alice_player.active()
+            alice = Operator(alice_player)
+
+            # Objects are created from definitions, parts and all: the crate and the door each have a model part.
+            alice.request("spawn-marker")
+            alice.published("spawned")
+            wait_entities(running, 11)
+
+            # The crate was dropped from 3 m; it falls under physics and comes to rest on the ground (a 0.8 m cube).
+            for _ in range(40):
+                alice.request("query-marker")
+                rest = alice.published("crate_y_mm")
+                if 350 <= rest <= 450:
+                    break
+            assert 350 <= rest <= 450, rest
+
+            application = alice_player.state()["application"]
+            assert application["overlap_solid"] == 2, application      # the pallet inside the volume and the ground it touches, not the volume
+            assert application["overlap_sensor"] == 3, application     # those two and the sensor volume
+            assert application["overlap_box"] == 1, application        # the far pallet, found with a rotated box
+            assert application["contents"] == 2, application           # the volume holds the pallet and touches the ground
+            assert application["contains_inside"] == 1 and application["contains_outside"] == 0, application
+
+            # Attachment: the load follows its moving carrier.
+            alice.request("attach-marker")
+            alice.published("attached", lambda value: value == 1)
+            alice.request("move-marker")
+
+            def carried(state):
+                application = state["application"]
+                return application.get("carrier_x_mm") is not None
+
+            alice.request("report-marker")
+            report = current(alice_player, lambda state: state["application"].get("reports") == 1)["application"]
+            assert abs(report["load_x_mm"] - report["carrier_x_mm"]) < 150, report
+            assert abs(report["load_y_mm"] - 7500) < 400, report
+
+            # A hinge: the door sags on its pivot and rests against the joint limit.
+            assert alice.published("joint_id") == 1
+
+            def settled(state):
+                application = state["application"]
+                return application.get("joint_mrad") is not None
+
+            def report_until(predicate):
+                for _ in range(40):
+                    alice.request("report-marker")
+                    state = alice_player.state()["application"]
+                    if predicate(state):
+                        return state
+                raise AssertionError(f"The hinge never settled: {alice_player.state()['application']}")
+
+            state = report_until(lambda a: a.get("joint_live") == 1 and -560 <= a.get("joint_mrad", 0) <= -440)
+            assert 3900 <= state["door_y_mm"] <= 4200, state
+
+            # Destruction takes the object and its parts; the joint dies with its body but the beam stays.
+            alice.request("destroy-marker")
+            alice.published("destroyed")
+            wait_entities(running, 7)
+            alice.request("report-marker")
+            report_until(lambda a: a.get("joint_live") == 0)
+        finally:
+            alice_player.stop()
+        # The world checkpoints on the next tick boundary; stop cleanly so the checkpoint is written.
+        assert running.stop() == 0
+
+    # A restart keeps what was spawned (and attachments and joints with it), and destroyed objects stay gone.
+    with server(executable, root, "second", provider, accounts, 9, options=OPTIONS, fixture=FIXTURE) as running:
+        wait_entities(running, 7)
+        assert running.stop() == 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--server", type=Path, required=True)
+    parser.add_argument("--work", type=Path, required=True)
+    parser.add_argument("--provider", choices=("memory", "sqlite", "rocksdb"), action="append")
+    args = parser.parse_args()
+    args.work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=args.work) as directory:
+        root = Path(directory).resolve()
+        for provider in args.provider or ("sqlite",):
+            try:
+                verify(args.server.resolve(), root / provider, provider)
+            except BaseException:
+                for log in sorted((root / provider).glob("*.log")):
+                    print("--- " + log.name, flush=True)
+                    print(log.read_text(errors="replace")[-3000:], flush=True)
+                raise
+    print("Runtime objects, overlap queries, containment, attachment, joints and recovery passed.", flush=True)
+
+
+if __name__ == "__main__":
+    main()

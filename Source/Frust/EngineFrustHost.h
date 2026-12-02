@@ -123,6 +123,13 @@ public:
     };
     void setSpatialBindings(SpatialBindings bindings) { spatial_ = std::move(bindings); }
 
+    // Runtime objects: creating an instance of an authored object definition (its model, material, collider, behaviors and parts).
+    // Destroying uses the runtime-entity destroy binding above, which takes the parts of the object with it.
+    struct ObjectBindings {
+        std::function<std::string(const std::string&, double, double, double)> spawn;
+    };
+    void setObjectBindings(ObjectBindings bindings) { objects_ = std::move(bindings); }
+
     // Spatial bodies and absolute positions. A body is a place with its own gravity that surface frames stand on; the game defines
     // them (centre, extent, surface gravity), and defines them before the content that stands on them.
     struct ZoneBindings {
@@ -261,6 +268,7 @@ private:
     static double lodSkirtDepth(double baseSpacing, std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym,
                                 std::int64_t yp, std::int64_t zm, std::int64_t zp);
     SpatialBindings spatial_;
+    ObjectBindings objects_;
     ZoneBindings zones_;
     TerrainBindings terrain_;
 
@@ -366,6 +374,26 @@ private:
     static double physicsRaycastNormalX();
     static double physicsRaycastNormalY();
     static double physicsRaycastNormalZ();
+    // Runtime objects and physical interaction (Order 005, Phase 1).
+    static const char* spawnObject(const char* definition, double x, double y, double z);
+    static const char* entityInstanceId(std::int64_t entity);
+    // Overlap query. shape: 0 sphere (a = radius), 1 box (a, b, c = half extents, yaw turns it about +Y), 2 capsule (a = radius,
+    // b = half height of the straight part). Writes up to `capacity` entity handles into `destination` and returns how many.
+    static std::int64_t physicsOverlap(std::int64_t shape, double cx, double cy, double cz, double a, double b, double c, double yaw,
+                                       std::int64_t zone, bool includeSensors, void* destination, std::int64_t capacity);
+    // What is inside a volume (a sensor or any collider): every other body overlapping it now.
+    static std::int64_t physicsContents(std::int64_t volume, bool includeSensors, void* destination, std::int64_t capacity);
+    static bool physicsContains(std::int64_t container, std::int64_t inner);
+    static bool entityAttach(std::int64_t child, std::int64_t parent, double x, double y, double z, double rx, double ry, double rz);
+    static bool entityDetach(std::int64_t child);
+    // kind: 0 fixed, 1 hinge, 2 slider, 3 distance, 4 point. Returns the joint id (> 0) or -1.
+    static std::int64_t jointCreate(std::int64_t a, std::int64_t b, std::int64_t kind, double ax, double ay, double az, double dx,
+                                    double dy, double dz, double limitMin, double limitMax);
+    static bool jointDestroy(std::int64_t a, std::int64_t id);
+    // mode: 0 off, 1 velocity, 2 position.
+    static bool jointMotor(std::int64_t a, std::int64_t id, std::int64_t mode, double target, double force);
+    static double jointPosition(std::int64_t a, std::int64_t id);
+    static bool jointLive(std::int64_t a, std::int64_t id);
     [[nodiscard]] static std::string behaviorKey(const std::string& podId);
     [[nodiscard]] bool isBehaviorPaused(std::int64_t entityId) const;
     [[nodiscard]] std::vector<std::pair<std::int64_t, std::string>> attachedObjectBehaviors() const;
