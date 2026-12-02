@@ -5,7 +5,7 @@ This file is the durable record: a context transition is not grounds for redesig
 
 ## Current phase
 
-Phase 1 — Runtime Objects and Physical Interaction (in progress).
+Phase 2 complete (committed). Starting Phase 3 � Client and Server Plugin Architecture.
 
 ## Completed capabilities
 
@@ -29,6 +29,15 @@ Phase 1 — Runtime Objects and Physical Interaction (in progress).
   `engine_physics_contains`, `engine_entity_attach`, `engine_entity_detach`, `engine_joint_create`/`destroy`/`motor`/`position`/`live`
   (plus the existing `engine_runtime_entity_destroy`, which now takes parts with it).
 
+### Phase 2 (verified)
+
+- Private per-player state: `my_*` keyed arrays replicate to their owner only (`WithPrivateState`), persist per player, survive
+  restart; server-only keys never leave the server. Server scripts act on another player via `engine_gameplay_scope_player`.
+- Enumeration: players (count/id/entity/online), entities (`engine_entity_list`), object definitions.
+- General transform get/set (`engine_entity_set_transform`, `engine_entity_transform`).
+- UI: arrays readable as `published.<key>.<i>`; drag-and-drop via `dragPayload`/`dropTarget` and a `drop` event.
+- Docs: `docs/AUTHORITATIVE_GAMEPLAY.md` section added. Typed requests already existed (arguments).
+
 ## Verification
 
 | Item | Result |
@@ -36,11 +45,14 @@ Phase 1 — Runtime Objects and Physical Interaction (in progress).
 | `CreationEnginePhysicsInteractionSmoke` (native: overlap, containment, attach/detach, hinge motor, pendulum, joint death) | PASSED (Debug) |
 | `CreationEngineServer` build with the Phase 1 changes | PASSED (Debug) |
 | `tests/ObjectIntegration.py` (spawn from definitions, overlap/contents/contains, attach, hinge, destroy with parts, restart recovery) | PASSED (Debug, sqlite) |
+| `ObjectIntegration.py` extended: two players, private inventory/stats, scoped grant, enumeration, transforms, private state after restart | PASSED (Debug, sqlite) |
+| `CreationEngineGameUiSmoke` incl. array binding and drag/drop | PASSED (Debug) |
 | Not yet re-run: full regression (reserved for final acceptance) | - |
 
 ## Commits and PRs
 
-None yet.
+- `ea656cf` Phase 1 (branch `feat/order-005-engine-completion`, no PR yet; one PR at the end of the order).
+- Phase 2 commit follows.
 
 ## Known failures
 
@@ -57,4 +69,4 @@ None recorded.
 
 ## Immediate next action
 
-Phase 2: per-player private state replicated only to its owner (extend keyed arrays with an owner-share flag), player/entity enumeration, general transform set, object-definition enumeration; tests via a new fixture.
+Phase 3: client/server plugin architecture (see order text); inspect existing plugin loading (`BuiltInPlugins`, `PluginRuntime`, packaging) first.

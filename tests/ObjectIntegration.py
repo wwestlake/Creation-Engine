@@ -51,7 +51,9 @@ def verify(executable, root, provider):
     root.mkdir()
     secret = secrets.token_hex(24)
     accounts = root / "accounts.json"
-    accounts.write_text(json.dumps({"alice": {"secret": secret, "move": True, "request": True}}), encoding="utf-8")
+    bob_secret = secrets.token_hex(24)
+    accounts.write_text(json.dumps({"alice": {"secret": secret, "move": True, "request": True},
+                                    "bob": {"secret": bob_secret, "move": True, "request": True}}), encoding="utf-8")
 
     with server(executable, root, "first", provider, accounts, 9, options=OPTIONS, fixture=FIXTURE) as running:
         alice_player = Player(running, root / "alice-first", "alice", secret)
@@ -111,6 +113,34 @@ def verify(executable, root, provider):
             state = report_until(lambda a: a.get("joint_live") == 1 and -560 <= a.get("joint_mrad", 0) <= -440)
             assert 3900 <= state["door_y_mm"] <= 4200, state
 
+            # Private player state: replicated to its owner alone, never to another player.
+            bob_player = Player(running, root / "bob-first", "bob", bob_secret)
+            try:
+                bob_player.active()
+                bob = Operator(bob_player)
+                alice.request("inventory-marker")
+                mine = alice.published("my_inventory")
+                assert mine == [10, 3, 11, 1], mine
+                assert alice.published("my_stats") == [100.0, 42.5]
+                assert "my_inventory" not in bob_player.state()["application"], bob_player.state()["application"]
+                assert "server_only" not in alice_player.state()["application"]
+                bob.request("inventory-marker")
+                assert bob.published("my_inventory") == [10, 3, 11, 1]
+                # A server script acting on another player's state.
+                alice.request("grant-marker")
+                assert bob.published("my_gift") == [777]
+                assert "my_gift" not in alice_player.state()["application"]
+                assert "my_gift" not in alice_player.state()["application"].keys()
+                # Enumeration, definitions and general transforms.
+                alice.request("census-marker")
+                census = alice.published("census")
+                app = alice_player.state()["application"]
+                assert app["players"] == 2 and app["bob_online"] == 1 and app["bob_entity"] == 1, app
+                assert app["definitions"] == 6 and app["entities"] >= 12, app
+                assert app["moved_x_mm"] == 40000 and abs(app["moved_ry_mm"] - 1000) <= 1 and app["moved_sx_mm"] == 2000, app
+            finally:
+                bob_player.stop()
+
             # Destruction takes the object and its parts; the joint dies with its body but the beam stays.
             alice.request("destroy-marker")
             alice.published("destroyed")
@@ -125,6 +155,13 @@ def verify(executable, root, provider):
     # A restart keeps what was spawned (and attachments and joints with it), and destroyed objects stay gone.
     with server(executable, root, "second", provider, accounts, 9, options=OPTIONS, fixture=FIXTURE) as running:
         wait_entities(running, 7)
+        again = Player(running, root / "alice-second", "alice", secret)
+        try:
+            again.active()
+            restored = Operator(again).published("my_inventory")
+            assert restored == [10, 3, 11, 1], restored
+        finally:
+            again.stop()
         assert running.stop() == 0
 
 

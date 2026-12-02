@@ -107,4 +107,40 @@ int main()
     assert(flag(form->find("toggle")->properties,"checked"));
     assert(form->key(Key::next,ignored));
     assert(form->focus()=="first");
+
+    // Private player state arrives as arrays and is read element by element; items drag onto drop targets.
+    Definition slots;
+    assert(decode(R"({"version":1,"interfaces":[{"id":"bag","extent":[400,200],"nodes":[
+        {"id":"item","kind":"button","properties":{"x":10,"y":10,"width":50,"height":50,"dragPayload":"sword"},
+            "bindings":{"text":{"source":"published.my_inventory.0","type":"text"}}},
+        {"id":"slot","kind":"panel","properties":{"x":200,"y":10,"width":80,"height":80,"dropTarget":true},"events":{"drop":"on_drop"}},
+        {"id":"plain","kind":"panel","properties":{"x":300,"y":100,"width":50,"height":50}}
+    ]}]})",slots,error));
+    Runtime bag;
+    assert(bag.load(slots,error));
+    auto inventory=object();
+    juce::Array<juce::var> counts;
+    counts.add(juce::var(7)); counts.add(juce::var(3));
+    put(inventory,"my_inventory",juce::var(counts));
+    bag.setPublished(inventory);
+    assert(bag.value("published.my_inventory.0")==juce::var(7) && bag.value("published.my_inventory.1")==juce::var(3)
+        && bag.value("published.my_inventory.length")==juce::var(2));
+    auto* pack=bag.find("bag");
+    int drops=0;
+    String dropSource, dropPayload;
+    bag.setHandler([&](const auto& name,const auto& e) {
+        if (name!="on_drop") return;
+        ++drops; assert(e.component=="slot");
+        dropSource=text(e.value,"source"); dropPayload=text(e.value,"payload");
+    });
+    const auto deliver=[&](const Event& e){ bag.emit(e); };
+    pack->pointer(Pointer::down,{20,20},0,deliver);
+    pack->pointer(Pointer::move,{240,40},0,deliver);
+    pack->pointer(Pointer::up,{240,40},0,deliver);
+    assert(drops==1 && dropSource=="item" && dropPayload=="sword");
+    pack->pointer(Pointer::down,{20,20},0,deliver);
+    pack->pointer(Pointer::up,{320,120},0,deliver);   // released over a node that is not a drop target
+    pack->pointer(Pointer::down,{20,20},0,deliver);
+    pack->pointer(Pointer::up,{20,20},0,deliver);     // released where it was picked up
+    assert(drops==1);
 }

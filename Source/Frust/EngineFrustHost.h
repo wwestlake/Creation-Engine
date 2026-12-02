@@ -127,7 +127,17 @@ public:
     // Destroying uses the runtime-entity destroy binding above, which takes the parts of the object with it.
     struct ObjectBindings {
         std::function<std::string(const std::string&, double, double, double)> spawn;
+        std::function<std::vector<std::string>()> definitions; // the ids of every authored definition that can be spawned
     };
+    // Players (Order 005, Phase 2). Keyed arrays written while "acting as" a player are that player's private state; a key
+    // starting with "my_" is also replicated to that player alone.
+    struct PlayerBindings {
+        std::function<bool(const std::string&)> scope;                 // act as this player until the request ends ("" = the world)
+        std::function<std::vector<std::string>()> list;                // every known player id
+        std::function<std::int64_t(const std::string&)> entity;        // a player's body, or -1
+        std::function<bool(const std::string&)> online;
+    };
+    void setPlayerBindings(PlayerBindings bindings) { players_ = std::move(bindings); }
     void setObjectBindings(ObjectBindings bindings) { objects_ = std::move(bindings); }
 
     // Spatial bodies and absolute positions. A body is a place with its own gravity that surface frames stand on; the game defines
@@ -269,6 +279,7 @@ private:
                                 std::int64_t yp, std::int64_t zm, std::int64_t zp);
     SpatialBindings spatial_;
     ObjectBindings objects_;
+    PlayerBindings players_;
     ZoneBindings zones_;
     TerrainBindings terrain_;
 
@@ -377,6 +388,20 @@ private:
     // Runtime objects and physical interaction (Order 005, Phase 1).
     static const char* spawnObject(const char* definition, double x, double y, double z);
     static const char* entityInstanceId(std::int64_t entity);
+    static std::int64_t objectDefinitionCount();
+    static const char* objectDefinitionId(std::int64_t index);
+    static std::int64_t playerCount();
+    static const char* playerId(std::int64_t index);
+    static std::int64_t playerEntity(const char* player);
+    static bool playerOnline(const char* player);
+    // Act as this player ("" for the world) for the rest of the request: keyed and integer state then reads and writes theirs.
+    static bool scopePlayer(const char* player);
+    // Lists entities: writes up to `capacity` handles starting at `offset` and returns how many entities exist in all.
+    static std::int64_t entityList(std::int64_t offset, void* destination, std::int64_t capacity);
+    // Whole transform in the entity's own frame: position, euler rotation (radians), scale. Component index 0..8 reads one value.
+    static bool entitySetTransform(std::int64_t entity, double px, double py, double pz, double rx, double ry, double rz,
+                                   double sx, double sy, double sz);
+    static double entityTransform(std::int64_t entity, std::int64_t component);
     // Overlap query. shape: 0 sphere (a = radius), 1 box (a, b, c = half extents, yaw turns it about +Y), 2 capsule (a = radius,
     // b = half height of the straight part). Writes up to `capacity` entity handles into `destination` and returns how many.
     static std::int64_t physicsOverlap(std::int64_t shape, double cx, double cy, double cz, double a, double b, double c, double yaw,

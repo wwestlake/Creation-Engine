@@ -45,6 +45,11 @@ void WorldSession::BindSpatial()
             if (id.isEmpty()) { juce::Logger::writeToLog("Object spawn failed: " + error); return std::string{}; }
             addedRuntimeEntities_ = true;
             return id.toStdString();
+        },
+        [this] {
+            std::vector<std::string> ids;
+            for (const auto& id : objects_.ids()) ids.push_back(id.toStdString());
+            return ids;
         }
     });
     frust_.setSpatialBindings({

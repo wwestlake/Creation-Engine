@@ -90,7 +90,7 @@ public:
             "autoHeight","minWidth","minHeight","maxWidth","maxHeight","padding","margin","layout","gap","align","columns",
             "rowHeight","fontSize","image","font","background","foreground","border","borderWidth","radii","opacity",
             "minimum","maximum","value","checked","visible","enabled","clip","class","group","tab","tooltip","items","request",
-            "target","controlsInput","modal","selectedIndex"},1);
+            "target","controlsInput","modal","selectedIndex","dragPayload","dropTarget"},1);
         propertyKey_.onChange=[this]{ showProperty(); };
         compositePart_.setTextWhenNothingSelected("Composite property target");
         compositePart_.onChange=[this]{ showProperty(); };

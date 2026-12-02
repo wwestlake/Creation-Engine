@@ -45,7 +45,7 @@ public:
     const std::int64_t entity;
     std::string variableValue, animationClip, gameId, sceneId;
     std::array<std::string, 5> gameplayText;
-    std::string address, membership, newEntity, instance;
+    std::string address, membership, newEntity, instance, playerText, definitionText;
     bool isDraftOwner = false;
     static thread_local CallbackScope* current;
 
@@ -159,6 +159,16 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_physics_raycast_normal_y", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalY));
     runtime.registerHostFunction("engine_physics_raycast_normal_z", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalZ));
     runtime.registerHostFunction("engine_object_spawn", reinterpret_cast<void*>(&EngineFrustHost::spawnObject));
+    runtime.registerHostFunction("engine_object_definition_count", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionCount));
+    runtime.registerHostFunction("engine_object_definition_id", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionId));
+    runtime.registerHostFunction("engine_player_count", reinterpret_cast<void*>(&EngineFrustHost::playerCount));
+    runtime.registerHostFunction("engine_player_id", reinterpret_cast<void*>(&EngineFrustHost::playerId));
+    runtime.registerHostFunction("engine_player_entity", reinterpret_cast<void*>(&EngineFrustHost::playerEntity));
+    runtime.registerHostFunction("engine_player_online", reinterpret_cast<void*>(&EngineFrustHost::playerOnline));
+    runtime.registerHostFunction("engine_gameplay_scope_player", reinterpret_cast<void*>(&EngineFrustHost::scopePlayer));
+    runtime.registerHostFunction("engine_entity_list", reinterpret_cast<void*>(&EngineFrustHost::entityList));
+    runtime.registerHostFunction("engine_entity_set_transform", reinterpret_cast<void*>(&EngineFrustHost::entitySetTransform));
+    runtime.registerHostFunction("engine_entity_transform", reinterpret_cast<void*>(&EngineFrustHost::entityTransform));
     runtime.registerHostFunction("engine_entity_instance_id", reinterpret_cast<void*>(&EngineFrustHost::entityInstanceId));
     runtime.registerHostFunction("engine_physics_overlap", reinterpret_cast<void*>(&EngineFrustHost::physicsOverlap));
     runtime.registerHostFunction("engine_physics_contents", reinterpret_cast<void*>(&EngineFrustHost::physicsContents));
@@ -1273,6 +1283,104 @@ const char* EngineFrustHost::spawnObject(const char* definition, double x, doubl
     auto* const host = callbackHost();
     if (host == nullptr || definition == nullptr || !host->objects_.spawn) return "";
     return (CallbackScope::current->newEntity = host->objects_.spawn(definition, x, y, z)).c_str();
+}
+
+std::int64_t EngineFrustHost::objectDefinitionCount()
+{
+    auto* const host = callbackHost();
+    return host && host->objects_.definitions ? static_cast<std::int64_t>(host->objects_.definitions().size()) : 0;
+}
+
+const char* EngineFrustHost::objectDefinitionId(std::int64_t index)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || index < 0 || !host->objects_.definitions) return "";
+    const auto ids = host->objects_.definitions();
+    return (CallbackScope::current->definitionText = index < static_cast<std::int64_t>(ids.size()) ? ids[static_cast<std::size_t>(index)] : std::string{}).c_str();
+}
+
+std::int64_t EngineFrustHost::playerCount()
+{
+    auto* const host = callbackHost();
+    return host && host->players_.list ? static_cast<std::int64_t>(host->players_.list().size()) : 0;
+}
+
+const char* EngineFrustHost::playerId(std::int64_t index)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || index < 0 || !host->players_.list) return "";
+    const auto ids = host->players_.list();
+    return (CallbackScope::current->playerText = index < static_cast<std::int64_t>(ids.size()) ? ids[static_cast<std::size_t>(index)] : std::string{}).c_str();
+}
+
+std::int64_t EngineFrustHost::playerEntity(const char* player)
+{
+    auto* const host = callbackHost();
+    return host && player && host->players_.entity ? host->players_.entity(player) : -1;
+}
+
+bool EngineFrustHost::playerOnline(const char* player)
+{
+    auto* const host = callbackHost();
+    return host && player && host->players_.online && host->players_.online(player);
+}
+
+bool EngineFrustHost::scopePlayer(const char* player)
+{
+    auto* const host = callbackHost();
+    return host && player && host->players_.scope && host->players_.scope(player);
+}
+
+std::int64_t EngineFrustHost::entityList(std::int64_t offset, void* destination, std::int64_t capacity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || offset < 0 || capacity < 0) return -1;
+    const auto target = WriteArray<std::int64_t>(destination, capacity, keyedElementLimit);
+    if (!target) return -1;
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    const auto view = host->world.Registry().view<const engine::Transform>();
+    std::int64_t index = 0, written = 0;
+    for (const auto entity : view) {
+        if (index++ < offset || written >= static_cast<std::int64_t>(target->size())) continue;
+        (*target)[static_cast<std::size_t>(written++)] = static_cast<std::int64_t>(entt::to_integral(entity));
+    }
+    return index;
+}
+
+bool EngineFrustHost::entitySetTransform(std::int64_t entityId, double px, double py, double pz, double rx, double ry, double rz,
+                                         double sx, double sy, double sz)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0) return false;
+    for (const double v : {px, py, pz, rx, ry, rz, sx, sy, sz}) if (!std::isfinite(v)) return false;
+    const auto entity = static_cast<entt::entity>(static_cast<std::uint32_t>(entityId));
+    {
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& registry = host->world.Registry();
+        if (!registry.valid(entity) || !registry.all_of<engine::Transform>(entity)) return false;
+        auto& transform = registry.get<engine::Transform>(entity);
+        transform.eulerRotationRadians = {static_cast<float>(rx), static_cast<float>(ry), static_cast<float>(rz)};
+        transform.scale = {static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(sz)};
+        transform.position = {static_cast<float>(px), static_cast<float>(py), static_cast<float>(pz)};
+    }
+    // A body follows: PhysicsWorld moves it (and its zone bookkeeping) to the new position.
+    if (host->physicsWorld_ != nullptr)
+        host->physicsWorld_->SetPosition(host->world, entityId, static_cast<float>(px), static_cast<float>(py), static_cast<float>(pz));
+    return true;
+}
+
+double EngineFrustHost::entityTransform(std::int64_t entityId, std::int64_t component)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || component < 0 || component > 8) return 0.0;
+    const auto entity = static_cast<entt::entity>(static_cast<std::uint32_t>(entityId));
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    if (!registry.valid(entity) || !registry.all_of<engine::Transform>(entity)) return 0.0;
+    const auto& t = registry.get<engine::Transform>(entity);
+    const float values[9] = {t.position.x, t.position.y, t.position.z, t.eulerRotationRadians.x, t.eulerRotationRadians.y,
+                             t.eulerRotationRadians.z, t.scale.x, t.scale.y, t.scale.z};
+    return values[component];
 }
 
 const char* EngineFrustHost::entityInstanceId(std::int64_t entity)

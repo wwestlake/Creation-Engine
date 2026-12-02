@@ -217,7 +217,7 @@ void WorldSession::Publish(bool initialOnly)
     const auto membership = spatial_ ? spatial_->ResidentMembership() : std::map<juce::String, Region>{};
     juce::ValueTree document;
     const auto wireTick = Message(static_cast<juce::int64>(tick));
-    const auto app=PublishedApplication();
+    const auto sharedApplication=PublishedApplication();
 
     for (auto& [id, client] : clients_) {
         if (id == 0 || client.identity.playerId.isEmpty() || !client.spatialOutput.empty()
@@ -228,6 +228,7 @@ void WorldSession::Publish(bool initialOnly)
             continue;
         }
         const auto& player = players_.at(client.identity.playerId);
+        const auto app = WithPrivateState(sharedApplication, client.identity.playerId);
         const auto wanted = spatial_ ? spatial_->Interest(PlayerAbsolute(player.entityId)) : RegionSet{};
         // The client's frame: poses and documents are sent relative to a whole-metre origin near the player, so single precision
         // stays fine however far from the world origin the player is. Walking far from it moves the frame, which resynchronizes.
