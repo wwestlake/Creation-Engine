@@ -1181,6 +1181,10 @@ if(WIN32)
         juce_opengl juce_cryptography juce_audio_basics juce_audio_devices juce_audio_formats)
     target_include_directories(creation_engine_shared_objects PRIVATE Source third_party
         "${CMAKE_CURRENT_BINARY_DIR}/CreationEnginePlayer_artefacts/JuceLibraryCode")
+    # The library includes the Player's generated JuceHeader.h. List it as a source here too so a clean build generates it
+    # before compiling (juce_generate_juce_header attached the generating command to the Player target only).
+    target_sources(creation_engine_shared_objects PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/CreationEnginePlayer_artefacts/JuceLibraryCode/JuceHeader.h")
     foreach(juce_module IN LISTS juce_usage_modules)
         target_include_directories(creation_engine_shared_objects SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::${juce_module},INTERFACE_INCLUDE_DIRECTORIES>")
         target_compile_definitions(creation_engine_shared_objects PRIVATE "$<TARGET_PROPERTY:juce::${juce_module},INTERFACE_COMPILE_DEFINITIONS>")
