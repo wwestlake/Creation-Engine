@@ -155,6 +155,13 @@ public:
         std::function<std::int64_t()> decorCount;
         std::function<double(std::int64_t)> playerPosition;                          // axis 0..2 of this client's own player
         std::function<bool(const std::string&, double)> environment;                 // the outdoors: time_of_day, fog_density, overcast, enabled
+        // Runtime audio (Phase 6): positioned voices heard from the player's own camera, on buses the game can turn up or down.
+        std::function<std::int64_t(const std::string&, double, double, double)> audioPlay; // a voice for a game clip, or -1
+        std::function<bool(std::int64_t)> audioStop;
+        std::function<bool(std::int64_t, double, double, double)> audioMove;
+        std::function<bool(std::int64_t, const std::string&, double)> audioSet;     // gain, pitch, loop, spatial, min_distance, max_distance, bus
+        std::function<bool(const std::string&, double)> audioBus;                   // master, sfx, music, ambient, ui
+        std::function<std::int64_t()> audioVoices;
     };
     void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
     // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.
@@ -308,6 +315,12 @@ private:
     static std::int64_t clientDecorCount();
     static double clientPlayerPosition(std::int64_t axis);
     static bool clientEnvironmentSet(const char* key, double value);
+    static std::int64_t clientAudioPlay(const char* clip, double x, double y, double z);
+    static bool clientAudioStop(std::int64_t handle);
+    static bool clientAudioMove(std::int64_t handle, double x, double y, double z);
+    static bool clientAudioSet(std::int64_t handle, const char* key, double value);
+    static bool clientAudioBus(const char* bus, double gain);
+    static std::int64_t clientAudioVoices();
     PlayerBindings players_;
     ZoneBindings zones_;
     TerrainBindings terrain_;

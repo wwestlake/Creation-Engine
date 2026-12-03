@@ -76,7 +76,33 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
             environment_[key] = value;
             if (environmentSink_) environmentSink_(key, value);
             return true;
-        }});
+        },
+        [this](const std::string& clip, double x, double y, double z) -> std::int64_t {
+            if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return -1;
+            if (!mixer_.HasClip(clip)) {
+                // Clips are decoded on first use from the game's own content, and refused if they are not audio.
+                std::vector<std::uint8_t> raw;
+                if (!readAudio_ || !readAudio_(clip, raw) || !mixer_.LoadClip(clip, raw.data(), raw.size())) return -1;
+            }
+            return mixer_.Play(clip, static_cast<float>(x), static_cast<float>(y), static_cast<float>(z));
+        },
+        [this](std::int64_t handle) { return mixer_.Stop(handle); },
+        [this](std::int64_t handle, double x, double y, double z) {
+            return std::isfinite(x) && std::isfinite(y) && std::isfinite(z) &&
+                   mixer_.Move(handle, static_cast<float>(x), static_cast<float>(y), static_cast<float>(z));
+        },
+        [this](std::int64_t handle, const std::string& key, double value) { return mixer_.Set(handle, key, value); },
+        [this](const std::string& bus, double gain) {
+            if (!std::isfinite(gain)) return false;
+            if (bus == "master") mixer_.SetMasterGain(static_cast<float>(gain));
+            else if (bus == "sfx") mixer_.SetBusGain(audio::Bus::sfx, static_cast<float>(gain));
+            else if (bus == "music") mixer_.SetBusGain(audio::Bus::music, static_cast<float>(gain));
+            else if (bus == "ambient") mixer_.SetBusGain(audio::Bus::ambient, static_cast<float>(gain));
+            else if (bus == "ui") mixer_.SetBusGain(audio::Bus::ui, static_cast<float>(gain));
+            else return false;
+            return true;
+        },
+        [this]() -> std::int64_t { return static_cast<std::int64_t>(mixer_.VoiceCount()); }});
 }
 
 ClientPresentation::~ClientPresentation() { Stop(); }
@@ -84,6 +110,7 @@ ClientPresentation::~ClientPresentation() { Stop(); }
 bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::String& error)
 {
     Stop();
+    readAudio_ = source.readAudio;
     if (!source.readPlugins) return true;
     plugins::Catalog catalog;
     if (!source.readPlugins(catalog, error)) return false;
@@ -117,6 +144,7 @@ void ClientPresentation::Stop()
         }
     }
     decor_.clear();
+    mixer_.StopAll();
     host_.unloadObjectBehaviors();
     plugins_.clear();
     active_ = false;
@@ -126,7 +154,9 @@ void ClientPresentation::Baseline(std::int64_t tick)
 {
     if (!active_) return;
     decor_.clear(); // the replaced world took the old decor with it
+    mixer_.StopAll();
     host_.pluginEvent("on_client_baseline", tick);
+    mixer_.Release();
 }
 
 void ClientPresentation::Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition)
@@ -135,6 +165,12 @@ void ClientPresentation::Frame(std::int64_t tick, const juce::var& application, 
     application_ = application;
     player_ = playerPosition;
     host_.pluginEvent("on_client_frame", tick);
+    mixer_.Release();
+}
+
+void ClientPresentation::Listener(engine::Vec3 position, engine::Vec3 forward)
+{
+    mixer_.SetListener(position.x, position.y, position.z, forward.x, forward.y, forward.z);
 }
 
 juce::var ClientPresentation::Inspect() const
@@ -144,6 +180,7 @@ juce::var ClientPresentation::Inspect() const
     object->setProperty("plugins", static_cast<int>(plugins_.size()));
     object->setProperty("decor", static_cast<int>(decor_.size()));
     object->setProperty("faults", static_cast<int>(host_.moduleFaults().size()));
+    object->setProperty("voices", static_cast<int>(mixer_.VoiceCount()));
     auto* environment = new juce::DynamicObject();
     for (const auto& [key, value] : environment_) environment->setProperty(juce::Identifier(key.c_str()), value);
     object->setProperty("environment", juce::var(environment));

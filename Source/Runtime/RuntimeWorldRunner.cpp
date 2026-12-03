@@ -65,6 +65,12 @@ RuntimeGameSource FromResources(assets::GameResources resources,project::GameDoc
             if (catalog.Discover(entries,codeRoot.toStdString(),read,message)) return true;
             error="Plugins: "+juce::String(message);
             return false;
+        },
+        [resources,codeRoot=game.codeRoot()](const std::string& name,std::vector<std::uint8_t>& raw) {
+            juce::MemoryBlock data;
+            if (!resources || name.empty() || name.find("..")!=std::string::npos || !resources.read(codeRoot+"audio/"+juce::String(name),data)) return false;
+            raw.assign(static_cast<const std::uint8_t*>(data.getData()),static_cast<const std::uint8_t*>(data.getData())+data.getSize());
+            return true;
         }
     };
 }

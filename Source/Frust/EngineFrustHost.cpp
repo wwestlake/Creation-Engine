@@ -166,6 +166,12 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_client_decor_count", reinterpret_cast<void*>(&EngineFrustHost::clientDecorCount));
     runtime.registerHostFunction("engine_client_player_position", reinterpret_cast<void*>(&EngineFrustHost::clientPlayerPosition));
     runtime.registerHostFunction("engine_client_env_set", reinterpret_cast<void*>(&EngineFrustHost::clientEnvironmentSet));
+    runtime.registerHostFunction("engine_client_audio_play", reinterpret_cast<void*>(&EngineFrustHost::clientAudioPlay));
+    runtime.registerHostFunction("engine_client_audio_stop", reinterpret_cast<void*>(&EngineFrustHost::clientAudioStop));
+    runtime.registerHostFunction("engine_client_audio_move", reinterpret_cast<void*>(&EngineFrustHost::clientAudioMove));
+    runtime.registerHostFunction("engine_client_audio_set", reinterpret_cast<void*>(&EngineFrustHost::clientAudioSet));
+    runtime.registerHostFunction("engine_client_audio_bus", reinterpret_cast<void*>(&EngineFrustHost::clientAudioBus));
+    runtime.registerHostFunction("engine_client_audio_voices", reinterpret_cast<void*>(&EngineFrustHost::clientAudioVoices));
     runtime.registerHostFunction("engine_object_spawn", reinterpret_cast<void*>(&EngineFrustHost::spawnObject));
     runtime.registerHostFunction("engine_object_definition_count", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionCount));
     runtime.registerHostFunction("engine_object_definition_id", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionId));
@@ -1360,6 +1366,36 @@ bool EngineFrustHost::clientEnvironmentSet(const char* key, double value)
 {
     auto* const host = callbackHost();
     return host && key && host->client_.environment && host->client_.environment(key, value);
+}
+std::int64_t EngineFrustHost::clientAudioPlay(const char* clip, double x, double y, double z)
+{
+    auto* const host = callbackHost();
+    return host && clip && host->client_.audioPlay ? host->client_.audioPlay(clip, x, y, z) : -1;
+}
+bool EngineFrustHost::clientAudioStop(std::int64_t handle)
+{
+    auto* const host = callbackHost();
+    return host && host->client_.audioStop && host->client_.audioStop(handle);
+}
+bool EngineFrustHost::clientAudioMove(std::int64_t handle, double x, double y, double z)
+{
+    auto* const host = callbackHost();
+    return host && host->client_.audioMove && host->client_.audioMove(handle, x, y, z);
+}
+bool EngineFrustHost::clientAudioSet(std::int64_t handle, const char* key, double value)
+{
+    auto* const host = callbackHost();
+    return host && key && host->client_.audioSet && host->client_.audioSet(handle, key, value);
+}
+bool EngineFrustHost::clientAudioBus(const char* bus, double gain)
+{
+    auto* const host = callbackHost();
+    return host && bus && host->client_.audioBus && host->client_.audioBus(bus, gain);
+}
+std::int64_t EngineFrustHost::clientAudioVoices()
+{
+    auto* const host = callbackHost();
+    return host && host->client_.audioVoices ? host->client_.audioVoices() : 0;
 }
 double EngineFrustHost::clientPlayerPosition(std::int64_t axis)
 {

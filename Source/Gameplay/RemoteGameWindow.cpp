@@ -7,6 +7,7 @@
 #include "Interaction/EditorInteraction.h"
 #include "Render/ViewportComponent.h"
 #include "Scene/EngineSceneSerializer.h"
+#include "Audio/RuntimeAudioOutput.h"
 #include "Plugins/ClientPresentation.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "Assets/GameResources.h"
@@ -205,6 +206,13 @@ private:
             viewport_.SetDirectedCameraPose(target - forward * 5.0f + juce::Vector3D<float>(0.0f, 1.0f, 0.0f), target);
         }
         gameUi_.runtime().setPublished(client_.PublishedApplication());
+        // The sound device is claimed only once a plugin has something to play.
+        if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();
+        if (own != poses.end()) {
+            const auto head = scene::ToJuceVector3D(own->second.position) + juce::Vector3D<float>(0.0f, 1.6f, 0.0f);
+            const auto look = viewport_.CameraForward();
+            presentation_.Listener({head.x, head.y, head.z}, {look.x, look.y, look.z});
+        }
         if (own != poses.end()) presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), own->second.position);
         else presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), {});
         std::optional<Input> immersive;
@@ -257,6 +265,7 @@ private:
     gameui::ProjectUi uiProject_;
     gameui::Session gameUi_;
     ClientPresentation presentation_{world_};
+    audio::RuntimeAudioOutput audioOutput_{presentation_.Mixer()};
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
     deployment::ClientLaunch deployment_;
     bool demo_ = false, uiReady_ = false;

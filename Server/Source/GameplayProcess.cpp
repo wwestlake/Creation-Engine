@@ -163,6 +163,15 @@ runtime::RuntimeGameSource AuthoredGameplayFixture(const juce::File& root)
         error = "Plugins: " + juce::String(message);
         return false;
     };
+    // Sounds live in an audio/ folder beside the fixture, as they do under a game's code root.
+    source.readAudio = [root](const std::string& name, std::vector<std::uint8_t>& raw) {
+        if (name.empty() || name.find("..") != std::string::npos) return false;
+        const auto file = root.getChildFile("audio").getChildFile(juce::String(name));
+        juce::MemoryBlock data;
+        if (!file.existsAsFile() || !file.loadFileAsData(data)) return false;
+        raw.assign(static_cast<const std::uint8_t*>(data.getData()), static_cast<const std::uint8_t*>(data.getData()) + data.getSize());
+        return true;
+    };
     return source;
 }
 
@@ -199,6 +208,7 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
         }
     }
     std::int64_t presentedBaseline = 0;
+    float peak = 0.0f;
     if (!client.Connect(error)) { std::cerr << error << std::endl; return 2; }
     const auto commands = ExplicitFile(arguments, "--commands");
     const auto output = ExplicitFile(arguments, "--client-output");
@@ -239,9 +249,19 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
                 presentedBaseline = client.Baseline();
                 presentation.Baseline(static_cast<std::int64_t>(client.Tick()));
             }
+            presentation.Listener({0, 1.6f, 0}, {0, 0, -1});
             presentation.Frame(static_cast<std::int64_t>(client.Tick()), client.PublishedApplication(), {});
+            // No device here: render what a speaker would be given, and report how loud it was.
+            juce::AudioBuffer<float> block(2, 480);
+            block.clear();
+            presentation.Mixer().Render(block, 480, 48000.0);
+            peak = (std::max)(peak, presentation.Mixer().LastPeak());
         }
-        gameplay::Put(snapshot, "presentation", presentation.Inspect());
+        {
+            auto inspected = presentation.Inspect();
+            if (auto* object = inspected.getDynamicObject()) object->setProperty("peak", peak);
+            gameplay::Put(snapshot, "presentation", inspected);
+        }
         WriteFile(output, snapshot);
         if (client.ConnectionState() == State::rejected || client.ConnectionState() == State::disconnected)
             return client.ConnectionState() == State::rejected ? 3 : 4;

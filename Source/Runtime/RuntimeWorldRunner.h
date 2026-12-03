@@ -36,6 +36,8 @@ struct RuntimeGameSource
     // The game's plugins (Plugins/GamePlugins.h), discovered and validated; a server runtime loads the server and shared ones.
     // Optional: a game with none has none.
     std::function<bool(plugins::Catalog&, juce::String&)> readPlugins;
+    // The raw bytes of a game sound (under the game's code root, audio/<name>), for the runtime mixer. Optional.
+    std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio;
 };
 
 RuntimeGameSource FromResources(assets::GameResources,project::GameDocumentInfo);

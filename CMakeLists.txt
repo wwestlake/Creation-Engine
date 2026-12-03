@@ -331,6 +331,11 @@ add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp)
 target_include_directories(CreationEngineEnvironmentSmoke PRIVATE Source)
 add_test(NAME creation_engine_environment COMMAND CreationEngineEnvironmentSmoke)
 
+add_executable(CreationEngineRuntimeAudioSmoke tests/RuntimeAudioSmoke.cpp Source/Audio/RuntimeMixer.cpp)
+target_include_directories(CreationEngineRuntimeAudioSmoke PRIVATE Source)
+target_link_libraries(CreationEngineRuntimeAudioSmoke PRIVATE juce::juce_audio_basics juce::juce_audio_formats)
+add_test(NAME creation_engine_runtime_audio COMMAND CreationEngineRuntimeAudioSmoke)
+
 add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine_game_ui_model})
 target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
 target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core)
@@ -533,6 +538,10 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Audio/AudioCatalog.cpp
     Source/Audio/AudioPreviewPlayer.h
     Source/Audio/AudioPreviewPlayer.cpp
+    Source/Audio/RuntimeMixer.h
+    Source/Audio/RuntimeMixer.cpp
+    Source/Audio/RuntimeAudioOutput.h
+    Source/Audio/RuntimeAudioOutput.cpp
     Source/VR/OpenXRProvider.h
     Source/VR/OpenXRProvider.cpp
 )
@@ -1007,6 +1016,7 @@ set(creation_engine_gameplay_sources
     Source/Character/CharacterMotion.cpp
     Source/Plugins/GamePlugins.cpp
     Source/Plugins/ClientPresentation.cpp
+    Source/Audio/RuntimeMixer.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
     Source/Gameplay/TerrainBindings.cpp
@@ -1081,6 +1091,8 @@ target_link_libraries(CreationEngineServer PRIVATE
     engine_material_assets
     ZLIB::ZLIB
     juce::juce_cryptography
+    juce::juce_audio_basics
+    juce::juce_audio_formats
     Jolt::Jolt
     engine_core
     node_system

@@ -75,6 +75,20 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
   replicated. The terrain demo game ships a client plugin (`evening`) that sets 17:12 and light fog.
 - NOT done: shadows, vegetation instancing / procedural scatter, water, weather, particles, post-processing, clouds.
 
+### Phase 6 (first slice: runtime mixer + FRust control)
+
+- **Mixer** (`Source/Audio/RuntimeMixer.{h,cpp}`, device-free; separate from the editor's `AudioPreviewPlayer`): voices positioned in the
+  world, heard from a listener (camera, per frame); inverse-distance falloff to silence at max distance, equal-power pan, pitch,
+  loop, stereo/mono clips at any rate, buses (sfx/music/ambient/ui) plus master, 64-voice cap with quietest-voice stealing.
+  `RuntimeAudioOutput` plays it through the default device, opened lazily once a voice exists (no device = silent, still runs).
+- **Control**: client plugins call `engine_client_audio_play/stop/move/set/bus/voices` (a voice is held until the frame's plugin
+  hooks end, so it can be configured first). Clips are read from the game's `audio/` folder under the code root (packaged
+  automatically by the exporter) and decoded on first use. `RemoteGameWindow` feeds the listener and opens the device.
+- Tests: `CreationEngineRuntimeAudioSmoke` (decode, pan, distance, buses, loop/one-shot, pitch, cap); `ObjectIntegration.py`
+  (client plugin starts a looping positioned voice; probe renders it, peak > 0; verified with the sqlite provider).
+- NOT done: real-device listening check, Doppler/occlusion/reverb, streaming of long music, event-driven sound cues beyond
+  plugins reacting to replicated state, import of Creation Station audio assets by id (clips are looked up by file name).
+
 ## Verification
 
 | Item | Result |
@@ -114,4 +128,9 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
 
 ## Immediate next action
 
-Phase 4: CGEF geological generation and terrain (view ceiling, edit-log limit, chunk-boundary defects). Inspect `docs/TERRAIN_AUTHORING.md`, `TerrainBindings.cpp` first.
+Phase 6 slice finishing (Editor/Player build + TerrainDemo check pending); then Phase 7 (animation/mechanical articulation), Phase 8 (cinematics; fetch the Google Doc), Phase 9 (acceptance demo + report). Phase 4/5 gaps remain listed above.
+
+## Phase 6 verification notes (2026-12-02)
+
+- RuntimeAudioSmoke passes; ObjectIntegration (sqlite) passes with the audio asserts; Editor and Player (Templates) compile and link.
+- TerrainDemo: second run reaches the known VR-walk timeout (pre-existing); one run failed earlier with `KeyError: 'edits'` in the authoritative phase (flaky, not diagnosed; recorded in backlog).

@@ -9,6 +9,7 @@
 #include <entt/entt.hpp>
 #include <juce_core/juce_core.h>
 
+#include "Audio/RuntimeMixer.h"
 #include "Frust/EngineFrustHost.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "Scene/ObjectDefinitions.h"
@@ -39,6 +40,10 @@ public:
     // fog_density, overcast. The last value of each is also kept here for diagnostics.
     void SetEnvironmentSink(std::function<void(const std::string&, double)> sink) { environmentSink_ = std::move(sink); }
     [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
+    // The runtime audio this client's plugins drive. The window plays it through a device; a test renders it directly.
+    [[nodiscard]] audio::RuntimeMixer& Mixer() noexcept { return mixer_; }
+    // Where the player hears from (the camera), once per frame.
+    void Listener(engine::Vec3 position, engine::Vec3 forward);
     [[nodiscard]] juce::var Inspect() const;
 
 private:
@@ -51,6 +56,8 @@ private:
     engine::Vec3 player_{};
     std::vector<std::string> plugins_;
     std::map<std::string, double> environment_;
+    audio::RuntimeMixer mixer_;
+    std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio_;
     std::function<void(const std::string&, double)> environmentSink_;
     bool active_ = false;
     static constexpr std::size_t decorLimit = 4096;

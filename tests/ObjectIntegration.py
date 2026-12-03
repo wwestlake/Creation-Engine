@@ -144,6 +144,8 @@ def verify(executable, root, provider):
                 local = current(alice_player, lambda s: s.get("presentation", {}).get("decor") == 3)["presentation"]
                 assert local["active"] and local["plugins"] == 2 and local["faults"] == 0, local
                 assert runtime_entities(running) == entities_before, "client decor must not become server entities"
+                # Runtime audio: the client plugin started a positioned looping voice and the mixer rendered it.
+                assert local["voices"] == 1 and local["peak"] > 0.05, local
                 environment = local["environment"]
                 assert environment["enabled"] == 1 and environment["time_of_day"] == 18 and abs(environment["fog_density"] - 0.01) < 1e-9, environment
                 alice_player.commands(resync=1)
