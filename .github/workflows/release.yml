@@ -41,6 +41,14 @@ jobs:
           repository: wwestlake/Creation-Suite
           ref: claude/development
 
+      # shared/FrustPluginRuntime builds the FRust compiler from third_party/FrustLang, a submodule of the umbrella (public repo).
+      # Only that one submodule is initialised; the app's other submodules and LLVM are not touched.
+      - name: Initialise FrustLang (umbrella submodule)
+        shell: pwsh
+        run: |
+          git submodule update --init --recursive third_party/FrustLang
+          if ($LASTEXITCODE -ne 0) { throw "Could not initialise third_party/FrustLang." }
+
       - name: Checkout this app at the release tag
         uses: actions/checkout@v4
         with:
