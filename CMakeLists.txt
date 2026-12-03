@@ -627,8 +627,9 @@ target_link_libraries(CreationEngineEditor PRIVATE
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_formats
+    # juce_recommended_lto_flags deliberately omitted: the static libraries (asset system, material assets...) each carry their own
+    # juce_core.obj and are not LTCG, so an LTCG exe fails the Release link with LNK2005/LNK1169 (seen in the cloud Release build).
     juce::juce_recommended_config_flags
-    juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
 
@@ -1113,8 +1114,8 @@ target_link_libraries(CreationEngineServer PRIVATE
     juce::juce_events
     juce::juce_graphics
     juce::juce_opengl
+    # no juce_recommended_lto_flags: see the Editor target (LTCG exe + non-LTCG static libs duplicate juce_core.obj at link)
     juce::juce_recommended_config_flags
-    juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
 
