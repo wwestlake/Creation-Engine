@@ -204,6 +204,17 @@ jobs:
           if (-not (Test-Path "$deps\x64-windows\include\openxr\openxr.h")) { throw "OpenXR headers missing after install." }
           if (-not (Test-Path "$deps\x64-windows-static-md\share\Jolt")) { throw "Jolt missing after install." }
 
+      # Rehearsal speed-up: the compiled objects of previous runs (same absolute paths on the runner) are restored, so a retry after
+      # a late failure only recompiles what changed. Release builds from a tag use the same cache (correctness is CMake's/MSBuild's
+      # normal incremental rule: stale objects are rebuilt when sources or flags change).
+      - name: Restore previous build objects
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/CreationEngine/build
+          key: ce-build-${{ github.run_id }}
+          restore-keys: |
+            ce-build-
+
       - name: Configure CMake
         shell: pwsh
         run: |
@@ -227,6 +238,21 @@ jobs:
             else { Write-Host "RELINK: no 'Loaded ...asset_system...juce_core' line found"; $log | Select-String 'VERBOSE|Searching|Loaded' | Select-Object -First 40 | ForEach-Object { Write-Host "RELINK: $_" } }
             exit 1
           }
+
+      - name: Save build objects for the next run
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: apps/CreationEngine/build
+          key: ce-build-${{ github.run_id }}
+
+      - name: Upload the diagnostic relink log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: relink-log
+          path: ${{ runner.temp }}/relink.log
+          if-no-files-found: ignore
 
       - name: Make sure Inno Setup 6 is available
         shell: pwsh
