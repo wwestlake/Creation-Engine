@@ -1408,3 +1408,31 @@ foreach(engine_program CreationEngineEditor CreationEngineServer CreationEngineP
         creation_suite_use_vfs_service(${engine_program})
     endif()
 endforeach()
+
+# --- Precompiled headers and Debug link speed (engine programs only) ------------------------------------------------------------
+# Source/EnginePch.h holds only stable headers (standard library + JUCE module headers). The pch files live in the build tree and
+# persist between normal incremental builds; they are rebuilt only if that header or a target's compile settings change.
+# JUCE's own module .cpp files must NOT see the precompiled header (they set up per-module include flags first), so they skip it.
+set(engine_pch_targets creation_engine_shared_objects CreationEngineEditor CreationEngineServer CreationEnginePlayer)
+set(juce_module_sources "")
+foreach(juce_module IN ITEMS juce_core juce_events juce_data_structures juce_graphics juce_gui_basics juce_gui_extra juce_opengl
+                              juce_cryptography juce_audio_basics juce_audio_devices juce_audio_formats)
+    if(TARGET juce::${juce_module})
+        get_target_property(module_sources juce::${juce_module} INTERFACE_JUCE_MODULE_SOURCES)
+        if(module_sources)
+            list(APPEND juce_module_sources ${module_sources})
+        endif()
+    endif()
+endforeach()
+foreach(engine_pch_target IN LISTS engine_pch_targets)
+    if(TARGET ${engine_pch_target})
+        target_precompile_headers(${engine_pch_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source/EnginePch.h")
+        if(juce_module_sources)
+            set_source_files_properties(${juce_module_sources} DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif()
+        if(MSVC AND NOT engine_pch_target STREQUAL "creation_engine_shared_objects")
+            # Faster Debug links: do not merge full type information into the PDB at link time (still incremental).
+            target_link_options(${engine_pch_target} PRIVATE "$<$<CONFIG:Debug>:/DEBUG:FASTLINK>")
+        endif()
+    endif()
+endforeach()
