@@ -39,7 +39,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: wwestlake/Creation-Suite
-          ref: claude/development
+          ref: master
 
       # shared/FrustPluginRuntime builds the FRust compiler from third_party/FrustLang, a submodule of the umbrella (public repo).
       # Only that one submodule is initialised; the app's other submodules and LLVM are not touched.
@@ -48,7 +48,7 @@ jobs:
         run: |
           # The umbrella pins FrustLang at an exact commit; clone that commit (the submodule path is not in the shallow index here).
           $fl = Join-Path $env:GITHUB_WORKSPACE "third_party/FrustLang"
-          $sha = gh api "repos/wwestlake/Creation-Suite/contents/third_party/FrustLang?ref=claude/development" --jq .sha
+          $sha = gh api "repos/wwestlake/Creation-Suite/contents/third_party/FrustLang?ref=master" --jq .sha
           if (-not $sha) { throw "Could not read the FrustLang pin from the umbrella." }
           git clone https://github.com/wwestlake/FrustLang.git $fl
           if ($LASTEXITCODE -ne 0) { throw "Could not clone FrustLang." }
