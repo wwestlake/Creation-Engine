@@ -4,6 +4,7 @@
 #include "Physics/PhysicsWorld.h"
 #include "Scene/Components.h"
 #include "Scene/EngineSceneSerializer.h"
+#include "Scene/GeometryDocument.h"
 
 #include <algorithm>
 #include <cmath>
@@ -30,6 +31,15 @@ void StripPrivateState(juce::ValueTree entity)
             || type == juce::Identifier("GameplayMotion") || type == juce::Identifier("CharacterInstance")
             || type == juce::Identifier("GeneratedCollider") || type == juce::Identifier("Joints"))
             entity.removeChild(i, nullptr);
+    }
+    // A client only draws a generated surface, so it gets the compact form (a fraction of the persisted exact one).
+    if (auto surface = entity.getChildWithName("GeneratedSurface"); surface.isValid() && static_cast<int>(surface.getProperty("version", 0)) == 2) {
+        juce::String error;
+        if (const auto geometry = scene::ReadGeometry(surface, error)) {
+            const auto index = entity.indexOf(surface);
+            entity.removeChild(index, nullptr);
+            entity.addChild(scene::WriteGeometry("GeneratedSurface", *geometry, scene::GeometryEncoding::compact), index, nullptr);
+        }
     }
 }
 } // namespace

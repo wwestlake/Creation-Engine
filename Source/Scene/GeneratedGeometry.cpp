@@ -73,8 +73,162 @@ Geometry ValidateGeometry(GeometryData input, juce::String& error)
     return std::make_shared<const GeometryData>(std::move(input));
 }
 
-juce::ValueTree WriteGeometry(const juce::Identifier& tag, const GeometryData& data)
+namespace
 {
+// Compact form (version 3), used where size matters (replication): positions and uvs stay exact, the normal is octahedral in two
+// 16-bit values, material ids are bytes and weights are bytes that sum to exactly 255, indices are 16-bit when they fit; the
+// whole is deflated. A smooth terrain chunk is a fraction of the exact form.
+void OctahedralEncode(const float (&n)[3], std::int16_t& u, std::int16_t& v)
+{
+    const float l1 = std::abs(n[0]) + std::abs(n[1]) + std::abs(n[2]);
+    float x = l1 > 0.0f ? n[0] / l1 : 0.0f, y = l1 > 0.0f ? n[1] / l1 : 0.0f;
+    if (n[2] < 0.0f) {
+        const float ox = x, oy = y;
+        x = (1.0f - std::abs(oy)) * (ox >= 0.0f ? 1.0f : -1.0f);
+        y = (1.0f - std::abs(ox)) * (oy >= 0.0f ? 1.0f : -1.0f);
+    }
+    u = static_cast<std::int16_t>(std::lround(std::clamp(x, -1.0f, 1.0f) * 32767.0f));
+    v = static_cast<std::int16_t>(std::lround(std::clamp(y, -1.0f, 1.0f) * 32767.0f));
+}
+
+void OctahedralDecode(std::int16_t u, std::int16_t v, float (&n)[3])
+{
+    float x = static_cast<float>(u) / 32767.0f, y = static_cast<float>(v) / 32767.0f;
+    const float z = 1.0f - std::abs(x) - std::abs(y);
+    if (z < 0.0f) {
+        const float ox = x, oy = y;
+        x = (1.0f - std::abs(oy)) * (ox >= 0.0f ? 1.0f : -1.0f);
+        y = (1.0f - std::abs(ox)) * (oy >= 0.0f ? 1.0f : -1.0f);
+    }
+    const float length = std::sqrt(x * x + y * y + z * z);
+    n[0] = length > 0.0f ? x / length : 0.0f;
+    n[1] = length > 0.0f ? y / length : 0.0f;
+    n[2] = length > 0.0f ? z / length : 1.0f;
+}
+
+constexpr std::size_t exactBytes = 8 + maximumGeneratedVertices * 64 + maximumGeneratedIndices * 4;
+constexpr std::size_t compactVertexBytes = 12 + 4 + 8 + 4 + 4;
+
+juce::ValueTree WriteCompact(const juce::Identifier& tag, const GeometryData& data)
+{
+    juce::MemoryOutputStream raw;
+    raw.writeInt(static_cast<int>(data.vertices.size()));
+    raw.writeInt(static_cast<int>(data.indices.size()));
+    for (const auto& vertex : data.vertices) {
+        for (auto value : vertex.position) raw.writeFloat(value);
+        std::int16_t u = 0, v = 0;
+        OctahedralEncode(vertex.normal, u, v);
+        raw.writeShort(u);
+        raw.writeShort(v);
+        for (auto value : vertex.uv) raw.writeFloat(value);
+        for (auto id : vertex.materialIds) raw.writeByte(static_cast<char>(static_cast<std::uint8_t>(id)));
+        // Weights as bytes that add to exactly 255 (largest remainder), so a decoded vertex still sums to one.
+        int quantized[4]{};
+        float remainder[4]{};
+        int total = 0;
+        float weightSum = 0.0f;
+        for (auto w : vertex.materialWeights) weightSum += w;
+        for (int s = 0; s < 4; ++s) {
+            const float scaled = weightSum > 0.0f ? vertex.materialWeights[s] / weightSum * 255.0f : 0.0f;
+            quantized[s] = static_cast<int>(std::floor(scaled));
+            remainder[s] = scaled - static_cast<float>(quantized[s]);
+            total += quantized[s];
+        }
+        for (int left = weightSum > 0.0f ? 255 - total : 0; left > 0; --left) {
+            int best = 0;
+            for (int s = 1; s < 4; ++s)
+                if (remainder[s] > remainder[best]) best = s;
+            ++quantized[best];
+            remainder[best] = -1.0f;
+        }
+        for (int s = 0; s < 4; ++s) raw.writeByte(static_cast<char>(static_cast<std::uint8_t>(quantized[s])));
+    }
+    const bool shortIndices = data.vertices.size() <= 65536;
+    raw.writeByte(shortIndices ? 1 : 0);
+    for (auto index : data.indices) {
+        if (shortIndices) raw.writeShort(static_cast<short>(static_cast<std::uint16_t>(index)));
+        else raw.writeInt(static_cast<int>(index));
+    }
+    juce::MemoryOutputStream deflated;
+    {
+        juce::GZIPCompressorOutputStream gzip(deflated, 6);
+        gzip.write(raw.getData(), raw.getDataSize());
+        gzip.flush();
+    }
+    juce::ValueTree descriptor(tag);
+    descriptor.setProperty("version", 3, nullptr);
+    descriptor.setProperty("material", juce::String(data.material), nullptr);
+    descriptor.setProperty("bytes", juce::Base64::toBase64(deflated.getData(), deflated.getDataSize()), nullptr);
+    return descriptor;
+}
+
+Geometry ReadCompact(const juce::ValueTree& state, juce::String& error)
+{
+    const auto wire = state.getProperty("bytes").toString();
+    if (wire.isEmpty() || wire.getNumBytesAsUTF8() > static_cast<int>(((exactBytes + 2) / 3) * 4)) {
+        error = "Invalid generated geometry payload.";
+        return {};
+    }
+    juce::MemoryOutputStream deflated;
+    if (!juce::Base64::convertFromBase64(deflated, wire)) {
+        error = "Invalid generated geometry encoding.";
+        return {};
+    }
+    juce::MemoryInputStream compressed(deflated.getData(), deflated.getDataSize(), false);
+    juce::GZIPDecompressorInputStream gzip(&compressed, false, juce::GZIPDecompressorInputStream::zlibFormat);
+    juce::MemoryBlock block;
+    {
+        juce::MemoryOutputStream out(block, false);
+        char chunk[4096];
+        for (;;) {
+            const auto got = gzip.read(chunk, sizeof(chunk));
+            if (got <= 0) break;
+            if (out.getDataSize() + static_cast<std::size_t>(got) > exactBytes) {
+                error = "Generated geometry is too large.";
+                return {};
+            }
+            out.write(chunk, static_cast<std::size_t>(got));
+        }
+    }
+    if (block.getSize() < 9) {
+        error = "Invalid generated geometry encoding.";
+        return {};
+    }
+    juce::MemoryInputStream bytes(block, false);
+    const auto vertexCount = static_cast<std::size_t>(bytes.readInt());
+    const auto indexCount = static_cast<std::size_t>(bytes.readInt());
+    if (vertexCount > maximumGeneratedVertices || indexCount > maximumGeneratedIndices
+        || block.getSize() < 8 + vertexCount * compactVertexBytes + 1) {
+        error = "Inconsistent generated geometry length.";
+        return {};
+    }
+    GeometryData input;
+    input.vertices.resize(vertexCount);
+    input.indices.resize(indexCount);
+    input.material = state.getProperty("material").toString().toStdString();
+    for (auto& vertex : input.vertices) {
+        for (auto& value : vertex.position) value = bytes.readFloat();
+        const auto u = static_cast<std::int16_t>(bytes.readShort()), v = static_cast<std::int16_t>(bytes.readShort());
+        OctahedralDecode(u, v, vertex.normal);
+        for (auto& value : vertex.uv) value = bytes.readFloat();
+        for (auto& id : vertex.materialIds) id = static_cast<float>(static_cast<std::uint8_t>(bytes.readByte()));
+        for (auto& weight : vertex.materialWeights) weight = static_cast<float>(static_cast<std::uint8_t>(bytes.readByte())) / 255.0f;
+    }
+    const bool shortIndices = bytes.readByte() == 1;
+    if (block.getSize() != 8 + vertexCount * compactVertexBytes + 1 + indexCount * (shortIndices ? 2 : 4)) {
+        error = "Inconsistent generated geometry length.";
+        return {};
+    }
+    for (auto& index : input.indices)
+        index = shortIndices ? static_cast<std::uint32_t>(static_cast<std::uint16_t>(bytes.readShort()))
+                             : static_cast<std::uint32_t>(bytes.readInt());
+    return ValidateGeometry(std::move(input), error);
+}
+} // namespace
+
+juce::ValueTree WriteGeometry(const juce::Identifier& tag, const GeometryData& data, GeometryEncoding encoding)
+{
+    if (encoding == GeometryEncoding::compact) return WriteCompact(tag, data);
     juce::MemoryOutputStream bytes;
     bytes.writeInt(static_cast<int>(data.vertices.size()));
     bytes.writeInt(static_cast<int>(data.indices.size()));
@@ -97,6 +251,7 @@ Geometry ReadGeometry(const juce::ValueTree& state, juce::String& error)
 {
     const auto wire = state.getProperty("bytes").toString();
     constexpr auto maximumBytes = 8 + maximumGeneratedVertices * 64 + maximumGeneratedIndices * 4;
+    if (static_cast<int>(state.getProperty("version", 0)) == 3) return ReadCompact(state, error);
     if (static_cast<int>(state.getProperty("version", 0)) != 2 || wire.isEmpty()
         || wire.getNumBytesAsUTF8() > ((maximumBytes + 2) / 3) * 4) {
         error = "Invalid generated geometry payload.";

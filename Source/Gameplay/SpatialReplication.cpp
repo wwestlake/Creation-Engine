@@ -56,7 +56,7 @@ bool WorldSession::QueueSpatialBaseline(Client& client, std::int64_t base, engin
     parts.push_back(Encode(Object({{"type", "spatial_end"}, {"base", IntegerWire(base)}, {"application", application}})));
     client.spatialGeneration = spatial_->Generation();
     client.spatialOutput = std::move(parts);
-    client.spatialDeadline = Clock::now() + 8s;
+    client.spatialDeadline = Clock::now() + std::chrono::seconds(spatialSyncSeconds(static_cast<int>(client.spatialOutput.size())));
     return true;
 }
 

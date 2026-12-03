@@ -26,9 +26,11 @@ std::optional<engine::TerrainChunkCoord> ParseChunkId(const juce::String& id)
     return engine::TerrainChunkCoord{parts[0].getIntValue(), parts[1].getIntValue(), parts[2].getIntValue()};
 }
 
-// The edits a world keeps (the persisted log): at most this many, so the log fits one keyed array.
-constexpr std::size_t maximumTerrainEdits = 100000;
-constexpr const char* editLogKey = "terrain_edits";
+// The edits a world keeps (the persisted log) are stored in segments of this many edits, one keyed array each, so an accepted edit
+// rewrites only the newest segment and the log is bounded by the store's keyed-byte budget rather than by one array.
+constexpr std::size_t editsPerSegment = 4096;
+constexpr std::size_t maximumTerrainEdits = 1000000;
+std::string SegmentKey(std::size_t segment) { return "terrain_edits_" + std::to_string(segment); }
 
 std::int64_t Bits(double value)
 {
@@ -104,8 +106,14 @@ void WorldSession::BindTerrain()
             auto volume = std::make_unique<engine::TerrainVolume>(engine::TerrainVolume::Layout{});
             if (!volume->Deserialize(raw.data(), raw.size(), error)) { fieldError_ = juce::String(error); return false; }
             // Bring the volume to where the persisted geometry is: replay the edits this world has already made.
-            std::vector<std::int64_t> log(KeyedLength(editLogKey) > 0 ? static_cast<std::size_t>(KeyedLength(editLogKey)) : 0);
-            if (!log.empty()) ReadKeyed(editLogKey, StoredArray::ints, reinterpret_cast<std::uint8_t*>(log.data()), static_cast<std::int64_t>(log.size()));
+            std::vector<std::int64_t> log;
+            for (std::size_t segment = 0;; ++segment) {
+                const auto length = KeyedLength(SegmentKey(segment).c_str());
+                if (length <= 0) break;
+                const auto at = log.size();
+                log.resize(at + static_cast<std::size_t>(length));
+                ReadKeyed(SegmentKey(segment).c_str(), StoredArray::ints, reinterpret_cast<std::uint8_t*>(log.data() + at), length);
+            }
             terrainEdits_.clear();
             std::vector<engine::TerrainChunkCoord> ignored;
             for (std::size_t i = 0; i + 8 <= log.size(); i += 8) {
@@ -130,10 +138,14 @@ void WorldSession::BindTerrain()
 bool WorldSession::PersistTerrainEdits()
 {
     if (terrainEdits_.empty()) return true;
-    std::vector<std::uint8_t> bytes(terrainEdits_.size() * sizeof(std::int64_t));
-    std::memcpy(bytes.data(), terrainEdits_.data(), bytes.size());
+    // Only the segment holding the newest edit changed; the older ones are already stored.
+    const auto words = editsPerSegment * 8;
+    const auto segment = (terrainEdits_.size() - 1) / words;
+    const auto begin = segment * words;
+    std::vector<std::uint8_t> bytes((terrainEdits_.size() - begin) * sizeof(std::int64_t));
+    std::memcpy(bytes.data(), terrainEdits_.data() + begin, bytes.size());
     const juce::ScopedValueSetter world(currentPlayer_, juce::String{}); // the terrain belongs to the world, not to the player whose request edited it
-    return WriteKeyed(editLogKey, StoredArray::ints, std::move(bytes), false);
+    return WriteKeyed(SegmentKey(segment).c_str(), StoredArray::ints, std::move(bytes), false);
 }
 
 void WorldSession::RebuildTerrain(const std::vector<engine::TerrainChunkCoord>& chunks)

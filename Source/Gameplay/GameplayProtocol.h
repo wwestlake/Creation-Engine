@@ -17,8 +17,13 @@ constexpr int maximumPlayers = 256;
 constexpr int maximumEntities = 512;
 constexpr int maximumRequestsPerTick = 4;
 constexpr int maximumEventsPerPump = 96;
-constexpr std::size_t maximumSpatialSyncBytes = 4 * 1024 * 1024;
-constexpr int maximumSpatialSyncParts = 360;
+// A view is sent as cells split into 12 kB pieces and installed once it is whole. A region's geometry travels in its compact
+// form, so a view of a large terrain is tens of megabytes, not the 4 MiB a whole-document limit used to allow.
+constexpr std::size_t maximumSpatialSyncBytes = 64 * 1024 * 1024;
+constexpr int maximumSpatialSyncParts = 5600;
+constexpr int maximumSpatialEntities = 8192;
+// Pieces go out at a bounded rate, so the time a synchronization may take grows with its size.
+constexpr int spatialSyncSeconds(int parts) { return 8 + parts / 60; }
 
 using Message = juce::var;
 

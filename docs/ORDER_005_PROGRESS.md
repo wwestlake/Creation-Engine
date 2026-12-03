@@ -55,6 +55,15 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
   instance id (not selectable, never replicated); a baseline resync drops it and the plugin rebuilds it. Wired into the console
   client probe (`--client-fixture`) and `RemoteGameWindow`.
 
+### Phase 4 (partly done)
+
+- Compact generated-geometry replication (4.1x smaller on a smooth surface; exact positions/uvs; persistence stays exact).
+- View limits raised (4 MiB -> 64 MiB, 360 -> 5,600 pieces, 512 -> 8,192 entities; deadline scales with size).
+- Terrain edit log stored in 4,096-edit segments (cap 100,000 -> 1,000,000; an edit no longer rewrites the whole log).
+- NOT done: client-side regeneration from the volume (geometry still replicates), the editor-only finer-chunk flange step at a
+  level-of-detail boundary (runtime meshes at one level, so it does not occur in play), caves / geology authoring / chunk
+  streaming LOD tools beyond what Order 003 delivered.
+
 ## Verification
 
 | Item | Result |
@@ -66,6 +75,9 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
 | `CreationEngineGameUiSmoke` incl. array binding and drag/drop | PASSED (Debug) |
 | `CreationEngineGamePluginsSmoke` (catalog validation, side rules, dependencies, cycles, load order) | PASSED (Debug) |
 | `ObjectIntegration.py` + plugins: server plugin lifecycle/tick/request hooks; client plugin made 3 local decor from the replicated inventory, rebuilt after resync, server entity count unchanged | PASSED (Debug, sqlite) |
+| `CreationEngineGeometryCodecSmoke` (compact round trip, exact positions/uvs, normals, weight sums, truncation refused) | PASSED (Debug) |
+| `tests/TerrainDemo.py` with rebuilt templates (new Server and Player): authoring, export, server run 1, restart survival of edits (segmented log), local Player, desktop client (>= 8 meshes installed from compact geometry, material, capture), VR client joined (frames, >= 8 meshes) | PASSED up to the VR walk |
+| `TerrainDemo.py` VR-client walk (simulated thumbstick moves the capsule 6 m within 40 s) | FAILS identically on the pre-Order-005 packaged binaries (run before any Phase 3/4 template rebuild), so it is not caused by this order; recorded as a known failure |
 | Not yet re-run: full regression (reserved for final acceptance) | - |
 
 ## Commits and PRs
@@ -75,7 +87,7 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
 
 ## Known failures
 
-None recorded.
+- `TerrainDemo.py` VR walk timeout (see Verification); reproduces on pre-Order-005 Player/Server templates. Unrelated to Order 005; not yet diagnosed.
 
 ## Backlog (unrelated deficiencies found; not in scope)
 
