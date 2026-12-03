@@ -162,6 +162,11 @@ public:
         std::function<bool(std::int64_t, const std::string&, double)> audioSet;     // gain, pitch, loop, spatial, min_distance, max_distance, bus
         std::function<bool(const std::string&, double)> audioBus;                   // master, sfx, music, ambient, ui
         std::function<std::int64_t()> audioVoices;
+        // Cinematic sequences (Phase 8): presentation-only direction of client objects and the camera.
+        std::function<bool(const std::string&, std::int64_t)> sequencePlay;  // name, end policy (0 hold, 1 restore, 2 loop)
+        std::function<bool()> sequenceStop;
+        std::function<bool()> sequencePlaying;
+        std::function<std::string()> sequencePoll;                            // next event the sequence raised, or ""
     };
     void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
     // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.
@@ -321,6 +326,10 @@ private:
     static bool clientAudioSet(std::int64_t handle, const char* key, double value);
     static bool clientAudioBus(const char* bus, double gain);
     static std::int64_t clientAudioVoices();
+    static bool clientSequencePlay(const char* name, std::int64_t policy);
+    static bool clientSequenceStop();
+    static bool clientSequencePlaying();
+    static const char* clientSequencePoll();
     PlayerBindings players_;
     ZoneBindings zones_;
     TerrainBindings terrain_;

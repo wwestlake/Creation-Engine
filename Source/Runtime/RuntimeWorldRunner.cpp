@@ -71,6 +71,12 @@ RuntimeGameSource FromResources(assets::GameResources resources,project::GameDoc
             if (!resources || name.empty() || name.find("..")!=std::string::npos || !resources.read(codeRoot+"audio/"+juce::String(name),data)) return false;
             raw.assign(static_cast<const std::uint8_t*>(data.getData()),static_cast<const std::uint8_t*>(data.getData())+data.getSize());
             return true;
+        },
+        [resources,codeRoot=game.codeRoot()](const std::string& name,std::string& text) {
+            juce::MemoryBlock data;
+            if (!resources || name.empty() || name.find("..")!=std::string::npos || !resources.read(codeRoot+"cinematics/"+juce::String(name)+".sequence.json",data)) return false;
+            text=data.toString().toStdString();
+            return true;
         }
     };
 }

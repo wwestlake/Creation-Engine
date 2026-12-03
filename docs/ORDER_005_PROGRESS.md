@@ -100,6 +100,13 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
   intermediate angles. 
 - NOT done: IK (two-bone/chain), animation layering/blend masks, authored multi-joint mechanism assets, vehicle/wheel articulation.
 
+### Phase 8 (CIN-00 audit + CIN-01 foundation + client playback)
+
+See `docs/CINEMATICS.md` (traceability matrix, what exists, what does not). Built: sequence asset/evaluator/player
+(`Source/Cinematics`), client-plugin control (`engine_client_sequence_*`), camera takeover in `RemoteGameWindow`. Verified by
+`CreationEngineSequenceSmoke` and `ObjectIntegration.py`. NOT built: timeline UI, optics, track adapters, take recorder,
+multi-camera render targets / video export, geology production demo (CIN-02..CIN-08).
+
 ## Verification
 
 | Item | Result |
@@ -139,7 +146,7 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
 
 ## Immediate next action
 
-Phase 8 (cinematics; fetch the Google Doc), Phase 9 (acceptance demo + report). Phase 4/5 gaps remain listed above.
+Phase 9 (acceptance runs + final report + PR). Phase 4/5 gaps remain listed above.
 
 ## Phase 6 verification notes (2026-12-02)
 

@@ -4,11 +4,80 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace ce::gameplay
 {
+namespace
+{
+// Lets a sequence direct what a client has: virtual cameras ("camera:<name>"), local decor ("decor:<handle>") and scene objects by
+// instance id. Properties are position.xyz, rotation.xyz (radians) and scale.xyz.
+class ClientSequenceApplier final : public cinematics::Applier
+{
+public:
+    std::function<bool(const std::string&)> resolve;
+    std::function<bool(const std::string&, const std::string&, double&)> read;
+    std::function<void(const std::string&, const std::string&, double)> write;
+    std::function<void(const std::string&, const std::string&)> event;
+    bool Resolve(const std::string& target) override { return resolve(target); }
+    bool Read(const std::string& target, const std::string& property, double& value) override { return read(target, property, value); }
+    void Write(const std::string& target, const std::string& property, double value) override { write(target, property, value); }
+    void Event(const std::string& binding, const std::string& name) override { event(binding, name); }
+};
+
+float* Component(engine::Transform& t, const std::string& property)
+{
+    const auto dot = property.find('.');
+    if (dot == std::string::npos || dot + 2 != property.size()) return nullptr;
+    engine::Vec3* v = property.compare(0, dot, "position") == 0 ? &t.position
+                    : property.compare(0, dot, "rotation") == 0 ? &t.eulerRotationRadians
+                    : property.compare(0, dot, "scale") == 0 ? &t.scale : nullptr;
+    if (v == nullptr) return nullptr;
+    const char axis = property.back();
+    return axis == 'x' ? &v->x : axis == 'y' ? &v->y : axis == 'z' ? &v->z : nullptr;
+}
+} // namespace
+
 ClientPresentation::ClientPresentation(engine::World& world) : world_(world), host_(world, false)
 {
+    auto applier = std::make_unique<ClientSequenceApplier>();
+    const auto findEntity = [this](const std::string& target) -> entt::entity {
+        if (target.rfind("decor:", 0) == 0) {
+            const auto found = decor_.find(std::strtoll(target.c_str() + 6, nullptr, 10));
+            return found != decor_.end() ? found->second : entt::null;
+        }
+        auto& registry = world_.Registry();
+        for (const auto entity : registry.view<scene::InstanceId>())
+            if (registry.get<scene::InstanceId>(entity).value == juce::String(target)) return entity;
+        return entt::null;
+    };
+    applier->resolve = [this, findEntity](const std::string& target) {
+        if (target.rfind("camera:", 0) == 0) { virtualCameras_[target]; return true; }
+        std::lock_guard lock(world_.RegistryMutex());
+        return findEntity(target) != entt::null;
+    };
+    applier->read = [this, findEntity](const std::string& target, const std::string& property, double& value) {
+        if (target.rfind("camera:", 0) == 0) { value = virtualCameras_[target][property]; return true; }
+        std::lock_guard lock(world_.RegistryMutex());
+        const auto entity = findEntity(target);
+        auto* transform = entity != entt::null ? world_.Registry().try_get<engine::Transform>(entity) : nullptr;
+        auto* field = transform ? Component(*transform, property) : nullptr;
+        if (field == nullptr) return false;
+        value = *field;
+        return true;
+    };
+    applier->write = [this, findEntity](const std::string& target, const std::string& property, double value) {
+        if (!std::isfinite(value)) return;
+        if (target.rfind("camera:", 0) == 0) { virtualCameras_[target][property] = value; return; }
+        std::lock_guard lock(world_.RegistryMutex());
+        const auto entity = findEntity(target);
+        auto* transform = entity != entt::null ? world_.Registry().try_get<engine::Transform>(entity) : nullptr;
+        if (auto* field = transform ? Component(*transform, property) : nullptr) *field = static_cast<float>(value);
+    };
+    applier->event = [this](const std::string& binding, const std::string& name) {
+        if (sequenceEvents_.size() < 256) sequenceEvents_.push_back(binding + ":" + name);
+    };
+    sequenceApplier_ = std::move(applier);
     host_.setClientBindings({
         [this](const std::string& key) -> std::int64_t {
             const auto* object = application_.getDynamicObject();
@@ -102,7 +171,20 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
             else return false;
             return true;
         },
-        [this]() -> std::int64_t { return static_cast<std::int64_t>(mixer_.VoiceCount()); }});
+        [this]() -> std::int64_t { return static_cast<std::int64_t>(mixer_.VoiceCount()); },
+        [this](const std::string& name, std::int64_t policy) { return PlaySequence(name, policy); },
+        [this]() {
+            if (!sequence_ || !sequence_->Playing()) return false;
+            sequence_->Stop();
+            return true;
+        },
+        [this]() { return sequence_ && sequence_->Playing(); },
+        [this]() {
+            if (sequenceEvents_.empty()) return std::string{};
+            auto next = std::move(sequenceEvents_.front());
+            sequenceEvents_.pop_front();
+            return next;
+        }});
 }
 
 ClientPresentation::~ClientPresentation() { Stop(); }
@@ -111,6 +193,7 @@ bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::S
 {
     Stop();
     readAudio_ = source.readAudio;
+    readSequence_ = source.readSequence;
     if (!source.readPlugins) return true;
     plugins::Catalog catalog;
     if (!source.readPlugins(catalog, error)) return false;
@@ -145,6 +228,11 @@ void ClientPresentation::Stop()
     }
     decor_.clear();
     mixer_.StopAll();
+    if (sequence_) sequence_->Stop();
+    sequence_.reset();
+    sequenceEvents_.clear();
+    if (cameraHeld_ && cameraSink_) cameraSink_({}, {}, false);
+    cameraHeld_ = false;
     host_.unloadObjectBehaviors();
     plugins_.clear();
     active_ = false;
@@ -155,6 +243,7 @@ void ClientPresentation::Baseline(std::int64_t tick)
     if (!active_) return;
     decor_.clear(); // the replaced world took the old decor with it
     mixer_.StopAll();
+    if (sequence_) sequence_->Stop(); // its targets belonged to the replaced world
     host_.pluginEvent("on_client_baseline", tick);
     mixer_.Release();
 }
@@ -166,6 +255,44 @@ void ClientPresentation::Frame(std::int64_t tick, const juce::var& application, 
     player_ = playerPosition;
     host_.pluginEvent("on_client_frame", tick);
     mixer_.Release();
+    const auto now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+    const auto elapsed = lastFrameSeconds_ > 0.0 ? std::clamp(now - lastFrameSeconds_, 0.0, 0.25) : 0.0;
+    lastFrameSeconds_ = now;
+    if (sequence_ && sequence_->Playing()) {
+        sequence_->Advance(elapsed);
+        const auto& cameraTarget = sequence_->ActiveCameraTarget();
+        if (sequence_->Playing() && !cameraTarget.empty() && cameraSink_) {
+            const auto& p = virtualCameras_[cameraTarget];
+            const auto get = [&p](const char* key) { const auto f = p.find(key); return f == p.end() ? 0.0f : static_cast<float>(f->second); };
+            const float yaw = get("rotation.y"), pitch = get("rotation.x");
+            // Yaw turns about +Y (zero looks down -Z); positive pitch looks up.
+            cameraSink_({get("position.x"), get("position.y"), get("position.z")},
+                        {std::sin(yaw) * std::cos(pitch), std::sin(pitch), -std::cos(yaw) * std::cos(pitch)}, true);
+            cameraHeld_ = true;
+        }
+    }
+    if (cameraHeld_ && (!sequence_ || !sequence_->Playing() || sequence_->ActiveCameraTarget().empty())) {
+        if (cameraSink_) cameraSink_({}, {}, false);
+        cameraHeld_ = false;
+    }
+}
+
+bool ClientPresentation::PlaySequence(const std::string& name, std::int64_t policy)
+{
+    if (!active_ || !readSequence_ || policy < 0 || policy > 2) return false;
+    std::string text;
+    if (!readSequence_(name, text)) return false;
+    cinematics::Sequence sequence;
+    juce::String error;
+    if (!cinematics::Sequence::FromVar(juce::JSON::parse(juce::String(text)), sequence, error)) return false;
+    if (!cinematics::Validate(sequence, {}).empty()) return false;
+    if (sequence_) sequence_->Stop();
+    sequence_ = std::make_unique<cinematics::Player>(std::move(sequence), cinematics::SequenceLibrary{}, *sequenceApplier_);
+    std::vector<std::string> missing;
+    const auto policies = {cinematics::EndPolicy::hold, cinematics::EndPolicy::restore, cinematics::EndPolicy::loop};
+    if (!sequence_->Start(*(policies.begin() + policy), missing)) { sequence_.reset(); return false; }
+    lastFrameSeconds_ = 0.0;
+    return true;
 }
 
 void ClientPresentation::Listener(engine::Vec3 position, engine::Vec3 forward)
@@ -181,6 +308,14 @@ juce::var ClientPresentation::Inspect() const
     object->setProperty("decor", static_cast<int>(decor_.size()));
     object->setProperty("faults", static_cast<int>(host_.moduleFaults().size()));
     object->setProperty("voices", static_cast<int>(mixer_.VoiceCount()));
+    {
+        auto* seq = new juce::DynamicObject();
+        seq->setProperty("playing", sequence_ && sequence_->Playing());
+        seq->setProperty("ms", sequence_ ? static_cast<int>(cinematics::Sequence::TicksToSeconds(sequence_->Tick()) * 1000.0) : 0);
+        seq->setProperty("camera", sequence_ ? juce::String(sequence_->ActiveCameraTarget()) : juce::String());
+        seq->setProperty("pendingEvents", static_cast<int>(sequenceEvents_.size()));
+        object->setProperty("sequence", juce::var(seq));
+    }
     auto* environment = new juce::DynamicObject();
     for (const auto& [key, value] : environment_) environment->setProperty(juce::Identifier(key.c_str()), value);
     object->setProperty("environment", juce::var(environment));

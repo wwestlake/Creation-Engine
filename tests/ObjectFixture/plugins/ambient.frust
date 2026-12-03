@@ -6,10 +6,14 @@ extern fn engine_client_env_set(key: String, value: f64) -> bool;
 extern fn engine_client_audio_play(clip: String, x: f64, y: f64, z: f64) -> i64;
 extern fn engine_client_audio_set(voice: i64, key: String, value: f64) -> bool;
 extern fn engine_client_audio_voices() -> i64;
+extern fn engine_client_sequence_play(name: String, policy: i64) -> bool;
+extern fn engine_client_sequence_playing() -> bool;
 
 // Presentation only: one decorative crate on this client for each unit of the player's own stocked inventory, rebuilt from the
 // replicated value whenever the world is replaced. The server never hears of them.
 pub fn on_client_frame(tick: i64) -> i64 = {
+    // The intro cinematic loops on the client: it moves the camera and raises events; nothing about it reaches the server.
+    if (engine_client_sequence_playing() == false) { engine_client_sequence_play("intro", 2); };
     // A looping hum, positioned in the world 4 m to the right, started once per baseline.
     if (engine_client_audio_voices() == 0) {
         let voice = engine_client_audio_play("hum.wav", 4.0, 1.6, 0.0);

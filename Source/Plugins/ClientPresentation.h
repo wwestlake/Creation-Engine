@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
+#include <memory>
 #include <functional>
 #include <map>
 #include <unordered_map>
@@ -10,6 +12,7 @@
 #include <juce_core/juce_core.h>
 
 #include "Audio/RuntimeMixer.h"
+#include "Cinematics/Sequence.h"
 #include "Frust/EngineFrustHost.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "Scene/ObjectDefinitions.h"
@@ -44,6 +47,11 @@ public:
     [[nodiscard]] audio::RuntimeMixer& Mixer() noexcept { return mixer_; }
     // Where the player hears from (the camera), once per frame.
     void Listener(engine::Vec3 position, engine::Vec3 forward);
+    // Where a playing cinematic sequence puts the camera: called each frame with (position, forward, true) while a sequence has an
+    // active camera, and once with active=false when it lets go. The sequence directs presentation only; the server stays authoritative.
+    void SetCameraSink(std::function<void(engine::Vec3, engine::Vec3, bool)> sink) { cameraSink_ = std::move(sink); }
+    // Test and tool access: plays a sequence by name (policy 0 hold, 1 restore, 2 loop).
+    bool PlaySequence(const std::string& name, std::int64_t policy);
     [[nodiscard]] juce::var Inspect() const;
 
 private:
@@ -57,6 +65,14 @@ private:
     std::vector<std::string> plugins_;
     std::map<std::string, double> environment_;
     audio::RuntimeMixer mixer_;
+    std::function<bool(const std::string&, std::string&)> readSequence_;
+    std::unique_ptr<cinematics::Applier> sequenceApplier_;
+    std::unique_ptr<cinematics::Player> sequence_;
+    std::map<std::string, std::map<std::string, double>> virtualCameras_; // target "camera:<name>" -> its properties
+    std::deque<std::string> sequenceEvents_;
+    std::function<void(engine::Vec3, engine::Vec3, bool)> cameraSink_;
+    bool cameraHeld_ = false;
+    double lastFrameSeconds_ = 0.0;
     std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio_;
     std::function<void(const std::string&, double)> environmentSink_;
     bool active_ = false;

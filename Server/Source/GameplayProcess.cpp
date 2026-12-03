@@ -172,6 +172,14 @@ runtime::RuntimeGameSource AuthoredGameplayFixture(const juce::File& root)
         raw.assign(static_cast<const std::uint8_t*>(data.getData()), static_cast<const std::uint8_t*>(data.getData()) + data.getSize());
         return true;
     };
+    // Cinematic sequences live in a cinematics/ folder beside the fixture.
+    source.readSequence = [root](const std::string& name, std::string& text) {
+        if (name.empty() || name.find("..") != std::string::npos) return false;
+        const auto file = root.getChildFile("cinematics").getChildFile(juce::String(name) + ".sequence.json");
+        if (!file.existsAsFile()) return false;
+        text = file.loadFileAsString().toStdString();
+        return true;
+    };
     return source;
 }
 
@@ -209,6 +217,11 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
     }
     std::int64_t presentedBaseline = 0;
     float peak = 0.0f;
+    float cameraX = -1.0f;
+    bool cameraSeen = false;
+    presentation.SetCameraSink([&](engine::Vec3 position, engine::Vec3, bool active) {
+        if (active) { cameraX = position.x; cameraSeen = true; }
+    });
     if (!client.Connect(error)) { std::cerr << error << std::endl; return 2; }
     const auto commands = ExplicitFile(arguments, "--commands");
     const auto output = ExplicitFile(arguments, "--client-output");
@@ -259,7 +272,7 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
         }
         {
             auto inspected = presentation.Inspect();
-            if (auto* object = inspected.getDynamicObject()) object->setProperty("peak", peak);
+            if (auto* object = inspected.getDynamicObject()) { object->setProperty("peak", peak); object->setProperty("cameraX", cameraX); object->setProperty("cameraSeen", cameraSeen); }
             gameplay::Put(snapshot, "presentation", inspected);
         }
         WriteFile(output, snapshot);

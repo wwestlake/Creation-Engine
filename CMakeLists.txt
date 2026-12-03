@@ -336,6 +336,11 @@ target_include_directories(CreationEngineRuntimeAudioSmoke PRIVATE Source)
 target_link_libraries(CreationEngineRuntimeAudioSmoke PRIVATE juce::juce_audio_basics juce::juce_audio_formats)
 add_test(NAME creation_engine_runtime_audio COMMAND CreationEngineRuntimeAudioSmoke)
 
+add_executable(CreationEngineSequenceSmoke tests/SequenceSmoke.cpp Source/Cinematics/Sequence.cpp)
+target_include_directories(CreationEngineSequenceSmoke PRIVATE Source)
+target_link_libraries(CreationEngineSequenceSmoke PRIVATE juce::juce_core)
+add_test(NAME creation_engine_sequence COMMAND CreationEngineSequenceSmoke)
+
 add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine_game_ui_model})
 target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
 target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core)
@@ -542,6 +547,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Audio/RuntimeMixer.cpp
     Source/Audio/RuntimeAudioOutput.h
     Source/Audio/RuntimeAudioOutput.cpp
+    Source/Cinematics/Sequence.h
+    Source/Cinematics/Sequence.cpp
     Source/VR/OpenXRProvider.h
     Source/VR/OpenXRProvider.cpp
 )
@@ -1017,6 +1024,7 @@ set(creation_engine_gameplay_sources
     Source/Plugins/GamePlugins.cpp
     Source/Plugins/ClientPresentation.cpp
     Source/Audio/RuntimeMixer.cpp
+    Source/Cinematics/Sequence.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
     Source/Gameplay/TerrainBindings.cpp
@@ -1122,7 +1130,7 @@ if(WIN32)
     set_target_properties(CreationEnginePlayer PROPERTIES OUTPUT_NAME DjehutiGamePlayer)
     juce_generate_juce_header(CreationEnginePlayer)
     get_target_property(player_sources CreationEngineEditor SOURCES)
-    list(FILTER player_sources INCLUDE REGEX "^Source/(Assets|Audio|Animation|Character|Frust|GameUi|Gameplay|Input|Interaction|Physics|Plugins|Render|Runtime|Scene|VR)/")
+    list(FILTER player_sources INCLUDE REGEX "^Source/(Assets|Audio|Animation|Character|Cinematics|Frust|GameUi|Gameplay|Input|Interaction|Physics|Plugins|Render|Runtime|Scene|VR)/")
     list(REMOVE_ITEM player_sources
         Source/GameUi/GameUiDesigner.cpp
         Source/Audio/AudioCatalog.cpp

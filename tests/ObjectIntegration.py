@@ -160,6 +160,13 @@ def verify(executable, root, provider):
                 assert runtime_entities(running) == entities_before, "client decor must not become server entities"
                 # Runtime audio: the client plugin started a positioned looping voice and the mixer rendered it.
                 assert local["voices"] == 1 and local["peak"] > 0.05, local
+                # Cinematics: the client plugin started the intro sequence; it holds the camera and moves it along its path.
+                def directing(s):
+                    p = s.get("presentation", {})
+                    return p.get("sequence", {}).get("playing") and p.get("cameraSeen") and p["cameraX"] > 10.5
+                shown = current(alice_player, directing)["presentation"]
+                assert shown["sequence"]["camera"] == "camera:main" and 10.0 <= shown["cameraX"] <= 30.0, shown
+                assert shown["sequence"]["pendingEvents"] >= 1, shown
                 environment = local["environment"]
                 assert environment["enabled"] == 1 and environment["time_of_day"] == 18 and abs(environment["fog_density"] - 0.01) < 1e-9, environment
                 alice_player.commands(resync=1)

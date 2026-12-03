@@ -172,6 +172,10 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_client_audio_set", reinterpret_cast<void*>(&EngineFrustHost::clientAudioSet));
     runtime.registerHostFunction("engine_client_audio_bus", reinterpret_cast<void*>(&EngineFrustHost::clientAudioBus));
     runtime.registerHostFunction("engine_client_audio_voices", reinterpret_cast<void*>(&EngineFrustHost::clientAudioVoices));
+    runtime.registerHostFunction("engine_client_sequence_play", reinterpret_cast<void*>(&EngineFrustHost::clientSequencePlay));
+    runtime.registerHostFunction("engine_client_sequence_stop", reinterpret_cast<void*>(&EngineFrustHost::clientSequenceStop));
+    runtime.registerHostFunction("engine_client_sequence_playing", reinterpret_cast<void*>(&EngineFrustHost::clientSequencePlaying));
+    runtime.registerHostFunction("engine_client_sequence_poll", reinterpret_cast<void*>(&EngineFrustHost::clientSequencePoll));
     runtime.registerHostFunction("engine_object_spawn", reinterpret_cast<void*>(&EngineFrustHost::spawnObject));
     runtime.registerHostFunction("engine_object_definition_count", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionCount));
     runtime.registerHostFunction("engine_object_definition_id", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionId));
@@ -1393,6 +1397,27 @@ bool EngineFrustHost::clientAudioBus(const char* bus, double gain)
 {
     auto* const host = callbackHost();
     return host && bus && host->client_.audioBus && host->client_.audioBus(bus, gain);
+}
+bool EngineFrustHost::clientSequencePlay(const char* name, std::int64_t policy)
+{
+    auto* const host = callbackHost();
+    return host && name && policy >= 0 && policy <= 2 && host->client_.sequencePlay && host->client_.sequencePlay(name, policy);
+}
+bool EngineFrustHost::clientSequenceStop()
+{
+    auto* const host = callbackHost();
+    return host && host->client_.sequenceStop && host->client_.sequenceStop();
+}
+bool EngineFrustHost::clientSequencePlaying()
+{
+    auto* const host = callbackHost();
+    return host && host->client_.sequencePlaying && host->client_.sequencePlaying();
+}
+const char* EngineFrustHost::clientSequencePoll()
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || !host->client_.sequencePoll) return "";
+    return (CallbackScope::current->definitionText = host->client_.sequencePoll()).c_str();
 }
 std::int64_t EngineFrustHost::clientAudioVoices()
 {
