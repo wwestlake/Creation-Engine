@@ -4,6 +4,13 @@ on:
   push:
     tags:
       - "creation-engine-v*"
+  # Non-publishing rehearsal: builds, packages and verifies the installer exactly as a tag does, but publishes nothing.
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to build (X.Y.Z). Nothing is published."
+        required: true
+        default: "1.0.0"
 
 permissions:
   contents: write
@@ -120,6 +127,9 @@ jobs:
         shell: pwsh
         run: |
           $tag = $env:GITHUB_REF_NAME
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "creation-engine-v${{ github.event.inputs.version }}"
+          }
 
           if ($tag -notmatch '^creation-engine-v(?<version>\d+\.\d+\.\d+)(?:-(?<channel>[0-9A-Za-z.-]+))?$') {
             throw "Tag '$tag' must start with creation-engine-v."
@@ -169,72 +179,62 @@ jobs:
           # app, not disabled to dodge an LLVM build.
           cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
 
-      - name: Build app
+      - name: Build the Engine, Player and Server (Release) and the distribution templates
         shell: pwsh
         run: |
-          cmake --build build --config Release --target CreationEngineEditor
+          # Editor + the runtime templates (which build the Player and Server and stage them for "export game").
+          cmake --build build --config Release --target CreationEngineEditor CreationEngineDistributionTemplates
 
-      - name: Install MSI packaging tools
+      - name: Make sure Inno Setup 6 is available
         shell: pwsh
         run: |
-          choco install wixtoolset --no-progress -y
+          $found = @("${env:ProgramFiles(x86)}\Inno Setup 6", "$env:ProgramFiles\Inno Setup 6") |
+            Where-Object { Test-Path (Join-Path $_ "ISCC.exe") } | Select-Object -First 1
+          if (-not $found) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "Could not install Inno Setup." }
+          }
 
-      - name: Stage release assets
+      - name: Build the installer (same script as a local build)
         shell: pwsh
         run: |
+          # scripts/Build-Installer.ps1 + installer/DjehutiEngine.iss are the ONE installer implementation (docs/INSTALLER.md).
+          # Nothing is compiled here: the previous step built everything.
           New-Item -ItemType Directory -Force -Path artifacts | Out-Null
-          $installRoot = Join-Path $PWD "artifacts\stage\creation-engine"
-          New-Item -ItemType Directory -Force -Path $installRoot | Out-Null
+          .\scripts\Build-Installer.ps1 -Version "${{ steps.classify.outputs.version }}" -Configuration Release -OutputDir "$PWD\artifacts\work"
+          if ($LASTEXITCODE -ne 0) { throw "Installer build failed." }
+          $setup = "artifacts\work\installer\DjehutiEngine-${{ steps.classify.outputs.version }}-Windows-x64-Setup.exe"
+          if (-not (Test-Path $setup)) { throw "The installer was not produced." }
+          Copy-Item $setup artifacts\
+          # Portable archive of the same assembled distribution.
+          $zip = Join-Path $PWD ("artifacts\{0}.zip" -f "${{ steps.classify.outputs.tag }}")
+          Compress-Archive -Path "artifacts\work\stage\app\*" -DestinationPath $zip -Force
 
-          cmake --install build --config Release --prefix $installRoot
-
-          $exe = Get-ChildItem $installRoot -Recurse -File | Where-Object { $_.Extension -eq '.exe' } | Select-Object -First 1
-          if (-not $exe) {
-            throw "Could not find the packaged Creation Engine executable."
-          }
-
-          $zipName = Join-Path $PWD ("artifacts\{0}.zip" -f "${{ steps.classify.outputs.tag }}")
-          if (Test-Path $zipName) {
-            Remove-Item $zipName -Force
-          }
-
-          Compress-Archive -Path (Join-Path $installRoot "*") -DestinationPath $zipName -Force
-
-      - name: Build MSI installer
+      - name: Verify the installer on a clean machine
         shell: pwsh
         run: |
-          $wixBins = @(
-            "${env:ProgramFiles(x86)}\WiX Toolset v3.14\bin",
-            "${env:ProgramFiles(x86)}\WiX Toolset v3.11\bin"
-          )
-
-          foreach ($wixBin in $wixBins) {
-            if (Test-Path $wixBin) {
-              $env:PATH = "$wixBin;$env:PATH"
-            }
+          # Nothing is published unless this passes. A runner is a clean machine: no Djehuti, no suite service.
+          $version = "${{ steps.classify.outputs.version }}"
+          $setup = Join-Path $PWD "artifacts\DjehutiEngine-$version-Windows-x64-Setup.exe"
+          $dir = Join-Path $env:RUNNER_TEMP "Chosen Place\Djehuti Suite\Djehuti Engine"
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$dir`"", "/LOG=`"$PWD\artifacts\install.log`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content artifacts\install.log -Tail 40; throw "Installer failed with exit code $($p.ExitCode)." }
+          foreach ($f in "DjehutiEngineEditor.exe", "plugins\EngineLifecycle.frust", "EnginePack\pack.json",
+                         "runtime-templates\Release\client\DjehutiGamePlayer.exe", "runtime-templates\Release\server\CreationEngineServer.exe",
+                         "distribution-manifest.json") {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "Missing after install: $f" }
           }
-
-          $cpack = "${env:ProgramFiles}\CMake\bin\cpack.exe"
-          if (-not (Test-Path $cpack)) {
-            $cpack = "cpack"
-          }
-
-          & $cpack -C Release -G WIX --config build\CPackConfig.cmake
-          if ($LASTEXITCODE -ne 0) {
-            throw "MSI packaging failed."
-          }
-
-          $msi = Get-ChildItem $PWD -Recurse -File -Filter *.msi | Select-Object -First 1
-          if (-not $msi) {
-            throw "Could not find the packaged Creation Engine MSI."
-          }
-
-          $msiName = Join-Path $PWD ("artifacts\{0}.msi" -f "${{ steps.classify.outputs.tag }}")
-          if (Test-Path $msiName) {
-            Remove-Item $msiName -Force
-          }
-
-          Move-Item -Path $msi.FullName -Destination $msiName -Force
+          $suiteKey = "HKLM:\SOFTWARE\LagDaemon Software\Djehuti Suite"
+          $services = (Get-ItemProperty $suiteKey -Name ServicesDir -ErrorAction Stop).ServicesDir
+          if (-not (Test-Path (Join-Path $services "DjehutiSuiteVfsService.exe"))) { throw "The suite storage service is not at $services." }
+          $manifest = Get-Content (Join-Path $dir "distribution-manifest.json") -Raw | ConvertFrom-Json
+          if ($manifest.version -ne $version) { throw "Manifest says $($manifest.version), expected $version." }
+          $p = Start-Process (Join-Path $dir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Uninstaller failed with exit code $($p.ExitCode)." }
+          if (Test-Path (Join-Path $dir "DjehutiEngineEditor.exe")) { throw "The Editor was left behind after uninstalling." }
+          Remove-Item artifacts\install.log -Force -ErrorAction SilentlyContinue
+          Remove-Item artifacts\work -Recurse -Force
+          Write-Host "The installer installs on a clean machine, contains the Editor, templates and storage service, and uninstalls cleanly."
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
@@ -243,6 +243,7 @@ jobs:
           path: apps/CreationEngine/artifacts/*
 
       - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           name: Creation Engine ${{ steps.classify.outputs.version }}${{ steps.classify.outputs.suffix }}

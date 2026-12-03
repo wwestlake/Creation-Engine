@@ -39,5 +39,9 @@ buries the machine. `scripts/Build-EditorIncremental.ps1` still exists for the E
 * The **server** still compiles its own copy of the shared sources (different definitions: no OpenGL, `JUCE_OPENGL3` unset).
 * Several static libraries (`engine_material_assets`, `engine_deployment_common`) link `juce_core` publicly, so each compiles
   `juce_core.cpp` into itself as well. A shared JUCE-modules library would remove that and the per-program JUCE copies.
-* No precompiled headers.
+* Precompiled headers exist (see above); only stable headers may be added.
 * The other applications in the suite have their own build setups and have not been reviewed.
+
+## Installer
+
+See `docs/INSTALLER.md` (`scripts/Build-Installer.ps1`, `installer/DjehutiEngine.iss`).
