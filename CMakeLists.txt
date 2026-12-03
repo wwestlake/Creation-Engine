@@ -1137,8 +1137,19 @@ if(WIN32)
         Source/Runtime/PossessionService.cpp
         Source/Character/CharacterDefinition.cpp
         Source/Character/PossessedCharacter.cpp)
+    # The Editor and the Player compile the same engine sources with the same settings; only these few depend on the Player
+    # build (CE_STANDALONE_RUNTIME) or on Editor-only directories. Everything else is compiled ONCE, into an object library
+    # both link, instead of once per program (this was the bulk of every rebuild). It is a static library so JUCE's module
+    # sources (attached only to executables) are not pulled into it; it takes the modules' include paths and definitions only.
+    set(shared_runtime_sources ${player_sources})
+    set(per_program_sources
+        Source/Render/ViewportComponent.cpp Source/Gameplay/RemoteGameWindow.cpp
+        Source/Runtime/GameClientWindow.cpp Source/VR/OpenXRProvider.cpp)
+    list(REMOVE_ITEM shared_runtime_sources ${per_program_sources})
+    set(player_only_sources ${player_sources})
+    list(REMOVE_ITEM player_only_sources ${shared_runtime_sources})
     target_sources(CreationEnginePlayer PRIVATE Source/Deployment/PlayerMain.cpp Source/Project/EngineGameDocument.cpp
-        Source/Diagnostics/EngineLog.cpp ${player_sources})
+        Source/Diagnostics/EngineLog.cpp ${player_only_sources})
     target_include_directories(CreationEnginePlayer PRIVATE Source third_party)
     target_compile_definitions(CreationEnginePlayer PRIVATE
         CE_STANDALONE_RUNTIME=1 CE_HAS_OPENXR=${CREATION_ENGINE_HAS_OPENXR}
@@ -1161,6 +1172,42 @@ if(WIN32)
         VERBATIM)
     creation_engine_stage_package_dlls(CreationEnginePlayer "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
     creation_engine_stage_package_dlls(CreationEnginePlayer "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+    # --- shared object library (see above) ---
+    add_library(creation_engine_shared_objects STATIC ${shared_runtime_sources})
+    set(juce_usage_modules juce_core juce_events juce_data_structures juce_graphics juce_gui_basics juce_gui_extra
+        juce_opengl juce_cryptography juce_audio_basics juce_audio_devices juce_audio_formats)
+    target_include_directories(creation_engine_shared_objects PRIVATE Source third_party
+        "${CMAKE_CURRENT_BINARY_DIR}/CreationEnginePlayer_artefacts/JuceLibraryCode")
+    foreach(juce_module IN LISTS juce_usage_modules)
+        target_include_directories(creation_engine_shared_objects SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::${juce_module},INTERFACE_INCLUDE_DIRECTORIES>")
+        target_compile_definitions(creation_engine_shared_objects PRIVATE "$<TARGET_PROPERTY:juce::${juce_module},INTERFACE_COMPILE_DEFINITIONS>")
+    endforeach()
+    target_compile_definitions(creation_engine_shared_objects PRIVATE
+        JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_STANDALONE_APPLICATION=1
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0
+        JUCE_APPLICATION_NAME_STRING="DjehutiEngine" JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:CreationEnginePlayer,JUCE_VERSION>"
+        CE_HAS_OPENXR=${CREATION_ENGINE_HAS_OPENXR})
+    target_compile_options(creation_engine_shared_objects PRIVATE
+        "$<TARGET_PROPERTY:juce::juce_recommended_config_flags,INTERFACE_COMPILE_OPTIONS>"
+        "$<TARGET_PROPERTY:juce::juce_recommended_warning_flags,INTERFACE_COMPILE_OPTIONS>")
+    target_link_libraries(creation_engine_shared_objects PRIVATE
+        engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
+        node_system node_library_loader creation_suite_material_system creation_suite_asset_system
+        creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB)
+    if(CREATION_ENGINE_HAS_OPENXR)
+        target_include_directories(creation_engine_shared_objects PRIVATE ${CREATION_OPENXR_INCLUDE_DIR})
+    endif()
+    if(MSVC)
+        target_compile_options(creation_engine_shared_objects PRIVATE /MP1 /FS)
+    endif()
+    # The Editor takes the shared objects instead of compiling those sources itself.
+    get_target_property(editor_sources CreationEngineEditor SOURCES)
+    list(REMOVE_ITEM editor_sources ${shared_runtime_sources})
+    set_property(TARGET CreationEngineEditor PROPERTY SOURCES ${editor_sources})
+    # Ordinary static linking: the engine has no self-registering translation units, so only the objects a program uses are pulled.
+    foreach(shared_consumer IN ITEMS CreationEngineEditor CreationEnginePlayer)
+        target_link_libraries(${shared_consumer} PRIVATE creation_engine_shared_objects)
+    endforeach()
     set(player_native "")
     if(CREATION_ENGINE_HAS_OPENXR)
         target_include_directories(CreationEnginePlayer PRIVATE ${CREATION_OPENXR_INCLUDE_DIR})
