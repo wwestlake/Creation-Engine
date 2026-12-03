@@ -695,7 +695,13 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
     if (menuItemID == kHelpAboutItemId)
     {
         juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon, "Djehuti Engine",
-                                               "Djehuti Engine\nPart of Djehuti Suite.");
+                                               juce::String("Djehuti Engine ") + ProjectInfo::versionString + "\n\n"
+                                               + juce::String(juce::CharPointer_UTF8("Copyright \xc2\xa9 2026 William W. Westlake, Jr.\n"))
+                                               + "Author: William W. Westlake, Jr.\n"
+                                               "Publisher: LagDaemon Software\n"
+                                               "Contact: wwestlake@lagdaemon.com\n"
+                                               "https://lagdaemon.com\n\n"
+                                               "Part of Djehuti Suite.");
     }
 }
 
