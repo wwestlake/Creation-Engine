@@ -165,6 +165,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_client_decor_destroy", reinterpret_cast<void*>(&EngineFrustHost::clientDecorDestroy));
     runtime.registerHostFunction("engine_client_decor_count", reinterpret_cast<void*>(&EngineFrustHost::clientDecorCount));
     runtime.registerHostFunction("engine_client_player_position", reinterpret_cast<void*>(&EngineFrustHost::clientPlayerPosition));
+    runtime.registerHostFunction("engine_client_env_set", reinterpret_cast<void*>(&EngineFrustHost::clientEnvironmentSet));
     runtime.registerHostFunction("engine_object_spawn", reinterpret_cast<void*>(&EngineFrustHost::spawnObject));
     runtime.registerHostFunction("engine_object_definition_count", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionCount));
     runtime.registerHostFunction("engine_object_definition_id", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionId));
@@ -1354,6 +1355,11 @@ std::int64_t EngineFrustHost::clientDecorCount()
 {
     auto* const host = callbackHost();
     return host && host->client_.decorCount ? host->client_.decorCount() : 0;
+}
+bool EngineFrustHost::clientEnvironmentSet(const char* key, double value)
+{
+    auto* const host = callbackHost();
+    return host && key && host->client_.environment && host->client_.environment(key, value);
 }
 double EngineFrustHost::clientPlayerPosition(std::int64_t axis)
 {

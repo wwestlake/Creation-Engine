@@ -195,6 +195,18 @@ bool VerifyIsolated(const juce::ArgumentList& args,const juce::File& output,juce
         // The integrated terrain demonstration: what the editor authored and baked, with its material and its Pod.
         game.id="terrain-demo"; game.name="Cinder Ridge Terrain Demo";
         if (!AddTerrainDemo(demoFolder,game,*catalog,*blobs,*binaries,error)) return false;
+        // A client plugin gives the valley its outdoors: a low evening sun, a sky and a light haze. Presentation only.
+        (*blobs)[game.codeRoot()+"plugins/evening.plugin.json"]=
+            R"({"name":"evening","version":"1.0.0","side":"client","module":"evening.frust","capabilities":["engine_client_env_set"]})";
+        (*blobs)[game.codeRoot()+"plugins/evening.frust"]=
+            R"frust(extern fn engine_client_env_set(key: String, value: f64) -> bool;
+pub fn on_client_frame(tick: i64) -> i64 = {
+    engine_client_env_set("enabled", 1.0);
+    engine_client_env_set("time_of_day", 17.2);
+    engine_client_env_set("fog_density", 0.004);
+    1
+}
+)frust";
     } else {
     String mainUi,mainUiSource;
     if (!MakeMenu(mainUi,mainUiSource,error)) return false;

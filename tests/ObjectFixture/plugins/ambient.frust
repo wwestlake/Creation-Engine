@@ -2,10 +2,17 @@ extern fn engine_client_app_length(key: String) -> i64;
 extern fn engine_client_app_value(key: String, index: i64) -> f64;
 extern fn engine_client_decor_spawn(definition: String, x: f64, y: f64, z: f64) -> i64;
 extern fn engine_client_decor_count() -> i64;
+extern fn engine_client_env_set(key: String, value: f64) -> bool;
 
 // Presentation only: one decorative crate on this client for each unit of the player's own stocked inventory, rebuilt from the
 // replicated value whenever the world is replaced. The server never hears of them.
 pub fn on_client_frame(tick: i64) -> i64 = {
+    // The outdoors follows the server's time of day (a published value); the client decides how it looks.
+    if (engine_client_app_length("tod") >= 1) {
+        engine_client_env_set("enabled", 1.0);
+        engine_client_env_set("time_of_day", engine_client_app_value("tod", 0));
+        engine_client_env_set("fog_density", 0.01);
+    };
     if (engine_client_app_length("my_inventory") >= 2) {
         let wanted = engine_client_app_value("my_inventory", 1) as i64;
         if (engine_client_decor_count() < wanted) {

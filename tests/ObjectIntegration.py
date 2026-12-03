@@ -144,6 +144,8 @@ def verify(executable, root, provider):
                 local = current(alice_player, lambda s: s.get("presentation", {}).get("decor") == 3)["presentation"]
                 assert local["active"] and local["plugins"] == 2 and local["faults"] == 0, local
                 assert runtime_entities(running) == entities_before, "client decor must not become server entities"
+                environment = local["environment"]
+                assert environment["enabled"] == 1 and environment["time_of_day"] == 18 and abs(environment["fog_density"] - 0.01) < 1e-9, environment
                 alice_player.commands(resync=1)
                 current(alice_player, lambda s: s.get("presentation", {}).get("decor") == 3)
                 assert app["plugin_started"] == 1 and app["plugin_ticking"] == 1 and app["plugin_request"] == 1, app
@@ -187,7 +189,7 @@ def main():
             try:
                 verify(args.server.resolve(), root / provider, provider)
             except BaseException:
-                for log in sorted((root / provider).glob("*.log")):
+                for log in sorted((root / provider).glob("**/*.log")):
                     print("--- " + log.name, flush=True)
                     print(log.read_text(errors="replace")[-3000:], flush=True)
                 raise

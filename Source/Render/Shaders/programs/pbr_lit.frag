@@ -1,5 +1,6 @@
 #version 410 core
 #include "library/lighting.glsl"
+#include "library/environment.glsl"
 #include "library/texture_sampling.glsl"
 
 // Must match ce::kMaxPointLights (Source/Render/Scene/Light.h) — the
@@ -44,11 +45,12 @@ void main() {
 
     // Small constant ambient term so unlit-facing areas aren't pure black
     // until real image-based lighting exists (explicitly deferred).
-    color += albedo * 0.03;
+    color += albedo * max(0.03, uEnvironmentAmbient);
 
     // Reinhard tonemap + gamma correction for display.
     color = color / (color + vec3(1.0));
     color = pow(color, vec3(1.0 / 2.2));
+    color = ApplyFog(color, vWorldPos, uCameraPos);
 
     fragColor = vec4(color, 1.0);
 }

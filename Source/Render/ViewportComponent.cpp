@@ -230,6 +230,16 @@ ViewportComponent::~ViewportComponent() {
     openGLContext_.detach();
 }
 
+void ViewportComponent::SetEnvironment(const Environment& environment) {
+    const juce::ScopedLock lock(stateLock_);
+    environment_ = environment;
+}
+
+Environment ViewportComponent::GetEnvironment() const {
+    const juce::ScopedLock lock(stateLock_);
+    return environment_;
+}
+
 DirectionalLight ViewportComponent::GetSunLight() const {
     const juce::ScopedLock lock(stateLock_);
     return sunLight_;
@@ -1237,6 +1247,8 @@ void ViewportComponent::newOpenGLContextCreated() {
     gridRenderer_.Build(10.0f, 1.0f);
     gridProgram_ = shaderComposer_->GetProgram(openGLContext_, "programs/grid.vert", "programs/grid.frag");
     terrainDebugProgram_ = shaderComposer_->GetProgram(openGLContext_, "programs/terrain_debug.vert", "programs/terrain_debug.frag");
+    skyProgram_ = shaderComposer_->GetProgram(openGLContext_, "programs/sky.vert", "programs/sky.frag");
+    if (skyVertexArray_ == 0) glGenVertexArrays(1, &skyVertexArray_);
 
     LogGLErrors("catalog load + grid");
 
@@ -1691,7 +1703,14 @@ void ViewportComponent::renderOpenGL() {
                    juce::roundToInt(scale * static_cast<float>(renderSurfaceHost_.getHeight())));
     }
 
-    glClearColor(0.05f, 0.05f, 0.07f, 1.0f);
+    Environment environmentSnapshot;
+    {
+        const juce::ScopedLock lock(stateLock_);
+        environmentSnapshot = environment_;
+    }
+    const auto look = EvaluateEnvironment(environmentSnapshot);
+    if (environmentSnapshot.enabled) glClearColor(look.horizon[0], look.horizon[1], look.horizon[2], 1.0f);
+    else glClearColor(0.05f, 0.05f, 0.07f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     if (shaderComposer_ == nullptr) {
@@ -1869,6 +1888,14 @@ void ViewportComponent::renderOpenGL() {
         sunLightSnapshot = sunLight_;
         pointLightsSnapshot = pointLights_;
     }
+    // An enabled environment owns the sun: its direction, colour and strength follow the time of day.
+    if (environmentSnapshot.enabled) {
+        sunLightSnapshot.direction = {look.sunDirection[0], look.sunDirection[1], look.sunDirection[2]};
+        sunLightSnapshot.color = {look.sunColor[0], look.sunColor[1], look.sunColor[2]};
+        sunLightSnapshot.intensity = look.sunIntensity;
+    }
+    const float fogDensity = environmentSnapshot.enabled ? std::max(0.0f, environmentSnapshot.fogDensity) : 0.0f;
+    const float environmentAmbient = environmentSnapshot.enabled ? look.ambient : 0.0f;
 
     // Engine Loop Decoupling plan, Phase 2: the draw pass below reads only
     // the immutable snapshot PublishFrameSnapshot() built this update tick
@@ -2053,6 +2080,9 @@ void ViewportComponent::renderOpenGL() {
             ++materialTextureUnit;
         }
 
+        program->setUniform("uFogColor", look.fogColor[0], look.fogColor[1], look.fogColor[2]);
+        program->setUniform("uFogDensity", fogDensity);
+        program->setUniform("uEnvironmentAmbient", environmentAmbient);
         program->setUniform("uSunLight.direction", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y,
                              sunLightSnapshot.direction.z);
         program->setUniform("uSunLight.color", sunLightSnapshot.color.x, sunLightSnapshot.color.y,
@@ -2105,6 +2135,27 @@ void ViewportComponent::renderOpenGL() {
         if (uiPanels) gameUiRenderer_.draw(openGLContext_,camera_,*uiPanels);
         gameUiTextureCount_.store(gameUiRenderer_.size(),std::memory_order_relaxed);
     };
+    // The sky is drawn first, behind everything, from the view ray of each pixel.
+    const auto drawSky = [&](const Camera& eyeCamera) {
+        if (!environmentSnapshot.enabled || skyProgram_ == nullptr || skyVertexArray_ == 0) return;
+        const auto view = eyeCamera.ViewMatrix(), projection = eyeCamera.ProjectionMatrix();
+        glDisable(GL_DEPTH_TEST);
+        skyProgram_->use();
+        skyProgram_->setUniformMat4("uView", view.mat, 1, GL_FALSE);
+        skyProgram_->setUniformMat4("uProjection", projection.mat, 1, GL_FALSE);
+        const auto position = eyeCamera.Position();
+        skyProgram_->setUniform("uCameraPos", position.x, position.y, position.z);
+        skyProgram_->setUniform("uZenith", look.zenith[0], look.zenith[1], look.zenith[2]);
+        skyProgram_->setUniform("uHorizon", look.horizon[0], look.horizon[1], look.horizon[2]);
+        skyProgram_->setUniform("uSunDirection", look.sunDirection[0], look.sunDirection[1], look.sunDirection[2]);
+        skyProgram_->setUniform("uSunColor", look.sunColor[0], look.sunColor[1], look.sunColor[2]);
+        skyProgram_->setUniform("uSunIntensity", look.sunIntensity);
+        glBindVertexArray(skyVertexArray_);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindVertexArray(0);
+        glEnable(GL_DEPTH_TEST);
+    };
+    drawSky(camera_);
     drawMeshes(camera_, camera_.Position());
     // Terrain inspection overlays: collision geometry over the surface, then chunk bounds and the brush cursor as lines.
     if (frameSnapshot != nullptr && frameSnapshot->terrainDebug && terrainDebugProgram_ != nullptr) {
@@ -2168,6 +2219,7 @@ void ViewportComponent::renderOpenGL() {
             gridProgram_->setUniform("uColor", 0.2f, 0.24f, 0.32f);
             gridRenderer_.Draw();
         }
+        drawSky(camera_);
         drawMeshes(camera_, camera_.Position());
         drawUi();
         if (!gameplay) drawVREditorCart(camera_);
@@ -2288,6 +2340,8 @@ void ViewportComponent::openGLContextClosing() {
     }
     gridProgram_ = nullptr;
     terrainDebugProgram_ = nullptr;
+    skyProgram_ = nullptr;
+    if (skyVertexArray_ != 0) { glDeleteVertexArrays(1, &skyVertexArray_); skyVertexArray_ = 0; }
     shaderComposer_.reset();
 }
 

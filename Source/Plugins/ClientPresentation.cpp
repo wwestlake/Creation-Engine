@@ -2,6 +2,9 @@
 
 #include "Scene/Components.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace ce::gameplay
 {
 ClientPresentation::ClientPresentation(engine::World& world) : world_(world), host_(world, false)
@@ -62,7 +65,18 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
             return true;
         },
         [this]() -> std::int64_t { return static_cast<std::int64_t>(decor_.size()); },
-        [this](std::int64_t axis) -> double { return axis == 0 ? player_.x : axis == 1 ? player_.y : axis == 2 ? player_.z : 0.0; }});
+        [this](std::int64_t axis) -> double { return axis == 0 ? player_.x : axis == 1 ? player_.y : axis == 2 ? player_.z : 0.0; },
+        [this](const std::string& key, double value) {
+            if (key != "enabled" && key != "time_of_day" && key != "fog_density" && key != "overcast") return false;
+            if (!std::isfinite(value)) return false;
+            if (key == "time_of_day") value = std::fmod(std::fmod(value, 24.0) + 24.0, 24.0);
+            else if (key == "fog_density") value = std::clamp(value, 0.0, 1.0);
+            else if (key == "overcast") value = std::clamp(value, 0.0, 1.0);
+            else value = value != 0.0 ? 1.0 : 0.0;
+            environment_[key] = value;
+            if (environmentSink_) environmentSink_(key, value);
+            return true;
+        }});
 }
 
 ClientPresentation::~ClientPresentation() { Stop(); }
@@ -130,6 +144,9 @@ juce::var ClientPresentation::Inspect() const
     object->setProperty("plugins", static_cast<int>(plugins_.size()));
     object->setProperty("decor", static_cast<int>(decor_.size()));
     object->setProperty("faults", static_cast<int>(host_.moduleFaults().size()));
+    auto* environment = new juce::DynamicObject();
+    for (const auto& [key, value] : environment_) environment->setProperty(juce::Identifier(key.c_str()), value);
+    object->setProperty("environment", juce::var(environment));
     return juce::var(object);
 }
 } // namespace ce::gameplay

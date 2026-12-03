@@ -64,6 +64,17 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
   level-of-detail boundary (runtime meshes at one level, so it does not occur in play), caves / geology authoring / chunk
   streaming LOD tools beyond what Order 003 delivered.
 
+### Phase 5 (first slice only)
+
+- **Environment** (`Source/Render/Scene/Environment.h`): a time of day drives the sun (direction, colour, strength), the sky
+  gradient with sun disc (`programs/sky.{vert,frag}`, drawn first from each pixel's view ray, VR frusta included), exponential-
+  squared distance fog (`library/environment.glsl`, in `pbr_lit` and `material_host`) and the ambient term. Disabled by default
+  (renderer unchanged). `ViewportComponent::SetEnvironment/GetEnvironment`.
+- **Control**: client plugins call `engine_client_env_set(key, value)` (`enabled`, `time_of_day`, `fog_density`, `overcast`);
+  a server script can publish the time of day (`engine_gameplay_publish_int`) for a client plugin to read. Nothing is an entity or
+  replicated. The terrain demo game ships a client plugin (`evening`) that sets 17:12 and light fog.
+- NOT done: shadows, vegetation instancing / procedural scatter, water, weather, particles, post-processing, clouds.
+
 ## Verification
 
 | Item | Result |
@@ -78,6 +89,9 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
 | `CreationEngineGeometryCodecSmoke` (compact round trip, exact positions/uvs, normals, weight sums, truncation refused) | PASSED (Debug) |
 | `tests/TerrainDemo.py` with rebuilt templates (new Server and Player): authoring, export, server run 1, restart survival of edits (segmented log), local Player, desktop client (>= 8 meshes installed from compact geometry, material, capture), VR client joined (frames, >= 8 meshes) | PASSED up to the VR walk |
 | `TerrainDemo.py` VR-client walk (simulated thumbstick moves the capsule 6 m within 40 s) | FAILS identically on the pre-Order-005 packaged binaries (run before any Phase 3/4 template rebuild), so it is not caused by this order; recorded as a known failure |
+| `CreationEngineEnvironmentSmoke` (sun, sky and fog maths through the day: noon/midnight/sunrise/sunset, continuity, wrap, overcast) | PASSED (Debug) |
+| `ObjectIntegration.py`: client plugin sets enabled/time_of_day/fog from a server-published time of day | PASSED (Debug) |
+| `TerrainDemo.py`: the packaged Player loaded the exported `evening` client plugin and applied the environment (`player-desktop-joined`, `docs/images/order005-phase5-player-environment.png`: the shaders compile and the ground renders; the camera looks down, so the sky is not visible in it) | PASSED up to the VR walk (known failure) |
 | Not yet re-run: full regression (reserved for final acceptance) | - |
 
 ## Commits and PRs

@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <unordered_map>
 #include <vector>
 
@@ -33,6 +35,9 @@ public:
     // Once per presented frame, with the replicated application values and this player's own position (client frame).
     void Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition);
 
+    // Where the outdoors settings a plugin makes go (the viewport that draws them). Keys: enabled (0/1), time_of_day (hours),
+    // fog_density, overcast. The last value of each is also kept here for diagnostics.
+    void SetEnvironmentSink(std::function<void(const std::string&, double)> sink) { environmentSink_ = std::move(sink); }
     [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
     [[nodiscard]] juce::var Inspect() const;
 
@@ -45,6 +50,8 @@ private:
     juce::var application_;
     engine::Vec3 player_{};
     std::vector<std::string> plugins_;
+    std::map<std::string, double> environment_;
+    std::function<void(const std::string&, double)> environmentSink_;
     bool active_ = false;
     static constexpr std::size_t decorLimit = 4096;
 };

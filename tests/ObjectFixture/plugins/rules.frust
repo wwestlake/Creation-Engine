@@ -2,6 +2,7 @@ extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
 
 pub fn on_world_started(tick: i64) -> i64 = {
     engine_gameplay_publish_int("plugin_started", 1);
+    engine_gameplay_publish_int("tod", 18);
     1
 }
 

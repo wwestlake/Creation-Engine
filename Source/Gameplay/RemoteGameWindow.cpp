@@ -79,6 +79,14 @@ public:
                 juce::Logger::writeToLog(pluginError);
             }
         }
+        presentation_.SetEnvironmentSink([this](const std::string& key, double value) {
+            auto environment = viewport_.GetEnvironment();
+            if (key == "enabled") environment.enabled = value != 0.0;
+            else if (key == "time_of_day") environment.timeOfDay = static_cast<float>(value);
+            else if (key == "fog_density") environment.fogDensity = static_cast<float>(value);
+            else if (key == "overcast") environment.overcast = static_cast<float>(value);
+            viewport_.SetEnvironment(environment);
+        });
         connectPending_ = true;
         status_.setText("Loading game content...", juce::dontSendNotification);
         startTimerHz(30);

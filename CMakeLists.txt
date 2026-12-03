@@ -327,6 +327,10 @@ target_include_directories(CreationEngineGeometryCodecSmoke PRIVATE Source Engin
 target_link_libraries(CreationEngineGeometryCodecSmoke PRIVATE juce::juce_data_structures)
 add_test(NAME creation_engine_geometry_codec COMMAND CreationEngineGeometryCodecSmoke)
 
+add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp)
+target_include_directories(CreationEngineEnvironmentSmoke PRIVATE Source)
+add_test(NAME creation_engine_environment COMMAND CreationEngineEnvironmentSmoke)
+
 add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine_game_ui_model})
 target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
 target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core)

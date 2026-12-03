@@ -20,6 +20,7 @@
 #include "Render/Scene/FreeCamera.h"
 #include "Render/Scene/GridRenderer.h"
 #include "Render/Scene/Light.h"
+#include "Render/Scene/Environment.h"
 #include "Render/Scene/Material.h"
 #include "Render/Scene/Mesh.h"
 #include "Render/GL/Buffer.h"
@@ -111,6 +112,10 @@ public:
 
     DirectionalLight GetSunLight() const;
     void SetSunLight(const DirectionalLight& light);
+    // The outdoors (Order 005, Phase 5): a time of day drives the sun, the sky drawn behind everything, and distance fog. Disabled
+    // (the default), the viewport is unchanged. Safe from any thread.
+    void SetEnvironment(const Environment& environment);
+    Environment GetEnvironment() const;
 
     int GetPointLightCount() const;
     PointLight GetPointLight(int index) const;
@@ -410,6 +415,7 @@ private:
 
     mutable juce::CriticalSection stateLock_;
     DirectionalLight sunLight_;
+    Environment environment_;
     std::vector<PointLight> pointLights_{ PointLight{} };
     juce::Vector3D<float> lastCameraPosition_;
     juce::Vector3D<float> lastCameraForward_{ 0.0f, 0.0f, -1.0f };
@@ -418,6 +424,8 @@ private:
     FreeCamera freeCamera_;
     GridRenderer gridRenderer_;
     juce::OpenGLShaderProgram* gridProgram_ = nullptr;
+    juce::OpenGLShaderProgram* skyProgram_ = nullptr;
+    unsigned int skyVertexArray_ = 0;
     double lastFrameTimeSeconds_ = 0.0;
 
     // Engine Loop Decoupling plan, Phase 2. Written by PublishFrameSnapshot()

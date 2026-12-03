@@ -154,6 +154,7 @@ public:
         std::function<bool(std::int64_t)> decorDestroy;
         std::function<std::int64_t()> decorCount;
         std::function<double(std::int64_t)> playerPosition;                          // axis 0..2 of this client's own player
+        std::function<bool(const std::string&, double)> environment;                 // the outdoors: time_of_day, fog_density, overcast, enabled
     };
     void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
     // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.
@@ -306,6 +307,7 @@ private:
     static bool clientDecorDestroy(std::int64_t handle);
     static std::int64_t clientDecorCount();
     static double clientPlayerPosition(std::int64_t axis);
+    static bool clientEnvironmentSet(const char* key, double value);
     PlayerBindings players_;
     ZoneBindings zones_;
     TerrainBindings terrain_;
