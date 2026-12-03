@@ -6,7 +6,10 @@
 #include <entt/entt.hpp>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace ce::engine { class World; struct FrameShift; }
@@ -147,6 +150,49 @@ public:
     void GetLinearVelocity(ce::engine::World& world, std::int64_t entity, float& outX, float& outY, float& outZ) const;
 
     RestoredBodyMotion CaptureBodyMotion(ce::engine::World& world, std::int64_t entity) const;
+
+    // How attachments and joints name entities so they persist and stream: by the instance id the scene layer gives them. The
+    // physics layer knows no scene types, so the host (RuntimeWorldRunner, or a test) supplies the two lookups. Without them
+    // attachments and joints cannot be created.
+    struct EntityIdentity
+    {
+        std::function<std::string(entt::registry&, entt::entity)> idOf;                                    // "" when it has none
+        std::function<void(entt::registry&, std::unordered_map<std::string, entt::entity>&)> index;       // every id -> entity
+    };
+    void SetEntityIdentity(EntityIdentity identity);
+
+    // Overlap queries (Order 005, Phase 1). Every body whose shape overlaps the query shape, as entity handles (no duplicates,
+    // at most `limit`). Positions are in the zone's local frame. `yaw` turns a box or capsule about +Y. Sensors (trigger
+    // volumes) are included only when `includeSensors` is set, so a query for solid objects does not report them.
+    enum class QueryShape : std::uint8_t { Sphere, Box, Capsule };
+    [[nodiscard]] std::vector<std::int64_t> Overlap(ce::engine::World& world, QueryShape shape, ce::engine::Vec3 center, float a, float b,
+                                                    float c, float yaw, std::uint32_t zone, bool includeSensors, std::size_t limit) const;
+    // What is inside a volume: every other body overlapping `entity`'s own collider at its current pose. Typically `entity`
+    // is a sensor collider (a trigger or container volume).
+    [[nodiscard]] std::vector<std::int64_t> Contents(ce::engine::World& world, std::int64_t entity, bool includeSensors, std::size_t limit) const;
+    // True when `inner`'s centre lies inside `container`'s collider shape.
+    [[nodiscard]] bool Contains(ce::engine::World& world, std::int64_t container, std::int64_t inner) const;
+
+    // Attachments. The child follows the parent at a local offset until detached; a body the child has becomes kinematic.
+    bool Attach(ce::engine::World& world, std::int64_t child, std::int64_t parent, ce::engine::Vec3 localPosition, ce::engine::Vec3 localEuler);
+    // Detaches, leaving the child where it is and giving its body back its own motion type.
+    bool Detach(ce::engine::World& world, std::int64_t child);
+
+    // Joints (Jolt constraints). Anchor and axis are given in world space at the time of the call and stored in each body's own
+    // frame. Returns the joint's id on `a` (> 0), or -1 when an entity has no collider or the joint is invalid. Limits: hinge in
+    // radians, slider and distance in metres; limitMin > limitMax means unlimited.
+    std::int64_t CreateJoint(ce::engine::World& world, std::int64_t a, std::int64_t b, JointKind kind, ce::engine::Vec3 anchor,
+                             ce::engine::Vec3 axis, float limitMin, float limitMax);
+    bool DestroyJoint(ce::engine::World& world, std::int64_t a, int id);
+    bool SetJointMotor(ce::engine::World& world, std::int64_t a, int id, JointMotorMode mode, float target, float force);
+    // A rate-limited position motor on a hinge or slider: the command travels toward `goal` at `speed` per second (limited by the
+    // joint's own limits and `force`). speed <= 0 turns the servo off. The state is part of the joint and persists with it.
+    bool SetJointServo(ce::engine::World& world, std::int64_t a, int id, float goal, float speed, float force);
+    // True when the joint is within `tolerance` of its servo goal.
+    [[nodiscard]] bool JointAtGoal(ce::engine::World& world, std::int64_t a, int id, float tolerance) const;
+    // The joint's current hinge angle (rad) or slider position (m), or 0 when it has none or is not live yet.
+    [[nodiscard]] float JointPosition(std::int64_t a, int id) const;
+    [[nodiscard]] bool JointLive(std::int64_t a, int id) const;
 
     // Possessable Designer Character plan, Phase 1: JPH::CharacterVirtual --
     // a manually-driven kinematic controller, deliberately separate from

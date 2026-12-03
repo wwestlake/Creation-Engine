@@ -5,11 +5,13 @@
 #include <juce_data_structures/juce_data_structures.h>
 
 #include "Material/MaterialAssets.h"
+#include "Plugins/GamePlugins.h"
 #include "Project/EngineGameDocument.h"
 
 namespace ce::assets { struct GameResources; }
 namespace ce::physics { class PhysicsWorld; }
 namespace ce::frust { class EngineFrustHost; class PodCatalog; }
+namespace ce::scene { class ObjectDefinitionCatalog; }
 
 namespace ce::runtime
 {
@@ -21,6 +23,8 @@ struct RuntimeGameSource
     project::GameDocumentInfo game;
     std::function<bool(const project::SceneDocumentInfo&, juce::ValueTree&, juce::String&)> readScene;
     std::function<bool(frust::PodCatalog&, juce::String&)> readPods;
+    // The game's authored object definitions (the runtime-spawnable catalog). Optional: a game with none cannot spawn objects.
+    std::function<bool(scene::ObjectDefinitionCatalog&, juce::String&)> readObjectDefinitions;
     std::function<bool(const std::string&)> assetExists;
     std::function<bool(const std::string&, std::string&)> readModule;
     std::vector<std::string> comboNames;
@@ -29,6 +33,13 @@ struct RuntimeGameSource
     std::function<material::MaterialLibrary()> loadMaterials;
     // The raw bytes of the authored terrain asset with this name (docs/TERRAIN_AUTHORING.md); false with a sentence in `error`.
     std::function<bool(const std::string&, std::vector<std::uint8_t>&, std::string&)> loadTerrain;
+    // The game's plugins (Plugins/GamePlugins.h), discovered and validated; a server runtime loads the server and shared ones.
+    // Optional: a game with none has none.
+    std::function<bool(plugins::Catalog&, juce::String&)> readPlugins;
+    // The raw bytes of a game sound (under the game's code root, audio/<name>), for the runtime mixer. Optional.
+    std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio;
+    // A cinematic sequence document (cinematics/<name>.sequence.json under the code root), as JSON text. Optional.
+    std::function<bool(const std::string&, std::string&)> readSequence;
 };
 
 RuntimeGameSource FromResources(assets::GameResources,project::GameDocumentInfo);
@@ -87,6 +98,7 @@ public:
 
 private:
     bool LoadBehaviors();
+    bool LoadPlugins();
     void LoadMaterials();
     material::MaterialLibrary materials_;
     bool preloadAllBehaviors_ = false;

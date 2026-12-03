@@ -1,0 +1,179 @@
+{
+ "kind": "creation.sequence",
+ "version": 1,
+ "id": "intro",
+ "name": "Intro",
+ "rateNumerator": 30,
+ "rateDenominator": 1,
+ "length": 96000,
+ "bindings": [
+  {
+   "id": "b-camera",
+   "name": "Main camera",
+   "target": "camera:main",
+   "required": true,
+   "tracks": [
+    {
+     "id": "t-cam-pos",
+     "kind": 0,
+     "property": "position",
+     "muted": false,
+     "sections": [
+      {
+       "id": "s-cam-pos",
+       "start": 0,
+       "end": 96000,
+       "camera": "",
+       "nested": "",
+       "nestedOffset": 0,
+       "channels": [
+        {
+         "name": "x",
+         "keys": [
+          {
+           "tick": 0,
+           "value": 10.0,
+           "interp": 1,
+           "in": 0.0,
+           "out": 0.0,
+           "text": ""
+          },
+          {
+           "tick": 96000,
+           "value": 30.0,
+           "interp": 1,
+           "in": 0.0,
+           "out": 0.0,
+           "text": ""
+          }
+         ]
+        },
+        {
+         "name": "y",
+         "keys": [
+          {
+           "tick": 0,
+           "value": 2.0,
+           "interp": 1,
+           "in": 0.0,
+           "out": 0.0,
+           "text": ""
+          }
+         ]
+        },
+        {
+         "name": "z",
+         "keys": [
+          {
+           "tick": 0,
+           "value": 5.0,
+           "interp": 1,
+           "in": 0.0,
+           "out": 0.0,
+           "text": ""
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "id": "t-cam-rot",
+     "kind": 0,
+     "property": "rotation",
+     "muted": false,
+     "sections": [
+      {
+       "id": "s-cam-rot",
+       "start": 0,
+       "end": 96000,
+       "camera": "",
+       "nested": "",
+       "nestedOffset": 0,
+       "channels": [
+        {
+         "name": "y",
+         "keys": [
+          {
+           "tick": 0,
+           "value": 1.5708,
+           "interp": 1,
+           "in": 0.0,
+           "out": 0.0,
+           "text": ""
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "b-director",
+   "name": "Director",
+   "target": "",
+   "required": true,
+   "tracks": [
+    {
+     "id": "t-cut",
+     "kind": 2,
+     "property": "",
+     "muted": false,
+     "sections": [
+      {
+       "id": "s-cut",
+       "start": 0,
+       "end": 96000,
+       "camera": "b-camera",
+       "nested": "",
+       "nestedOffset": 0,
+       "channels": []
+      }
+     ]
+    },
+    {
+     "id": "t-events",
+     "kind": 1,
+     "property": "",
+     "muted": false,
+     "sections": [
+      {
+       "id": "s-events",
+       "start": 0,
+       "end": 96000,
+       "camera": "",
+       "nested": "",
+       "nestedOffset": 0,
+       "channels": [
+        {
+         "name": "events",
+         "keys": [
+          {
+           "tick": 24000,
+           "value": 0.0,
+           "interp": 0,
+           "in": 0.0,
+           "out": 0.0,
+           "text": "act-one"
+          },
+          {
+           "tick": 72000,
+           "value": 0.0,
+           "interp": 0,
+           "in": 0.0,
+           "out": 0.0,
+           "text": "act-two"
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -31,6 +31,14 @@
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
+#include <Jolt/Physics/Collision/CollisionDispatch.h>
+#include <Jolt/Physics/Collision/CollidePointResult.h>
+#include <Jolt/Physics/Constraints/DistanceConstraint.h>
+#include <Jolt/Physics/Constraints/FixedConstraint.h>
+#include <Jolt/Physics/Constraints/HingeConstraint.h>
+#include <Jolt/Physics/Constraints/PointConstraint.h>
+#include <Jolt/Physics/Constraints/SliderConstraint.h>
+#include <map>
 
 #include <algorithm>
 #include <cassert>
@@ -229,6 +237,206 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
         pendingEvents.push_back(event);
     }
 
+    // --- Joints and attachments (Order 005, Phase 1) --------------------------------------------------------------------
+    // Live constraints, keyed by the entity that owns the JointSpec and the spec's id. The specs themselves are components;
+    // these are rebuilt from them whenever both bodies exist.
+    std::map<std::pair<entt::entity, int>, JPH::Ref<JPH::TwoBodyConstraint>> joints;
+    EntityIdentity identity;
+    void Index(entt::registry& registry, std::unordered_map<std::string, entt::entity>& byId) const { if (identity.index) identity.index(registry, byId); }
+
+    void RemoveJointsOf(JPH::BodyID body)
+    {
+        for (auto it = joints.begin(); it != joints.end();) {
+            const auto& c = it->second;
+            if (c->GetBody1()->GetID() == body || c->GetBody2()->GetID() == body) {
+                physicsSystem.RemoveConstraint(c.GetPtr());
+                it = joints.erase(it);
+            } else ++it;
+        }
+    }
+
+    void ApplyMotor(JPH::TwoBodyConstraint* constraint, const JointSpec& spec)
+    {
+        const auto mode = spec.motor == JointMotorMode::Velocity ? JPH::EMotorState::Velocity
+            : spec.motor == JointMotorMode::Position ? JPH::EMotorState::Position : JPH::EMotorState::Off;
+        const float force = std::max(0.0f, spec.motorForce);
+        if (constraint->GetSubType() == JPH::EConstraintSubType::Hinge) {
+            auto* hinge = static_cast<JPH::HingeConstraint*>(constraint);
+            hinge->GetMotorSettings().SetTorqueLimit(force);
+            if (spec.servoSpeed > 0.0f) hinge->GetMotorSettings().mSpringSettings.mFrequency = 20.0f; // a servo holds its position under load
+            hinge->SetTargetAngularVelocity(spec.motorTarget);
+            hinge->SetTargetAngle(spec.motorTarget);
+            hinge->SetMotorState(mode);
+        } else if (constraint->GetSubType() == JPH::EConstraintSubType::Slider) {
+            auto* slider = static_cast<JPH::SliderConstraint*>(constraint);
+            slider->GetMotorSettings().SetForceLimit(force);
+            if (spec.servoSpeed > 0.0f) slider->GetMotorSettings().mSpringSettings.mFrequency = 20.0f;
+            slider->SetTargetVelocity(spec.motorTarget);
+            slider->SetTargetPosition(spec.motorTarget);
+            slider->SetMotorState(mode);
+        } else return;
+        auto& bodies = physicsSystem.GetBodyInterface();
+        bodies.ActivateBody(constraint->GetBody1()->GetID());
+        bodies.ActivateBody(constraint->GetBody2()->GetID());
+    }
+
+    // Creates the Jolt constraint for a spec once both bodies exist; true when a constraint now exists.
+    bool BuildJoint(entt::registry& registry, entt::entity entity, const JointSpec& spec,
+                    const std::unordered_map<std::string, entt::entity>& byId)
+    {
+        const auto other = byId.find(spec.other);
+        if (other == byId.end()) return false;
+        const auto* bodyA = registry.try_get<RigidBodyComponent>(entity);
+        const auto* bodyB = registry.try_get<RigidBodyComponent>(other->second);
+        if (bodyA == nullptr || bodyB == nullptr || bodyA->jphBody.IsInvalid() || bodyB->jphBody.IsInvalid()) return false;
+        if (bodyA->motionType == MotionType::Static && bodyB->motionType == MotionType::Static) return false;
+        auto& lock = physicsSystem.GetBodyLockInterfaceNoLock();
+        JPH::Body* a = lock.TryGetBody(bodyA->jphBody);
+        JPH::Body* b = lock.TryGetBody(bodyB->jphBody);
+        if (a == nullptr || b == nullptr) return false;
+        const JPH::RVec3 anchorA = a->GetPosition() + a->GetRotation() * JPH::Vec3(spec.anchorAX, spec.anchorAY, spec.anchorAZ);
+        const JPH::RVec3 anchorB = b->GetPosition() + b->GetRotation() * JPH::Vec3(spec.anchorBX, spec.anchorBY, spec.anchorBZ);
+        const JPH::Vec3 axis = (a->GetRotation() * JPH::Vec3(spec.axisX, spec.axisY, spec.axisZ)).NormalizedOr(JPH::Vec3::sAxisY());
+        const bool limited = spec.limitMin <= spec.limitMax;
+        JPH::Ref<JPH::TwoBodyConstraint> made;
+        switch (spec.kind) {
+        case JointKind::Fixed: {
+            JPH::FixedConstraintSettings s;
+            s.mSpace = JPH::EConstraintSpace::WorldSpace;
+            s.mAutoDetectPoint = true;
+            made = s.Create(*a, *b);
+            break;
+        }
+        case JointKind::Hinge: {
+            JPH::HingeConstraintSettings s;
+            s.mSpace = JPH::EConstraintSpace::WorldSpace;
+            s.mPoint1 = anchorA;
+            s.mPoint2 = anchorB;
+            s.mHingeAxis1 = s.mHingeAxis2 = axis;
+            s.mNormalAxis1 = s.mNormalAxis2 = axis.GetNormalizedPerpendicular();
+            if (limited) {
+                s.mLimitsMin = std::clamp(std::min(spec.limitMin, 0.0f), -JPH::JPH_PI, 0.0f);
+                s.mLimitsMax = std::clamp(std::max(spec.limitMax, 0.0f), 0.0f, JPH::JPH_PI);
+            }
+            made = s.Create(*a, *b);
+            break;
+        }
+        case JointKind::Slider: {
+            JPH::SliderConstraintSettings s;
+            s.mSpace = JPH::EConstraintSpace::WorldSpace;
+            s.mAutoDetectPoint = true;
+            s.SetSliderAxis(axis);
+            if (limited) {
+                s.mLimitsMin = std::min(spec.limitMin, 0.0f);
+                s.mLimitsMax = std::max(spec.limitMax, 0.0f);
+            }
+            made = s.Create(*a, *b);
+            break;
+        }
+        case JointKind::Distance: {
+            JPH::DistanceConstraintSettings s;
+            s.mSpace = JPH::EConstraintSpace::WorldSpace;
+            s.mPoint1 = anchorA;
+            s.mPoint2 = anchorB;
+            if (limited) { s.mMinDistance = spec.limitMin; s.mMaxDistance = spec.limitMax; }
+            made = s.Create(*a, *b);
+            break;
+        }
+        case JointKind::Point: {
+            JPH::PointConstraintSettings s;
+            s.mSpace = JPH::EConstraintSpace::WorldSpace;
+            s.mPoint1 = anchorA;
+            s.mPoint2 = anchorB;
+            made = s.Create(*a, *b);
+            break;
+        }
+        }
+        if (made == nullptr) return false;
+        physicsSystem.AddConstraint(made.GetPtr());
+        joints[{entity, spec.id}] = made;
+        ApplyMotor(made.GetPtr(), spec);
+        return true;
+    }
+
+    // Creates missing constraints, drops those whose spec or entity is gone, and keeps motors in step with their specs.
+    void ReconcileJoints(entt::registry& registry, float dt)
+    {
+        for (auto it = joints.begin(); it != joints.end();) {
+            const auto entity = it->first.first;
+            bool keep = false;
+            if (registry.valid(entity))
+                if (const auto* set = registry.try_get<JointComponent>(entity))
+                    keep = std::any_of(set->joints.begin(), set->joints.end(), [&](const auto& s) { return s.id == it->first.second; });
+            if (!keep) { physicsSystem.RemoveConstraint(it->second.GetPtr()); it = joints.erase(it); } else ++it;
+        }
+        const auto view = registry.view<JointComponent>();
+        if (view.begin() == view.end()) return;
+        std::unordered_map<std::string, entt::entity> byId;
+        Index(registry, byId);
+        for (const auto entity : view)
+            for (auto& spec : view.get<JointComponent>(entity).joints) {
+                const auto live = joints.find({entity, spec.id});
+                if (spec.servoSpeed > 0.0f) {
+                    const float step = spec.servoSpeed * dt;
+                    spec.servoCommand += std::clamp(spec.servoGoal - spec.servoCommand, -step, step);
+                    spec.motorTarget = spec.servoCommand;
+                }
+                if (live != joints.end()) ApplyMotor(live->second.GetPtr(), spec);
+                else BuildJoint(registry, entity, spec, byId);
+            }
+    }
+
+    // Writes each attached entity's Transform from its parent's pose. Parents are processed before their children.
+    void UpdateAttachments(entt::registry& registry)
+    {
+        const auto view = registry.view<AttachedComponent, ce::engine::Transform>();
+        if (view.begin() == view.end()) return;
+        std::unordered_map<std::string, entt::entity> byId;
+        Index(registry, byId);
+        std::vector<std::pair<int, entt::entity>> order;
+        for (const auto entity : view) {
+            int depth = 0;
+            auto current = entity;
+            while (depth < 16) {
+                const auto* attached = registry.try_get<AttachedComponent>(current);
+                if (attached == nullptr) break;
+                const auto parent = byId.find(attached->parentInstanceId);
+                if (parent == byId.end()) break;
+                current = parent->second;
+                ++depth;
+            }
+            order.emplace_back(depth, entity);
+        }
+        std::sort(order.begin(), order.end(), [](const auto& l, const auto& r) { return l.first < r.first; });
+        auto& bodies = physicsSystem.GetBodyInterface();
+        for (const auto& [depth, entity] : order) {
+            (void)depth;
+            const auto& attached = view.get<AttachedComponent>(entity);
+            const auto parent = byId.find(attached.parentInstanceId);
+            if (parent == byId.end() || parent->second == entity || !registry.valid(parent->second)) continue;
+            const auto* parentTransform = registry.try_get<ce::engine::Transform>(parent->second);
+            if (parentTransform == nullptr) continue;
+            const auto parentRotation = JPH::Quat::sEulerAngles(JPH::Vec3(parentTransform->eulerRotationRadians.x,
+                parentTransform->eulerRotationRadians.y, parentTransform->eulerRotationRadians.z));
+            const auto localRotation = JPH::Quat::sEulerAngles(JPH::Vec3(attached.localRotX, attached.localRotY, attached.localRotZ));
+            const JPH::Vec3 offset = parentRotation * JPH::Vec3(attached.localX, attached.localY, attached.localZ);
+            auto& transform = view.get<ce::engine::Transform>(entity);
+            transform.position = {parentTransform->position.x + offset.GetX(), parentTransform->position.y + offset.GetY(),
+                                  parentTransform->position.z + offset.GetZ()};
+            const auto euler = (parentRotation * localRotation).GetEulerAngles();
+            transform.eulerRotationRadians = {euler.GetX(), euler.GetY(), euler.GetZ()};
+            if (auto* state = registry.try_get<PhysicsRenderState>(entity)) {
+                state->previousX = state->currentX = transform.position.x;
+                state->previousY = state->currentY = transform.position.y;
+                state->previousZ = state->currentZ = transform.position.z;
+                state->previousRotX = state->currentRotX = transform.eulerRotationRadians.x;
+                state->previousRotY = state->currentRotY = transform.eulerRotationRadians.y;
+                state->previousRotZ = state->currentRotZ = transform.eulerRotationRadians.z;
+            }
+            (void)bodies;
+        }
+    }
+
     BPLayerInterfaceImpl broadPhaseLayerInterface;
     ObjectVsBroadPhaseLayerFilterImpl objectVsBroadPhaseLayerFilter;
     ObjectLayerPairFilterImpl objectLayerPairFilter;
@@ -298,6 +506,7 @@ void PhysicsWorld::AttachToWorld(ce::engine::World& world)
         if (rigidBody.jphBody.IsInvalid())
             return;
         auto& bodyInterface = (*impl)->physicsSystem.GetBodyInterface();
+        (*impl)->RemoveJointsOf(rigidBody.jphBody);
         bodyInterface.RemoveBody(rigidBody.jphBody);
         bodyInterface.DestroyBody(rigidBody.jphBody);
         {
@@ -491,6 +700,10 @@ float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
             }
         }
     }
+
+    // Joints need both bodies to exist; attachments write the followers' transforms before kinematic bodies are pushed below.
+    impl_->ReconcileJoints(registry, std::min(realElapsedSeconds, 0.1f));
+    impl_->UpdateAttachments(registry);
 
     // --- Pre-tick: kinematic bodies are driven externally -- always push
     // whatever Transform currently says into Jolt (Core Architectural
@@ -1029,6 +1242,321 @@ CharacterMotionState PhysicsWorld::GetCharacterMotionState(std::int64_t entity) 
 
     const auto velocity = found->second->GetLinearVelocity();
     return { velocity.GetX(), velocity.GetY(), velocity.GetZ(), found->second->IsSupported() };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Overlap queries, attachments and joints (Order 005, Phase 1).
+// ---------------------------------------------------------------------------------------------------------------------------
+namespace
+{
+JPH::RefConst<JPH::Shape> MakeQueryShape(PhysicsWorld::QueryShape shape, float a, float b, float c)
+{
+    switch (shape) {
+    case PhysicsWorld::QueryShape::Sphere: return JPH::SphereShapeSettings(std::max(a, 0.001f)).Create().Get();
+    case PhysicsWorld::QueryShape::Capsule: return JPH::CapsuleShapeSettings(std::max(b, 0.001f), std::max(a, 0.001f)).Create().Get();
+    case PhysicsWorld::QueryShape::Box:
+    default: return JPH::BoxShapeSettings(JPH::Vec3(std::max(a, 0.001f), std::max(b, 0.001f), std::max(c, 0.001f))).Create().Get();
+    }
+}
+} // namespace
+
+std::vector<std::int64_t> PhysicsWorld::Overlap(ce::engine::World& world, QueryShape shape, ce::engine::Vec3 center, float a, float b, float c,
+                                                float yaw, std::uint32_t zone, bool includeSensors, std::size_t limit) const
+{
+    std::vector<std::int64_t> result;
+    if (limit == 0 || !std::isfinite(center.x + center.y + center.z + a + b + c + yaw)) return result;
+    const auto query = MakeQueryShape(shape, a, b, c);
+    if (query == nullptr) return result;
+    const JPH::RVec3 position(center.x, center.y, center.z);
+    const auto transform = JPH::RMat44::sRotationTranslation(JPH::Quat::sRotation(JPH::Vec3::sAxisY(), yaw), position);
+    SolidBodyFilter filter;
+    filter.ignoreSensors = !includeSensors;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+    impl_->physicsSystem.GetNarrowPhaseQuery().CollideShape(query.GetPtr(), JPH::Vec3::sReplicate(1.0f), transform, JPH::CollideShapeSettings(),
+                                                           position, hits, {}, ZoneLayerFilter(zone), filter);
+    {
+        std::lock_guard eventLock(impl_->eventMutex);
+        for (const auto& hit : hits.mHits) {
+            const auto found = impl_->bodyToEntity.find(hit.mBodyID2);
+            if (found == impl_->bodyToEntity.end()) continue;
+            const auto handle = static_cast<std::int64_t>(entt::to_integral(found->second));
+            if (std::find(result.begin(), result.end(), handle) == result.end() && result.size() < limit) result.push_back(handle);
+        }
+    }
+    // Character controllers are not bodies in the system, so test them against the shape directly.
+    JPH::CollideShapeSettings settings;
+    for (const auto& [entity, character] : impl_->characters) {
+        const auto handle = static_cast<std::int64_t>(entt::to_integral(entity));
+        if (result.size() >= limit || std::find(result.begin(), result.end(), handle) != result.end()) continue;
+        std::uint32_t characterZone = 0;
+        {
+            std::lock_guard lock(world.RegistryMutex());
+            characterZone = ZoneOfEntity(world.Registry(), entity);
+        }
+        if (characterZone != zone) continue;
+        JPH::AnyHitCollisionCollector<JPH::CollideShapeCollector> any;
+        JPH::CollisionDispatch::sCollideShapeVsShape(query.GetPtr(), character->GetShape(), JPH::Vec3::sReplicate(1.0f), JPH::Vec3::sReplicate(1.0f),
+            JPH::Mat44(transform), JPH::Mat44(character->GetWorldTransform()), JPH::SubShapeIDCreator(), JPH::SubShapeIDCreator(), settings, any);
+        if (any.HadHit()) result.push_back(handle);
+    }
+    return result;
+}
+
+std::vector<std::int64_t> PhysicsWorld::Contents(ce::engine::World& world, std::int64_t entity, bool includeSensors, std::size_t limit) const
+{
+    std::vector<std::int64_t> result;
+    const auto handle = static_cast<entt::entity>(entity);
+    JPH::BodyID self;
+    JPH::RefConst<JPH::Shape> shape;
+    JPH::RVec3 position;
+    JPH::Quat rotation;
+    std::uint32_t zone = 0;
+    {
+        std::lock_guard lock(world.RegistryMutex());
+        auto& registry = world.Registry();
+        if (!registry.valid(handle)) return result;
+        const auto* body = registry.try_get<RigidBodyComponent>(handle);
+        const auto* collider = registry.try_get<ColliderComponent>(handle);
+        const auto* transform = registry.try_get<ce::engine::Transform>(handle);
+        if (body == nullptr || collider == nullptr || transform == nullptr) return result;
+        self = body->jphBody;
+        shape = MakeShape(*collider);
+        zone = ZoneOfEntity(registry, handle);
+        position = JPH::RVec3(transform->position.x, transform->position.y, transform->position.z);
+        rotation = JPH::Quat::sEulerAngles(JPH::Vec3(transform->eulerRotationRadians.x, transform->eulerRotationRadians.y, transform->eulerRotationRadians.z));
+        if (!self.IsInvalid()) impl_->physicsSystem.GetBodyInterface().GetPositionAndRotation(self, position, rotation);
+    }
+    if (shape == nullptr) return result;
+    SolidBodyFilter filter;
+    filter.excluded = self;
+    filter.ignoreSensors = !includeSensors;
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> hits;
+    impl_->physicsSystem.GetNarrowPhaseQuery().CollideShape(shape.GetPtr(), JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sRotationTranslation(rotation, position),
+                                                           JPH::CollideShapeSettings(), position, hits, {}, ZoneLayerFilter(zone), filter);
+    std::lock_guard eventLock(impl_->eventMutex);
+    for (const auto& hit : hits.mHits) {
+        const auto found = impl_->bodyToEntity.find(hit.mBodyID2);
+        if (found == impl_->bodyToEntity.end()) continue;
+        const auto other = static_cast<std::int64_t>(entt::to_integral(found->second));
+        if (other != entity && std::find(result.begin(), result.end(), other) == result.end() && result.size() < limit) result.push_back(other);
+    }
+    return result;
+}
+
+bool PhysicsWorld::Contains(ce::engine::World& world, std::int64_t container, std::int64_t inner) const
+{
+    JPH::BodyID body;
+    JPH::RVec3 point;
+    std::uint32_t zone = 0;
+    {
+        std::lock_guard lock(world.RegistryMutex());
+        auto& registry = world.Registry();
+        const auto c = static_cast<entt::entity>(container), i = static_cast<entt::entity>(inner);
+        if (!registry.valid(c) || !registry.valid(i)) return false;
+        const auto* rigidBody = registry.try_get<RigidBodyComponent>(c);
+        const auto* transform = registry.try_get<ce::engine::Transform>(i);
+        if (rigidBody == nullptr || transform == nullptr || rigidBody->jphBody.IsInvalid()) return false;
+        body = rigidBody->jphBody;
+        point = JPH::RVec3(transform->position.x, transform->position.y, transform->position.z);
+        zone = ZoneOfEntity(registry, c);
+    }
+    JPH::AllHitCollisionCollector<JPH::CollidePointCollector> hits;
+    impl_->physicsSystem.GetNarrowPhaseQuery().CollidePoint(point, hits, {}, ZoneLayerFilter(zone));
+    return std::any_of(hits.mHits.begin(), hits.mHits.end(), [&](const auto& hit) { return hit.mBodyID == body; });
+}
+
+void PhysicsWorld::SetEntityIdentity(EntityIdentity identity) { impl_->identity = std::move(identity); }
+
+bool PhysicsWorld::Attach(ce::engine::World& world, std::int64_t child, std::int64_t parent, ce::engine::Vec3 localPosition, ce::engine::Vec3 localEuler)
+{
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto c = static_cast<entt::entity>(child), p = static_cast<entt::entity>(parent);
+    if (c == p || !registry.valid(c) || !registry.valid(p)) return false;
+    const std::string parentId = impl_->identity.idOf ? impl_->identity.idOf(registry, p) : std::string{};
+    if (parentId.empty() || !registry.all_of<ce::engine::Transform>(c) || !registry.all_of<ce::engine::Transform>(p)) return false;
+    // Refuse a cycle: the parent must not already follow the child.
+    {
+        std::unordered_map<std::string, entt::entity> byId;
+        impl_->Index(registry, byId);
+        auto current = p;
+        for (int depth = 0; depth < 32; ++depth) {
+            if (current == c) return false;
+            const auto* attached = registry.try_get<AttachedComponent>(current);
+            if (attached == nullptr) break;
+            const auto next = byId.find(attached->parentInstanceId);
+            if (next == byId.end()) break;
+            current = next->second;
+        }
+    }
+    const bool wasAttached = registry.all_of<AttachedComponent>(c);
+    AttachedComponent attached = wasAttached ? registry.get<AttachedComponent>(c) : AttachedComponent{};
+    attached.parentInstanceId = parentId;
+    attached.localX = localPosition.x; attached.localY = localPosition.y; attached.localZ = localPosition.z;
+    attached.localRotX = localEuler.x; attached.localRotY = localEuler.y; attached.localRotZ = localEuler.z;
+    if (auto* body = registry.try_get<RigidBodyComponent>(c); body != nullptr && !wasAttached) {
+        attached.hadBody = true;
+        attached.restoreMotion = body->motionType;
+        body->motionType = MotionType::Kinematic;
+        if (!body->jphBody.IsInvalid()) {
+            auto& bodies = impl_->physicsSystem.GetBodyInterface();
+            bodies.SetObjectLayer(body->jphBody, Layers::For(ZoneOfEntity(registry, c), true));
+            bodies.SetMotionType(body->jphBody, JPH::EMotionType::Kinematic, JPH::EActivation::Activate);
+        }
+    }
+    registry.emplace_or_replace<AttachedComponent>(c, attached);
+    return true;
+}
+
+bool PhysicsWorld::Detach(ce::engine::World& world, std::int64_t child)
+{
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto c = static_cast<entt::entity>(child);
+    if (!registry.valid(c) || !registry.all_of<AttachedComponent>(c)) return false;
+    const auto attached = registry.get<AttachedComponent>(c);
+    registry.remove<AttachedComponent>(c);
+    if (auto* body = registry.try_get<RigidBodyComponent>(c); body != nullptr && attached.hadBody) {
+        body->motionType = attached.restoreMotion;
+        if (!body->jphBody.IsInvalid()) {
+            auto& bodies = impl_->physicsSystem.GetBodyInterface();
+            bodies.SetObjectLayer(body->jphBody, Layers::For(ZoneOfEntity(registry, c), body->motionType != MotionType::Static));
+            bodies.SetMotionType(body->jphBody, ToJoltMotionType(body->motionType), JPH::EActivation::Activate);
+            if (body->motionType == MotionType::Dynamic) bodies.SetLinearAndAngularVelocity(body->jphBody, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        }
+    }
+    return true;
+}
+
+std::int64_t PhysicsWorld::CreateJoint(ce::engine::World& world, std::int64_t a, std::int64_t b, JointKind kind, ce::engine::Vec3 anchor,
+                                       ce::engine::Vec3 axis, float limitMin, float limitMax)
+{
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto ea = static_cast<entt::entity>(a), eb = static_cast<entt::entity>(b);
+    if (ea == eb || !registry.valid(ea) || !registry.valid(eb)) return -1;
+    const std::string idB = impl_->identity.idOf ? impl_->identity.idOf(registry, eb) : std::string{};
+    const auto* ta = registry.try_get<ce::engine::Transform>(ea);
+    const auto* tb = registry.try_get<ce::engine::Transform>(eb);
+    if (idB.empty() || ta == nullptr || tb == nullptr || !registry.all_of<RigidBodyComponent, ColliderComponent>(ea)
+        || !registry.all_of<RigidBodyComponent, ColliderComponent>(eb)) return -1;
+    if (!std::isfinite(anchor.x + anchor.y + anchor.z + axis.x + axis.y + axis.z + limitMin + limitMax)) return -1;
+    JPH::Vec3 axisWorld(axis.x, axis.y, axis.z);
+    if ((kind == JointKind::Hinge || kind == JointKind::Slider) && axisWorld.LengthSq() < 1e-8f) return -1;
+    axisWorld = axisWorld.NormalizedOr(JPH::Vec3::sAxisY());
+    // The bodies' current poses (from the live body when there is one, otherwise the transform).
+    const auto pose = [&](entt::entity entity, const ce::engine::Transform& transform, JPH::RVec3& position, JPH::Quat& rotation) {
+        position = JPH::RVec3(transform.position.x, transform.position.y, transform.position.z);
+        rotation = JPH::Quat::sEulerAngles(JPH::Vec3(transform.eulerRotationRadians.x, transform.eulerRotationRadians.y, transform.eulerRotationRadians.z));
+        const auto& body = registry.get<RigidBodyComponent>(entity);
+        if (!body.jphBody.IsInvalid()) impl_->physicsSystem.GetBodyInterface().GetPositionAndRotation(body.jphBody, position, rotation);
+    };
+    JPH::RVec3 posA, posB;
+    JPH::Quat rotA, rotB;
+    pose(ea, *ta, posA, rotA);
+    pose(eb, *tb, posB, rotB);
+    const JPH::Vec3 anchorWorld(anchor.x, anchor.y, anchor.z);
+    const auto localA = rotA.Conjugated() * (anchorWorld - JPH::Vec3(posA));
+    const auto localB = rotB.Conjugated() * (anchorWorld - JPH::Vec3(posB));
+    const auto axisLocal = rotA.Conjugated() * axisWorld;
+
+    auto& set = registry.get_or_emplace<JointComponent>(ea);
+    if (set.joints.size() >= 32) return -1;
+    JointSpec spec;
+    spec.id = set.nextId++;
+    spec.kind = kind;
+    spec.other = idB;
+    spec.anchorAX = localA.GetX(); spec.anchorAY = localA.GetY(); spec.anchorAZ = localA.GetZ();
+    spec.anchorBX = localB.GetX(); spec.anchorBY = localB.GetY(); spec.anchorBZ = localB.GetZ();
+    spec.axisX = axisLocal.GetX(); spec.axisY = axisLocal.GetY(); spec.axisZ = axisLocal.GetZ();
+    spec.limitMin = limitMin;
+    spec.limitMax = limitMax;
+    set.joints.push_back(spec);
+    return spec.id;
+}
+
+bool PhysicsWorld::DestroyJoint(ce::engine::World& world, std::int64_t a, int id)
+{
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto ea = static_cast<entt::entity>(a);
+    if (!registry.valid(ea)) return false;
+    auto* set = registry.try_get<JointComponent>(ea);
+    if (set == nullptr) return false;
+    const auto it = std::find_if(set->joints.begin(), set->joints.end(), [&](const auto& spec) { return spec.id == id; });
+    if (it == set->joints.end()) return false;
+    set->joints.erase(it);
+    if (const auto live = impl_->joints.find({ea, id}); live != impl_->joints.end()) {
+        impl_->physicsSystem.RemoveConstraint(live->second.GetPtr());
+        impl_->joints.erase(live);
+    }
+    if (set->joints.empty()) registry.remove<JointComponent>(ea);
+    return true;
+}
+
+bool PhysicsWorld::SetJointMotor(ce::engine::World& world, std::int64_t a, int id, JointMotorMode mode, float target, float force)
+{
+    if (!std::isfinite(target) || !std::isfinite(force) || force < 0.0f) return false;
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto ea = static_cast<entt::entity>(a);
+    if (!registry.valid(ea)) return false;
+    auto* set = registry.try_get<JointComponent>(ea);
+    if (set == nullptr) return false;
+    const auto it = std::find_if(set->joints.begin(), set->joints.end(), [&](const auto& spec) { return spec.id == id; });
+    if (it == set->joints.end() || (it->kind != JointKind::Hinge && it->kind != JointKind::Slider)) return false;
+    it->motor = mode;
+    it->motorTarget = target;
+    it->motorForce = force;
+    if (const auto live = impl_->joints.find({ea, id}); live != impl_->joints.end()) impl_->ApplyMotor(live->second.GetPtr(), *it);
+    return true;
+}
+
+bool PhysicsWorld::SetJointServo(ce::engine::World& world, std::int64_t a, int id, float goal, float speed, float force)
+{
+    if (!std::isfinite(goal) || !std::isfinite(speed) || !std::isfinite(force) || force < 0.0f) return false;
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto ea = static_cast<entt::entity>(a);
+    if (!registry.valid(ea)) return false;
+    auto* set = registry.try_get<JointComponent>(ea);
+    if (set == nullptr) return false;
+    const auto it = std::find_if(set->joints.begin(), set->joints.end(), [&](const auto& spec) { return spec.id == id; });
+    if (it == set->joints.end() || (it->kind != JointKind::Hinge && it->kind != JointKind::Slider)) return false;
+    if (speed <= 0.0f) { it->servoSpeed = 0.0f; it->motor = JointMotorMode::Off; return true; }
+    // A servo that was not already running starts from where the joint is, so enabling it never snaps the mechanism.
+    if (it->servoSpeed <= 0.0f) it->servoCommand = JointPosition(a, id);
+    it->servoGoal = goal;
+    it->servoSpeed = speed;
+    it->motor = JointMotorMode::Position;
+    it->motorForce = force;
+    return true;
+}
+
+bool PhysicsWorld::JointAtGoal(ce::engine::World& world, std::int64_t a, int id, float tolerance) const
+{
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto ea = static_cast<entt::entity>(a);
+    if (!registry.valid(ea)) return false;
+    const auto* set = registry.try_get<JointComponent>(ea);
+    if (set == nullptr) return false;
+    const auto it = std::find_if(set->joints.begin(), set->joints.end(), [&](const auto& spec) { return spec.id == id; });
+    return it != set->joints.end() && it->servoSpeed > 0.0f && JointLive(a, id) && std::fabs(JointPosition(a, id) - it->servoGoal) <= tolerance;
+}
+
+float PhysicsWorld::JointPosition(std::int64_t a, int id) const
+{
+    const auto live = impl_->joints.find({static_cast<entt::entity>(a), id});
+    if (live == impl_->joints.end()) return 0.0f;
+    if (live->second->GetSubType() == JPH::EConstraintSubType::Hinge) return static_cast<JPH::HingeConstraint*>(live->second.GetPtr())->GetCurrentAngle();
+    if (live->second->GetSubType() == JPH::EConstraintSubType::Slider) return static_cast<JPH::SliderConstraint*>(live->second.GetPtr())->GetCurrentPosition();
+    return 0.0f;
+}
+
+bool PhysicsWorld::JointLive(std::int64_t a, int id) const
+{
+    return impl_->joints.contains({static_cast<entt::entity>(a), id});
 }
 
 } // namespace ce::physics

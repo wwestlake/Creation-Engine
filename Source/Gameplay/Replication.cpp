@@ -4,6 +4,7 @@
 #include "Physics/PhysicsWorld.h"
 #include "Scene/Components.h"
 #include "Scene/EngineSceneSerializer.h"
+#include "Scene/GeometryDocument.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,8 +29,17 @@ void StripPrivateState(juce::ValueTree entity)
         const auto type = entity.getChild(i).getType();
         if (type == juce::Identifier("ObjectState") || type == juce::Identifier("Behaviors")
             || type == juce::Identifier("GameplayMotion") || type == juce::Identifier("CharacterInstance")
-            || type == juce::Identifier("GeneratedCollider"))
+            || type == juce::Identifier("GeneratedCollider") || type == juce::Identifier("Joints"))
             entity.removeChild(i, nullptr);
+    }
+    // A client only draws a generated surface, so it gets the compact form (a fraction of the persisted exact one).
+    if (auto surface = entity.getChildWithName("GeneratedSurface"); surface.isValid() && static_cast<int>(surface.getProperty("version", 0)) == 2) {
+        juce::String error;
+        if (const auto geometry = scene::ReadGeometry(surface, error)) {
+            const auto index = entity.indexOf(surface);
+            entity.removeChild(index, nullptr);
+            entity.addChild(scene::WriteGeometry("GeneratedSurface", *geometry, scene::GeometryEncoding::compact), index, nullptr);
+        }
     }
 }
 } // namespace
@@ -217,7 +227,7 @@ void WorldSession::Publish(bool initialOnly)
     const auto membership = spatial_ ? spatial_->ResidentMembership() : std::map<juce::String, Region>{};
     juce::ValueTree document;
     const auto wireTick = Message(static_cast<juce::int64>(tick));
-    const auto app=PublishedApplication();
+    const auto sharedApplication=PublishedApplication();
 
     for (auto& [id, client] : clients_) {
         if (id == 0 || client.identity.playerId.isEmpty() || !client.spatialOutput.empty()
@@ -228,6 +238,7 @@ void WorldSession::Publish(bool initialOnly)
             continue;
         }
         const auto& player = players_.at(client.identity.playerId);
+        const auto app = WithPrivateState(sharedApplication, client.identity.playerId);
         const auto wanted = spatial_ ? spatial_->Interest(PlayerAbsolute(player.entityId)) : RegionSet{};
         // The client's frame: poses and documents are sent relative to a whole-metre origin near the player, so single precision
         // stays fine however far from the world origin the player is. Walking far from it moves the frame, which resynchronizes.

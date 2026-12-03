@@ -2,6 +2,8 @@
 
 #include "Gameplay/GameplayClient.h"
 #include "Frust/PodCatalog.h"
+#include "Plugins/ClientPresentation.h"
+#include "Scene/ObjectDefinitions.h"
 
 #include <csignal>
 #include <iostream>
@@ -135,7 +137,47 @@ runtime::RuntimeGameSource AuthoredGameplayFixture(const juce::File& root)
     source.readPods = [root](auto& pods, auto& error) {
         const auto file = root.getChildFile("gameplay-probe.frust");
         if (!file.existsAsFile()) { error = "The authored gameplay fixture Pod is missing."; return false; }
-        pods.GetOrCreateSource("gameplay-probe", frust::PodKind::Behavior) = file.loadFileAsString();
+        pods.GetOrCreateSource("gameplay-probe", ce::frust::PodKind::Behavior) = file.loadFileAsString();
+        return true;
+    };
+    // Authored object definitions the world can spawn, when the fixture has any.
+    source.readObjectDefinitions = [root](auto& definitions, auto& error) {
+        const auto file = root.getChildFile("objects.xml");
+        if (!file.existsAsFile()) return true;
+        return definitions.restore(juce::ValueTree::fromXml(file.loadFileAsString()), error);
+    };
+    // Plugins live in a plugins/ folder beside the fixture, as they do under a game's code root.
+    source.readPlugins = [root](plugins::Catalog& catalog, juce::String& error) {
+        const auto folder = root.getChildFile("plugins");
+        if (!folder.isDirectory()) return true;
+        std::vector<std::string> entries;
+        for (const auto& file : folder.findChildFiles(juce::File::findFiles, false)) entries.push_back("plugins/" + file.getFileName().toStdString());
+        std::string message;
+        const auto read = [&root](const std::string& path, std::string& text) {
+            const auto file = root.getChildFile(juce::String(path));
+            if (!file.existsAsFile()) return false;
+            text = file.loadFileAsString().toStdString();
+            return true;
+        };
+        if (catalog.Discover(entries, "", read, message)) return true;
+        error = "Plugins: " + juce::String(message);
+        return false;
+    };
+    // Sounds live in an audio/ folder beside the fixture, as they do under a game's code root.
+    source.readAudio = [root](const std::string& name, std::vector<std::uint8_t>& raw) {
+        if (name.empty() || name.find("..") != std::string::npos) return false;
+        const auto file = root.getChildFile("audio").getChildFile(juce::String(name));
+        juce::MemoryBlock data;
+        if (!file.existsAsFile() || !file.loadFileAsData(data)) return false;
+        raw.assign(static_cast<const std::uint8_t*>(data.getData()), static_cast<const std::uint8_t*>(data.getData()) + data.getSize());
+        return true;
+    };
+    // Cinematic sequences live in a cinematics/ folder beside the fixture.
+    source.readSequence = [root](const std::string& name, std::string& text) {
+        if (name.empty() || name.find("..") != std::string::npos) return false;
+        const auto file = root.getChildFile("cinematics").getChildFile(juce::String(name) + ".sequence.json");
+        if (!file.existsAsFile()) return false;
+        text = file.loadFileAsString().toStdString();
         return true;
     };
     return source;
@@ -163,6 +205,23 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
     if (const auto check = GameplayOption(arguments, "--protocol-check"); check.isNotEmpty())
         return CheckWire(settings, check);
     gameplay::GameplayClient client(std::move(settings));
+    // Optional client presentation: the fixture's client and shared plugins run against what the server replicates, in a world
+    // of their own (the probe has no renderer; decorative objects are counted instead of drawn).
+    engine::World presentationWorld;
+    gameplay::ClientPresentation presentation(presentationWorld);
+    if (const auto fixture = GameplayOption(arguments, "--client-fixture"); fixture.isNotEmpty()) {
+        if (!presentation.Start(AuthoredGameplayFixture(juce::File::getCurrentWorkingDirectory().getChildFile(fixture)), error)) {
+            std::cerr << error << std::endl;
+            return 2;
+        }
+    }
+    std::int64_t presentedBaseline = 0;
+    float peak = 0.0f;
+    float cameraX = -1.0f;
+    bool cameraSeen = false;
+    presentation.SetCameraSink([&](engine::Vec3 position, engine::Vec3, bool active) {
+        if (active) { cameraX = position.x; cameraSeen = true; }
+    });
     if (!client.Connect(error)) { std::cerr << error << std::endl; return 2; }
     const auto commands = ExplicitFile(arguments, "--commands");
     const auto output = ExplicitFile(arguments, "--client-output");
@@ -197,7 +256,26 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
             const auto sync = static_cast<int>(gameplay::Get(command, "resync"));
             if (sync > lastResync) { client.Resynchronize(); lastResync = sync; }
         }
-        WriteFile(output, client.Inspect());
+        auto snapshot = client.Inspect();
+        if (client.ConnectionState() == State::active && presentation.Active()) {
+            if (client.Baseline() != presentedBaseline) {
+                presentedBaseline = client.Baseline();
+                presentation.Baseline(static_cast<std::int64_t>(client.Tick()));
+            }
+            presentation.Listener({0, 1.6f, 0}, {0, 0, -1});
+            presentation.Frame(static_cast<std::int64_t>(client.Tick()), client.PublishedApplication(), {});
+            // No device here: render what a speaker would be given, and report how loud it was.
+            juce::AudioBuffer<float> block(2, 480);
+            block.clear();
+            presentation.Mixer().Render(block, 480, 48000.0);
+            peak = (std::max)(peak, presentation.Mixer().LastPeak());
+        }
+        {
+            auto inspected = presentation.Inspect();
+            if (auto* object = inspected.getDynamicObject()) { object->setProperty("peak", peak); object->setProperty("cameraX", cameraX); object->setProperty("cameraSeen", cameraSeen); }
+            gameplay::Put(snapshot, "presentation", inspected);
+        }
+        WriteFile(output, snapshot);
         if (client.ConnectionState() == State::rejected || client.ConnectionState() == State::disconnected)
             return client.ConnectionState() == State::rejected ? 3 : 4;
         juce::Thread::sleep(33);

@@ -342,6 +342,15 @@ bool Instance::pointer(Pointer type,Point point,double wheel,const std::function
     auto* node=edit(id);
     if (node && (type==Pointer::down || type==Pointer::move || type==Pointer::up)) {
         const auto box=std::find_if(boxes_.begin(),boxes_.end(),[&](const auto& b){return b.id==id;});
+        // Drag and drop: a node with a dragPayload released over a different node marked dropTarget delivers "drop" to the target,
+        // carrying where it came from and what it held.
+        if (type==Pointer::up && id!=hover_ && hover_.isNotEmpty() && text(node->properties,"dragPayload").isNotEmpty()) {
+            if (const auto* destination=find(hover_); destination && flag(destination->properties,"dropTarget") && sink) {
+                auto dropped=object();
+                put(dropped,"source",id); put(dropped,"payload",text(node->properties,"dragPayload"));
+                sink({id_,hover_,"drop",var(dropped)});
+            }
+        }
         if (type==Pointer::up) capture_.clear();
         if (box!=boxes_.end() && node->kind=="slider") {
             const auto lo=number(node->properties,"minimum"), hi=std::max(lo,number(node->properties,"maximum",1));
@@ -532,6 +541,12 @@ void Runtime::setPublished(const var& values)
         for (const auto& row : props->getProperties()) {
             const auto key="published."+row.name.toString();
             if (checkId(key) && compatible("number",row.value)) published_.emplace(key,row.value);
+            // A private or published array (an inventory, a stats block) is read element by element: key.0, key.1 ... and key.length.
+            else if (const auto* list=row.value.getArray(); list && checkId(key)) {
+                published_.emplace(key+".length",var(list->size()));
+                for (int i=0;i<list->size() && i<256;++i)
+                    if (compatible("number",list->getReference(i))) published_.emplace(key+"."+String(i),list->getReference(i));
+            }
         }
 }
 var Runtime::value(const String& key) const

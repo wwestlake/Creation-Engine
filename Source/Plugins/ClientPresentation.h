@@ -1,0 +1,81 @@
+#pragma once
+
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <functional>
+#include <map>
+#include <unordered_map>
+#include <vector>
+
+#include <entt/entt.hpp>
+#include <juce_core/juce_core.h>
+
+#include "Audio/RuntimeMixer.h"
+#include "Cinematics/Sequence.h"
+#include "Frust/EngineFrustHost.h"
+#include "Runtime/RuntimeWorldRunner.h"
+#include "Scene/ObjectDefinitions.h"
+
+namespace ce::gameplay
+{
+// Client-side presentation scripting (Order 005, Phase 3). It runs the game's client and shared plugins on one client, against what
+// the server has already replicated, and lets them make decorative objects that exist only here: no entity is created on the
+// server, nothing is replicated, and a client plugin cannot reach an authoritative function (the plugin catalog refuses it).
+// A baseline resynchronisation replaces the client's world, so decor is forgotten and the plugins are told to rebuild it.
+class ClientPresentation final
+{
+public:
+    explicit ClientPresentation(engine::World& world);
+    ~ClientPresentation();
+
+    // Loads the client and shared plugins. A game with none is valid and leaves this inactive. On failure, `error` says why.
+    bool Start(const runtime::RuntimeGameSource& source, juce::String& error);
+    void Stop();
+    [[nodiscard]] bool Active() const noexcept { return active_; }
+
+    // The world was replaced by a fresh baseline: forget local decor (it went with the old world) and tell the plugins.
+    void Baseline(std::int64_t tick);
+    // Once per presented frame, with the replicated application values and this player's own position (client frame).
+    void Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition);
+
+    // Where the outdoors settings a plugin makes go (the viewport that draws them). Keys: enabled (0/1), time_of_day (hours),
+    // fog_density, overcast. The last value of each is also kept here for diagnostics.
+    void SetEnvironmentSink(std::function<void(const std::string&, double)> sink) { environmentSink_ = std::move(sink); }
+    [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
+    // The runtime audio this client's plugins drive. The window plays it through a device; a test renders it directly.
+    [[nodiscard]] audio::RuntimeMixer& Mixer() noexcept { return mixer_; }
+    // Where the player hears from (the camera), once per frame.
+    void Listener(engine::Vec3 position, engine::Vec3 forward);
+    // Where a playing cinematic sequence puts the camera: called each frame with (position, forward, true) while a sequence has an
+    // active camera, and once with active=false when it lets go. The sequence directs presentation only; the server stays authoritative.
+    void SetCameraSink(std::function<void(engine::Vec3, engine::Vec3, bool)> sink) { cameraSink_ = std::move(sink); }
+    // Test and tool access: plays a sequence by name (policy 0 hold, 1 restore, 2 loop).
+    bool PlaySequence(const std::string& name, std::int64_t policy);
+    [[nodiscard]] juce::var Inspect() const;
+
+private:
+    engine::World& world_;
+    frust::EngineFrustHost host_;
+    scene::ObjectDefinitionCatalog definitions_;
+    std::unordered_map<std::int64_t, entt::entity> decor_;
+    std::int64_t nextHandle_ = 1;
+    juce::var application_;
+    engine::Vec3 player_{};
+    std::vector<std::string> plugins_;
+    std::map<std::string, double> environment_;
+    audio::RuntimeMixer mixer_;
+    std::function<bool(const std::string&, std::string&)> readSequence_;
+    std::unique_ptr<cinematics::Applier> sequenceApplier_;
+    std::unique_ptr<cinematics::Player> sequence_;
+    std::map<std::string, std::map<std::string, double>> virtualCameras_; // target "camera:<name>" -> its properties
+    std::deque<std::string> sequenceEvents_;
+    std::function<void(engine::Vec3, engine::Vec3, bool)> cameraSink_;
+    bool cameraHeld_ = false;
+    double lastFrameSeconds_ = 0.0;
+    std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio_;
+    std::function<void(const std::string&, double)> environmentSink_;
+    bool active_ = false;
+    static constexpr std::size_t decorLimit = 4096;
+};
+} // namespace ce::gameplay

@@ -317,6 +317,30 @@ set(creation_engine_game_ui_model
     Source/GameUi/GameUiLayout.cpp
     Source/GameUi/GameUiRuntime.cpp
 )
+add_executable(CreationEngineGamePluginsSmoke tests/GamePluginsSmoke.cpp Source/Plugins/GamePlugins.cpp)
+target_include_directories(CreationEngineGamePluginsSmoke PRIVATE Source)
+target_link_libraries(CreationEngineGamePluginsSmoke PRIVATE juce::juce_core)
+add_test(NAME creation_engine_game_plugins COMMAND CreationEngineGamePluginsSmoke)
+
+add_executable(CreationEngineGeometryCodecSmoke tests/GeometryCodecSmoke.cpp Source/Scene/GeneratedGeometry.cpp)
+target_include_directories(CreationEngineGeometryCodecSmoke PRIVATE Source EngineCore/include)
+target_link_libraries(CreationEngineGeometryCodecSmoke PRIVATE juce::juce_data_structures)
+add_test(NAME creation_engine_geometry_codec COMMAND CreationEngineGeometryCodecSmoke)
+
+add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp)
+target_include_directories(CreationEngineEnvironmentSmoke PRIVATE Source)
+add_test(NAME creation_engine_environment COMMAND CreationEngineEnvironmentSmoke)
+
+add_executable(CreationEngineRuntimeAudioSmoke tests/RuntimeAudioSmoke.cpp Source/Audio/RuntimeMixer.cpp)
+target_include_directories(CreationEngineRuntimeAudioSmoke PRIVATE Source)
+target_link_libraries(CreationEngineRuntimeAudioSmoke PRIVATE juce::juce_audio_basics juce::juce_audio_formats)
+add_test(NAME creation_engine_runtime_audio COMMAND CreationEngineRuntimeAudioSmoke)
+
+add_executable(CreationEngineSequenceSmoke tests/SequenceSmoke.cpp Source/Cinematics/Sequence.cpp)
+target_include_directories(CreationEngineSequenceSmoke PRIVATE Source)
+target_link_libraries(CreationEngineSequenceSmoke PRIVATE juce::juce_core)
+add_test(NAME creation_engine_sequence COMMAND CreationEngineSequenceSmoke)
+
 add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine_game_ui_model})
 target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
 target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core)
@@ -519,6 +543,12 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Audio/AudioCatalog.cpp
     Source/Audio/AudioPreviewPlayer.h
     Source/Audio/AudioPreviewPlayer.cpp
+    Source/Audio/RuntimeMixer.h
+    Source/Audio/RuntimeMixer.cpp
+    Source/Audio/RuntimeAudioOutput.h
+    Source/Audio/RuntimeAudioOutput.cpp
+    Source/Cinematics/Sequence.h
+    Source/Cinematics/Sequence.cpp
     Source/VR/OpenXRProvider.h
     Source/VR/OpenXRProvider.cpp
 )
@@ -840,6 +870,15 @@ target_include_directories(CreationEnginePhysicsWorldSmoke PRIVATE Source)
 target_link_libraries(CreationEnginePhysicsWorldSmoke PRIVATE Jolt::Jolt engine_core)
 add_test(NAME creation_engine_physics_world_smoke COMMAND CreationEnginePhysicsWorldSmoke)
 
+# Order 005, Phase 1 -- overlap queries, containment, attachment and joints.
+add_executable(CreationEnginePhysicsInteractionSmoke
+    tests/PhysicsInteractionSmoke.cpp
+    Source/Physics/PhysicsWorld.cpp
+)
+target_include_directories(CreationEnginePhysicsInteractionSmoke PRIVATE Source)
+target_link_libraries(CreationEnginePhysicsInteractionSmoke PRIVATE Jolt::Jolt engine_core)
+add_test(NAME creation_engine_physics_interaction_smoke COMMAND CreationEnginePhysicsInteractionSmoke)
+
 # Possessable Designer Character plan, Phase 5 -- proves CharacterVirtual
 # sensor-vs-solid collider behavior (button pass-through with a contact
 # event, vs. a normal wall actually blocking movement).
@@ -982,6 +1021,10 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/WorldSession.cpp
     Source/Character/CharacterMotion.h
     Source/Character/CharacterMotion.cpp
+    Source/Plugins/GamePlugins.cpp
+    Source/Plugins/ClientPresentation.cpp
+    Source/Audio/RuntimeMixer.cpp
+    Source/Cinematics/Sequence.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
     Source/Gameplay/TerrainBindings.cpp
@@ -1024,6 +1067,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Assets/AssetPackStore.cpp
     Source/Scene/EngineSceneSerializer.h
     Source/Scene/EngineSceneSerializer.cpp
+    Source/Scene/ObjectDefinitions.cpp
     Source/Scene/GeneratedGeometry.cpp
     Source/Scene/FieldGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
@@ -1055,6 +1099,8 @@ target_link_libraries(CreationEngineServer PRIVATE
     engine_material_assets
     ZLIB::ZLIB
     juce::juce_cryptography
+    juce::juce_audio_basics
+    juce::juce_audio_formats
     Jolt::Jolt
     engine_core
     node_system
@@ -1084,15 +1130,26 @@ if(WIN32)
     set_target_properties(CreationEnginePlayer PROPERTIES OUTPUT_NAME DjehutiGamePlayer)
     juce_generate_juce_header(CreationEnginePlayer)
     get_target_property(player_sources CreationEngineEditor SOURCES)
-    list(FILTER player_sources INCLUDE REGEX "^Source/(Assets|Audio|Animation|Character|Frust|GameUi|Gameplay|Input|Interaction|Physics|Render|Runtime|Scene|VR)/")
+    list(FILTER player_sources INCLUDE REGEX "^Source/(Assets|Audio|Animation|Character|Cinematics|Frust|GameUi|Gameplay|Input|Interaction|Physics|Plugins|Render|Runtime|Scene|VR)/")
     list(REMOVE_ITEM player_sources
         Source/GameUi/GameUiDesigner.cpp
         Source/Audio/AudioCatalog.cpp
         Source/Runtime/PossessionService.cpp
         Source/Character/CharacterDefinition.cpp
         Source/Character/PossessedCharacter.cpp)
+    # The Editor and the Player compile the same engine sources with the same settings; only these few depend on the Player
+    # build (CE_STANDALONE_RUNTIME) or on Editor-only directories. Everything else is compiled ONCE, into an object library
+    # both link, instead of once per program (this was the bulk of every rebuild). It is a static library so JUCE's module
+    # sources (attached only to executables) are not pulled into it; it takes the modules' include paths and definitions only.
+    set(shared_runtime_sources ${player_sources})
+    set(per_program_sources
+        Source/Render/ViewportComponent.cpp Source/Gameplay/RemoteGameWindow.cpp
+        Source/Runtime/GameClientWindow.cpp Source/VR/OpenXRProvider.cpp)
+    list(REMOVE_ITEM shared_runtime_sources ${per_program_sources})
+    set(player_only_sources ${player_sources})
+    list(REMOVE_ITEM player_only_sources ${shared_runtime_sources})
     target_sources(CreationEnginePlayer PRIVATE Source/Deployment/PlayerMain.cpp Source/Project/EngineGameDocument.cpp
-        Source/Diagnostics/EngineLog.cpp ${player_sources})
+        Source/Diagnostics/EngineLog.cpp ${player_only_sources})
     target_include_directories(CreationEnginePlayer PRIVATE Source third_party)
     target_compile_definitions(CreationEnginePlayer PRIVATE
         CE_STANDALONE_RUNTIME=1 CE_HAS_OPENXR=${CREATION_ENGINE_HAS_OPENXR}
@@ -1115,6 +1172,42 @@ if(WIN32)
         VERBATIM)
     creation_engine_stage_package_dlls(CreationEnginePlayer "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
     creation_engine_stage_package_dlls(CreationEnginePlayer "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+    # --- shared object library (see above) ---
+    add_library(creation_engine_shared_objects STATIC ${shared_runtime_sources})
+    set(juce_usage_modules juce_core juce_events juce_data_structures juce_graphics juce_gui_basics juce_gui_extra
+        juce_opengl juce_cryptography juce_audio_basics juce_audio_devices juce_audio_formats)
+    target_include_directories(creation_engine_shared_objects PRIVATE Source third_party
+        "${CMAKE_CURRENT_BINARY_DIR}/CreationEnginePlayer_artefacts/JuceLibraryCode")
+    foreach(juce_module IN LISTS juce_usage_modules)
+        target_include_directories(creation_engine_shared_objects SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::${juce_module},INTERFACE_INCLUDE_DIRECTORIES>")
+        target_compile_definitions(creation_engine_shared_objects PRIVATE "$<TARGET_PROPERTY:juce::${juce_module},INTERFACE_COMPILE_DEFINITIONS>")
+    endforeach()
+    target_compile_definitions(creation_engine_shared_objects PRIVATE
+        JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_STANDALONE_APPLICATION=1
+        JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0
+        JUCE_APPLICATION_NAME_STRING="DjehutiEngine" JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:CreationEnginePlayer,JUCE_VERSION>"
+        CE_HAS_OPENXR=${CREATION_ENGINE_HAS_OPENXR})
+    target_compile_options(creation_engine_shared_objects PRIVATE
+        "$<TARGET_PROPERTY:juce::juce_recommended_config_flags,INTERFACE_COMPILE_OPTIONS>"
+        "$<TARGET_PROPERTY:juce::juce_recommended_warning_flags,INTERFACE_COMPILE_OPTIONS>")
+    target_link_libraries(creation_engine_shared_objects PRIVATE
+        engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
+        node_system node_library_loader creation_suite_material_system creation_suite_asset_system
+        creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB)
+    if(CREATION_ENGINE_HAS_OPENXR)
+        target_include_directories(creation_engine_shared_objects PRIVATE ${CREATION_OPENXR_INCLUDE_DIR})
+    endif()
+    if(MSVC)
+        target_compile_options(creation_engine_shared_objects PRIVATE /MP1 /FS)
+    endif()
+    # The Editor takes the shared objects instead of compiling those sources itself.
+    get_target_property(editor_sources CreationEngineEditor SOURCES)
+    list(REMOVE_ITEM editor_sources ${shared_runtime_sources})
+    set_property(TARGET CreationEngineEditor PROPERTY SOURCES ${editor_sources})
+    # Ordinary static linking: the engine has no self-registering translation units, so only the objects a program uses are pulled.
+    foreach(shared_consumer IN ITEMS CreationEngineEditor CreationEnginePlayer)
+        target_link_libraries(${shared_consumer} PRIVATE creation_engine_shared_objects)
+    endforeach()
     set(player_native "")
     if(CREATION_ENGINE_HAS_OPENXR)
         target_include_directories(CreationEnginePlayer PRIVATE ${CREATION_OPENXR_INCLUDE_DIR})
@@ -1204,6 +1297,11 @@ if(Python3_Interpreter_FOUND)
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
             --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
     set_tests_properties(creation_engine_spatial_streaming PROPERTIES TIMEOUT 450 RUN_SERIAL TRUE)
+
+    add_test(NAME creation_engine_runtime_objects
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/ObjectIntegration.py"
+            --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+    set_tests_properties(creation_engine_runtime_objects PROPERTIES TIMEOUT 300 RUN_SERIAL TRUE)
 
     if(WIN32 OR DEFINED ENV{DISPLAY})
         add_test(NAME creation_engine_runtime_parity_desktop
@@ -1308,5 +1406,33 @@ include("${CREATION_ENGINE_SUITE_DIR}/shared/CMake/CreationSuiteBuildSettings.cm
 foreach(engine_program CreationEngineEditor CreationEngineServer CreationEnginePlayer)
     if(TARGET ${engine_program})
         creation_suite_use_vfs_service(${engine_program})
+    endif()
+endforeach()
+
+# --- Precompiled headers and Debug link speed (engine programs only) ------------------------------------------------------------
+# Source/EnginePch.h holds only stable headers (standard library + JUCE module headers). The pch files live in the build tree and
+# persist between normal incremental builds; they are rebuilt only if that header or a target's compile settings change.
+# JUCE's own module .cpp files must NOT see the precompiled header (they set up per-module include flags first), so they skip it.
+set(engine_pch_targets creation_engine_shared_objects CreationEngineEditor CreationEngineServer CreationEnginePlayer)
+set(juce_module_sources "")
+foreach(juce_module IN ITEMS juce_core juce_events juce_data_structures juce_graphics juce_gui_basics juce_gui_extra juce_opengl
+                              juce_cryptography juce_audio_basics juce_audio_devices juce_audio_formats)
+    if(TARGET juce::${juce_module})
+        get_target_property(module_sources juce::${juce_module} INTERFACE_JUCE_MODULE_SOURCES)
+        if(module_sources)
+            list(APPEND juce_module_sources ${module_sources})
+        endif()
+    endif()
+endforeach()
+foreach(engine_pch_target IN LISTS engine_pch_targets)
+    if(TARGET ${engine_pch_target})
+        target_precompile_headers(${engine_pch_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/Source/EnginePch.h")
+        if(juce_module_sources)
+            set_source_files_properties(${juce_module_sources} DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        endif()
+        if(MSVC AND NOT engine_pch_target STREQUAL "creation_engine_shared_objects")
+            # Faster Debug links: do not merge full type information into the PDB at link time (still incremental).
+            target_link_options(${engine_pch_target} PRIVATE "$<$<CONFIG:Debug>:/DEBUG:FASTLINK>")
+        endif()
     endif()
 endforeach()

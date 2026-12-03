@@ -57,6 +57,10 @@ public:
     using ReadModule = std::function<bool(const std::string&, std::string&)>;
     bool loadObjectBehaviorSource(const std::string& podId, const std::string& source,
                                   const ReadModule& readModule, std::string& error);
+    // A game plugin (Plugins/GamePlugins.h): a module loaded beside the object behaviors that receives every gameplay event, the
+    // simulation tick, and its own lifecycle hooks. Plugins load in the order given and unload with the behaviors.
+    bool loadGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule, std::string& error);
+    [[nodiscard]] const std::vector<std::string>& gamePlugins() const noexcept { return gamePlugins_; }
     std::int64_t dispatch(EngineFrustEvent event, std::int64_t argument = 0);
     void prepareLevel(std::int64_t tick);
     void releaseLevel(std::int64_t tick);
@@ -122,6 +126,51 @@ public:
         std::function<bool(const std::string&, std::int64_t, const std::string&, std::vector<Vertex>&&, std::vector<std::uint32_t>&&)> submit;
     };
     void setSpatialBindings(SpatialBindings bindings) { spatial_ = std::move(bindings); }
+
+    // Runtime objects: creating an instance of an authored object definition (its model, material, collider, behaviors and parts).
+    // Destroying uses the runtime-entity destroy binding above, which takes the parts of the object with it.
+    struct ObjectBindings {
+        std::function<std::string(const std::string&, double, double, double)> spawn;
+        std::function<std::vector<std::string>()> definitions; // the ids of every authored definition that can be spawned
+    };
+    // Players (Order 005, Phase 2). Keyed arrays written while "acting as" a player are that player's private state; a key
+    // starting with "my_" is also replicated to that player alone.
+    struct PlayerBindings {
+        std::function<bool(const std::string&)> scope;                 // act as this player until the request ends ("" = the world)
+        std::function<std::vector<std::string>()> list;                // every known player id
+        std::function<std::int64_t(const std::string&)> entity;        // a player's body, or -1
+        std::function<bool(const std::string&)> online;
+    };
+    void setPlayerBindings(PlayerBindings bindings) { players_ = std::move(bindings); }
+    void setObjectBindings(ObjectBindings bindings) { objects_ = std::move(bindings); }
+
+    // Client presentation (Order 005, Phase 3): what a client plugin can see and make. It reads what the server already replicates
+    // and creates decorative objects that exist only on this client; nothing here reaches the authoritative world.
+    struct ClientBindings {
+        std::function<std::int64_t(const std::string&)> appLength;                  // elements of a replicated value (1 for a scalar, -1 if absent)
+        std::function<double(const std::string&, std::int64_t)> appValue;            // element i of a replicated value
+        std::function<std::int64_t(const std::string&, double, double, double)> decorSpawn; // a local decorative object, or -1
+        std::function<bool(std::int64_t, double, double, double)> decorMove;
+        std::function<bool(std::int64_t)> decorDestroy;
+        std::function<std::int64_t()> decorCount;
+        std::function<double(std::int64_t)> playerPosition;                          // axis 0..2 of this client's own player
+        std::function<bool(const std::string&, double)> environment;                 // the outdoors: time_of_day, fog_density, overcast, enabled
+        // Runtime audio (Phase 6): positioned voices heard from the player's own camera, on buses the game can turn up or down.
+        std::function<std::int64_t(const std::string&, double, double, double)> audioPlay; // a voice for a game clip, or -1
+        std::function<bool(std::int64_t)> audioStop;
+        std::function<bool(std::int64_t, double, double, double)> audioMove;
+        std::function<bool(std::int64_t, const std::string&, double)> audioSet;     // gain, pitch, loop, spatial, min_distance, max_distance, bus
+        std::function<bool(const std::string&, double)> audioBus;                   // master, sfx, music, ambient, ui
+        std::function<std::int64_t()> audioVoices;
+        // Cinematic sequences (Phase 8): presentation-only direction of client objects and the camera.
+        std::function<bool(const std::string&, std::int64_t)> sequencePlay;  // name, end policy (0 hold, 1 restore, 2 loop)
+        std::function<bool()> sequenceStop;
+        std::function<bool()> sequencePlaying;
+        std::function<std::string()> sequencePoll;                            // next event the sequence raised, or ""
+    };
+    void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
+    // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.
+    void pluginEvent(const char* hook, std::int64_t tick) { callPluginHook(hook, -1, tick); }
 
     // Spatial bodies and absolute positions. A body is a place with its own gravity that surface frames stand on; the game defines
     // them (centre, extent, surface gravity), and defines them before the content that stands on them.
@@ -261,6 +310,27 @@ private:
     static double lodSkirtDepth(double baseSpacing, std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym,
                                 std::int64_t yp, std::int64_t zm, std::int64_t zp);
     SpatialBindings spatial_;
+    ObjectBindings objects_;
+    ClientBindings client_;
+    static std::int64_t clientAppLength(const char* key);
+    static double clientAppValue(const char* key, std::int64_t index);
+    static std::int64_t clientDecorSpawn(const char* definition, double x, double y, double z);
+    static bool clientDecorMove(std::int64_t handle, double x, double y, double z);
+    static bool clientDecorDestroy(std::int64_t handle);
+    static std::int64_t clientDecorCount();
+    static double clientPlayerPosition(std::int64_t axis);
+    static bool clientEnvironmentSet(const char* key, double value);
+    static std::int64_t clientAudioPlay(const char* clip, double x, double y, double z);
+    static bool clientAudioStop(std::int64_t handle);
+    static bool clientAudioMove(std::int64_t handle, double x, double y, double z);
+    static bool clientAudioSet(std::int64_t handle, const char* key, double value);
+    static bool clientAudioBus(const char* bus, double gain);
+    static std::int64_t clientAudioVoices();
+    static bool clientSequencePlay(const char* name, std::int64_t policy);
+    static bool clientSequenceStop();
+    static bool clientSequencePlaying();
+    static const char* clientSequencePoll();
+    PlayerBindings players_;
     ZoneBindings zones_;
     TerrainBindings terrain_;
 
@@ -366,6 +436,42 @@ private:
     static double physicsRaycastNormalX();
     static double physicsRaycastNormalY();
     static double physicsRaycastNormalZ();
+    // Runtime objects and physical interaction (Order 005, Phase 1).
+    static const char* spawnObject(const char* definition, double x, double y, double z);
+    static const char* entityInstanceId(std::int64_t entity);
+    static std::int64_t objectDefinitionCount();
+    static const char* objectDefinitionId(std::int64_t index);
+    static std::int64_t playerCount();
+    static const char* playerId(std::int64_t index);
+    static std::int64_t playerEntity(const char* player);
+    static bool playerOnline(const char* player);
+    // Act as this player ("" for the world) for the rest of the request: keyed and integer state then reads and writes theirs.
+    static bool scopePlayer(const char* player);
+    // Lists entities: writes up to `capacity` handles starting at `offset` and returns how many entities exist in all.
+    static std::int64_t entityList(std::int64_t offset, void* destination, std::int64_t capacity);
+    // Whole transform in the entity's own frame: position, euler rotation (radians), scale. Component index 0..8 reads one value.
+    static bool entitySetTransform(std::int64_t entity, double px, double py, double pz, double rx, double ry, double rz,
+                                   double sx, double sy, double sz);
+    static double entityTransform(std::int64_t entity, std::int64_t component);
+    // Overlap query. shape: 0 sphere (a = radius), 1 box (a, b, c = half extents, yaw turns it about +Y), 2 capsule (a = radius,
+    // b = half height of the straight part). Writes up to `capacity` entity handles into `destination` and returns how many.
+    static std::int64_t physicsOverlap(std::int64_t shape, double cx, double cy, double cz, double a, double b, double c, double yaw,
+                                       std::int64_t zone, bool includeSensors, void* destination, std::int64_t capacity);
+    // What is inside a volume (a sensor or any collider): every other body overlapping it now.
+    static std::int64_t physicsContents(std::int64_t volume, bool includeSensors, void* destination, std::int64_t capacity);
+    static bool physicsContains(std::int64_t container, std::int64_t inner);
+    static bool entityAttach(std::int64_t child, std::int64_t parent, double x, double y, double z, double rx, double ry, double rz);
+    static bool entityDetach(std::int64_t child);
+    // kind: 0 fixed, 1 hinge, 2 slider, 3 distance, 4 point. Returns the joint id (> 0) or -1.
+    static std::int64_t jointCreate(std::int64_t a, std::int64_t b, std::int64_t kind, double ax, double ay, double az, double dx,
+                                    double dy, double dz, double limitMin, double limitMax);
+    static bool jointDestroy(std::int64_t a, std::int64_t id);
+    // mode: 0 off, 1 velocity, 2 position.
+    static bool jointMotor(std::int64_t a, std::int64_t id, std::int64_t mode, double target, double force);
+    static bool jointServo(std::int64_t a, std::int64_t id, double goal, double speed, double force);
+    static bool jointAtGoal(std::int64_t a, std::int64_t id, double tolerance);
+    static double jointPosition(std::int64_t a, std::int64_t id);
+    static bool jointLive(std::int64_t a, std::int64_t id);
     [[nodiscard]] static std::string behaviorKey(const std::string& podId);
     [[nodiscard]] bool isBehaviorPaused(std::int64_t entityId) const;
     [[nodiscard]] std::vector<std::pair<std::int64_t, std::string>> attachedObjectBehaviors() const;
@@ -405,6 +511,8 @@ private:
     bool serverMode = false;
     std::unordered_map<std::int64_t, ObjectLifecycle> objectLifecycles;
     std::vector<std::string> moduleFaults_;
+    std::vector<std::string> gamePlugins_; // names, in load order
+    void callPluginHook(const char* hook, std::int64_t recipient, std::int64_t tick);
     void disableFaultedModule(const std::string& key, const creation::frust::InvocationFault& fault);
 };
 } // namespace ce::frust

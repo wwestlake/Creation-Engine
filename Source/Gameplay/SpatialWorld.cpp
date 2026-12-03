@@ -5,6 +5,7 @@
 #include "Scene/Components.h"
 #include "Scene/EngineSceneSerializer.h"
 #include "Scene/GeometryDocument.h"
+#include "Scene/ObjectDefinitions.h"
 
 #include <algorithm>
 #include <charconv>
@@ -509,6 +510,43 @@ juce::String SpatialWorld::Create(const juce::String& name, engine::DVec3 positi
     return id;
 }
 
+juce::String SpatialWorld::Spawn(const scene::ObjectDefinitionCatalog& catalog, const juce::String& definitionId,
+                                 engine::DVec3 position, juce::String& error)
+{
+    const auto time = Clock::now();
+    const auto region = Locate(position);
+    if (!region) { error = "The position is outside the world."; return {}; }
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        if (world_.Registry().view<const scene::RuntimeCreated>().size() >= maxRuntimeEntities
+            || (!cells_.contains(*region) && cells_.size() >= maxRegions)) {
+            error = "The world has reached its runtime object limit.";
+            return {};
+        }
+    }
+    auto made = scene::ObjectFactory::instantiate(world_, catalog, definitionId, engine::Vec3{}, error);
+    if (made.root == entt::null) return {};
+    std::lock_guard lock(world_.RegistryMutex());
+    auto& registry = world_.Registry();
+    const auto fail = [&](const char* why) {
+        error = why;
+        for (const auto entity : made.entities) if (registry.valid(entity)) world_.DestroyEntity(entity);
+        return juce::String{};
+    };
+    if (registry.view<const scene::RuntimeCreated>().size() + made.entities.size() > maxRuntimeEntities
+        || registry.view<const scene::InstanceId>().size() > maxResidentEntities)
+        return fail("The world has reached its runtime object limit.");
+    for (const auto entity : made.entities) registry.emplace_or_replace<scene::RuntimeCreated>(entity);
+    if (!zones_.PlaceLocked(registry, made.root, position)) return fail("The position is not inside a simulation zone.");
+    const auto id = registry.get<scene::InstanceId>(made.root).value;
+    for (const auto entity : made.entities) managed_.insert(registry.get<scene::InstanceId>(entity).value);
+    cells_.try_emplace(*region, Cell{Scene(), false, true});
+    created_ += made.entities.size();
+    createMicros_ += Micros(time);
+    ++generation_;
+    return id;
+}
+
 bool SpatialWorld::QueueDestroy(const juce::String& id)
 {
     std::lock_guard lock(world_.RegistryMutex());
@@ -526,14 +564,28 @@ void SpatialWorld::DestroyQueued(const Hooks& hooks)
             entity = Find(id);
         }
         if (entity == entt::null) continue;
-        if (hooks.removing) hooks.removing(Handle(entity));
+        // The object and every part parented under it (a spawned definition is a small hierarchy).
+        std::vector<entt::entity> doomed{entity};
+        {
+            std::lock_guard lock(world_.RegistryMutex());
+            const auto& registry = world_.Registry();
+            const auto parents = registry.view<const scene::Parent>();
+            for (std::size_t next = 0; next < doomed.size(); ++next)
+                for (const auto child : parents)
+                    if (parents.get<const scene::Parent>(child).value == doomed[next]
+                        && std::find(doomed.begin(), doomed.end(), child) == doomed.end())
+                        doomed.push_back(child);
+        }
+        for (const auto part : doomed) if (hooks.removing) hooks.removing(Handle(part));
         std::lock_guard lock(world_.RegistryMutex());
-        if (world_.Registry().valid(entity)) {
-            world_.Registry().destroy(entity);
-            managed_.erase(id);
+        for (auto it = doomed.rbegin(); it != doomed.rend(); ++it) {
+            if (!world_.Registry().valid(*it)) continue;
+            if (const auto* partId = world_.Registry().try_get<scene::InstanceId>(*it)) managed_.erase(partId->value);
+            world_.Registry().destroy(*it);
             ++destroyed_;
             ++generation_;
         }
+        managed_.erase(id);
     }
 }
 

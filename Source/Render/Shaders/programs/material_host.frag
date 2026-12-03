@@ -1,5 +1,6 @@
 #version 410 core
 #include "library/lighting.glsl"
+#include "library/environment.glsl"
 
 // Must match ce::kMaxPointLights (Source/Render/Scene/Light.h) — the
 // editable light list is capped at the same size as this array.
@@ -67,11 +68,12 @@ void main() {
     // Small constant ambient term so unlit-facing areas aren't pure black
     // until real image-based lighting exists (explicitly deferred) --
     // same as pbr_lit.frag, this is host/lighting policy, not material.
-    color += albedo * 0.03;
+    color += albedo * max(0.03, uEnvironmentAmbient);
 
     // Reinhard tonemap + gamma correction for display.
     color = color / (color + vec3(1.0));
     color = pow(color, vec3(1.0 / 2.2));
+    color = ApplyFog(color, vWorldPos, uCameraPos);
 
     fragColor = vec4(color, 1.0);
 }

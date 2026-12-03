@@ -194,6 +194,47 @@ juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world)
             entityNode.addChild(colliderNode, -1, nullptr);
         }
 
+        if (auto* attached = reg.try_get<physics::AttachedComponent>(entity))
+        {
+            juce::ValueTree node("Attached");
+            node.setProperty("parent", juce::String(attached->parentInstanceId), nullptr);
+            node.setProperty("x", attached->localX, nullptr);
+            node.setProperty("y", attached->localY, nullptr);
+            node.setProperty("z", attached->localZ, nullptr);
+            node.setProperty("rx", attached->localRotX, nullptr);
+            node.setProperty("ry", attached->localRotY, nullptr);
+            node.setProperty("rz", attached->localRotZ, nullptr);
+            node.setProperty("restore", static_cast<int>(attached->restoreMotion), nullptr);
+            node.setProperty("hadBody", attached->hadBody, nullptr);
+            entityNode.addChild(node, -1, nullptr);
+        }
+
+        if (auto* joints = reg.try_get<physics::JointComponent>(entity); joints != nullptr && !joints->joints.empty())
+        {
+            juce::ValueTree node("Joints");
+            node.setProperty("next", joints->nextId, nullptr);
+            for (const auto& spec : joints->joints)
+            {
+                juce::ValueTree joint("Joint");
+                joint.setProperty("id", spec.id, nullptr);
+                joint.setProperty("kind", static_cast<int>(spec.kind), nullptr);
+                joint.setProperty("other", juce::String(spec.other), nullptr);
+                joint.setProperty("ax", spec.anchorAX, nullptr); joint.setProperty("ay", spec.anchorAY, nullptr); joint.setProperty("az", spec.anchorAZ, nullptr);
+                joint.setProperty("bx", spec.anchorBX, nullptr); joint.setProperty("by", spec.anchorBY, nullptr); joint.setProperty("bz", spec.anchorBZ, nullptr);
+                joint.setProperty("dx", spec.axisX, nullptr); joint.setProperty("dy", spec.axisY, nullptr); joint.setProperty("dz", spec.axisZ, nullptr);
+                joint.setProperty("min", spec.limitMin, nullptr);
+                joint.setProperty("max", spec.limitMax, nullptr);
+                joint.setProperty("motor", static_cast<int>(spec.motor), nullptr);
+                joint.setProperty("target", spec.motorTarget, nullptr);
+                joint.setProperty("force", spec.motorForce, nullptr);
+                joint.setProperty("servoGoal", spec.servoGoal, nullptr);
+                joint.setProperty("servoSpeed", spec.servoSpeed, nullptr);
+                joint.setProperty("servoCommand", spec.servoCommand, nullptr);
+                node.addChild(joint, -1, nullptr);
+            }
+            entityNode.addChild(node, -1, nullptr);
+        }
+
         if (auto* behaviors = reg.try_get<BehaviorAttachments>(entity))
         {
             juce::ValueTree behaviorNode("Behaviors");
@@ -411,6 +452,49 @@ bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::Val
             collider.collisionLayer = static_cast<std::uint16_t>(static_cast<int>(colliderNode.getProperty("collisionLayer", 0)));
             collider.isSensor = static_cast<bool>(colliderNode.getProperty("isSensor", false));
             reg.emplace<physics::ColliderComponent>(entity, collider);
+        }
+
+        if (const auto node = entityNode.getChildWithName("Attached"); node.isValid())
+        {
+            physics::AttachedComponent attached;
+            attached.parentInstanceId = node.getProperty("parent").toString().toStdString();
+            attached.localX = static_cast<float>(node.getProperty("x", 0.0));
+            attached.localY = static_cast<float>(node.getProperty("y", 0.0));
+            attached.localZ = static_cast<float>(node.getProperty("z", 0.0));
+            attached.localRotX = static_cast<float>(node.getProperty("rx", 0.0));
+            attached.localRotY = static_cast<float>(node.getProperty("ry", 0.0));
+            attached.localRotZ = static_cast<float>(node.getProperty("rz", 0.0));
+            attached.restoreMotion = static_cast<physics::MotionType>(static_cast<int>(node.getProperty("restore", 2)));
+            attached.hadBody = static_cast<bool>(node.getProperty("hadBody", false));
+            reg.emplace<physics::AttachedComponent>(entity, attached);
+        }
+
+        if (const auto node = entityNode.getChildWithName("Joints"); node.isValid())
+        {
+            physics::JointComponent joints;
+            joints.nextId = static_cast<int>(node.getProperty("next", 1));
+            for (const auto joint : node)
+            {
+                if (!joint.hasType("Joint") || joints.joints.size() >= 32) continue;
+                physics::JointSpec spec;
+                spec.id = static_cast<int>(joint.getProperty("id", 0));
+                spec.kind = static_cast<physics::JointKind>(static_cast<int>(joint.getProperty("kind", 1)));
+                spec.other = joint.getProperty("other").toString().toStdString();
+                spec.anchorAX = static_cast<float>(joint.getProperty("ax", 0.0)); spec.anchorAY = static_cast<float>(joint.getProperty("ay", 0.0)); spec.anchorAZ = static_cast<float>(joint.getProperty("az", 0.0));
+                spec.anchorBX = static_cast<float>(joint.getProperty("bx", 0.0)); spec.anchorBY = static_cast<float>(joint.getProperty("by", 0.0)); spec.anchorBZ = static_cast<float>(joint.getProperty("bz", 0.0));
+                spec.axisX = static_cast<float>(joint.getProperty("dx", 0.0)); spec.axisY = static_cast<float>(joint.getProperty("dy", 1.0)); spec.axisZ = static_cast<float>(joint.getProperty("dz", 0.0));
+                spec.limitMin = static_cast<float>(joint.getProperty("min", 1.0));
+                spec.limitMax = static_cast<float>(joint.getProperty("max", -1.0));
+                spec.motor = static_cast<physics::JointMotorMode>(static_cast<int>(joint.getProperty("motor", 0)));
+                spec.motorTarget = static_cast<float>(joint.getProperty("target", 0.0));
+                spec.motorForce = static_cast<float>(joint.getProperty("force", 100.0));
+                spec.servoGoal = static_cast<float>(joint.getProperty("servoGoal", 0.0));
+                spec.servoSpeed = static_cast<float>(joint.getProperty("servoSpeed", 0.0));
+                spec.servoCommand = static_cast<float>(joint.getProperty("servoCommand", 0.0));
+                joints.nextId = std::max(joints.nextId, spec.id + 1);
+                joints.joints.push_back(spec);
+            }
+            if (!joints.joints.empty()) reg.emplace<physics::JointComponent>(entity, std::move(joints));
         }
 
         if (const auto behaviorsNode = entityNode.getChildWithName("Behaviors"); behaviorsNode.isValid())

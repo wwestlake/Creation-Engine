@@ -13,6 +13,8 @@
 
 #include "Physics/PhysicsWorld.h"
 
+namespace ce::scene { class ObjectDefinitionCatalog; }
+
 namespace ce::gameplay
 {
 class GameplayStore;
@@ -60,6 +62,11 @@ public:
     [[nodiscard]] std::uint64_t Generation() const noexcept { return generation_; }
 
     juce::String Create(const juce::String& name, engine::DVec3 position, const juce::String& behavior);
+    // Creates a runtime object from an authored definition (model, material, collider, behaviors and every child part) at an
+    // absolute position. Returns the root's instance id, or empty when the definition is unknown or a limit is reached.
+    juce::String Spawn(const scene::ObjectDefinitionCatalog& catalog, const juce::String& definitionId, engine::DVec3 position,
+                       juce::String& error);
+    // Destroys a runtime-created object and everything parented under it.
     bool QueueDestroy(const juce::String& entity);
     bool Transform(const juce::String& entity, engine::DVec3 position);
     bool SubmitSurface(const juce::String& entity, scene::GeometryData* data);

@@ -1,0 +1,166 @@
+manifest "{\"name\":\"object-fixture\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
+
+extern fn engine_current_object_entity() -> i64;
+extern fn engine_entity_find_by_name(name: String) -> i64;
+extern fn engine_entity_find_by_instance_id(id: String) -> i64;
+extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
+extern fn pod_get_variable_string(entity: i64, pod: String, key: String) -> String;
+extern fn pod_set_variable_string(entity: i64, pod: String, key: String, value: String) -> i64;
+extern fn engine_runtime_entity_destroy(id: String) -> bool;
+extern fn engine_runtime_entity_move(id: String, x: f64, y: f64, z: f64) -> bool;
+extern fn engine_runtime_entity_position(id: String, axis: i64) -> f64;
+extern fn engine_object_spawn(definition: String, x: f64, y: f64, z: f64) -> String;
+extern fn engine_physics_overlap(shape: i64, cx: f64, cy: f64, cz: f64, a: f64, b: f64, c: f64, yaw: f64, zone: i64, include_sensors: bool, dest: Array<i64, 16>, capacity: i64) -> i64;
+extern fn engine_physics_contents(volume: i64, include_sensors: bool, dest: Array<i64, 16>, capacity: i64) -> i64;
+extern fn engine_physics_contains(container: i64, inner: i64) -> bool;
+extern fn engine_entity_attach(child: i64, parent: i64, x: f64, y: f64, z: f64, rx: f64, ry: f64, rz: f64) -> bool;
+extern fn engine_entity_detach(child: i64) -> bool;
+extern fn engine_joint_create(a: i64, b: i64, kind: i64, ax: f64, ay: f64, az: f64, dx: f64, dy: f64, dz: f64, limit_min: f64, limit_max: f64) -> i64;
+extern fn engine_joint_destroy(a: i64, id: i64) -> bool;
+extern fn engine_joint_position(a: i64, id: i64) -> f64;
+extern fn engine_joint_servo(a: i64, id: i64, goal: f64, speed: f64, force: f64) -> bool;
+extern fn engine_joint_at_goal(a: i64, id: i64, tolerance: f64) -> bool;
+extern fn engine_joint_live(a: i64, id: i64) -> bool;
+extern fn engine_gameplay_write_ints(key: String, values: Vector<i64>) -> bool;
+extern fn engine_gameplay_write_floats(key: String, values: Vector<f32>) -> bool;
+extern fn engine_gameplay_player_id() -> String;
+extern fn engine_gameplay_scope_player(player: String) -> bool;
+extern fn engine_player_count() -> i64;
+extern fn engine_player_online(player: String) -> bool;
+extern fn engine_player_entity(player: String) -> i64;
+extern fn engine_object_definition_count() -> i64;
+extern fn engine_entity_list(offset: i64, dest: Array<i64, 16>, capacity: i64) -> i64;
+extern fn engine_entity_set_transform(entity: i64, px: f64, py: f64, pz: f64, rx: f64, ry: f64, rz: f64, sx: f64, sy: f64, sz: f64) -> bool;
+extern fn engine_entity_transform(entity: i64, part: i64) -> f64;
+
+fn flag(value: bool) -> i64 = { if (value) { 1 } else { 0 } }
+
+fn remember(hub: i64, key: String, id: String) -> i64 = {
+    pod_set_variable_string(hub, "obj", key, id)
+}
+
+fn recall(key: String) -> String = {
+    pod_get_variable_string(engine_entity_find_by_name("Spawn"), "obj", key)
+}
+
+fn ent(key: String) -> i64 = { engine_entity_find_by_instance_id(recall(key)) }
+
+fn make_joint() -> i64 = {
+    let joint = engine_joint_create(ent("beam"), ent("door"), 1, 20.0, 5.0, 0.0, 0.0, 0.0, 1.0, 0.0 - 0.5, 0.5);
+    engine_gameplay_publish_int("joint_id", joint)
+}
+
+fn spawn_everything(hub: i64) -> i64 = {
+    remember(hub, "crate", engine_object_spawn("crate", 0.0, 3.0, 0.0));
+    remember(hub, "volume", engine_object_spawn("volume", 8.0, 1.0, 0.0));
+    remember(hub, "inside", engine_object_spawn("pallet", 8.0, 1.0, 0.0));
+    remember(hub, "outside", engine_object_spawn("pallet", 14.0, 1.0, 0.0));
+    remember(hub, "carrier", engine_object_spawn("carrier", 0.0, 6.0, 8.0));
+    remember(hub, "load", engine_object_spawn("crate", 0.0, 7.0, 8.0));
+    remember(hub, "beam", engine_object_spawn("beam", 20.0, 5.0, 0.0));
+    remember(hub, "door", engine_object_spawn("door", 22.0, 5.0, 0.0));
+    make_joint();
+    engine_gameplay_publish_int("spawned", 1)
+}
+
+fn query_world() -> i64 = {
+    let mut found: Array<i64, 16> = Array::new();
+    let solid = engine_physics_overlap(0, 8.0, 1.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0, false, found, 16);
+    let sensed = engine_physics_overlap(0, 8.0, 1.0, 0.0, 1.5, 0.0, 0.0, 0.0, 0, true, found, 16);
+    let boxed = engine_physics_overlap(1, 14.0, 1.0, 0.0, 0.6, 0.6, 0.6, 0.5, 0, false, found, 16);
+    let inside = engine_physics_contents(ent("volume"), false, found, 16);
+    engine_gameplay_publish_int("overlap_solid", solid);
+    engine_gameplay_publish_int("overlap_sensor", sensed);
+    engine_gameplay_publish_int("overlap_box", boxed);
+    engine_gameplay_publish_int("contents", inside);
+    engine_gameplay_publish_int("contains_inside", flag(engine_physics_contains(ent("volume"), ent("inside"))));
+    engine_gameplay_publish_int("contains_outside", flag(engine_physics_contains(ent("volume"), ent("outside"))));
+    engine_gameplay_publish_int("crate_y_mm", (engine_runtime_entity_position(recall("crate"), 1) * 1000.0) as i64)
+}
+
+fn attach_load() -> i64 = {
+    engine_gameplay_publish_int("attached", flag(engine_entity_attach(ent("load"), ent("carrier"), 0.0, 1.5, 0.0, 0.0, 0.0, 0.0)))
+}
+
+fn report() -> i64 = {
+    engine_gameplay_publish_int("load_x_mm", (engine_runtime_entity_position(recall("load"), 0) * 1000.0) as i64);
+    engine_gameplay_publish_int("load_y_mm", (engine_runtime_entity_position(recall("load"), 1) * 1000.0) as i64);
+    engine_gameplay_publish_int("carrier_x_mm", (engine_runtime_entity_position(recall("carrier"), 0) * 1000.0) as i64);
+    engine_gameplay_publish_int("joint_live", flag(engine_joint_live(ent("beam"), 1)));
+    engine_gameplay_publish_int("servo_at_goal", flag(engine_joint_at_goal(ent("beam"), 1, 0.02)));
+    engine_gameplay_publish_int("joint_mrad", (engine_joint_position(ent("beam"), 1) * 1000.0) as i64);
+    engine_gameplay_publish_int("door_y_mm", (engine_runtime_entity_position(recall("door"), 1) * 1000.0) as i64);
+    engine_gameplay_publish_int("reports", 1)
+}
+
+// The requester's own private state: an inventory (item, count pairs) and stats, shown to that player only.
+fn stock_inventory(base: i64) -> i64 = {
+    let mut items: Vector<i64> = Vector::new();
+    items.push(base); items.push(3); items.push(base + 1); items.push(1);
+    engine_gameplay_write_ints("my_inventory", items);
+    let mut stats: Vector<f32> = Vector::new();
+    stats.push(100.0); stats.push(42.5);
+    engine_gameplay_write_floats("my_stats", stats);
+    // Not owner-visible (no my_ prefix): stays on the server.
+    let mut secret: Vector<i64> = Vector::new();
+    secret.push(99);
+    engine_gameplay_write_ints("server_only", secret);
+    engine_gameplay_publish_int("stocked", 1)
+}
+
+// A server script acting on another player: give bob a gift by scoping to his state.
+fn grant_to(player: String) -> i64 = {
+    let me = engine_gameplay_player_id();
+    if (engine_gameplay_scope_player(player)) {
+        let mut gift: Vector<i64> = Vector::new();
+        gift.push(777);
+        engine_gameplay_write_ints("my_gift", gift);
+        engine_gameplay_scope_player(me);
+        1
+    } else { 0 }
+}
+
+fn census() -> i64 = {
+    let mut list: Array<i64, 16> = Array::new();
+    let crate = ent("crate");
+    engine_entity_set_transform(crate, 40.0, 3.0, 4.0, 0.0, 1.0, 0.0, 2.0, 2.0, 2.0);
+    engine_gameplay_publish_int("players", engine_player_count());
+    engine_gameplay_publish_int("bob_online", flag(engine_player_online("bob")));
+    engine_gameplay_publish_int("bob_entity", flag(engine_player_entity("bob") >= 0));
+    engine_gameplay_publish_int("definitions", engine_object_definition_count());
+    engine_gameplay_publish_int("entities", engine_entity_list(0, list, 16));
+    engine_gameplay_publish_int("moved_x_mm", (engine_entity_transform(crate, 0) * 1000.0) as i64);
+    engine_gameplay_publish_int("moved_ry_mm", (engine_entity_transform(crate, 4) * 1000.0) as i64);
+    engine_gameplay_publish_int("moved_sx_mm", (engine_entity_transform(crate, 6) * 1000.0) as i64);
+    engine_gameplay_publish_int("census", 1)
+}
+
+pub fn on_gameplay_request(tick: i64) -> i64 = {
+    let receiver = engine_current_object_entity();
+    if (receiver == engine_entity_find_by_name("Spawn")) { spawn_everything(receiver); tick } else {
+        if (receiver == engine_entity_find_by_name("Query")) { query_world(); tick } else {
+            if (receiver == engine_entity_find_by_name("Attach")) { attach_load(); tick } else {
+                if (receiver == engine_entity_find_by_name("Move")) {
+                    engine_runtime_entity_move(recall("carrier"), 5.0, 6.0, 8.0);
+                    tick
+                } else {
+                    if (receiver == engine_entity_find_by_name("Joint")) { make_joint(); tick } else {
+                        if (receiver == engine_entity_find_by_name("Report")) { report(); tick } else {
+                            if (receiver == engine_entity_find_by_name("Inventory")) { stock_inventory(10); tick } else {
+                            if (receiver == engine_entity_find_by_name("Grant")) { grant_to("bob"); engine_gameplay_publish_int("granted", 1); tick } else {
+                            if (receiver == engine_entity_find_by_name("Servo")) { engine_joint_servo(ent("beam"), 1, 0.4, 0.5, 100000.0); tick } else {
+                            if (receiver == engine_entity_find_by_name("Census")) { census(); tick } else {
+                            if (receiver == engine_entity_find_by_name("Destroy")) {
+                                engine_runtime_entity_destroy(recall("crate"));
+                                engine_runtime_entity_destroy(recall("door"));
+                                engine_gameplay_publish_int("destroyed", 1);
+                                tick
+                            } else { tick }
+                            } } } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

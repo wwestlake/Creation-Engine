@@ -23,7 +23,7 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
         engine::DVec3 origin;
         if (!tick || !count || !scene || !entity || !DecodeOrigin(Get(message, "origin"), origin)) return false;
         spatialAssembly_ = Assembly{*base, *tick, static_cast<int>(*count), 0, 0, *scene, *entity, Get(message, "origin"), {},
-                                    Clock::now() + std::chrono::seconds(8)};
+                                    Clock::now() + std::chrono::seconds(spatialSyncSeconds(static_cast<int>(*count)))};
         connectDeadline_ = spatialAssembly_->deadline;
         return true;
     }
@@ -69,7 +69,7 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
             const auto id = entity.getProperty("instanceId").toString();
             const auto ordinal = static_cast<juce::int64>(entity.getProperty("id", -1));
             if (!Identifier(id, 128) || ordinal < 0 || !identities.insert(id).second
-                || !ordinals.insert(ordinal).second || entities.getNumChildren() >= maximumEntities) return false;
+                || !ordinals.insert(ordinal).second || entities.getNumChildren() >= maximumSpatialEntities) return false;
             entities.appendChild(entity.createCopy(), nullptr);
         }
         for (auto& [id, pose] : records)

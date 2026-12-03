@@ -1,0 +1,1 @@
+{"name":"rules","version":"1.0.0","side":"server","module":"rules.frust","requires":["shared-marker"],"capabilities":["engine_gameplay_publish_int"]}

@@ -1,0 +1,21 @@
+<CreationEngineScene>
+  <Entities>
+    <Entity id="1" instanceId="driver-a" name="Driver A" possessionPlayerSlotId="slot-a"><Transform posX="0" posY="1" posZ="-8" /></Entity>
+    <Entity id="2" instanceId="spawn-marker" name="Spawn"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="3" instanceId="query-marker" name="Query"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="4" instanceId="attach-marker" name="Attach"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="5" instanceId="move-marker" name="Move"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="6" instanceId="joint-marker" name="Joint"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="7" instanceId="report-marker" name="Report"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="8" instanceId="destroy-marker" name="Destroy"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="10" instanceId="driver-b" name="Driver B" possessionPlayerSlotId="slot-b"><Transform posX="2" posY="1" posZ="-8" /></Entity>
+    <Entity id="11" instanceId="inventory-marker" name="Inventory"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="12" instanceId="grant-marker" name="Grant"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="14" instanceId="servo-marker" name="Servo"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="13" instanceId="census-marker" name="Census"><Transform posX="0" posY="1" posZ="-8" /><Behaviors><Behavior podId="gameplay-probe" /></Behaviors></Entity>
+    <Entity id="9" instanceId="ground" name="Ground">
+      <Transform posX="0" posY="-0.5" posZ="0" />
+      <RigidBody motionType="0" /><Collider shape="0" halfExtentX="30" halfExtentY="0.5" halfExtentZ="30" />
+    </Entity>
+  </Entities>
+</CreationEngineScene>

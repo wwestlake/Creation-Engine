@@ -177,9 +177,9 @@ String propertyType(const String& key)
         "padding","margin","gap","columns","fontSize","radii","borderWidth","opacity","minimum","maximum","value",
         "left","top","right","bottom","rowHeight","index","selectedIndex"};
     static const juce::StringArray booleans{"visible","enabled","clip","relative","checked","modal","controlsInput",
-        "autoWidth","autoHeight","virtualKeyboard"};
+        "autoWidth","autoHeight","virtualKeyboard","dropTarget"};
     static const juce::StringArray strings{"text","placeholder","layout","align","group","background","foreground",
-        "border","request","target","description","tab","class","valueText","tooltip"};
+        "border","request","target","description","tab","class","valueText","tooltip","dragPayload"};
     if (numbers.contains(key)) return "number";
     if (booleans.contains(key)) return "bool";
     if (strings.contains(key)) return "text";

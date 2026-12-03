@@ -145,6 +145,30 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
             return false;
         }
     });
+    frust_.setPlayerBindings({
+        [this](const std::string& player) {
+            const juce::String id(player);
+            if (!id.isEmpty() && !players_.contains(id)) return false;
+            currentPlayer_ = id; // restored when the request's dispatch ends
+            return true;
+        },
+        [this] {
+            std::vector<std::string> ids;
+            for (const auto& [id, player] : players_) { (void)player; ids.push_back(id.toStdString()); }
+            return ids;
+        },
+        [this](const std::string& player) -> std::int64_t {
+            const auto found = players_.find(juce::String(player));
+            if (found == players_.end() || found->second.entityId.isEmpty()) return -1;
+            std::lock_guard lock(world_.RegistryMutex());
+            return Handle(Find(world_.Registry(), found->second.entityId));
+        },
+        [this](const std::string& player) {
+            return std::any_of(clients_.begin(), clients_.end(), [&](const auto& entry) {
+                return entry.first != 0 && entry.second.identity.playerId == juce::String(player);
+            });
+        }
+    });
     frust_.setKeyedBindings({
         [this](const auto& key, auto kind, auto&& bytes, auto publish) { return WriteKeyed(juce::String(key), kind, std::move(bytes), publish); },
         [this](const auto& key, auto kind, auto* out, auto capacity) { return ReadKeyed(juce::String(key), kind, out, capacity); },
@@ -213,6 +237,8 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     if (runner_.IsPlaying()) return false;
     error_.clear();
     terrain_.reset();
+    objects_ = {};
+    if (source.readObjectDefinitions && !source.readObjectDefinitions(objects_, error_)) return false;
     terrainEdits_.clear();
     terrainStale_.clear();
     vr_=source.game.vr;
@@ -754,11 +780,15 @@ bool WorldSession::ApplyRequest(const Client& client, const Request& request)
     return true;
 }
 
+juce::String WorldSession::ApplicationKeyFor(const juce::String& player, const juce::String& key) const
+{
+    return player.isEmpty() ? "world." + key : "player." + juce::String(player.length()) + "." + player + "." + key;
+}
+
 juce::String WorldSession::ApplicationKey(const juce::String& key) const
 {
     if (!Identifier(key, 64)) return {};
-    return currentPlayer_.isEmpty() ? "world." + key
-        : "player." + juce::String(currentPlayer_.length()) + "." + currentPlayer_ + "." + key;
+    return ApplicationKeyFor(currentPlayer_, key);
 }
 
 bool WorldSession::SetApplication(const juce::String& key, std::int64_t value, bool replicate)
@@ -780,6 +810,38 @@ std::int64_t WorldSession::GetApplication(const juce::String& key) const
 {
     const auto found = persistent_.find(ApplicationKey(key));
     return found == persistent_.end() ? 0 : found->second;
+}
+
+namespace
+{
+constexpr std::size_t maximumPrivateElements = 256;
+constexpr std::size_t maximumApplicationKeys = 64;
+bool OwnerVisible(const juce::String& key) { return key.startsWith("my_"); }
+} // namespace
+
+Message WorldSession::WithPrivateState(const Message& shared, const juce::String& player) const
+{
+    auto result = Object();
+    if (const auto* source = shared.getDynamicObject())
+        for (const auto& property : source->getProperties()) result.getDynamicObject()->setProperty(property.name, property.value);
+    const auto prefix = ApplicationKeyFor(player, {});
+    for (auto it = keyed_.lower_bound(prefix); it != keyed_.end() && it->first.startsWith(prefix); ++it) {
+        const auto key = it->first.substring(prefix.length());
+        if (!OwnerVisible(key) || result.getDynamicObject()->getProperties().size() >= maximumApplicationKeys) continue;
+        const auto& array = it->second;
+        juce::Array<juce::var> list;
+        if (array.kind == StoredArray::floats) {
+            std::vector<float> values(array.Count());
+            std::memcpy(values.data(), array.bytes.data(), array.bytes.size());
+            for (const auto value : values) list.add(juce::var(static_cast<double>(value)));
+        } else {
+            std::vector<std::int64_t> values(array.Count());
+            std::memcpy(values.data(), array.bytes.data(), array.bytes.size());
+            for (const auto value : values) list.add(juce::var(static_cast<juce::int64>(value)));
+        }
+        result.getDynamicObject()->setProperty(key, juce::var(list));
+    }
+    return result;
 }
 
 bool WorldSession::WriteKeyed(const juce::String& key, std::int64_t kind, std::vector<std::uint8_t>&& bytes, bool publish)
@@ -807,6 +869,20 @@ bool WorldSession::WriteKeyed(const juce::String& key, std::int64_t kind, std::v
 
     const auto scoped = ApplicationKey(key);
     if (scoped.isEmpty() || array.Count() > maximumKeyedElements) return false;
+    if (OwnerVisible(key)) {
+        // Replicated to the owner with every state message: small, finite, and within the client's field budget.
+        if (currentPlayer_.isEmpty() || array.Count() > maximumPrivateElements) return false;
+        if (array.kind == StoredArray::floats) {
+            std::vector<float> values(array.Count());
+            std::memcpy(values.data(), array.bytes.data(), array.bytes.size());
+            for (const auto value : values) if (!std::isfinite(value)) return false;
+        }
+        std::size_t owned = 0;
+        const auto prefix = ApplicationKeyFor(currentPlayer_, {});
+        for (auto it = keyed_.lower_bound(prefix); it != keyed_.end() && it->first.startsWith(prefix); ++it)
+            if (OwnerVisible(it->first.substring(prefix.length())) && it->first != scoped) ++owned;
+        if (published_.size() + publishedArrays_.size() + owned + 1 > maximumApplicationKeys) return false;
+    }
     const auto found = keyed_.find(scoped);
     const std::size_t existing = found == keyed_.end() ? 0 : found->second.bytes.size();
     if ((found == keyed_.end() && keyed_.size() >= maximumKeyedArrays)

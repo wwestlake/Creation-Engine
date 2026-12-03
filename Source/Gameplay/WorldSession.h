@@ -4,6 +4,7 @@
 #include "GameplayTransport.h"
 #include "VrProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
+#include "Scene/ObjectDefinitions.h"
 #include "engine/job_scheduler.h"
 #include "engine/math.h"
 #include "engine/terrain_volume.h"
@@ -157,6 +158,7 @@ private:
     bool SetApplication(const juce::String& key, std::int64_t value, bool replicate);
     std::int64_t GetApplication(const juce::String& key) const;
     juce::String ApplicationKey(const juce::String& key) const;
+    juce::String ApplicationKeyFor(const juce::String& player, const juce::String& key) const;
     bool WriteKeyed(const juce::String& key, std::int64_t kind, std::vector<std::uint8_t>&& bytes, bool publish);
     std::int64_t ReadKeyed(const juce::String& key, std::int64_t kind, std::uint8_t* out, std::int64_t capacity) const;
     std::int64_t KeyedLength(const juce::String& key) const;
@@ -164,6 +166,8 @@ private:
     // Takes the keyed arrays a checkpoint should write now (those changed, within its row and byte budget) and erasures.
     void TakeKeyedForCheckpoint(Checkpoint& checkpoint);
     void BindPlayers();
+    // The application object sent to one player: what is published to everyone, plus that player's own "my_" keyed arrays.
+    [[nodiscard]] Message WithPrivateState(const Message& shared, const juce::String& player) const;
     void BindSpatial();
     void BindTerrain();
     // The authored terrain this world edits (engine_terrain_load): its volume, the log of authoritative edits that persists it,
@@ -204,6 +208,8 @@ private:
     struct GeometryDraft { juce::String entity; std::int64_t kind; scene::GeometryData data; };
     std::optional<GeometryDraft> draft_;
     bool addedRuntimeEntities_ = false;
+    // The game's authored object definitions: what engine_object_spawn can create.
+    scene::ObjectDefinitionCatalog objects_;
     std::map<ConnectionId, Client> clients_;
     std::vector<CharacterInput> characterInputs_;
     std::map<juce::String, PlayerState> players_;

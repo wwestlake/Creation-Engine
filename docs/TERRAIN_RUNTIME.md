@@ -28,7 +28,7 @@ The result is ordinary scene content. The Editor, the Player and the Server load
 
 An edit is `TerrainVolume::Apply`, the same validated path as the editor's brush: a refused edit (radius, strength or material out of range) changes nothing. An accepted one:
 
-1. is appended to the world's edit log, a keyed `i64` array (`terrain_edits`, 8 words per edit, doubles as bits) that persists with the checkpoint, at most 100,000 edits;
+1. is appended to the world's edit log, a keyed `i64` array (8 words per edit, doubles as bits) that persists with the checkpoint, stored in segments of 4,096 edits (`terrain_edits_<n>`, one keyed array each, so an edit rewrites only the newest segment), at most 1,000,000 edits;
 2. queues a rebuild of exactly the chunks it touched on the job workers (`scene::BuildFieldGeometry`, the function the editor and `engine_field_mesh` use);
 3. installs each result with `SubmitSurface` / `SubmitCollider`, which replaces the entity's surface and its collision body and replicates the new surface to clients.
 
@@ -42,7 +42,7 @@ The Pod loads the terrain, publishes where each player stands and what the volum
 
 ## Limits found while building it
 
-- **Whole-view synchronization is capped at 4 MiB** (`maximumSpatialSyncBytes`). Baked geometry replicates as the entities' document text, about 70 KB per chunk of 16 cells. The first demonstration terrain, 128 chunks of 1 m cells (5.7 MB of scene), could not be sent to one client; the Debug client also stopped servicing the network for seconds while it assembled a view that large, and the server dropped it. The demonstration is 16 chunks of 2 m cells (1.4 MB), small enough to replicate whole. A larger terrain needs a smaller interest (region size and stream radius) so that each view stays under the cap; replicating compact chunk geometry instead of document text is the engine work that removes the limit.
+- **View synchronization** (Order 005, Phase 4). A client's view used to be capped at 4 MiB and 512 entities because baked geometry replicated as exact floats in the document text (about 70 KB per chunk of 16 cells). A chunk's surface now reaches a client in a compact form (`GeometryEncoding::compact`: exact positions and uvs, octahedral 16-bit normals, byte material ids and weights summing to 255, 16-bit indices, deflated; about a quarter of the size on a smooth surface, 4.1x measured by `creation_engine_geometry_codec`), persistence keeps the exact form, and the view limits are 64 MiB, 5,600 pieces and 8,192 entities, with a synchronization deadline that grows with its size (`spatialSyncSeconds`). A very large terrain still replicates its geometry; replicating only the volume's edits and regenerating geometry on each client is the remaining engine work (backlog).
 - **Region churn costs.** At 32 m regions with a radius of 1 the server loaded and unloaded regions continuously as a player walked, one tick took up to 2 s (Debug) and clients fell behind. At 64 m regions the whole demonstration terrain is always in view and crossing a boundary loads nothing.
 - A client now **drops a late piece of a superseded synchronization** instead of treating it as malformed (`SpatialClientSync.cpp`); with large views the world keeps loading regions while one is being sent.
 - A character's collision follows the rebuilt mesh, but ground that rises through a character standing on it leaves the capsule embedded; build up the ground beside a character, not under it.

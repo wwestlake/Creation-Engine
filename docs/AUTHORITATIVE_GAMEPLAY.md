@@ -82,3 +82,26 @@ Authoritative Pods can read `engine_runtime_is_server` and access `engine_gamepl
 The existing `runtime.inspect` diagnostics include active connections, admission and replication counters, provider revision, checkpoint results and tick timing. Existing portable persistence queries can inspect the native gameplay session with developer credentials. The normal Developer API remains bound to its own loopback transport.
 
 The automated test launches a real dedicated server and two independent client processes with authored player slots, an attached FRust Pod and a dynamic Jolt body. It covers local play, admission, duplicate and malformed messages, cross-client movement, physical interaction, reconnection, graceful restart and process termination before an uncommitted checkpoint. Movement observation timing includes the simulation and polling interval.
+
+## Runtime objects, physical interaction and private player state (Order 005, Phases 1-2)
+
+Runtime objects: `engine_object_spawn(definition, x, y, z) -> String` creates an authored object definition (parts, collider,
+behaviors) and returns its instance id; `engine_runtime_entity_destroy(id)` removes it and its parts.
+`engine_object_definition_count()` / `engine_object_definition_id(i)` list what can be spawned.
+
+Physics: `engine_physics_overlap(shape, cx, cy, cz, a, b, c, yaw, zone, include_sensors, Array<i64, N>, capacity) -> i64`
+(shape 0 sphere / 1 box / 2 capsule), `engine_physics_contents(volume, include_sensors, Array<i64, N>, capacity)`,
+`engine_physics_contains(container, inner)`, `engine_entity_attach(child, parent, x, y, z, rx, ry, rz)` / `engine_entity_detach`,
+`engine_joint_create(a, b, kind, ax, ay, az, dx, dy, dz, min, max) -> id` (0 fixed, 1 hinge, 2 slider, 3 distance, 4 point),
+`engine_joint_destroy`, `engine_joint_motor(a, id, mode, target, force)`, `engine_joint_position`, `engine_joint_live`.
+Attachments and joints persist and stream with their entities.
+
+Enumeration and transforms: `engine_entity_list(offset, Array<i64, N>, capacity) -> total`, `engine_entity_instance_id(entity)`,
+`engine_entity_set_transform(entity, p xyz, euler xyz, scale xyz)`, `engine_entity_transform(entity, 0..8)`,
+`engine_player_count()`, `engine_player_id(i)`, `engine_player_entity(player)`, `engine_player_online(player)`.
+
+Private player state: keyed arrays are stored per player (the requester's, or another player's after
+`engine_gameplay_scope_player(player)`, which lasts for the rest of the request). A key beginning `my_` (at most 256 elements, 64
+fields in all) is replicated to that player alone and never to anyone else; other keys stay on the server. The client UI reads
+arrays as `published.<key>.<index>` and `published.<key>.length`. UI nodes with `dragPayload` can be dropped on nodes with
+`dropTarget`; the target's `drop` handler receives `{source, payload}`.
