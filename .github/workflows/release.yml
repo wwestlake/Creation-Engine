@@ -218,6 +218,15 @@ jobs:
         run: |
           # Editor + the runtime templates (which build the Player and Server and stage them for "export game").
           cmake --build build --config Release --target CreationEngineEditor CreationEngineDistributionTemplates
+          if ($LASTEXITCODE -ne 0) {
+            # Diagnostics: relink only the Editor with the linker's library-search trace and show why juce_core.obj is loaded twice.
+            cmake --build build --config Release --target CreationEngineEditor -- /v:d > "$env:RUNNER_TEMP\relink.log" 2>&1
+            $log = Get-Content "$env:RUNNER_TEMP\relink.log"
+            $idx = 0..($log.Count - 1) | Where-Object { $log[$_] -match 'Loaded .*asset_system.*juce_core' } | Select-Object -First 1
+            if ($null -ne $idx) { $log[([Math]::Max(0, $idx - 25))..([Math]::Min($log.Count - 1, $idx + 3))] | ForEach-Object { Write-Host "RELINK: $_" } }
+            else { Write-Host "RELINK: no 'Loaded ...asset_system...juce_core' line found"; $log | Select-String 'VERBOSE|Searching|Loaded' | Select-Object -First 40 | ForEach-Object { Write-Host "RELINK: $_" } }
+            exit 1
+          }
 
       - name: Make sure Inno Setup 6 is available
         shell: pwsh
