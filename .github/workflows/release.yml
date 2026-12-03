@@ -211,7 +211,7 @@ jobs:
           # installed LLVM (from the S3 cache after the first run), so
           # scripting stays on for real -- FRust is meant to be in every
           # app, not disabled to dodge an LLVM build.
-          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release "-DFRUST_VCPKG_INSTALLED_DIR=$PWD\vcpkg_installed\x64-windows" -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_OPENXR_SHARED_DEPS_ROOT=$env:RUNNER_TEMP\deps\x64-windows" "-DCREATION_ENGINE_ZLIB_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_ENGINE_IXWEBSOCKET_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DJolt_DIR=$env:RUNNER_TEMP\deps\x64-windows-static-md\share\Jolt" "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_SUITE_VFS_SERVICE_VERSION=${{ steps.classify.outputs.version }}" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release "-DCE_WINFLEXBISON_DIR=C:/tools/winflexbison" "-DFRUST_VCPKG_INSTALLED_DIR=$PWD\vcpkg_installed\x64-windows" -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_OPENXR_SHARED_DEPS_ROOT=$env:RUNNER_TEMP\deps\x64-windows" "-DCREATION_ENGINE_ZLIB_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_ENGINE_IXWEBSOCKET_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DJolt_DIR=$env:RUNNER_TEMP\deps\x64-windows-static-md\share\Jolt" "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_SUITE_VFS_SERVICE_VERSION=${{ steps.classify.outputs.version }}" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
 
       - name: Build the Engine, Player and Server (Release) and the distribution templates
         shell: pwsh
