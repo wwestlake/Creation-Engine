@@ -170,6 +170,19 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "prerelease=$prerelease"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "suffix=$suffix"
 
+      - name: Install the OpenXR SDK (vcpkg, separate install root)
+        shell: pwsh
+        run: |
+          # Engine's CMake requires the OpenXR loader and jsoncpp (locally at ..\..\openxr-deps). Installed here with the runner's
+          # vcpkg in CLASSIC mode from a folder that has no vcpkg.json, into its own root: the Engine's manifest (and LLVM) is never
+          # touched (AGENTS.md LLVM rule).
+          $root = Join-Path $env:RUNNER_TEMP "openxr-deps"
+          Push-Location $env:RUNNER_TEMP
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openxr-loader:x64-windows jsoncpp:x64-windows "--x-install-root=$root"
+          if ($LASTEXITCODE -ne 0) { throw "Could not install the OpenXR SDK." }
+          Pop-Location
+          if (-not (Test-Path "$root\x64-windows\include\openxr\openxr.h")) { throw "OpenXR headers missing after install." }
+
       - name: Configure CMake
         shell: pwsh
         run: |
@@ -177,7 +190,7 @@ jobs:
           # installed LLVM (from the S3 cache after the first run), so
           # scripting stays on for real -- FRust is meant to be in every
           # app, not disabled to dodge an LLVM build.
-          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_OPENXR_SHARED_DEPS_ROOT=$env:RUNNER_TEMP\openxr-deps\x64-windows" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
 
       - name: Build the Engine, Player and Server (Release) and the distribution templates
         shell: pwsh
