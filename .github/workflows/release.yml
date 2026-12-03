@@ -180,8 +180,8 @@ jobs:
           $deps = Join-Path $env:RUNNER_TEMP "deps"
           Push-Location $env:RUNNER_TEMP
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "zlib:x64-windows-static-md" "ixwebsocket[core]:x64-windows-static-md" "cpp-httplib:x64-windows-static-md" "joltphysics:x64-windows-static-md" "openxr-loader:x64-windows" "jsoncpp:x64-windows" "--x-install-root=$deps" --clean-after-build
-          Get-ChildItem "$depsd-windows-static-mdlib","$depsd-windows-static-mddebuglib" -Filter *.lib | ForEach-Object { $_.FullName }
           if ($LASTEXITCODE -ne 0) { throw "vcpkg could not install the dependencies." }
+          Get-ChildItem "$deps\x64-windows-static-md\lib", "$deps\x64-windows-static-md\debug\lib" -Filter *.lib | ForEach-Object { $_.FullName }
           Pop-Location
           if (-not (Test-Path "$deps\x64-windows\include\openxr\openxr.h")) { throw "OpenXR headers missing after install." }
           if (-not (Test-Path "$deps\x64-windows-static-md\share\Jolt")) { throw "Jolt missing after install." }
