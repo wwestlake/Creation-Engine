@@ -1,5 +1,9 @@
 # Creation Engine
 
+Djehuti Engine. Copyright © 2026 William W. Westlake, Jr. Author: William W. Westlake, Jr.
+Publisher: LagDaemon Software, <https://lagdaemon.com>. Contact: <wwestlake@lagdaemon.com>.
+Third-party components keep their own copyright and licence terms (see `docs/THIRD-PARTY-NOTICES.txt`).
+
 Creation Engine is a game engine, node-based authoring tool, and game server
 built as one JUCE codebase. It is a sibling project to
 [Creation Station](https://github.com/wwestlake/CreationStation).

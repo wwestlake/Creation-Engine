@@ -1,4 +1,4 @@
-; Djehuti Engine installer (Inno Setup 6). The ONE installer definition: scripts/Build-Installer.ps1 runs it locally and the release
+﻿; Djehuti Engine installer (Inno Setup 6). The ONE installer definition: scripts/Build-Installer.ps1 runs it locally and the release
 ; workflow runs the same script in the cloud. Nothing here is meant to be compiled by hand; see docs/INSTALLER.md.
 ;
 ; Defines passed by Build-Installer.ps1 (ISCC /D...):
@@ -17,6 +17,8 @@
 #define AppName       "Djehuti Engine"
 #define AppPublisher  "LagDaemon Software"
 #define AppUrl        "https://lagdaemon.com"
+#define AppAuthor     "William W. Westlake, Jr."
+#define AppContact    "wwestlake@lagdaemon.com"
 #define AppExe        "DjehutiEngineEditor.exe"
 ; Stable application identity: every release uses this id, so a new version upgrades the installed one. NEVER change it.
 #define AppIdGuid     "4C8F9EE6-D3C8-4B52-ADE6-D37500070055"
@@ -30,9 +32,11 @@ AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher={#AppPublisher}
 AppPublisherURL={#AppUrl}
-AppSupportURL={#AppUrl}
+AppSupportURL=mailto:{#AppContact}
+AppContact={#AppContact}
 AppUpdatesURL={#AppUrl}
-AppCopyright=Copyright (c) 2026 {#AppPublisher}
+AppCopyright=Copyright © 2026 {#AppAuthor}
+VersionInfoCopyright=Copyright © 2026 {#AppAuthor}
 VersionInfoVersion={#AppVersion}.0
 VersionInfoCompany={#AppPublisher}
 VersionInfoDescription={#AppName} Setup

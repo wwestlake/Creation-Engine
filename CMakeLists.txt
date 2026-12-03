@@ -253,6 +253,7 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/NodeLibraryLoader" Cr
 juce_add_gui_app(CreationEngineEditor
     PRODUCT_NAME "DjehutiEngine"
     COMPANY_NAME "LagDaemon Software"
+    COMPANY_COPYRIGHT "Copyright (c) 2026 William W. Westlake, Jr."
     BUNDLE_ID "com.lagdaemon.creationengine"
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/assets/branding/icon.png"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/assets/branding/icon.png"
@@ -1042,6 +1043,7 @@ target_link_libraries(CreationEngineEditor PRIVATE enet)
 juce_add_console_app(CreationEngineServer
     PRODUCT_NAME "DjehutiEngineServer"
     COMPANY_NAME "LagDaemon Software"
+    COMPANY_COPYRIGHT "Copyright (c) 2026 William W. Westlake, Jr."
     BUNDLE_ID "com.lagdaemon.creationengine.server"
 )
 
@@ -1125,7 +1127,8 @@ endif()
 if(WIN32)
     juce_add_gui_app(CreationEnginePlayer
         PRODUCT_NAME "DjehutiGamePlayer"
-        COMPANY_NAME "Djehuti Engine"
+        COMPANY_NAME "LagDaemon Software"
+        COMPANY_COPYRIGHT "Copyright (c) 2026 William W. Westlake, Jr."
         BUNDLE_ID "com.lagdaemon.djehuti.gameplayer")
     set_target_properties(CreationEnginePlayer PROPERTIES OUTPUT_NAME DjehutiGamePlayer)
     juce_generate_juce_header(CreationEnginePlayer)
@@ -1367,7 +1370,7 @@ install(FILES "${creation_engine_enet_SOURCE_DIR}/LICENSE" DESTINATION licenses 
 
 set(CPACK_PACKAGE_NAME "DjehutiEngine")
 set(CPACK_PACKAGE_VENDOR "LagDaemon Software")
-set(CPACK_PACKAGE_CONTACT "LagDaemon Software")
+set(CPACK_PACKAGE_CONTACT "William W. Westlake, Jr. <wwestlake@lagdaemon.com>")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "DjehutiEngine")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
 set(CPACK_PACKAGE_FILE_NAME "creation-engine-${CPACK_PACKAGE_VERSION}-win64")

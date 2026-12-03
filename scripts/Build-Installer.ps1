@@ -213,9 +213,12 @@ $null = New-Item -ItemType Directory -Force -Path $installerDir
 $expected = Join-Path $installerDir "DjehutiEngine-$Version-Windows-x64-Setup.exe"
 if (Test-Path $expected) { Remove-Item $expected -Force }
 $logFile = Join-Path $OutputDir 'iscc.log'
+# The licence page is read by Inno as ANSI unless the file has a UTF-8 byte-order mark (LICENSE contains the copyright sign).
+$licenseFile = Join-Path $OutputDir 'LICENSE.txt'
+[System.IO.File]::WriteAllText($licenseFile, [System.IO.File]::ReadAllText((Join-Path $repo 'LICENSE')), (New-Object System.Text.UTF8Encoding $true))
 $arguments = @(
     "/DAppVersion=$Version", "/DStageDir=$stage", "/DOutputDir=$installerDir", "/DBrandingDir=$branding",
-    "/DLicenseFile=$(Join-Path $repo 'LICENSE')", "/DSourceCommit=$commit", "/DConfiguration=$Configuration",
+    "/DLicenseFile=$licenseFile", "/DSourceCommit=$commit", "/DConfiguration=$Configuration",
     (Join-Path $repo 'installer\DjehutiEngine.iss'))
 & $iscc @arguments *> $logFile
 if ($LASTEXITCODE -ne 0) {
