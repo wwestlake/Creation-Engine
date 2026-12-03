@@ -47,13 +47,14 @@ jobs:
         shell: pwsh
         run: |
           # The umbrella pins FrustLang at an exact commit; clone that commit (the submodule path is not in the shallow index here).
+          $fl = Join-Path $env:GITHUB_WORKSPACE "third_party/FrustLang"
           $sha = gh api "repos/wwestlake/Creation-Suite/contents/third_party/FrustLang?ref=claude/development" --jq .sha
           if (-not $sha) { throw "Could not read the FrustLang pin from the umbrella." }
-          git clone https://github.com/wwestlake/FrustLang.git third_party/FrustLang
+          git clone https://github.com/wwestlake/FrustLang.git $fl
           if ($LASTEXITCODE -ne 0) { throw "Could not clone FrustLang." }
-          git -C third_party/FrustLang checkout $sha
+          git -C $fl checkout $sha
           if ($LASTEXITCODE -ne 0) { throw "Could not check out FrustLang $sha." }
-          git -C third_party/FrustLang submodule update --init --recursive
+          git -C $fl submodule update --init --recursive
           if ($LASTEXITCODE -ne 0) { throw "Could not initialise FrustLang's submodules." }
         env:
           GH_TOKEN: ${{ github.token }}
