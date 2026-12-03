@@ -170,18 +170,20 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "prerelease=$prerelease"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "suffix=$suffix"
 
-      - name: Install the OpenXR SDK (vcpkg, separate install root)
+      - name: Install the C++ dependencies (vcpkg, separate install root)
         shell: pwsh
         run: |
-          # Engine's CMake requires the OpenXR loader and jsoncpp (locally at ..\..\openxr-deps). Installed here with the runner's
-          # vcpkg in CLASSIC mode from a folder that has no vcpkg.json, into its own root: the Engine's manifest (and LLVM) is never
-          # touched (AGENTS.md LLVM rule).
-          $root = Join-Path $env:RUNNER_TEMP "openxr-deps"
+          # Engine's CMake wants zlib, ixwebsocket, Jolt, OpenXR and jsoncpp as prebuilt package trees (locally under D:\vcpkg and
+          # ..\..\openxr-deps). Installed here with the runner's vcpkg in CLASSIC mode from a folder that has no vcpkg.json, into its own
+          # root: the Engine's manifest (and LLVM) is never touched (AGENTS.md LLVM rule). The static-md triplet makes the storage service
+          # one exe with no zlib beside it, as in Station's release; OpenXR's loader is a DLL by nature.
+          $deps = Join-Path $env:RUNNER_TEMP "deps"
           Push-Location $env:RUNNER_TEMP
-          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install openxr-loader:x64-windows jsoncpp:x64-windows "--x-install-root=$root"
-          if ($LASTEXITCODE -ne 0) { throw "Could not install the OpenXR SDK." }
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "zlib:x64-windows-static-md" "ixwebsocket[core]:x64-windows-static-md" "cpp-httplib:x64-windows-static-md" "joltphysics:x64-windows-static-md" "openxr-loader:x64-windows" "jsoncpp:x64-windows" "--x-install-root=$deps" --clean-after-build
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg could not install the dependencies." }
           Pop-Location
-          if (-not (Test-Path "$root\x64-windows\include\openxr\openxr.h")) { throw "OpenXR headers missing after install." }
+          if (-not (Test-Path "$deps\x64-windows\include\openxr\openxr.h")) { throw "OpenXR headers missing after install." }
+          if (-not (Test-Path "$deps\x64-windows-static-md\share\Jolt")) { throw "Jolt missing after install." }
 
       - name: Configure CMake
         shell: pwsh
@@ -190,7 +192,7 @@ jobs:
           # installed LLVM (from the S3 cache after the first run), so
           # scripting stays on for real -- FRust is meant to be in every
           # app, not disabled to dodge an LLVM build.
-          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_OPENXR_SHARED_DEPS_ROOT=$env:RUNNER_TEMP\openxr-deps\x64-windows" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_OPENXR_SHARED_DEPS_ROOT=$env:RUNNER_TEMP\deps\x64-windows" "-DCREATION_ENGINE_ZLIB_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_ENGINE_IXWEBSOCKET_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DJolt_DIR=$env:RUNNER_TEMP\deps\x64-windows-static-md\share\Jolt" "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_SUITE_VFS_SERVICE_VERSION=${{ steps.classify.outputs.version }}" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
 
       - name: Build the Engine, Player and Server (Release) and the distribution templates
         shell: pwsh
