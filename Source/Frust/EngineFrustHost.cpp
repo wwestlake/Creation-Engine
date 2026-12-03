@@ -192,6 +192,8 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_joint_create", reinterpret_cast<void*>(&EngineFrustHost::jointCreate));
     runtime.registerHostFunction("engine_joint_destroy", reinterpret_cast<void*>(&EngineFrustHost::jointDestroy));
     runtime.registerHostFunction("engine_joint_motor", reinterpret_cast<void*>(&EngineFrustHost::jointMotor));
+    runtime.registerHostFunction("engine_joint_servo", reinterpret_cast<void*>(&EngineFrustHost::jointServo));
+    runtime.registerHostFunction("engine_joint_at_goal", reinterpret_cast<void*>(&EngineFrustHost::jointAtGoal));
     runtime.registerHostFunction("engine_joint_position", reinterpret_cast<void*>(&EngineFrustHost::jointPosition));
     runtime.registerHostFunction("engine_joint_live", reinterpret_cast<void*>(&EngineFrustHost::jointLive));
 
@@ -1580,6 +1582,19 @@ bool EngineFrustHost::jointMotor(std::int64_t a, std::int64_t id, std::int64_t m
     return host && host->physicsWorld_ && a >= 0 && id > 0 && mode >= 0 && mode <= 2
         && host->physicsWorld_->SetJointMotor(host->world, a, static_cast<int>(id), static_cast<physics::JointMotorMode>(mode),
                                               static_cast<float>(target), static_cast<float>(force));
+}
+
+bool EngineFrustHost::jointServo(std::int64_t a, std::int64_t id, double goal, double speed, double force)
+{
+    auto* const host = callbackHost();
+    return host && host->physicsWorld_ && a >= 0 && id > 0 &&
+           host->physicsWorld_->SetJointServo(host->world, a, static_cast<int>(id), static_cast<float>(goal), static_cast<float>(speed), static_cast<float>(force));
+}
+
+bool EngineFrustHost::jointAtGoal(std::int64_t a, std::int64_t id, double tolerance)
+{
+    auto* const host = callbackHost();
+    return host && host->physicsWorld_ && a >= 0 && id > 0 && host->physicsWorld_->JointAtGoal(host->world, a, static_cast<int>(id), static_cast<float>(tolerance));
 }
 
 double EngineFrustHost::jointPosition(std::int64_t a, std::int64_t id)

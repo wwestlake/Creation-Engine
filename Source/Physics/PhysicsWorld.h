@@ -185,6 +185,11 @@ public:
                              ce::engine::Vec3 axis, float limitMin, float limitMax);
     bool DestroyJoint(ce::engine::World& world, std::int64_t a, int id);
     bool SetJointMotor(ce::engine::World& world, std::int64_t a, int id, JointMotorMode mode, float target, float force);
+    // A rate-limited position motor on a hinge or slider: the command travels toward `goal` at `speed` per second (limited by the
+    // joint's own limits and `force`). speed <= 0 turns the servo off. The state is part of the joint and persists with it.
+    bool SetJointServo(ce::engine::World& world, std::int64_t a, int id, float goal, float speed, float force);
+    // True when the joint is within `tolerance` of its servo goal.
+    [[nodiscard]] bool JointAtGoal(ce::engine::World& world, std::int64_t a, int id, float tolerance) const;
     // The joint's current hinge angle (rad) or slider position (m), or 0 when it has none or is not live yet.
     [[nodiscard]] float JointPosition(std::int64_t a, int id) const;
     [[nodiscard]] bool JointLive(std::int64_t a, int id) const;

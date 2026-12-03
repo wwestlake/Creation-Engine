@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import secrets
 import tempfile
+import time
 
 from GameplayIntegration import Player, load, poll, pose, server
 
@@ -112,6 +113,19 @@ def verify(executable, root, provider):
 
             state = report_until(lambda a: a.get("joint_live") == 1 and -560 <= a.get("joint_mrad", 0) <= -440)
             assert 3900 <= state["door_y_mm"] <= 4200, state
+
+            # Articulation: a servo swings the hinge from its sag to a goal at a limited speed, not in one tick.
+            alice.request("servo-marker")
+            seen, deadline = [], time.time() + 25
+            while time.time() < deadline:
+                alice.request("report-marker")
+                current_state = alice_player.state()["application"]
+                seen.append(current_state.get("joint_mrad", -500))
+                if current_state.get("servo_at_goal") == 1: break
+            else:
+                raise AssertionError(f"The servo never reached its goal: {seen[-5:]}")
+            assert 380 <= seen[-1] <= 420, seen[-5:]
+            assert any(-400 < value < 300 for value in seen), f"the servo must pass through intermediate angles, not jump: {seen}"
 
             # Private player state: replicated to its owner alone, never to another player.
             bob_player = Player(running, root / "bob-first", "bob", bob_secret)

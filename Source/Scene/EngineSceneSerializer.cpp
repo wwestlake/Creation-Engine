@@ -227,6 +227,9 @@ juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world)
                 joint.setProperty("motor", static_cast<int>(spec.motor), nullptr);
                 joint.setProperty("target", spec.motorTarget, nullptr);
                 joint.setProperty("force", spec.motorForce, nullptr);
+                joint.setProperty("servoGoal", spec.servoGoal, nullptr);
+                joint.setProperty("servoSpeed", spec.servoSpeed, nullptr);
+                joint.setProperty("servoCommand", spec.servoCommand, nullptr);
                 node.addChild(joint, -1, nullptr);
             }
             entityNode.addChild(node, -1, nullptr);
@@ -485,6 +488,9 @@ bool EngineSceneSerializer::applyScene(ce::engine::World& world, const juce::Val
                 spec.motor = static_cast<physics::JointMotorMode>(static_cast<int>(joint.getProperty("motor", 0)));
                 spec.motorTarget = static_cast<float>(joint.getProperty("target", 0.0));
                 spec.motorForce = static_cast<float>(joint.getProperty("force", 100.0));
+                spec.servoGoal = static_cast<float>(joint.getProperty("servoGoal", 0.0));
+                spec.servoSpeed = static_cast<float>(joint.getProperty("servoSpeed", 0.0));
+                spec.servoCommand = static_cast<float>(joint.getProperty("servoCommand", 0.0));
                 joints.nextId = std::max(joints.nextId, spec.id + 1);
                 joints.joints.push_back(spec);
             }

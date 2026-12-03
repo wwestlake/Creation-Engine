@@ -459,6 +459,8 @@ private:
     static bool jointDestroy(std::int64_t a, std::int64_t id);
     // mode: 0 off, 1 velocity, 2 position.
     static bool jointMotor(std::int64_t a, std::int64_t id, std::int64_t mode, double target, double force);
+    static bool jointServo(std::int64_t a, std::int64_t id, double goal, double speed, double force);
+    static bool jointAtGoal(std::int64_t a, std::int64_t id, double tolerance);
     static double jointPosition(std::int64_t a, std::int64_t id);
     static bool jointLive(std::int64_t a, std::int64_t id);
     [[nodiscard]] static std::string behaviorKey(const std::string& podId);

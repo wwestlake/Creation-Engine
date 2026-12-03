@@ -263,12 +263,14 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
         if (constraint->GetSubType() == JPH::EConstraintSubType::Hinge) {
             auto* hinge = static_cast<JPH::HingeConstraint*>(constraint);
             hinge->GetMotorSettings().SetTorqueLimit(force);
+            if (spec.servoSpeed > 0.0f) hinge->GetMotorSettings().mSpringSettings.mFrequency = 20.0f; // a servo holds its position under load
             hinge->SetTargetAngularVelocity(spec.motorTarget);
             hinge->SetTargetAngle(spec.motorTarget);
             hinge->SetMotorState(mode);
         } else if (constraint->GetSubType() == JPH::EConstraintSubType::Slider) {
             auto* slider = static_cast<JPH::SliderConstraint*>(constraint);
             slider->GetMotorSettings().SetForceLimit(force);
+            if (spec.servoSpeed > 0.0f) slider->GetMotorSettings().mSpringSettings.mFrequency = 20.0f;
             slider->SetTargetVelocity(spec.motorTarget);
             slider->SetTargetPosition(spec.motorTarget);
             slider->SetMotorState(mode);
@@ -357,7 +359,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
     }
 
     // Creates missing constraints, drops those whose spec or entity is gone, and keeps motors in step with their specs.
-    void ReconcileJoints(entt::registry& registry)
+    void ReconcileJoints(entt::registry& registry, float dt)
     {
         for (auto it = joints.begin(); it != joints.end();) {
             const auto entity = it->first.first;
@@ -372,8 +374,13 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
         std::unordered_map<std::string, entt::entity> byId;
         Index(registry, byId);
         for (const auto entity : view)
-            for (const auto& spec : view.get<JointComponent>(entity).joints) {
+            for (auto& spec : view.get<JointComponent>(entity).joints) {
                 const auto live = joints.find({entity, spec.id});
+                if (spec.servoSpeed > 0.0f) {
+                    const float step = spec.servoSpeed * dt;
+                    spec.servoCommand += std::clamp(spec.servoGoal - spec.servoCommand, -step, step);
+                    spec.motorTarget = spec.servoCommand;
+                }
                 if (live != joints.end()) ApplyMotor(live->second.GetPtr(), spec);
                 else BuildJoint(registry, entity, spec, byId);
             }
@@ -695,7 +702,7 @@ float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
     }
 
     // Joints need both bodies to exist; attachments write the followers' transforms before kinematic bodies are pushed below.
-    impl_->ReconcileJoints(registry);
+    impl_->ReconcileJoints(registry, std::min(realElapsedSeconds, 0.1f));
     impl_->UpdateAttachments(registry);
 
     // --- Pre-tick: kinematic bodies are driven externally -- always push
@@ -1503,6 +1510,39 @@ bool PhysicsWorld::SetJointMotor(ce::engine::World& world, std::int64_t a, int i
     it->motorForce = force;
     if (const auto live = impl_->joints.find({ea, id}); live != impl_->joints.end()) impl_->ApplyMotor(live->second.GetPtr(), *it);
     return true;
+}
+
+bool PhysicsWorld::SetJointServo(ce::engine::World& world, std::int64_t a, int id, float goal, float speed, float force)
+{
+    if (!std::isfinite(goal) || !std::isfinite(speed) || !std::isfinite(force) || force < 0.0f) return false;
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto ea = static_cast<entt::entity>(a);
+    if (!registry.valid(ea)) return false;
+    auto* set = registry.try_get<JointComponent>(ea);
+    if (set == nullptr) return false;
+    const auto it = std::find_if(set->joints.begin(), set->joints.end(), [&](const auto& spec) { return spec.id == id; });
+    if (it == set->joints.end() || (it->kind != JointKind::Hinge && it->kind != JointKind::Slider)) return false;
+    if (speed <= 0.0f) { it->servoSpeed = 0.0f; it->motor = JointMotorMode::Off; return true; }
+    // A servo that was not already running starts from where the joint is, so enabling it never snaps the mechanism.
+    if (it->servoSpeed <= 0.0f) it->servoCommand = JointPosition(a, id);
+    it->servoGoal = goal;
+    it->servoSpeed = speed;
+    it->motor = JointMotorMode::Position;
+    it->motorForce = force;
+    return true;
+}
+
+bool PhysicsWorld::JointAtGoal(ce::engine::World& world, std::int64_t a, int id, float tolerance) const
+{
+    std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    const auto ea = static_cast<entt::entity>(a);
+    if (!registry.valid(ea)) return false;
+    const auto* set = registry.try_get<JointComponent>(ea);
+    if (set == nullptr) return false;
+    const auto it = std::find_if(set->joints.begin(), set->joints.end(), [&](const auto& spec) { return spec.id == id; });
+    return it != set->joints.end() && it->servoSpeed > 0.0f && JointLive(a, id) && std::fabs(JointPosition(a, id) - it->servoGoal) <= tolerance;
 }
 
 float PhysicsWorld::JointPosition(std::int64_t a, int id) const

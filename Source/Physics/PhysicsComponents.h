@@ -97,6 +97,11 @@ struct JointSpec
     JointMotorMode motor = JointMotorMode::Off;
     float motorTarget = 0.0f;           // velocity (rad/s or m/s) or position (rad or m)
     float motorForce = 100.0f;          // the most torque (N m) or force (N) the motor applies
+    // Servo (Order 005, Phase 7): a position motor whose command moves toward the goal at no more than servoSpeed (rad/s or m/s)
+    // per second, so a mechanism swings or extends smoothly instead of snapping. servoSpeed 0 means no servo.
+    float servoGoal = 0.0f;
+    float servoSpeed = 0.0f;
+    float servoCommand = 0.0f;
 };
 
 struct JointComponent

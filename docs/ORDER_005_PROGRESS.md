@@ -89,6 +89,17 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
 - NOT done: real-device listening check, Doppler/occlusion/reverb, streaming of long music, event-driven sound cues beyond
   plugins reacting to replicated state, import of Creation Station audio assets by id (clips are looked up by file name).
 
+### Phase 7 (first slice: joint servos)
+
+- Audit: joints (fixed/hinge/slider/distance/point, velocity and position motors, persisted) came from Phase 1; animation is clip/crossfade/
+  procedural locomotion (`Source/Animation`).
+- **Servo** (`JointSpec::servo*`, `PhysicsWorld::SetJointServo/JointAtGoal`, FRust `engine_joint_servo(a,id,goal,speed,force)` and
+  `engine_joint_at_goal`): a position motor whose command travels toward the goal at a limited rate, stiff (20 Hz spring) so it holds
+  under load; starts from the joint's current position (no snap); state persists with the joint (scene serializer).
+- Test: `ObjectIntegration.py` (sqlite) swings the sagging door hinge to +0.4 rad, asserts it reaches the goal and passes through
+  intermediate angles. 
+- NOT done: IK (two-bone/chain), animation layering/blend masks, authored multi-joint mechanism assets, vehicle/wheel articulation.
+
 ## Verification
 
 | Item | Result |
@@ -128,7 +139,7 @@ Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; 
 
 ## Immediate next action
 
-Phase 6 slice finishing (Editor/Player build + TerrainDemo check pending); then Phase 7 (animation/mechanical articulation), Phase 8 (cinematics; fetch the Google Doc), Phase 9 (acceptance demo + report). Phase 4/5 gaps remain listed above.
+Phase 8 (cinematics; fetch the Google Doc), Phase 9 (acceptance demo + report). Phase 4/5 gaps remain listed above.
 
 ## Phase 6 verification notes (2026-12-02)
 

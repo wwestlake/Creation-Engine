@@ -18,6 +18,8 @@ extern fn engine_entity_detach(child: i64) -> bool;
 extern fn engine_joint_create(a: i64, b: i64, kind: i64, ax: f64, ay: f64, az: f64, dx: f64, dy: f64, dz: f64, limit_min: f64, limit_max: f64) -> i64;
 extern fn engine_joint_destroy(a: i64, id: i64) -> bool;
 extern fn engine_joint_position(a: i64, id: i64) -> f64;
+extern fn engine_joint_servo(a: i64, id: i64, goal: f64, speed: f64, force: f64) -> bool;
+extern fn engine_joint_at_goal(a: i64, id: i64, tolerance: f64) -> bool;
 extern fn engine_joint_live(a: i64, id: i64) -> bool;
 extern fn engine_gameplay_write_ints(key: String, values: Vector<i64>) -> bool;
 extern fn engine_gameplay_write_floats(key: String, values: Vector<f32>) -> bool;
@@ -85,6 +87,7 @@ fn report() -> i64 = {
     engine_gameplay_publish_int("load_y_mm", (engine_runtime_entity_position(recall("load"), 1) * 1000.0) as i64);
     engine_gameplay_publish_int("carrier_x_mm", (engine_runtime_entity_position(recall("carrier"), 0) * 1000.0) as i64);
     engine_gameplay_publish_int("joint_live", flag(engine_joint_live(ent("beam"), 1)));
+    engine_gameplay_publish_int("servo_at_goal", flag(engine_joint_at_goal(ent("beam"), 1, 0.02)));
     engine_gameplay_publish_int("joint_mrad", (engine_joint_position(ent("beam"), 1) * 1000.0) as i64);
     engine_gameplay_publish_int("door_y_mm", (engine_runtime_entity_position(recall("door"), 1) * 1000.0) as i64);
     engine_gameplay_publish_int("reports", 1)
@@ -145,6 +148,7 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
                         if (receiver == engine_entity_find_by_name("Report")) { report(); tick } else {
                             if (receiver == engine_entity_find_by_name("Inventory")) { stock_inventory(10); tick } else {
                             if (receiver == engine_entity_find_by_name("Grant")) { grant_to("bob"); engine_gameplay_publish_int("granted", 1); tick } else {
+                            if (receiver == engine_entity_find_by_name("Servo")) { engine_joint_servo(ent("beam"), 1, 0.4, 0.5, 100000.0); tick } else {
                             if (receiver == engine_entity_find_by_name("Census")) { census(); tick } else {
                             if (receiver == engine_entity_find_by_name("Destroy")) {
                                 engine_runtime_entity_destroy(recall("crate"));
@@ -152,7 +156,7 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
                                 engine_gameplay_publish_int("destroyed", 1);
                                 tick
                             } else { tick }
-                            } } }
+                            } } } }
                         }
                     }
                 }
