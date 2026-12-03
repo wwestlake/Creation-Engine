@@ -41,3 +41,7 @@ buries the machine. `scripts/Build-EditorIncremental.ps1` still exists for the E
   `juce_core.cpp` into itself as well. A shared JUCE-modules library would remove that and the per-program JUCE copies.
 * No precompiled headers.
 * The other applications in the suite have their own build setups and have not been reviewed.
+
+## Installer
+
+See `docs/INSTALLER.md` (`scripts/Build-Installer.ps1`, `installer/DjehutiEngine.iss`).
