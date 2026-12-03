@@ -5,7 +5,7 @@ This file is the durable record: a context transition is not grounds for redesig
 
 ## Current phase
 
-Phases 1 and 2 complete (committed). Phase 3 (plugin architecture) implemented; Editor client wiring building/verifying.
+Phase 9 (acceptance) done on a bounded basis; branch ready for review. Phases 1-3 complete; 4, 5, 6, 7, 8 are first slices (see each section and "Not done").
 
 ## Completed capabilities
 
@@ -128,7 +128,7 @@ multi-camera render targets / video export, geology production demo (CIN-02..CIN
 
 ## Commits and PRs
 
-- `ea656cf` Phase 1 (branch `feat/order-005-engine-completion`, no PR yet; one PR at the end of the order).
+- Branch `feat/order-005-engine-completion`, 12 commits on master `ea46edb`; one PR (see PR link in the final report). `ea656cf` P1, `9c08de0` P2, `8c13335`/`394f68d`/`1764091` P3, `b835270` P4, `3d52b7b` P5, `a34f5b9` P6, `55ab145` P7, `aeaa6e0` P8, `ee9e987`+`136535c` build optimization.
 - `9c08de0` Phase 2; `8c13335` + following Phase 3 (server, client presentation).
 
 ## Known failures
@@ -137,7 +137,8 @@ multi-camera render targets / video export, geology production demo (CIN-02..CIN
 
 ## Backlog (unrelated deficiencies found; not in scope)
 
-- (none yet)
+- TerrainDemo `KeyError: 'edits'` seen once (flaky, undiagnosed). VFS service lock can fail Editor post-build staging (stop the service, rebuild). Joint liveness across restart only covered by counts.
+- Engine is build-optimized (docs/BUILD.md, docs/BUILD_OPTIMIZATION_METHOD.md); outstanding build opportunities listed there. Other apps not reviewed.
 
 ## Remaining work
 
@@ -146,9 +147,26 @@ multi-camera render targets / video export, geology production demo (CIN-02..CIN
 
 ## Immediate next action
 
-Phase 9 (acceptance runs + final report + PR). Phase 4/5 gaps remain listed above.
+Review the PR. Then continue the Engine plan with the "Not done" items per phase (Phase 8: CIN-02..08 per docs/CINEMATICS.md).
 
 ## Phase 6 verification notes (2026-12-02)
 
 - RuntimeAudioSmoke passes; ObjectIntegration (sqlite) passes with the audio asserts; Editor and Player (Templates) compile and link.
 - TerrainDemo: second run reaches the known VR-walk timeout (pre-existing); one run failed earlier with `KeyError: 'edits'` in the authoritative phase (flaky, not diagnosed; recorded in backlog).
+
+## Phase 9 acceptance (2026-12-03, bounded; Debug)
+
+| Check | Result |
+| --- | --- |
+| Editor, Player, Server, Templates build | PASSED (built one target at a time) |
+| Editor starts and stays up 15 s; Player starts and stays up 6 s | PASSED (no further UI checks) |
+| `SequenceSmoke`, `RuntimeAudioSmoke` | PASSED |
+| `ObjectIntegration.py --provider sqlite` (objects, joints, servo, audio, sequence, recovery) | PASSED |
+| `GameplayIntegration.py` (sqlite and rocksdb gameplay + recovery) | PASSED |
+| `TerrainDemo.py` with the packaged Player after the shared-library change | Player joined and ran; fails at the known VR-walk timeout (pre-existing) |
+| Full ctest regression, clean build | NOT RUN (by instruction; build-all is not used) |
+
+## Honest status
+
+Phases 1-3 are complete. Phases 4-8 are first slices: what is missing in each is stated in its section above and in `docs/CINEMATICS.md`
+(not built: timeline editor UI, camera optics, take recording, movie/image-sequence export, multi-camera). Known failure: TerrainDemo VR walk.
