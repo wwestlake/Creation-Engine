@@ -170,3 +170,7 @@ Review the PR. Then continue the Engine plan with the "Not done" items per phase
 
 Phases 1-3 are complete. Phases 4-8 are first slices: what is missing in each is stated in its section above and in `docs/CINEMATICS.md`
 (not built: timeline editor UI, camera optics, take recording, movie/image-sequence export, multi-camera). Known failure: TerrainDemo VR walk.
+
+## Release engineering addendum (Order 006, 2026-12-03)
+
+Order 005 left only Debug builds verified. Release/cloud findings (project-wide `JUCE_INCLUDE_ZLIB_CODE=0`, zlib include path, `JuceHeader.h` ordering, cloud checkout layout, S3 LLVM, rehearsal method) are in `docs/BUILD.md` ("Release (cloud) build requirements"); progress and results are in `docs/ORDER_006_PROGRESS.md`.

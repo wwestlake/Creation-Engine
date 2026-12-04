@@ -10,7 +10,7 @@ on:
       version:
         description: "Version to build (X.Y.Z). Nothing is published."
         required: true
-        default: "1.0.0"
+        default: "1.0.2"
 
 permissions:
   contents: write
@@ -204,10 +204,10 @@ jobs:
           if (-not (Test-Path "$deps\x64-windows\include\openxr\openxr.h")) { throw "OpenXR headers missing after install." }
           if (-not (Test-Path "$deps\x64-windows-static-md\share\Jolt")) { throw "Jolt missing after install." }
 
-      # Rehearsal speed-up: the compiled objects of previous runs (same absolute paths on the runner) are restored, so a retry after
-      # a late failure only recompiles what changed. Release builds from a tag use the same cache (correctness is CMake's/MSBuild's
-      # normal incremental rule: stale objects are rebuilt when sources or flags change).
+      # Rehearsal speed-up only: objects of previous rehearsal runs (same absolute paths on the runner) are restored so a retry after
+      # a late failure recompiles only what changed. Tag (release) builds never use the cache: a published release is a clean build.
       - name: Restore previous build objects
+        if: github.ref_type != 'tag'
         uses: actions/cache/restore@v4
         with:
           path: apps/CreationEngine/build
@@ -222,37 +222,20 @@ jobs:
           # installed LLVM (from the S3 cache after the first run), so
           # scripting stays on for real -- FRust is meant to be in every
           # app, not disabled to dodge an LLVM build.
-          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO /VERBOSE" "-DCE_WINFLEXBISON_DIR=C:/tools/winflexbison" "-DFRUST_VCPKG_INSTALLED_DIR=$PWD\vcpkg_installed\x64-windows" -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_OPENXR_SHARED_DEPS_ROOT=$env:RUNNER_TEMP\deps\x64-windows" "-DCREATION_ENGINE_ZLIB_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_ENGINE_IXWEBSOCKET_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DJolt_DIR=$env:RUNNER_TEMP\deps\x64-windows-static-md\share\Jolt" "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_SUITE_VFS_SERVICE_VERSION=${{ steps.classify.outputs.version }}" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO" "-DCE_WINFLEXBISON_DIR=C:/tools/winflexbison" "-DFRUST_VCPKG_INSTALLED_DIR=$PWD\vcpkg_installed\x64-windows" -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_OPENXR_SHARED_DEPS_ROOT=$env:RUNNER_TEMP\deps\x64-windows" "-DCREATION_ENGINE_ZLIB_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_ENGINE_IXWEBSOCKET_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DJolt_DIR=$env:RUNNER_TEMP\deps\x64-windows-static-md\share\Jolt" "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_SUITE_VFS_SERVICE_VERSION=${{ steps.classify.outputs.version }}" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
 
       - name: Build the Engine, Player and Server (Release) and the distribution templates
         shell: pwsh
         run: |
           # Editor + the runtime templates (which build the Player and Server and stage them for "export game").
           cmake --build build --config Release --target CreationEngineEditor CreationEngineDistributionTemplates
-          if ($LASTEXITCODE -ne 0) {
-            # Diagnostics: relink only the Editor with the linker's library-search trace and show why juce_core.obj is loaded twice.
-            cmake --build build --config Release --target CreationEngineEditor -- /v:d > "$env:RUNNER_TEMP\relink.log" 2>&1
-            $log = Get-Content "$env:RUNNER_TEMP\relink.log"
-            $idx = 0..($log.Count - 1) | Where-Object { $log[$_] -match 'Loaded .*asset_system.*juce_core' } | Select-Object -First 1
-            if ($null -ne $idx) { $log[([Math]::Max(0, $idx - 25))..([Math]::Min($log.Count - 1, $idx + 3))] | ForEach-Object { Write-Host "RELINK: $_" } }
-            else { Write-Host "RELINK: no 'Loaded ...asset_system...juce_core' line found"; $log | Select-String 'VERBOSE|Searching|Loaded' | Select-Object -First 40 | ForEach-Object { Write-Host "RELINK: $_" } }
-            exit 1
-          }
 
       - name: Save build objects for the next run
-        if: always()
+        if: always() && github.ref_type != 'tag'
         uses: actions/cache/save@v4
         with:
           path: apps/CreationEngine/build
           key: ce-build-${{ github.run_id }}
-
-      - name: Upload the diagnostic relink log
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: relink-log
-          path: ${{ runner.temp }}/relink.log
-          if-no-files-found: ignore
 
       - name: Make sure Inno Setup 6 is available
         shell: pwsh
