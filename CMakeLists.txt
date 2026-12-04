@@ -114,6 +114,7 @@ add_subdirectory("${JUCE_DIR}" juce)
 # JUCE's bundled zlib: otherwise a static library's juce_core.obj is loaded to resolve `deflate` and collides with the program's
 # own juce_core.obj at link (LNK2005/LNK1169, seen in the Release build). Applies to every target created below this line.
 add_compile_definitions(JUCE_INCLUDE_ZLIB_CODE=0)
+include_directories(SYSTEM "${ZLIB_INCLUDE_DIR}")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/CMakeLists.txt")
     add_subdirectory(third_party/entt)
 elseif(EXISTS "D:/000 Creation Engine/third_party/entt/CMakeLists.txt")
