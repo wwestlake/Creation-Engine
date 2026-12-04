@@ -45,3 +45,27 @@ buries the machine. `scripts/Build-EditorIncremental.ps1` still exists for the E
 ## Installer
 
 See `docs/INSTALLER.md` (`scripts/Build-Installer.ps1`, `installer/DjehutiEngine.iss`).
+
+## Release (cloud) build requirements (Order 006, 2026-12-03)
+
+Verified by cloud rehearsal run 47235605305 (Release Editor, Player, Server, templates, installer, clean-machine check).
+
+* **`JUCE_INCLUDE_ZLIB_CODE=0` project-wide** (`add_compile_definitions` right after `add_subdirectory(JUCE)`), plus the external
+  zlib include directory on every target (`include_directories(SYSTEM "${ZLIB_INCLUDE_DIR}")`). JUCE module sources are INTERFACE
+  sources, so *every* consumer (even a static library) compiles `juce_core.cpp` into itself. If the Editor uses external zlib (=0) but a
+  static library keeps JUCE's bundled zlib (default), the bundled `deflate` makes the linker load that library's whole `juce_core.obj`
+  and the Release link fails with LNK2005/LNK1169. One setting everywhere removes the mismatch.
+* **zlib library names**: the runner's vcpkg zlib 1.4 installs `libzs.lib` / `libzsd.lib`; the `find_library` name lists include `zs` / `zsd`.
+* **Generated header ordering**: `JuceHeader.h` is generated only by the Player's `juce_generate_juce_header`. Other targets that
+  include it (`creation_engine_shared_objects`) list it as a source so a clean build generates it first.
+* **Shared libraries**: any static library that compiles JUCE module sources must get the same JUCE definitions as the programs
+  (see above); do not mix zlib modes between targets.
+* Release links use `/INCREMENTAL:NO`. The Editor and Server no longer link `juce::juce_recommended_lto_flags` (it was removed while
+  chasing the duplicate-symbol failure; the real cause was the zlib mismatch). Restoring it is an untested performance option.
+* Cloud checkout mirrors the umbrella layout: umbrella repo (`master`) for `shared/`, FrustLang cloned at the umbrella's pinned SHA into
+  `third_party/FrustLang`, app in `apps/CreationEngine`. Configure also needs `CE_WINFLEXBISON_DIR` and `FRUST_VCPKG_INSTALLED_DIR`.
+* Prebuilt LLVM comes from S3; it is never built in CI.
+* Build-object cache (`actions/cache`) is used for manual rehearsals only; tag (release) builds are always clean.
+* A rehearsal is `workflow_dispatch` with a `version`; it builds everything and publishes nothing.
+* Diagnosing a link duplicate: relink with `-- /v:d` and `/VERBOSE` and read the linker "Found / Referenced in / Loaded" lines
+  (MSBuild's minimal verbosity hides them). Not left in the workflow.

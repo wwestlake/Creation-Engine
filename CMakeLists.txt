@@ -69,9 +69,9 @@ set(CREATION_ENGINE_IXWEBSOCKET_VCPKG_ROOT
 set(CREATION_ENGINE_ZLIB_VCPKG_ROOT "${CREATION_ENGINE_IXWEBSOCKET_VCPKG_ROOT}"
     CACHE PATH "Prebuilt zlib package root")
 set(ZLIB_ROOT "${CREATION_ENGINE_ZLIB_VCPKG_ROOT}")
-find_library(ZLIB_LIBRARY_RELEASE NAMES z zlib zlibstatic
+find_library(ZLIB_LIBRARY_RELEASE NAMES z zlib zlibstatic zlib1 zs
     PATHS "${ZLIB_ROOT}/lib" NO_DEFAULT_PATH)
-find_library(ZLIB_LIBRARY_DEBUG NAMES zd zlibd zlibstaticd
+find_library(ZLIB_LIBRARY_DEBUG NAMES zd zlibd zlibstaticd zlib1d zsd
     PATHS "${ZLIB_ROOT}/debug/lib" NO_DEFAULT_PATH)
 find_package(ZLIB MODULE REQUIRED)
 if (NOT ZLIB_LIBRARY_DEBUG OR NOT ZLIB_LIBRARY_RELEASE)
@@ -110,6 +110,11 @@ endif()
 enable_testing()
 
 add_subdirectory("${JUCE_DIR}" juce)
+# The engine links one external zlib (ZLIB::ZLIB). Every library that carries its own juce_core.obj must therefore NOT include
+# JUCE's bundled zlib: otherwise a static library's juce_core.obj is loaded to resolve `deflate` and collides with the program's
+# own juce_core.obj at link (LNK2005/LNK1169, seen in the Release build). Applies to every target created below this line.
+add_compile_definitions(JUCE_INCLUDE_ZLIB_CODE=0)
+include_directories(SYSTEM "${ZLIB_INCLUDE_DIR}")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/CMakeLists.txt")
     add_subdirectory(third_party/entt)
 elseif(EXISTS "D:/000 Creation Engine/third_party/entt/CMakeLists.txt")
@@ -627,8 +632,9 @@ target_link_libraries(CreationEngineEditor PRIVATE
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_formats
+    # juce_recommended_lto_flags deliberately omitted: the static libraries (asset system, material assets...) each carry their own
+    # juce_core.obj and are not LTCG, so an LTCG exe fails the Release link with LNK2005/LNK1169 (seen in the cloud Release build).
     juce::juce_recommended_config_flags
-    juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
 
@@ -1113,8 +1119,8 @@ target_link_libraries(CreationEngineServer PRIVATE
     juce::juce_events
     juce::juce_graphics
     juce::juce_opengl
+    # no juce_recommended_lto_flags: see the Editor target (LTCG exe + non-LTCG static libs duplicate juce_core.obj at link)
     juce::juce_recommended_config_flags
-    juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags
 )
 
@@ -1181,6 +1187,10 @@ if(WIN32)
         juce_opengl juce_cryptography juce_audio_basics juce_audio_devices juce_audio_formats)
     target_include_directories(creation_engine_shared_objects PRIVATE Source third_party
         "${CMAKE_CURRENT_BINARY_DIR}/CreationEnginePlayer_artefacts/JuceLibraryCode")
+    # The library includes the Player's generated JuceHeader.h. List it as a source here too so a clean build generates it
+    # before compiling (juce_generate_juce_header attached the generating command to the Player target only).
+    target_sources(creation_engine_shared_objects PRIVATE
+        "${CMAKE_CURRENT_BINARY_DIR}/CreationEnginePlayer_artefacts/JuceLibraryCode/JuceHeader.h")
     foreach(juce_module IN LISTS juce_usage_modules)
         target_include_directories(creation_engine_shared_objects SYSTEM PRIVATE "$<TARGET_PROPERTY:juce::${juce_module},INTERFACE_INCLUDE_DIRECTORIES>")
         target_compile_definitions(creation_engine_shared_objects PRIVATE "$<TARGET_PROPERTY:juce::${juce_module},INTERFACE_COMPILE_DEFINITIONS>")
