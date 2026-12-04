@@ -10,7 +10,7 @@ on:
       version:
         description: "Version to build (X.Y.Z). Nothing is published."
         required: true
-        default: "1.0.0"
+        default: "1.0.2"
 
 permissions:
   contents: write
@@ -39,7 +39,25 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: wwestlake/Creation-Suite
-          ref: claude/development
+          ref: master
+
+      # shared/FrustPluginRuntime builds the FRust compiler from third_party/FrustLang, a submodule of the umbrella (public repo).
+      # Only that one submodule is initialised; the app's other submodules and LLVM are not touched.
+      - name: Initialise FrustLang (umbrella submodule)
+        shell: pwsh
+        run: |
+          # The umbrella pins FrustLang at an exact commit; clone that commit (the submodule path is not in the shallow index here).
+          $fl = Join-Path $env:GITHUB_WORKSPACE "third_party/FrustLang"
+          $sha = gh api "repos/wwestlake/Creation-Suite/contents/third_party/FrustLang?ref=master" --jq .sha
+          if (-not $sha) { throw "Could not read the FrustLang pin from the umbrella." }
+          git clone https://github.com/wwestlake/FrustLang.git $fl
+          if ($LASTEXITCODE -ne 0) { throw "Could not clone FrustLang." }
+          git -C $fl checkout $sha
+          if ($LASTEXITCODE -ne 0) { throw "Could not check out FrustLang $sha." }
+          git -C $fl submodule update --init --recursive
+          if ($LASTEXITCODE -ne 0) { throw "Could not initialise FrustLang's submodules." }
+        env:
+          GH_TOKEN: ${{ github.token }}
 
       - name: Checkout this app at the release tag
         uses: actions/checkout@v4
@@ -170,6 +188,33 @@ jobs:
           Add-Content -Path $env:GITHUB_OUTPUT -Value "prerelease=$prerelease"
           Add-Content -Path $env:GITHUB_OUTPUT -Value "suffix=$suffix"
 
+      - name: Install the C++ dependencies (vcpkg, separate install root)
+        shell: pwsh
+        run: |
+          # Engine's CMake wants zlib, ixwebsocket, Jolt, OpenXR and jsoncpp as prebuilt package trees (locally under D:\vcpkg and
+          # ..\..\openxr-deps). Installed here with the runner's vcpkg in CLASSIC mode from a folder that has no vcpkg.json, into its own
+          # root: the Engine's manifest (and LLVM) is never touched (AGENTS.md LLVM rule). The static-md triplet makes the storage service
+          # one exe with no zlib beside it, as in Station's release; OpenXR's loader is a DLL by nature.
+          $deps = Join-Path $env:RUNNER_TEMP "deps"
+          Push-Location $env:RUNNER_TEMP
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install "zlib:x64-windows-static-md" "ixwebsocket[core]:x64-windows-static-md" "cpp-httplib:x64-windows-static-md" "joltphysics:x64-windows-static-md" "openxr-loader:x64-windows" "jsoncpp:x64-windows" "--x-install-root=$deps" --clean-after-build
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg could not install the dependencies." }
+          Get-ChildItem "$deps\x64-windows-static-md\lib", "$deps\x64-windows-static-md\debug\lib" -Filter *.lib | ForEach-Object { $_.FullName }
+          Pop-Location
+          if (-not (Test-Path "$deps\x64-windows\include\openxr\openxr.h")) { throw "OpenXR headers missing after install." }
+          if (-not (Test-Path "$deps\x64-windows-static-md\share\Jolt")) { throw "Jolt missing after install." }
+
+      # Rehearsal speed-up only: objects of previous rehearsal runs (same absolute paths on the runner) are restored so a retry after
+      # a late failure recompiles only what changed. Tag (release) builds never use the cache: a published release is a clean build.
+      - name: Restore previous build objects
+        if: github.ref_type != 'tag'
+        uses: actions/cache/restore@v4
+        with:
+          path: apps/CreationEngine/build
+          key: ce-build-${{ github.run_id }}
+          restore-keys: |
+            ce-build-
+
       - name: Configure CMake
         shell: pwsh
         run: |
@@ -177,13 +222,20 @@ jobs:
           # installed LLVM (from the S3 cache after the first run), so
           # scripting stays on for real -- FRust is meant to be in every
           # app, not disabled to dodge an LLVM build.
-          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
+          cmake -S . -B build -A x64 -DCMAKE_BUILD_TYPE=Release "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=/INCREMENTAL:NO" "-DCE_WINFLEXBISON_DIR=C:/tools/winflexbison" "-DFRUST_VCPKG_INSTALLED_DIR=$PWD\vcpkg_installed\x64-windows" -DJUCE_DIR="$env:RUNNER_TEMP\JUCE" "-DCREATION_OPENXR_SHARED_DEPS_ROOT=$env:RUNNER_TEMP\deps\x64-windows" "-DCREATION_ENGINE_ZLIB_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_ENGINE_IXWEBSOCKET_VCPKG_ROOT=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DJolt_DIR=$env:RUNNER_TEMP\deps\x64-windows-static-md\share\Jolt" "-DCMAKE_PREFIX_PATH=$env:RUNNER_TEMP\deps\x64-windows-static-md" "-DCREATION_SUITE_VFS_SERVICE_VERSION=${{ steps.classify.outputs.version }}" "-DCREATION_ENGINE_VERSION=${{ steps.classify.outputs.version }}"
 
       - name: Build the Engine, Player and Server (Release) and the distribution templates
         shell: pwsh
         run: |
           # Editor + the runtime templates (which build the Player and Server and stage them for "export game").
           cmake --build build --config Release --target CreationEngineEditor CreationEngineDistributionTemplates
+
+      - name: Save build objects for the next run
+        if: always() && github.ref_type != 'tag'
+        uses: actions/cache/save@v4
+        with:
+          path: apps/CreationEngine/build
+          key: ce-build-${{ github.run_id }}
 
       - name: Make sure Inno Setup 6 is available
         shell: pwsh

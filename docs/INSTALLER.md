@@ -1,7 +1,7 @@
 # Djehuti Engine installer (Inno Setup) — implementation and method
 
-Written 2026-12-03 (Order 006-A). **Status: Engine is installer-integrated.** Cloud execution of the workflow has NOT yet been
-run (it needs a tag push or a manual rehearsal run); everything below marked "verified" was run locally.
+Written 2026-12-03 (Order 006-A). **Status: Engine is installer-integrated.** The cloud workflow has run as a rehearsal (see
+"Release status update" at the end); a published tag release has not.
 
 ## One implementation, two entry points
 
@@ -108,7 +108,7 @@ name pattern `DjehutiEngine-*-Windows-x64-Setup.exe` (the previous assets were `
 
 ## Known limitations
 
-* Cloud run not yet executed; the Release configuration has never been built/packaged on this machine. Likely first-run risks: OpenXR
+* Release was built and packaged only in the cloud rehearsal (not on this machine). Resolved first-run risks: OpenXR
   dependencies and the Player/Server template build on the runner, and `shared/UI/assets/creation_engine.png` existing on the umbrella ref the
   workflow checks out.
 * Editor writes `logs\` beside its executable; under Program Files that is not writable by standard users (pre-existing).
@@ -125,3 +125,15 @@ name pattern `DjehutiEngine-*-Windows-x64-Setup.exe` (the previous assets were `
 5. Traps already hit: Inno `[Registry]` has no `uninsneveruninstall` (not removing is the default); `AppId` with the preprocessor needs
    `{{{#Guid}}` (a missing closing brace silently yields a different Installed Apps key); `Start-Process -ArgumentList` splits paths with spaces
    (quote `/DIR="..."` inside the string); PowerShell 5.1 `Join-Path` takes two arguments; run silent installs with `TEMP` on D:.
+
+## Release status update (Order 006, 2026-12-03)
+
+* The cloud workflow HAS now run as a rehearsal: run 47235605305 (branch `feat/engine-copyright-standard`) built Release Editor/Player/Server/templates,
+  built the installer, passed the clean-machine install/uninstall check, and uploaded `DjehutiEngine-1.0.1-Windows-x64-Setup.exe` and
+  `creation-engine-v1.0.1.zip` (Setup file version 1.0.1, LagDaemon Software, copyright William W. Westlake, Jr.). The published-release path
+  (tag run) has not yet run.
+* **Distribution interface for the website.** Assets of each GitHub release: `DjehutiEngine-<version>-Windows-x64-Setup.exe` (the installer to
+  present) and `creation-engine-v<version>.zip` (portable archive). Release tag `creation-engine-v<version>`; the release is named
+  "Creation Engine <version>". The website should query the repository's latest non-prerelease release and pick the asset matching
+  `DjehutiEngine-*-Windows-x64-Setup.exe`; the download URL is the asset's `browser_download_url`. Old releases carried `.msi`; do not
+  match on that. The website repository is not accessible from this workspace, so its integration is **unverified**.

@@ -68,3 +68,16 @@ Engine specifics are in `BUILD.md`; this file is the reusable method.
 ## Other applications
 
 Not reviewed. Apply this method per application when the user schedules it; do not start from this file alone.
+
+## Cloud Release build (Order 006 additions)
+
+* A Release link behaves differently from Debug: `/INCREMENTAL:NO`, `/OPT:REF`, and a full symbol resolution. Duplicate-symbol failures that
+  never show in Debug can appear only there. Rehearse Release in the cloud before tagging.
+* **JUCE module sources are INTERFACE sources**: every target that links a JUCE module, including static libraries, compiles those `.cpp`
+  files itself. All of them must use identical JUCE definitions. The Engine defines `JUCE_INCLUDE_ZLIB_CODE=0` globally and adds the zlib
+  include directory globally; mixing the two modes made the linker pull a static library's whole `juce_core.obj` (via `deflate`).
+* A generated header used by more than one target (`JuceHeader.h`) must be a listed source of each consumer, or clean builds race.
+* Diagnose with evidence: the first hypothesis (LTO flags) was wrong; a verbose relink (`-- /v:d`, linker `/VERBOSE`) showed the
+  real symbol. Remove such tracing once solved.
+* Rehearsal-only build-object cache cuts retry time; release builds from a tag never use it.
+* Known trade-off: `juce_recommended_lto_flags` no longer applied to Editor/Server in Release.
