@@ -105,3 +105,7 @@ Private player state: keyed arrays are stored per player (the requester's, or an
 fields in all) is replicated to that player alone and never to anyone else; other keys stay on the server. The client UI reads
 arrays as `published.<key>.<index>` and `published.<key>.length`. UI nodes with `dragPayload` can be dropped on nodes with
 `dropTarget`; the target's `drop` handler receives `{source, payload}`.
+
+## Game-defined data
+
+Games declare authored and runtime databases in the project; runtime collections are committed inside the world checkpoint and recovered on restart. Scripts reach them through the `engine_data_*` FRust functions. A fixture server needs `--store` for its data directory. See [GAME_DATA.md](GAME_DATA.md).

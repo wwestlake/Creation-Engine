@@ -37,6 +37,7 @@
 #include "Views/PlaceholderPanel.h"
 #include "Views/SceneBuiltinsPanel.h"
 #include "Views/SceneGraphPanel.h"
+#include "Views/DatabasePanel.h"
 #include "Runtime/GameClientWindow.h"
 #include "Runtime/CameraDirector.h"
 #include "Runtime/PossessionService.h"
@@ -148,6 +149,8 @@ private:
     // View menu's "Lighting" entry can't just activatePanel("lighting")
     // since lightPanel_ is no longer eagerly registered at startup.
     void EnsureLightPanelOpen();
+    void EnsureDatabasePanelOpen();
+    std::unique_ptr<ce::views::DatabasePanel> databasePanel_;
     // Same lazy-registration shape again -- an editor for a specific
     // Material asset has no reason to be open before any Material is
     // being edited (this one was missed when Input Bindings/Lighting
@@ -257,6 +260,11 @@ private:
     // app's whole lifetime per this class's own contract.
     creation::services::SuiteProcessRegistration suiteProcessRegistration_;
     ce::project::GameDocumentInfo activeGame_;
+    // The active game's databases: authored data in the project, edited through the Developer API and the Database panel.
+    void RefreshGameData();
+    std::shared_ptr<ce::gamedata::GameDataHost> GameDataHost() const;
+    std::shared_ptr<ce::gamedata::GameDataHost> gameData_;
+    mutable std::mutex gameDataMutex_;
     ce::project::SceneDocumentInfo activeScene_;
     juce::Array<ce::project::GameDocumentInfo> games_;
     bool projectDirty_ = false;

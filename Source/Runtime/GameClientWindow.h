@@ -13,6 +13,7 @@
 #include "Render/ViewportComponent.h"
 #include "Runtime/RuntimeDeveloperInspection.h"
 #include "Runtime/CameraDirector.h"
+#include "Runtime/GameDataRuntime.h"
 #include "engine/world.h"
 
 #include <creation/assets/ProjectSession.h>
@@ -33,6 +34,9 @@ public:
     void Close();
     developer::RuntimeCommands& Commands() { return runtimeCommands_; }
     void SetApplicationBridge(gameui::Session::ApplicationBridge bridge) { gameUi_.setApplicationBridge(std::move(bridge)); }
+    // Play in the editor shares the editor's game-data host, so the running world and the editor's database tools see
+    // the same authored databases. Without one (a shipped game) the client opens the game's data itself.
+    void SetGameDataHost(std::shared_ptr<gamedata::GameDataHost> host) { sharedGameData_ = std::move(host); }
     juce::String LastError() const;
     juce::var Inspect() const;
     bool Launch();
@@ -75,6 +79,8 @@ private:
     bool fixture_ = false;
     bool startPending_ = false;
     developer::RuntimeCommands runtimeCommands_{RuntimeOperations()};
+    std::shared_ptr<gamedata::GameDataHost> sharedGameData_;   // the editor's host, when playing in the editor
+    GameDataRuntime gameData_;
     std::unique_ptr<gameplay::GameplayStore> gameplayStore_;
     std::unique_ptr<gameplay::WorldSession> authority_;
     juce::String inputMappingError_;
@@ -97,6 +103,7 @@ public:
                      creation::suite::SuiteSettings suiteSettings, bool autoStart = true, bool requestVr = false);
     void closeButtonPressed() override;
     developer::RuntimeCommands& Commands();
+    void SetGameDataHost(std::shared_ptr<gamedata::GameDataHost> host);
 
 private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameClientWindow)

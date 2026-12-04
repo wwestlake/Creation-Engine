@@ -13,6 +13,7 @@
 #include "Gameplay/WorldSession.h"
 #include "GameplayProcess.h"
 #include "Deployment/ClientLaunch.h"
+#include "Runtime/GameDataRuntime.h"
 
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/suite/SuiteSettings.h>
@@ -80,6 +81,25 @@ bool OpenAuthoredGame(const ServerConfig& config, ce::runtime::RuntimeGameSource
     return true;
 }
 
+// The game's resources and game document, read-only, for game data. Opens the project a second time (cheap, read-only).
+bool OpenProjectResources(const ServerConfig& config, ce::assets::GameResources& resources,
+                          ce::project::GameDocumentInfo& game, juce::String& storeRoot, juce::String& error)
+{
+    creation::suite::SuiteSettingsStore settingsStore;
+    const auto settings = settingsStore.load(error);
+    creation::assets::ProjectSession session;
+    if (!creation::assets::ProjectWorkspaceService::openProject(settings, config.projectId, session, error)) return false;
+    juce::Array<ce::project::GameDocumentInfo> games;
+    if (!ce::project::EngineGameDocumentStore::loadGames(session, games, error)) return false;
+    const auto* found = config.gameId.isEmpty() ? (games.isEmpty() ? nullptr : &games.getReference(0)) : FindDocument(games, config.gameId);
+    if (found == nullptr) { error = "The requested Engine game was not found."; return false; }
+    game = *found;
+    resources = ce::assets::ProjectResources(std::move(session));
+    storeRoot = creation::suite::getCacheDirectory(settings).getChildFile("EngineData")
+                    .getChildFile(config.projectId).getChildFile(game.id).getFullPathName();
+    return true;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -140,6 +160,7 @@ int main(int argc, char* argv[]) {
     ce::runtime::RuntimeWorldRunner worldRuntime(world, physics, frustHost, stepDt);
 
     juce::String loadError;
+    ce::runtime::GameDataRuntime gameData;
     std::unique_ptr<ce::gameplay::GameplayStore> store;
     std::unique_ptr<ce::gameplay::WorldSession> authority;
     if (worldId.isNotEmpty()) {
@@ -157,6 +178,48 @@ int main(int argc, char* argv[]) {
             storePath=directory.getFullPathName();
         }
         ce::gameplay::StoreSettings storage{worldId,provider,storePath,interval.isEmpty() ? 30 : interval.getIntValue()};
+        {
+            // Game-defined databases: authored ones from the project or package, runtime ones in this world's checkpoint.
+            ce::assets::GameResources resources;
+            ce::project::GameDocumentInfo game;
+            juce::String projectId, gameStore;
+            if (package) {
+                resources=package->resources;
+                game=package->game;
+                projectId=package->profile.applicationId;
+                gameStore=dataDirectory.getChildFile("gamedata").getFullPathName();
+            } else if (fixturePath.isNotEmpty() && storePath.isNotEmpty() && juce::File::getCurrentWorkingDirectory().getChildFile(fixturePath).getChildFile("data").isDirectory()) {
+                // A development fixture's game data: <fixture>/data/<database>/{schema,data}.json stand for the game's project files.
+                const auto root=juce::File::getCurrentWorkingDirectory().getChildFile(fixturePath);
+                game.id="gameplay-fixture";
+                projectId="gameplay-fixture";
+                const auto prefix=game.assetRoot();
+                const auto local=[root,prefix](const juce::String& path) {
+                    return path.startsWith(prefix) ? root.getChildFile(path.substring(prefix.length())) : juce::File{};
+                };
+                resources.read=[local](const juce::String& path,juce::MemoryBlock& data) {
+                    const auto file=local(path);
+                    return file!=juce::File{} && file.existsAsFile() && file.loadFileAsData(data);
+                };
+                resources.entries=[root,prefix] {
+                    juce::StringArray names;
+                    for (const auto& file : root.getChildFile("data").findChildFiles(juce::File::findFiles,true))
+                        names.add(prefix+file.getRelativePathFrom(root).replaceCharacter('\\','/'));
+                    return names;
+                };
+                gameStore=juce::File::getCurrentWorkingDirectory().getChildFile(storePath).getChildFile("gamedata").getFullPathName();
+            } else if (config.projectId.isNotEmpty()) {
+                projectId=config.projectId;
+                if (!OpenProjectResources(config,resources,game,gameStore,loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+            }
+            if (resources) {
+                gameData=ce::runtime::OpenGameData(std::make_shared<ce::runtime::ResourcesGameDataVfs>(resources),projectId,game,
+                                                   gameStore,provider,false,loadError);
+                if (!gameData) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+                storage.gameData=gameData.runtime;
+                frustHost.setDataBridge(gameData.bridge);
+            }
+        }
         store = std::make_unique<ce::gameplay::GameplayStore>(std::move(storage));
         if (!store->Open(loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
         ce::gameplay::SessionPolicy policy;
@@ -285,6 +348,7 @@ int main(int argc, char* argv[]) {
         try {
             auto mount = store ? store->InspectableMount() : MakeTestMount(developerSettings);
             DeveloperApi api(std::move(developerSettings), "server", JUCE_APPLICATION_VERSION_STRING, runtime, std::move(mount));
+            if (gameData) api.SetGameData([host = gameData.host] { return host; });
             const auto port = api.Start();
             std::cout << "Developer API http://127.0.0.1:" << port << std::endl;
             while (!stopping()) {

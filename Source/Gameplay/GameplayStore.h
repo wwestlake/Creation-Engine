@@ -3,6 +3,7 @@
 #include "GameplayProtocol.h"
 #include "SpatialWorld.h"
 #include "DeveloperApi/DeveloperApi.h"
+#include "GameData/GameDataHost.h"
 #include <juce_data_structures/juce_data_structures.h>
 #include <map>
 #include <set>
@@ -15,6 +16,8 @@ struct StoreSettings {
     juce::String provider = "memory";
     juce::String directory;
     int checkpointTicks = 30;
+    // Game-defined runtime databases of this world: part of the same native session and checkpoint transaction.
+    std::shared_ptr<gamedata::RuntimeGameData> gameData;
 };
 
 struct PlayerState {
@@ -68,9 +71,11 @@ public:
 
 private:
     bool ReadSceneRecord(const juce::String& id, juce::ValueTree& state, juce::String& error) const;
+    bool PrepareGameDataSession(juce::String& error);
     StoreSettings settings_;
     std::shared_ptr<persistence::StorageProvider> provider_;
     std::shared_ptr<persistence::Session> session_;
     std::uint64_t revision_ = 0;
+    std::string sessionId_;
 };
 } // namespace ce::gameplay

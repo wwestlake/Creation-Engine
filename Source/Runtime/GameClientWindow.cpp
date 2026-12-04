@@ -1,4 +1,5 @@
 #include "GameClientWindow.h"
+#include <creation/suite/SuiteStoragePaths.h>
 
 #if !CE_STANDALONE_RUNTIME
 #include <creation/ui/CreationSuiteLogos.h>
@@ -166,8 +167,29 @@ bool GameClientContent::Start(developer::Source requested)
                 if (provider!="memory" && !deployment::CheckWorldVersion(*deployment_.package,store,worldId,launchError_)) return false;
                 storePath=store.getFullPathName();
             }
-            gameplayStore_=std::make_unique<gameplay::GameplayStore>(
-                gameplay::StoreSettings{std::move(worldId),std::move(provider),std::move(storePath),30});
+            gameplay::StoreSettings storage{std::move(worldId),provider,std::move(storePath),30};
+            if (sharedGameData_) {
+                // The editor owns the host; this world only attaches its runtime databases to it.
+                gameData_.host=sharedGameData_;
+                const auto schemas=sharedGameData_->Schemas(gamedata::Scope::runtime);
+                if (!schemas.empty()) gameData_.runtime=std::make_shared<gamedata::RuntimeGameData>(schemas);
+                if (gameData_.runtime) sharedGameData_->AttachRuntime(gameData_.runtime);
+                const std::weak_ptr<gamedata::GameDataHost> weak=sharedGameData_;
+                gameData_.bridge=std::make_shared<gamedata::FrustDataBridge>([weak]{return weak.lock();},false);
+            } else {
+                const auto root=deployment_ ? deployment_.data.getChildFile("gamedata")
+                    : creation::suite::getCacheDirectory(suiteSettings_).getChildFile("EngineData")
+                          .getChildFile(projectSession_.getProjectId()).getChildFile(game_.id);
+                auto resources=deployment_ ? deployment_.package->resources : assets::ProjectResources(projectSession_);
+                juce::String dataError;
+                gameData_=OpenGameData(std::make_shared<ResourcesGameDataVfs>(std::move(resources)),
+                    deployment_ ? juce::String(profile->applicationId) : projectSession_.getProjectId(),game_,
+                    root.getFullPathName(),provider,false,dataError);
+                if (!gameData_) { launchError_=dataError; ShowSceneStatus(); return false; }
+            }
+            storage.gameData=gameData_.runtime;
+            frustHost_.setDataBridge(gameData_.bridge);
+            gameplayStore_=std::make_unique<gameplay::GameplayStore>(std::move(storage));
             gameplay::SessionPolicy policy;
             // The client drives its characters exactly as Play in Editor does (Character/CharacterMotion.h): the same
             // speeds, the same jump, the same turn-to-heading and animation.
@@ -443,3 +465,11 @@ void GameClientWindow::closeButtonPressed()
 }
 
 } // namespace ce::runtime
+
+namespace ce::runtime
+{
+void GameClientWindow::SetGameDataHost(std::shared_ptr<gamedata::GameDataHost> host)
+{
+    static_cast<GameClientContent&>(*getContentComponent()).SetGameDataHost(std::move(host));
+}
+}

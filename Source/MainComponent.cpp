@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <creation/suite/SuiteStoragePaths.h>
 #include <unordered_map>
 
 #include <creation/services/SuiteVfsJsonStore.h>
@@ -69,6 +70,7 @@ constexpr DockPanelMenuEntry kDockPanelMenuEntries[] = {
     { "materials", "Materials" },
     { "terrain", "Terrain" },
     { "editor-avatar", "Editor Avatar" },
+    { "databases", "Game Databases" },
     { "content-browser", "Content Browser" },
     // "server"/"settings" deliberately not listed here -- both are still
     // non-functional PlaceholderPanel stubs ("coming soon"), which only
@@ -433,6 +435,7 @@ MainComponent::~MainComponent() {
     developerApi_.reset();
     if (playModeSceneSnapshot_.isValid()) StopRuntime();
     if (developerDiscoveryId_.isNotEmpty()) {
+    if (auto host = GameDataHost()) host->Close();
         juce::String error;
         const auto current = creation::services::SuiteVfsJsonStore::loadJson("agents/engine-developer.json", error);
         if (ce::developer::Get(current, "instance").toString() == developerDiscoveryId_)
@@ -650,6 +653,7 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
             else if (id == "lighting") EnsureLightPanelOpen();
             else if (id == "materials") EnsureMaterialsPanelOpen();
             else if (id == "terrain") EnsureTerrainPanelOpen();
+            else if (id == "databases") EnsureDatabasePanelOpen();
             else dockManager_->activatePanel(id);
         }
         return;
@@ -763,6 +767,7 @@ void MainComponent::openGameClient(bool vr)
         ? playModeSceneSnapshot_ : ce::scene::EngineSceneSerializer::serializeScene(world_);
     gameClients_.push_back(std::make_unique<ce::runtime::GameClientWindow>(
         nextClientNumber_++, sceneState, activeGame_, activeScene_, projectSession_, suiteSettings_,true,vr));
+    gameClients_.back()->SetGameDataHost(GameDataHost());
     headerBar_.setStatusText("Running " + juce::String(gameClients_.size()) + " game client" + (gameClients_.size() == 1 ? "" : "s"));
 }
 
@@ -877,6 +882,27 @@ void MainComponent::EnsureInputBindingsPanelOpen() {
         };
     }
     dockManager_->activatePanel("input-bindings");
+}
+
+void MainComponent::EnsureDatabasePanelOpen() {
+    if (dockManager_ == nullptr) return;
+
+    if (!dockManager_->isRegistered("databases")) {
+        databasePanel_ = std::make_unique<ce::views::DatabasePanel>([this] { return GameDataHost(); });
+        auto* panel = dockManager_->registerPanel("databases", "Game Databases",
+                                                   std::make_unique<NonOwningPanelHost>(*databasePanel_),
+                                                   CreationDock::DockTargetZone::Right);
+        // Deferred via callAsync -- same reason as EnsureInputBindingsPanelOpen above.
+        panel->onCloseRequested = [this](CreationDock::DockPanel*) {
+            juce::MessageManager::callAsync([this] {
+                if (dockManager_ != nullptr) dockManager_->unregisterPanel("databases");
+                databasePanel_.reset();
+            });
+        };
+    } else if (databasePanel_) {
+        databasePanel_->Refresh();
+    }
+    dockManager_->activatePanel("databases");
 }
 
 void MainComponent::EnsureLightPanelOpen() {
@@ -1055,6 +1081,40 @@ void MainComponent::releaseEditorPossession()
     viewport_.ExitPossessedMode();
 }
 
+std::shared_ptr<ce::gamedata::GameDataHost> MainComponent::GameDataHost() const
+{
+    std::lock_guard lock(gameDataMutex_);
+    return gameData_;
+}
+
+void MainComponent::RefreshGameData()
+{
+    std::shared_ptr<ce::gamedata::GameDataHost> previous;
+    {
+        std::lock_guard lock(gameDataMutex_);
+        previous = std::move(gameData_);
+    }
+    if (previous) previous->Close();   // flushes unsaved edits to the project first
+    if (!projectSession_.isValid() || activeGame_.id.isEmpty()) {
+        if (databasePanel_) databasePanel_->Refresh();
+        return;
+    }
+    const auto root = creation::suite::getCacheDirectory(suiteSettings_).getChildFile("EngineData")
+                          .getChildFile(projectSession_.getProjectId()).getChildFile(activeGame_.id);
+    juce::String error;
+    auto opened = ce::runtime::OpenGameData(std::make_shared<ce::runtime::ProjectGameDataVfs>(projectSession_),
+                                            projectSession_.getProjectId(), activeGame_, root.getFullPathName(), "sqlite", true, error);
+    if (!opened) {
+        juce::Logger::writeToLog("Game data: " + error);
+        return;
+    }
+    {
+        std::lock_guard lock(gameDataMutex_);
+        gameData_ = std::move(opened.host);
+    }
+    if (databasePanel_) databasePanel_->Refresh();
+}
+
 bool MainComponent::StartDeveloperApi()
 {
     using namespace ce::developer;
@@ -1080,6 +1140,7 @@ bool MainComponent::StartDeveloperApi()
         }
         developerApi_ = std::make_unique<DeveloperApi>(std::move(settings), "editor",
             JUCE_APPLICATION_VERSION_STRING, runtimeCommands_, std::move(mount));
+        developerApi_->SetGameData([this] { return GameDataHost(); });
         const auto port = developerApi_->Start();
         const auto url = "http://127.0.0.1:" + juce::String(port);
         if (!fixtureOnly) {
@@ -1528,6 +1589,7 @@ bool MainComponent::LoadLastOpenedGameAndScene(juce::String& errorMessage)
         activeGame_ = {};
         activeScene_ = {};
         return true;
+        RefreshGameData();
     }
 
     ce::project::SceneDocumentInfo resolvedScene;
@@ -1551,6 +1613,7 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
     }
     activeGame_ = game;
     ReportStartupProgress("Loading Game: " + game.name, 0.88f);
+    RefreshGameData();
     juce::String inputBindingsError;
     inputActionSystem_.LoadForGame(projectSession_, activeGame_, inputBindingsError);
     if (inputBindingsError.isNotEmpty()) {

@@ -1,4 +1,5 @@
 #include "DeveloperApi.h"
+#include "GameDataCommands.h"
 #include "HttpTransport.h"
 #include "PersistenceCommands.h"
 
@@ -18,7 +19,7 @@ namespace ce::developer
 namespace
 {
 using Clock = std::chrono::steady_clock;
-using Action = std::variant<RuntimeAction, PersistenceAction>;
+using Action = std::variant<RuntimeAction, PersistenceAction, GameDataAction>;
 
 struct Command {
     const char* name;
@@ -48,6 +49,25 @@ constexpr Command commands[] = {
     {"persistence.indexes", Access::read, PersistenceAction::indexes},
     {"persistence.query.explain", Access::read, PersistenceAction::explain},
     {"persistence.query.execute", Access::read, PersistenceAction::execute, true},
+    {"persistence.sessions", Access::read, GameDataAction::sessions},
+    {"gamedata.databases", Access::read, GameDataAction::databases},
+    {"gamedata.schema.get", Access::read, GameDataAction::schemaGet},
+    {"gamedata.schema.create", Access::control, GameDataAction::schemaCreate},
+    {"gamedata.schema.update", Access::control, GameDataAction::schemaUpdate},
+    {"gamedata.record.get", Access::read, GameDataAction::recordGet},
+    {"gamedata.record.put", Access::control, GameDataAction::recordPut},
+    {"gamedata.record.erase", Access::control, GameDataAction::recordErase},
+    {"gamedata.query", Access::read, GameDataAction::query},
+    {"gamedata.referrers", Access::read, GameDataAction::referrers},
+    {"gamedata.count", Access::read, GameDataAction::count},
+    {"gamedata.indexes", Access::read, GameDataAction::indexes},
+    {"gamedata.changes", Access::read, GameDataAction::changes},
+    {"gamedata.transaction.begin", Access::control, GameDataAction::txBegin},
+    {"gamedata.transaction.commit", Access::control, GameDataAction::txCommit},
+    {"gamedata.transaction.rollback", Access::control, GameDataAction::txRollback},
+    {"gamedata.import", Access::control, GameDataAction::importData},
+    {"gamedata.export", Access::read, GameDataAction::exportData},
+    {"gamedata.save", Access::control, GameDataAction::save},
 };
 
 Value Type(const char* type) { return Object({{"type", type}}); }
@@ -139,6 +159,8 @@ Value Parameters(const Command& command, const Settings& settings)
     }
     if (command.action == Action{RuntimeAction::step})
         return Struct({{"ticks", Integer(1, maxStepTicks)}}, {"ticks"});
+    if (const auto* gameData = std::get_if<GameDataAction>(&command.action))
+        return GameDataCommands::Parameters(*gameData);
     if (const auto* action = std::get_if<PersistenceAction>(&command.action)) {
         const auto limit = Integer(1, settings.limits.pageEntries);
         switch (*action) {
@@ -198,6 +220,7 @@ Value ResultSchema(const Command& command)
         }
         return result;
     }
+    if (std::holds_alternative<GameDataAction>(command.action)) return Type("object");
     switch (std::get<PersistenceAction>(command.action)) {
         case PersistenceAction::info:
             return Struct({{"provider", Type("string")}, {"session", Identifier()}, {"revision", DecimalSchema()},
@@ -263,6 +286,7 @@ bool Matches(const Value& value, const Value& schema, const Value& root, int dep
     if (const auto choices = Get(schema, "enum"); choices.isArray())
         return choices.getArray()->contains(value);
     const auto type = Get(schema, "type").toString();
+    if (type == "any") return true;
     if (type == "string") {
         const auto min = static_cast<int>(Get(schema, "minLength"));
         const auto max = static_cast<int>(Get(schema, "maxLength"));
@@ -296,7 +320,11 @@ bool Matches(const Value& value, const Value& schema, const Value& root, int dep
                 return false;
         for (const auto& field : object->getProperties()) {
             const auto property = properties.getProperty(field.name, {});
-            if (property.isVoid() || !Matches(field.value, property, root, depth + 1)) return false;
+            if (property.isVoid()) {
+                if (Get(schema, "additionalProperties") == Value(true)) continue;
+                return false;
+            }
+            if (!Matches(field.value, property, root, depth + 1)) return false;
         }
         return true;
     }
@@ -402,13 +430,14 @@ struct DeveloperApi::Impl {
 
     Impl(Settings input, String mode, String version, RuntimeCommands& runtime, PersistenceMount mount)
         : settings(std::move(input)), mode(std::move(mode)), version(std::move(version)), runtime(runtime),
-          persistence(std::move(mount), settings.limits) {}
+          persistence(std::move(mount), settings.limits), gameData(settings.limits) {}
 
     bool Available(const Command& command) const
     {
         if (command.action == Action{RuntimeAction::start})
             return settings.allowAuthored || settings.allowFixture;
         const auto* storage = std::get_if<PersistenceAction>(&command.action);
+        if (std::holds_alternative<GameDataAction>(command.action)) return gameData.Available();
         if (command.action==Action{RuntimeAction::uiInspect} || command.action==Action{RuntimeAction::uiInput})
             return runtime.SupportsUi();
         if (command.action==Action{RuntimeAction::vrInspect} || command.action==Action{RuntimeAction::vrInput})
@@ -421,6 +450,8 @@ struct DeveloperApi::Impl {
         return Object({{"id", command.name}, {"version", 1}, {"available", Available(command)},
                        {"allowed", access == Access::control || command.permission == Access::read},
                        {"permission", command.permission == Access::read ? "read" : "control"},
+                       {"description", std::holds_alternative<GameDataAction>(command.action)
+                                       ? GameDataCommands::Describe(std::get<GameDataAction>(command.action)) : ""},
                        {"parameters", Parameters(command, settings)}, {"result", ResultSchema(command)},
                        {"execution", std::holds_alternative<RuntimeAction>(command.action) ? "engine_owner" : "persistence_worker"},
                        {"runningCancellation", command.cooperativeCancellation}});
@@ -512,6 +543,8 @@ struct DeveloperApi::Impl {
                     result = runtime.Execute(*command, source, static_cast<int>(Get(job.arguments, "ticks")));
                     Put(result, "executionMode", mode);
                 }
+            } else if (const auto* data = std::get_if<GameDataAction>(&job.command->action)) {
+                result = gameData.Execute(*data, job.access, job.arguments);
             } else {
                 result = persistence.Execute(std::get<PersistenceAction>(job.command->action), job.access, job.arguments,
                                              job.deadline, job.stop ? job.stop->get_token() : std::stop_token{});
@@ -562,6 +595,7 @@ struct DeveloperApi::Impl {
     String mode, version;
     RuntimeCommands& runtime;
     PersistenceCommands persistence;
+    GameDataCommands gameData;
     std::unique_ptr<HttpTransport> http;
     std::thread worker;
     std::mutex mutex;
@@ -621,6 +655,8 @@ void DeveloperApi::PumpOwner()
     if (job) impl_->Execute(*job);
 }
 
+void DeveloperApi::SetGameData(GameDataProvider provider) { impl_->gameData.SetProvider(std::move(provider)); }
+
 const Limits& DeveloperApi::GetLimits() const noexcept { return impl_->settings.limits; }
 
 Value DeveloperApi::Discovery(Access access) const
@@ -630,6 +666,7 @@ Value DeveloperApi::Discovery(Access access) const
     auto capabilities = Array({"runtime", "jobs"});
     if (impl_->settings.allowAuthored) capabilities.append("authored_runtime");
     if (impl_->settings.allowFixture) capabilities.append("synthetic_runtime");
+    if (impl_->gameData.Available()) capabilities.append("game_data");
     if (impl_->persistence.Available()) {
         capabilities.append("persistence_inspection");
         if (impl_->persistence.Supports(PersistenceAction::execute)) capabilities.append("portable_index_queries");

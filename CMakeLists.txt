@@ -176,6 +176,7 @@ FetchContent_MakeAvailable(engine_httplib)
 cmake_policy(POP)
 add_library(engine_developer_api STATIC
     Source/DeveloperApi/DeveloperApi.cpp
+    Source/DeveloperApi/GameDataCommands.cpp
     Source/DeveloperApi/HttpTransport.cpp
     Source/DeveloperApi/PersistenceCommands.cpp
     Source/DeveloperApi/RuntimeCommands.cpp
@@ -186,13 +187,29 @@ target_compile_features(engine_developer_api PUBLIC cxx_std_20)
 target_compile_definitions(engine_developer_api PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0
     $<$<CONFIG:Debug>:DEBUG=1> $<$<CONFIG:Debug>:_DEBUG=1>)
 target_link_libraries(engine_developer_api
-    PUBLIC engine_core
+    PUBLIC engine_core engine_game_data
     PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
 if(WIN32)
     target_link_libraries(engine_developer_api PRIVATE ws2_32)
 endif()
 
 
+
+# Game-defined persistence (schemas, records, queries, transactions) over the native persistence library.
+add_library(engine_game_data STATIC
+    Source/GameData/GameDataSchema.cpp
+    Source/GameData/GameDataStore.cpp
+    Source/GameData/GameDataHost.cpp
+    Source/GameData/FrustDataBridge.cpp
+)
+target_include_directories(engine_game_data PUBLIC Source)
+target_include_directories(engine_game_data SYSTEM PRIVATE "${JUCE_DIR}/modules")
+target_compile_features(engine_game_data PUBLIC cxx_std_20)
+target_compile_definitions(engine_game_data PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0
+    $<$<CONFIG:Debug>:DEBUG=1> $<$<CONFIG:Debug>:_DEBUG=1>)
+target_link_libraries(engine_game_data
+    PUBLIC engine_core
+    PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
 
 add_executable(CreationEnginePersistenceSmoke tests/PersistenceSmoke.cpp)
 target_link_libraries(CreationEnginePersistenceSmoke PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
@@ -463,6 +480,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Views/BehaviorAttachmentPanel.cpp
     Source/Views/InputBindingsPanel.h
     Source/Views/InputBindingsPanel.cpp
+    Source/Views/DatabasePanel.cpp
     Source/Runtime/GameClientWindow.h
     Source/Runtime/GameClientWindow.cpp
     Source/Runtime/CameraDirector.h
@@ -1025,6 +1043,7 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayProtocol.cpp
     Source/Gameplay/GameplayTransport.cpp
     Source/Gameplay/GameplayStore.cpp
+    Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
     Source/Character/CharacterMotion.h
     Source/Character/CharacterMotion.cpp
@@ -1277,6 +1296,17 @@ add_test(NAME creation_engine_spatial_address_smoke COMMAND CreationEngineSpatia
 
 add_test(NAME creation_engine_headless_ticks_smoke COMMAND CreationEngineServer --ticks 8)
 set_tests_properties(creation_engine_headless_ticks_smoke PROPERTIES PASS_REGULAR_EXPRESSION "completed 8 ticks" TIMEOUT 60)
+
+add_executable(CreationEngineGameDataSmoke tests/GameDataSmoke.cpp)
+target_compile_definitions(CreationEngineGameDataSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineGameDataSmoke PRIVATE engine_game_data engine_sqlite_persistence engine_rocksdb_persistence
+    ZLIB::ZLIB juce::juce_cryptography juce::juce_recommended_config_flags Threads::Threads)
+if(WIN32)
+    creation_engine_stage_package_dlls(CreationEngineGameDataSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+    creation_engine_stage_package_dlls(CreationEngineGameDataSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+endif()
+add_test(NAME creation_engine_game_data_smoke COMMAND CreationEngineGameDataSmoke "${CMAKE_CURRENT_BINARY_DIR}/game-data-smoke")
+set_tests_properties(creation_engine_game_data_smoke PROPERTIES TIMEOUT 120)
 
 add_executable(CreationEngineDeveloperApiConformance tests/DeveloperApiConformance.cpp)
 target_compile_definitions(CreationEngineDeveloperApiConformance PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)

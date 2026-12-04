@@ -131,6 +131,21 @@ Field identifiers use base64. Substitute a declared field for every comparison o
 
 Statistics report evaluated candidates, provider pages, returned records, elapsed nanoseconds and whether the candidate budget caused a yield. When the result has a cursor, send it with the original arguments even if records is empty. The configured queryCandidates, queryPredicateNodes and queryPredicateDepth limits appear in discovery. Executing a portable query can be cancelled while running. The job settles at the next safe provider boundary. Index maintenance is available through the native application interface. [Native portable query reference](PORTABLE_PERSISTENCE_QUERIES.md)
 
+## Game data
+
+A running host with a game exposes the game's own databases (see [GAME_DATA.md](GAME_DATA.md)). Reads need the read token; every mutation needs the control token. Servers started from a package or fixture treat authored data as read-only.
+
+| Command | Permission | Purpose |
+| --- | --- | --- |
+| gamedata.databases | Read | Named databases, scope, version, revision and whether saved to the project. |
+| gamedata.schema.get / create / update | Read / Control / Control | Inspect, install, or migrate a schema (update copies records into the new version). |
+| gamedata.record.get / put / erase | Read / Control / Control | Record CRUD, validated against the schema. |
+| gamedata.query / count / referrers / indexes / changes | Read | Indexed queries with cursors, counts, reverse references, index status, change journal. |
+| gamedata.transaction.begin / commit / rollback | Control | Multi-write transactions; pass the token to record.put/erase. |
+| gamedata.import / export / save | Control / Read / Control | Bulk dataset exchange; flush authored data to the project. |
+
+Set `DJEHUTI_DEV_LIMITS` (JSON with `requestBytes` and `responseBytes`) to raise the payload caps for bulk import/export.
+
 ## CLI and MCP
 
 Both tools use Python 3.9 or later and the standard library. Set DJEHUTI_DEV_URL and inject one credential as DJEHUTI_DEV_TOKEN in the tool process. The client connects directly to literal IPv4 loopback.

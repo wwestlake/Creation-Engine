@@ -37,6 +37,8 @@ public:
     ~CallbackScope() {
         if (isDraftOwner && host.spatial_.finish) host.spatial_.finish(false);
         current = previous;
+        // Data handles and uncommitted transactions never outlive the outermost script callback.
+        if (previous == nullptr && host.data_) host.data_->EndScope();
     }
     CallbackScope(const CallbackScope&) = delete;
     CallbackScope& operator=(const CallbackScope&) = delete;
@@ -45,7 +47,7 @@ public:
     const std::int64_t entity;
     std::string variableValue, animationClip, gameId, sceneId;
     std::array<std::string, 5> gameplayText;
-    std::string address, membership, newEntity, instance, playerText, definitionText;
+    std::string address, membership, newEntity, instance, playerText, definitionText, dataText;
     bool isDraftOwner = false;
     static thread_local CallbackScope* current;
 
@@ -78,6 +80,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_read_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedReadInts));
     runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
     runtime.registerHostFunction("engine_gameplay_erase", reinterpret_cast<void*>(&EngineFrustHost::keyedErase));
+    registerDataFunctions();
     {
         std::size_t count = 0;
         const auto* functions = engine::dm::HostFunctions(count);
@@ -666,6 +669,65 @@ bool EngineFrustHost::keyedErase(const char* key)
 {
     const auto* host = callbackHost();
     return host != nullptr && key != nullptr && host->keyed_.erase && host->keyed_.erase(key);
+}
+
+// Game-defined databases. Every function is a plain C function (the host ABI has no userdata); the bridge comes from the
+// callback scope's host. Text results live in the scope until the callback returns. Failures set the bridge status,
+// readable through engine_data_status; with no bridge installed (a presentation client) calls fail quietly.
+void EngineFrustHost::registerDataFunctions()
+{
+    static const auto bridge = []() -> DataBridge* {
+        const auto* host = callbackHost();
+        return host != nullptr ? host->data_.get() : nullptr;
+    };
+    static const auto text = [](const std::string& value) -> const char* {
+        if (CallbackScope::current == nullptr) return "";
+        return (CallbackScope::current->dataText = value).c_str();
+    };
+    static const auto str = [](const char* value) { return std::string(value != nullptr ? value : ""); };
+    using S = const char*;
+    using I = std::int64_t;
+    const auto add = [this](const char* name, auto fn) { runtime.registerHostFunction(name, reinterpret_cast<void*>(fn)); };
+
+    add("engine_data_databases", +[]() -> S { auto* b = bridge(); return text(b ? b->Databases() : "[]"); });
+    add("engine_data_schema", +[](S db) -> S { auto* b = bridge(); return text(b ? b->Schema(str(db)) : ""); });
+    add("engine_data_define", +[](S schema) -> bool { auto* b = bridge(); return b && b->Define(str(schema)); });
+    add("engine_data_tx_begin", +[](S db) -> I { auto* b = bridge(); return b ? b->Begin(str(db)) : 0; });
+    add("engine_data_tx_commit", +[](S db, I tx) -> bool { auto* b = bridge(); return b && b->Commit(str(db), tx); });
+    add("engine_data_tx_rollback", +[](S db, I tx) -> bool { auto* b = bridge(); return b && b->Rollback(str(db), tx); });
+    add("engine_data_new", +[]() -> I { auto* b = bridge(); return b ? b->NewRecord() : 0; });
+    add("engine_data_set_int", +[](I r, S f, I v) -> bool { auto* b = bridge(); return b && b->SetInt(r, str(f), v); });
+    add("engine_data_set_real", +[](I r, S f, double v) -> bool { auto* b = bridge(); return b && b->SetReal(r, str(f), v); });
+    add("engine_data_set_bool", +[](I r, S f, bool v) -> bool { auto* b = bridge(); return b && b->SetBool(r, str(f), v); });
+    add("engine_data_set_text", +[](I r, S f, S v) -> bool { auto* b = bridge(); return b && b->SetText(r, str(f), str(v)); });
+    add("engine_data_set_null", +[](I r, S f) -> bool { auto* b = bridge(); return b && b->SetNull(r, str(f)); });
+    add("engine_data_put", +[](S db, S coll, S id, I r, I mode, I tx) -> bool {
+        auto* b = bridge();
+        return b && b->Put(str(db), str(coll), str(id), r, mode, tx);
+    });
+    add("engine_data_get", +[](S db, S coll, S id, I tx) -> I { auto* b = bridge(); return b ? b->Get(str(db), str(coll), str(id), tx) : 0; });
+    add("engine_data_erase", +[](S db, S coll, S id, I tx) -> bool { auto* b = bridge(); return b && b->Erase(str(db), str(coll), str(id), tx); });
+    add("engine_data_has", +[](I r, S f) -> bool { auto* b = bridge(); return b && b->Has(r, str(f)); });
+    add("engine_data_is_null", +[](I r, S f) -> bool { auto* b = bridge(); return b && b->IsNull(r, str(f)); });
+    add("engine_data_int", +[](I r, S f) -> I { auto* b = bridge(); return b ? b->Int(r, str(f)) : 0; });
+    add("engine_data_real", +[](I r, S f) -> double { auto* b = bridge(); return b ? b->Real(r, str(f)) : 0.0; });
+    add("engine_data_bool", +[](I r, S f) -> bool { auto* b = bridge(); return b && b->Bool(r, str(f)); });
+    add("engine_data_text", +[](I r, S f) -> S { auto* b = bridge(); return text(b ? b->Text(r, str(f)) : ""); });
+    add("engine_data_id", +[](I r) -> S { auto* b = bridge(); return text(b ? b->Id(r) : ""); });
+    add("engine_data_version", +[](I r) -> I { auto* b = bridge(); return b ? b->Version(r) : 0; });
+    add("engine_data_query", +[](S db, S coll, S where, S index, I limit) -> I {
+        auto* b = bridge();
+        return b ? b->Query(str(db), str(coll), str(where), str(index), limit) : 0;
+    });
+    add("engine_data_count", +[](I c) -> I { auto* b = bridge(); return b ? b->Count(c) : 0; });
+    add("engine_data_item", +[](I c, I i) -> I { auto* b = bridge(); return b ? b->Item(c, i) : 0; });
+    add("engine_data_more", +[](I c) -> bool { auto* b = bridge(); return b && b->More(c); });
+    add("engine_data_advance", +[](I c) -> bool { auto* b = bridge(); return b && b->Advance(c); });
+    add("engine_data_close", +[](I h) -> bool { auto* b = bridge(); if (b) b->Close(h); return b != nullptr; });
+    add("engine_data_status", +[]() -> S {
+        auto* b = bridge();
+        return text(b ? b->Status() : std::string("unsupported: game data is not available to this script"));
+    });
 }
 
 std::int64_t EngineFrustHost::argumentCount()

@@ -2,8 +2,10 @@
 
 #include "RuntimeCommands.h"
 #include "engine/persistence.h"
+#include "GameData/GameDataHost.h"
 
 #include <chrono>
+#include <functional>
 #include <memory>
 
 namespace ce::developer
@@ -74,6 +76,8 @@ public:
     Response Submit(Access access, const std::string& command, const Value& body);
     Response Job(Access access, const std::string& id, bool cancel);
     const Limits& GetLimits() const noexcept;
+    // The game project's databases (authored and runtime), resolved on demand. Null result: none open.
+    void SetGameData(std::function<std::shared_ptr<gamedata::GameDataHost>()> provider);
 
 private:
     struct Impl;
