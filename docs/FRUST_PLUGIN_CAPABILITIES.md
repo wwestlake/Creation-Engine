@@ -56,3 +56,27 @@ finding a transform-bearing entity and moving it as simulation events arrive.
 
 The capability layer is intentionally incremental. A plugin gains only the
 Engine functions it names in its manifest and the host has elected to supply.
+
+## Game plugins: one host for local and remote play
+
+A game's plugins are `<code root>plugins/<name>.plugin.json` plus a `.frust` module (see `Source/Plugins/GamePlugins.{h,cpp}`).
+They are project files: editing, adding or deleting them changes the game without rebuilding the Engine.
+
+| Concern | Where | Notes |
+| --- | --- | --- |
+| Discovery, manifest, capability validation | `plugins::Catalog::Discover` | Every `extern fn` must be a declared capability, and each capability must be allowed on the plugin's side (server, client or shared). Loading refuses a plugin that breaks this, naming it. |
+| Server and shared plugins | `RuntimeWorldRunner::LoadPlugins` on the authority's `EngineFrustHost` | Hooks: `on_tick` and the gameplay events (`on_world_started`, `on_player_joined`, ...). |
+| Client and shared plugins | `gameplay::ClientPresentation` | Hooks: `on_client_baseline`, `on_client_frame`. |
+| Unload | `ClientPresentation::Stop`, `EngineFrustHost::unloadObjectBehaviors` | Unloads each module through the FRust runtime (its `on_unload` runs), destroys decor, stops audio and sequences. |
+
+`ClientPresentation` is the only client plugin host. A remote client (`RemoteGameWindow`) and local play (`GameClientContent`, which
+the Player and Play in Editor use) both own one and drive it the same way: `Start` with the game's content, `Baseline` when the
+world is (re)established, `Frame` every presented frame, `Stop` when the session ends. Local play also calls `Baseline` after a
+scene transition, as a remote client does after a resynchronisation. Its state appears in `runtime.inspect` under `presentation`
+(remote: the client snapshot; local: `local.presentation`): `active`, `plugins`, `decor`, `faults`, `voices`, `sequence`, `environment`.
+
+Local play previously ran no client plugins; that was an Engine deficiency, not something a game could work around.
+
+Known limitations: local play's client decor lives in the same world as the local authority (no instance id, so it is not selectable
+or persisted); the fixture-only local mode (no authority) does not run client plugins; the plugin discovery smoke test
+(`CreationEngineGamePluginsSmoke`) currently fails to link (zlib symbols missing from its link line), independent of this change.

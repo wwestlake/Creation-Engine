@@ -119,6 +119,7 @@ juce::var GameClientContent::Inspect() const
     developer::Put(result,"gameUi",gameUi_.inspect());
     developer::Put(result,"vr",gameplayVr_.inspect());
     developer::Put(result,"tick",static_cast<juce::int64>(world_.CurrentTick()));
+    developer::Put(result,"presentation",presentation_.Inspect());
     developer::Put(result,"generatedMeshes",viewport_.GeneratedMeshCount());
     developer::Put(result,"installedMaterials",viewport_.MaterialDiagnostics());
     {
@@ -211,10 +212,37 @@ bool GameClientContent::Start(developer::Source requested)
             authority_ = std::make_unique<gameplay::WorldSession>(world_, physicsWorld_, frustHost_,
                 runtimeWorldRunner_, *gameplayStore_, std::move(policy));
         }
+        const auto presentationSource = source;
         if (!authority_->Start(std::move(source), std::move(scene), initialState_, prepare) || !authority_->AdmitLocal()) {
             authority_->Stop();
             ShowSceneStatus();
             return false;
+        }
+        {
+            // The client and shared plugins run exactly as in a remote client; a plugin that cannot load stops the start,
+            // as a server plugin does.
+            juce::String pluginError;
+            if (!presentation_.Start(presentationSource, pluginError)) {
+                authority_->Stop();
+                launchError_ = pluginError;
+                juce::Logger::writeToLog(pluginError);
+                ShowSceneStatus();
+                return false;
+            }
+            presentation_.SetEnvironmentSink([this](const std::string& key, double value) {
+                auto environment = viewport_.GetEnvironment();
+                if (key == "enabled") environment.enabled = value != 0.0;
+                else if (key == "time_of_day") environment.timeOfDay = static_cast<float>(value);
+                else if (key == "fog_density") environment.fogDensity = static_cast<float>(value);
+                else if (key == "overcast") environment.overcast = static_cast<float>(value);
+                viewport_.SetEnvironment(environment);
+            });
+            presentation_.SetCameraSink([this](engine::Vec3 position, engine::Vec3 forward, bool active) {
+                if (!active) return;
+                const juce::Vector3D<float> eye(position.x, position.y, position.z);
+                viewport_.SetDirectedCameraPose(eye, eye + juce::Vector3D<float>(forward.x, forward.y, forward.z));
+            });
+            presentation_.Baseline(static_cast<std::int64_t>(world_.CurrentTick()));
         }
     }
     phase_ = developer::Phase::running;
@@ -247,6 +275,7 @@ bool GameClientContent::Start(developer::Source requested)
 
 bool GameClientContent::Stop()
 {
+    presentation_.Stop();
     cameraDirector_.detach();
     cameraTarget_ = -1;
     viewport_.ClearDirectedCameraPose();
@@ -353,7 +382,12 @@ void GameClientContent::Tick()
             viewport_.ClearDirectedCameraPose();
             viewport_.ExitPossessedMode();
         },
-        [this] { PrepareScene(); ShowSceneStatus(); },
+        [this] {
+            PrepareScene();
+            ShowSceneStatus();
+            // The scene replaced the world's contents: the client plugins rebuild what they made, as after a baseline.
+            presentation_.Baseline(static_cast<std::int64_t>(world_.CurrentTick()));
+        },
         {}
     };
     if (!authority_ || fixture_) {
@@ -408,6 +442,12 @@ void GameClientContent::Tick()
     }
     authority_->Tick(hooks);
     gameUi_.runtime().setPublished(authority_->PublishedApplication());
+    if (presentation_.Active()) {
+        if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();   // the sound device is claimed only once something plays
+        const auto look = viewport_.CameraForward();
+        presentation_.Listener({anchor.x, anchor.y + 1.6f, anchor.z}, {look.x, look.y, look.z});
+        presentation_.Frame(static_cast<std::int64_t>(world_.CurrentTick()), authority_->PublishedApplication(), anchor);
+    }
 }
 
 void GameClientContent::updatePlayerCamera()

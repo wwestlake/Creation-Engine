@@ -8,6 +8,8 @@
 #include "Deployment/ClientLaunch.h"
 #include "Interaction/EditorInteraction.h"
 #include "Frust/EngineFrustHost.h"
+#include "Audio/RuntimeAudioOutput.h"
+#include "Plugins/ClientPresentation.h"
 #include "Input/InputActionSystem.h"
 #include "Physics/PhysicsWorld.h"
 #include "Render/ViewportComponent.h"
@@ -83,6 +85,10 @@ private:
     GameDataRuntime gameData_;
     std::unique_ptr<gameplay::GameplayStore> gameplayStore_;
     std::unique_ptr<gameplay::WorldSession> authority_;
+    // The game's client and shared plugins: the same host a remote client runs (Plugins/ClientPresentation), here against the
+    // local authority's world.
+    gameplay::ClientPresentation presentation_{world_};
+    audio::RuntimeAudioOutput audioOutput_{presentation_.Mixer()};
     juce::String inputMappingError_;
     ViewportComponent viewport_;
     juce::Label hud_;
