@@ -6,6 +6,7 @@
 #include "DeveloperApi/DeveloperApi.h"
 #include "Gameplay/RemoteGameWindow.h"
 #include "GameUi/GameUiSession.h"
+#include "Hosting/LocalServerHost.h"
 #include "Render/ViewportComponent.h"
 #include "Runtime/GameClientWindow.h"
 
@@ -113,6 +114,7 @@ private:
                 return response;
             }
             if (name=="audio.stop") { audio_.Stop(); Put(response,"ok",true); return response; }
+            if (name=="server.launch" || name=="server.status" || name=="server.stop") return HostServer(name,argument);
             if (name=="audio.play") { Put(response,"ok",PlayAudio(ReadString(argument,"resource"))); return response; }
             const bool supported=name=="start-local" || name=="connect" || name=="menu" || name=="quit";
             Put(response,"ok",supported);
@@ -128,6 +130,66 @@ private:
             });
             return response;
         };
+    }
+
+    // Hosting a local dedicated server (Hosting/LocalServerHost.h): the game's own UI calls app.server.launch, app.server.status
+    // and app.server.stop, then app.connect to 127.0.0.1 on the reported port. The server is a separate, detached process that
+    // keeps running when this client exits; a later client adopts it through the same run directory.
+    //   server.launch {world, port, maxPlayers, provider, bind, trustedNetwork, credentials, arguments:[...]}
+    //   server.status {world}  -> {ok, state, port, pid, tick, error}
+    //   server.stop   {world, force}
+    // The server distribution comes from --server-package or, for a combined export, the "server" distribution beside this
+    // one. Run directories live under the game's writable data directory, never in the installation.
+    juce::var HostServer(const String& name,const juce::var& argument)
+    {
+        auto response=Object();
+        const auto world=ReadString(argument,"world",launch_.world);
+        String error;
+        const auto respond=[&](bool ok,const hosting::LocalServerStatus& status) {
+            Put(response,"ok",ok);
+            if (auto* fields=status.ToVar().getDynamicObject())
+                for (const auto& property : fields->getProperties()) response.getDynamicObject()->setProperty(property.name,property.value);
+            if (!ok && error.isNotEmpty()) Put(response,"error",error);
+            return response;
+        };
+        if (world.isEmpty() || !world.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") || world.length()>64) {
+            error="Choose a world to host.";
+            return respond(false,{});
+        }
+        hosting::LocalServerHost host(launch_.data.getChildFile("hosted-servers").getChildFile(world));
+        if (name=="server.status") return respond(true,host.Status());
+        if (name=="server.stop") {
+            const bool ok=static_cast<bool>(Get(argument,"force")) ? host.Terminate(error) : host.Stop(15000,error);
+            return respond(ok,host.Status());
+        }
+        hosting::LocalServerConfig config;
+        auto distribution=Option(arguments_,"--server-package");
+        config.package=distribution.isNotEmpty() ? juce::File::getCurrentWorkingDirectory().getChildFile(distribution)
+                                                 : launch_.package->directory.getSiblingFile("server");
+        String packageError;
+        const auto serverPackage=Package::Open(config.package,packageError);
+        if (!serverPackage || serverPackage->role!="server" || serverPackage->profile.applicationId!=launch_.package->profile.applicationId) {
+            error="This game has no server distribution to host with."+(packageError.isEmpty() ? String() : " "+packageError);
+            return respond(false,{});
+        }
+        config.executable=config.package.getChildFile(hosting::ServerExecutableName());
+        config.world=world;
+        config.port=static_cast<int>(Get(argument,"port"));
+        config.maxPlayers=static_cast<int>(Get(argument,"maxPlayers"));
+        config.provider=ReadString(argument,"provider");
+        config.bind=ReadString(argument,"bind","127.0.0.1");
+        config.trustedNetwork=static_cast<bool>(Get(argument,"trustedNetwork"));
+        config.dataDirectory=launch_.data.getChildFile("hosted-worlds");
+        if (const auto credentials=ReadString(argument,"credentials"); credentials.isNotEmpty())
+            config.credentials=launch_.data.getChildFile(credentials);
+        const auto extra=Get(argument,"arguments");
+        if (const auto* values=extra.getArray())
+            for (const auto& value : *values) config.extraArguments.add(value.toString());
+        if (!host.Launch(config,error)) return respond(false,host.Status());
+        hosting::LocalServerStatus status;
+        const auto wait=static_cast<int>(Get(argument,"waitMs"));
+        if (wait>0 && !host.WaitUntilRunning(juce::jmin(wait,60000),status,error)) return respond(false,status);
+        return respond(true,host.Status());
     }
 
     bool PlayAudio(const String& resource)

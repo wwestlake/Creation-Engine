@@ -318,6 +318,18 @@ target_include_directories(engine_material_assets PUBLIC Source)
 target_compile_definitions(engine_material_assets PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
 target_link_libraries(engine_material_assets PUBLIC creation_suite_material_system creation_suite_asset_system node_system ZLIB::ZLIB juce::juce_core)
 
+# Hosting a local dedicated server as a detached process the client configures, launches, monitors and terminates
+# (Source/Hosting/LocalServerHost.h). juce_core only: the Editor, the Player and the Server (status writer) all link it.
+add_library(engine_local_server_host STATIC Source/Hosting/LocalServerHost.cpp Source/Hosting/LocalServerProcess.cpp)
+target_include_directories(engine_local_server_host PUBLIC Source)
+target_compile_definitions(engine_local_server_host PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(engine_local_server_host PUBLIC ZLIB::ZLIB juce::juce_core)
+
+add_executable(CreationEngineLocalServerHostSmoke tests/LocalServerHostSmoke.cpp)
+target_link_libraries(CreationEngineLocalServerHostSmoke PRIVATE engine_local_server_host)
+add_test(NAME creation_engine_local_server_host COMMAND CreationEngineLocalServerHostSmoke)
+set_tests_properties(creation_engine_local_server_host PROPERTIES TIMEOUT 60)
+
 set(creation_engine_game_ui_model
     Source/GameUi/GameUiDefinition.cpp
     Source/GameUi/GameUiLayout.cpp
@@ -608,6 +620,7 @@ if (CREATION_ENGINE_HAS_OPENXR)
 endif()
 
 target_link_libraries(CreationEngineEditor PRIVATE
+    engine_local_server_host
     engine_developer_api
     engine_deployment_common
     engine_material_assets
@@ -1101,6 +1114,7 @@ target_compile_definitions(CreationEngineServer PRIVATE
 )
 
 target_link_libraries(CreationEngineServer PRIVATE
+    engine_local_server_host
     enet
     engine_developer_api
     engine_deployment_common
@@ -1166,7 +1180,7 @@ if(WIN32)
         JUCE_APPLICATION_NAME_STRING="DjehutiGamePlayer"
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:CreationEnginePlayer,JUCE_VERSION>")
     target_link_libraries(CreationEnginePlayer PRIVATE
-        engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
+        engine_local_server_host engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
         node_system node_library_loader creation_suite_material_system creation_suite_asset_system
         creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB
         juce::juce_gui_extra juce::juce_opengl juce::juce_cryptography juce::juce_audio_basics
