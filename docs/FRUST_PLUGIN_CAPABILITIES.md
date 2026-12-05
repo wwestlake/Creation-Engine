@@ -80,3 +80,7 @@ Local play previously ran no client plugins; that was an Engine deficiency, not 
 Known limitations: local play's client decor lives in the same world as the local authority (no instance id, so it is not selectable
 or persisted); the fixture-only local mode (no authority) does not run client plugins; the plugin discovery smoke test
 (`CreationEngineGamePluginsSmoke`) currently fails to link (zlib symbols missing from its link line), independent of this change.
+
+## Managing a game's plugin files from the Developer API
+
+`project.code.list`, `project.code.read`, `project.code.write` and `project.code.remove` (editor, with a game open) work on the open game's code files (`plugins/`, `audio/`, `cinematics/`), with paths relative to the code root. Writes and removals go to the project in the VFS and take effect the next time the game starts, so a plugin can be added, changed or removed with no Engine rebuild.

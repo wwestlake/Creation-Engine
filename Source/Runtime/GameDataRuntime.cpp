@@ -1,5 +1,7 @@
 #include "Runtime/GameDataRuntime.h"
 
+#include "DeveloperApi/ProjectFileCommands.h"
+
 namespace ce::runtime
 {
 bool ResourcesGameDataVfs::Read(const std::string& path, std::string& text)
@@ -71,5 +73,40 @@ GameDataRuntime OpenGameData(const std::shared_ptr<gamedata::GameDataVfs>& vfs, 
     const std::weak_ptr<gamedata::GameDataHost> weak = out.host;
     out.bridge = std::make_shared<gamedata::FrustDataBridge>([weak] { return weak.lock(); }, allowSchemaChanges);
     return out;
+}
+
+std::shared_ptr<developer::ProjectFiles> MakeProjectCodeFiles(creation::assets::ProjectSession session, const juce::String& codeRoot)
+{
+    struct State { creation::assets::ProjectSession session; juce::String root; std::mutex mutex; };
+    auto state = std::make_shared<State>();
+    state->session = std::move(session);
+    state->root = codeRoot;
+    auto files = std::make_shared<developer::ProjectFiles>();
+    files->list = [state] {
+        std::lock_guard lock(state->mutex);
+        std::vector<std::string> out;
+        for (const auto& entry : state->session.listEntryPaths())
+            if (entry.startsWith(state->root)) out.emplace_back(entry.substring(state->root.length()).toRawUTF8());
+        return out;
+    };
+    files->read = [state](const std::string& path, std::string& text) {
+        std::lock_guard lock(state->mutex);
+        juce::MemoryBlock block;
+        if (!state->session.readEntry(state->root + juce::String::fromUTF8(path.c_str()), block)) return false;
+        text.assign(static_cast<const char*>(block.getData()), block.getSize());
+        return true;
+    };
+    files->write = [state](const std::string& path, const std::string& text, std::string& error) {
+        std::lock_guard lock(state->mutex);
+        if (state->session.writeEntry(state->root + juce::String::fromUTF8(path.c_str()), juce::MemoryBlock(text.data(), text.size()))) return true;
+        error = state->session.getLastWriteError().toStdString();
+        return false;
+    };
+    files->remove = [state](const std::string& path) {
+        std::lock_guard lock(state->mutex);
+        const auto logical = state->root + juce::String::fromUTF8(path.c_str());
+        return state->session.containsEntry(logical) && state->session.removeEntry(logical);
+    };
+    return files;
 }
 } // namespace ce::runtime

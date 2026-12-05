@@ -263,7 +263,9 @@ private:
     // The active game's databases: authored data in the project, edited through the Developer API and the Database panel.
     void RefreshGameData();
     std::shared_ptr<ce::gamedata::GameDataHost> GameDataHost() const;
+    std::shared_ptr<ce::developer::ProjectFiles> ProjectFiles() const;
     std::shared_ptr<ce::gamedata::GameDataHost> gameData_;
+    std::shared_ptr<ce::developer::ProjectFiles> projectFiles_;   // guarded by gameDataMutex_
     mutable std::mutex gameDataMutex_;
     ce::project::SceneDocumentInfo activeScene_;
     juce::Array<ce::project::GameDocumentInfo> games_;

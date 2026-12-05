@@ -9,6 +9,8 @@
 #include <functional>
 #include <memory>
 
+namespace ce::developer { struct ProjectFiles; }
+
 namespace ce::runtime
 {
 // The game's databases as a running game sees them: the authored databases (read through the project or package), the
@@ -59,4 +61,8 @@ private:
 GameDataRuntime OpenGameData(const std::shared_ptr<gamedata::GameDataVfs>& vfs, const juce::String& projectId,
                              const project::GameDocumentInfo& game, const juce::String& storeRoot, const juce::String& provider,
                              bool allowSchemaChanges, juce::String& error);
+
+// The game's code files (<game>/code/...) as the Developer API sees them (project.code.*): relative paths, every call
+// serialized, writes and removals durable on the VFS service when they return. Confined to `codeRoot`.
+std::shared_ptr<developer::ProjectFiles> MakeProjectCodeFiles(creation::assets::ProjectSession session, const juce::String& codeRoot);
 } // namespace ce::runtime

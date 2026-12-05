@@ -10,6 +10,7 @@
 
 namespace ce::developer
 {
+struct ProjectFiles;
 enum class Access : unsigned char { read, control };
 
 struct Limits {
@@ -78,6 +79,8 @@ public:
     const Limits& GetLimits() const noexcept;
     // The game project's databases (authored and runtime), resolved on demand. Null result: none open.
     void SetGameData(std::function<std::shared_ptr<gamedata::GameDataHost>()> provider);
+    // The open game's code files (plugins, audio, cinematics), resolved on demand. Null result: no game project open.
+    void SetProjectFiles(std::function<std::shared_ptr<ProjectFiles>()> provider);
 
 private:
     struct Impl;

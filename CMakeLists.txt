@@ -179,6 +179,7 @@ add_library(engine_developer_api STATIC
     Source/DeveloperApi/GameDataCommands.cpp
     Source/DeveloperApi/HttpTransport.cpp
     Source/DeveloperApi/PersistenceCommands.cpp
+    Source/DeveloperApi/ProjectFileCommands.cpp
     Source/DeveloperApi/RuntimeCommands.cpp
 )
 target_include_directories(engine_developer_api PUBLIC Source)

@@ -1088,6 +1088,12 @@ std::shared_ptr<ce::gamedata::GameDataHost> MainComponent::GameDataHost() const
 }
 
 void MainComponent::RefreshGameData()
+std::shared_ptr<ce::developer::ProjectFiles> MainComponent::ProjectFiles() const
+{
+    std::lock_guard lock(gameDataMutex_);
+    return projectFiles_;
+}
+
 {
     std::shared_ptr<ce::gamedata::GameDataHost> previous;
     {
@@ -1144,6 +1150,7 @@ bool MainComponent::StartDeveloperApi()
         const auto port = developerApi_->Start();
         const auto url = "http://127.0.0.1:" + juce::String(port);
         if (!fixtureOnly) {
+        developerApi_->SetProjectFiles([this] { return ProjectFiles(); });
             developerDiscoveryId_ = juce::Uuid().toString();
             juce::String error;
             creation::services::SuiteVfsJsonStore::saveJson("agents/engine-developer.json",
