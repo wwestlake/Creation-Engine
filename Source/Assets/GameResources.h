@@ -2,6 +2,7 @@
 
 #include "AssetPackStore.h"
 #include <creation/assets/ProjectSession.h>
+#include <string>
 
 namespace ce::assets
 {
@@ -26,6 +27,32 @@ struct GameResources {
         return descriptor && (id.isEmpty() || descriptor->id==id) ? descriptor : nullptr;
     }
 };
+
+inline constexpr const char* audioAssetReferencePrefix="asset:";
+
+// `asset:<id or version id>`: a reference to a registered asset by its stable catalog identity.
+inline bool IsAudioAssetReference(const std::string& reference)
+{
+    return reference.rfind(audioAssetReferencePrefix,0)==0 && reference.size()>std::string(audioAssetReferencePrefix).size();
+}
+
+// The registered audio asset (AssetKind::audio) a reference names, or nullptr. Its payload lives at its logical path, wherever
+// the publishing app (Djehuti Station, an import) put it: the Engine depends only on the catalog, never on another app's
+// directory layout.
+inline const creation::assets::AssetDescriptor* FindAudioAsset(const GameResources& resources,const std::string& reference)
+{
+    if (!IsAudioAssetReference(reference)) return nullptr;
+    const auto id=juce::String(reference.substr(std::string(audioAssetReferencePrefix).size()));
+    const auto* descriptor=resources.catalog ? resources.catalog->findByVersionId(id) : nullptr;
+    if (descriptor==nullptr) descriptor=resources.find(id);
+    return descriptor!=nullptr && descriptor->kind==creation::assets::AssetKind::audio ? descriptor : nullptr;
+}
+
+inline bool ReadAudioAsset(const GameResources& resources,const std::string& reference,juce::MemoryBlock& data)
+{
+    const auto* descriptor=FindAudioAsset(resources,reference);
+    return descriptor!=nullptr && resources.read && resources.read(descriptor->logicalPath,data);
+}
 
 inline GameResources ProjectResources(creation::assets::ProjectSession project)
 {

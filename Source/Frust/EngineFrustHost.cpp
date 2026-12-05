@@ -12,6 +12,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include "engine/application_store.h"
 #include "engine/core_components.h"
 #include "engine/world.h"
 #include "Input/InputActionSystem.h"
@@ -45,7 +46,7 @@ public:
     const std::int64_t entity;
     std::string variableValue, animationClip, gameId, sceneId;
     std::array<std::string, 5> gameplayText;
-    std::string address, membership, newEntity, instance, playerText, definitionText;
+    std::string address, membership, newEntity, instance, playerText, definitionText, applicationText, sessionText;
     bool isDraftOwner = false;
     static thread_local CallbackScope* current;
 
@@ -92,6 +93,14 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_arg_length", reinterpret_cast<void*>(&EngineFrustHost::argumentLength));
     runtime.registerHostFunction("engine_gameplay_arg_read_floats", reinterpret_cast<void*>(&EngineFrustHost::argumentReadFloats));
     runtime.registerHostFunction("engine_gameplay_arg_read_ints", reinterpret_cast<void*>(&EngineFrustHost::argumentReadInts));
+    runtime.registerHostFunction("engine_app_get", reinterpret_cast<void*>(&EngineFrustHost::applicationGet));
+    runtime.registerHostFunction("engine_app_exists", reinterpret_cast<void*>(&EngineFrustHost::applicationExists));
+    runtime.registerHostFunction("engine_app_put", reinterpret_cast<void*>(&EngineFrustHost::applicationPut));
+    runtime.registerHostFunction("engine_app_erase", reinterpret_cast<void*>(&EngineFrustHost::applicationErase));
+    runtime.registerHostFunction("engine_app_list", reinterpret_cast<void*>(&EngineFrustHost::applicationList));
+    runtime.registerHostFunction("engine_session_parameters", reinterpret_cast<void*>(&EngineFrustHost::sessionParametersText));
+    runtime.registerHostFunction("engine_session_parameter", reinterpret_cast<void*>(&EngineFrustHost::sessionParameter));
+    runtime.registerHostFunction("engine_session_has_parameter", reinterpret_cast<void*>(&EngineFrustHost::sessionHasParameter));
     runtime.registerHostFunction("engine_spatial_address", reinterpret_cast<void*>(&EngineFrustHost::regionAt));
     runtime.registerHostFunction("engine_spatial_entity_region", reinterpret_cast<void*>(&EngineFrustHost::entityRegion));
     runtime.registerHostFunction("engine_runtime_entity_create", reinterpret_cast<void*>(&EngineFrustHost::createRuntimeEntity));
@@ -527,6 +536,95 @@ std::vector<std::string> EngineFrustHost::behaviorIds() const
 void EngineFrustHost::setSceneTransitionRequestHandler(std::function<void(const std::string&)> handler)
 {
     sceneTransitionRequestHandler = std::move(handler);
+}
+
+bool EngineFrustHost::setSessionParameters(const std::string& jsonObject)
+{
+    sessionParameters_ = "{}";
+    sessionParameterValues_.clear();
+    if (jsonObject.empty()) return true;
+    if (jsonObject.size() > 64 * 1024) return false;
+    const auto parsed = juce::JSON::parse(juce::String::fromUTF8(jsonObject.data(), static_cast<int>(jsonObject.size())));
+    const auto* object = parsed.getDynamicObject();
+    if (object == nullptr) return false;
+    for (const auto& property : object->getProperties()) {
+        const auto& value = property.value;
+        // Scalars read as their text; objects and arrays as compact JSON.
+        const auto text = value.isString() || value.isBool() || value.isInt() || value.isInt64() || value.isDouble()
+            ? value.toString() : juce::JSON::toString(value, true);
+        sessionParameterValues_[property.name.toString().toStdString()] = text.toStdString();
+    }
+    sessionParameters_ = juce::JSON::toString(parsed, true).toStdString();
+    return true;
+}
+
+const char* EngineFrustHost::applicationGet(const char* collection, const char* id)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || host->applicationStore_ == nullptr || collection == nullptr || id == nullptr) return "";
+    auto& value = CallbackScope::current->applicationText;
+    auto document = host->applicationStore_->Get(collection, id);
+    value = document && document.Value() ? document.Value()->text : std::string{};
+    return value.c_str();
+}
+
+bool EngineFrustHost::applicationExists(const char* collection, const char* id)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || host->applicationStore_ == nullptr || collection == nullptr || id == nullptr) return false;
+    auto document = host->applicationStore_->Get(collection, id);
+    return document && document.Value().has_value();
+}
+
+bool EngineFrustHost::applicationPut(const char* collection, const char* id, const char* text)
+{
+    auto* host = callbackHost();
+    return host != nullptr && host->applicationStore_ != nullptr && collection != nullptr && id != nullptr && text != nullptr
+        && static_cast<bool>(host->applicationStore_->Put(collection, id, text));
+}
+
+bool EngineFrustHost::applicationErase(const char* collection, const char* id)
+{
+    auto* host = callbackHost();
+    return host != nullptr && host->applicationStore_ != nullptr && collection != nullptr && id != nullptr
+        && static_cast<bool>(host->applicationStore_->Erase(collection, id));
+}
+
+const char* EngineFrustHost::applicationList(const char* collection, const char* after, std::int64_t limit)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || host->applicationStore_ == nullptr || collection == nullptr || limit < 1) return "";
+    auto& value = CallbackScope::current->applicationText;
+    auto ids = host->applicationStore_->List(collection, after != nullptr ? after : "",
+                                             static_cast<std::size_t>(std::min<std::int64_t>(limit, persistence::ApplicationStore::maximumListPage)));
+    juce::Array<juce::var> list;
+    if (ids)
+        for (const auto& id : ids.Value()) list.add(juce::String::fromUTF8(id.c_str()));
+    value = ids ? juce::JSON::toString(juce::var(list), true).toStdString() : std::string{};
+    return value.c_str();
+}
+
+const char* EngineFrustHost::sessionParametersText()
+{
+    auto* host = callbackHost();
+    return host != nullptr ? host->sessionParameters_.c_str() : "{}";
+}
+
+const char* EngineFrustHost::sessionParameter(const char* key)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || key == nullptr) return "";
+    const auto found = host->sessionParameterValues_.find(key);
+    if (found == host->sessionParameterValues_.end()) return "";
+    auto& value = CallbackScope::current->sessionText;
+    value = found->second;
+    return value.c_str();
+}
+
+bool EngineFrustHost::sessionHasParameter(const char* key)
+{
+    auto* host = callbackHost();
+    return host != nullptr && key != nullptr && host->sessionParameterValues_.contains(key);
 }
 
 void EngineFrustHost::setActiveGameIdProvider(std::function<std::string()> provider)

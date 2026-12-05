@@ -27,6 +27,8 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
     physicsWorld_.AttachToWorld(world_);
     frustHost_.setInputActionSystem(&inputActionSystem_);
     if (deployment_) {
+        frustHost_.setApplicationStore(deployment_.applicationStore);
+        frustHost_.setSessionParameters(deployment_.sessionParameters); // validated by whoever started the session
         game_.vr=deployment::Presentation(deployment_.package->profile,game_.vr);
         const auto& package=*deployment_.package;
         viewport_.UsePackageAssets(package.resources,deployment_.data.getChildFile("cache").getChildFile(package.contentId.substring(0,16)));
