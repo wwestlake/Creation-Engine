@@ -9,8 +9,6 @@
 #include "Character/CharacterMotion.h"
 #include "Character/CharacterSpawn.h"
 #include "Scene/EngineSceneSerializer.h"
-#include "Steam/SteamBridgeImpl.h"
-#include "Steam/SteamSession.h"
 #include "Scene/Components.h"
 
 #include <cmath>
@@ -191,19 +189,6 @@ bool GameClientContent::Start(developer::Source requested)
             }
             storage.gameData=gameData_.runtime;
             frustHost_.setDataBridge(gameData_.bridge);
-            frustHost_.setSteamBridge(steam::MakeSteamBridge());
-            {
-                // A game that enables the Steam plugin gets Steamworks started for the player; any other game never touches Steam.
-                const auto resources = deployment_ ? deployment_.package->resources : assets::ProjectResources(projectSession_);
-                auto statusFile = environment("DJEHUTI_STEAM_STATUS");
-                if (statusFile.isEmpty() && deployment_) statusFile = deployment_.data.getChildFile("steam-status.json").getFullPathName();
-                steam_.Start([resources](const std::string& path, std::string& text) {
-                    juce::MemoryBlock block;
-                    if (!resources || !resources.read(juce::String::fromUTF8(path.c_str()), block)) return false;
-                    text.assign(static_cast<const char*>(block.getData()), block.getSize());
-                    return true;
-                }, game_.codeRoot().toStdString(), statusFile.toStdString());
-            }
             gameplayStore_=std::make_unique<gameplay::GameplayStore>(std::move(storage));
             gameplay::SessionPolicy policy;
             // The client drives its characters exactly as Play in Editor does (Character/CharacterMotion.h): the same
@@ -343,7 +328,6 @@ void GameClientContent::timerCallback()
             if (onLaunchFailed) onLaunchFailed(LastError());
         }
     }
-    steam_.Pump();
     if (phase_ == developer::Phase::running)
         Tick();
     if (phase_!=developer::Phase::stopped) gameUi_.update();

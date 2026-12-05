@@ -174,29 +174,9 @@ if(WIN32)
 endif()
 FetchContent_MakeAvailable(engine_httplib)
 cmake_policy(POP)
-# Steam integration plugin support: Steamworks through a run-time loaded steam_api64.dll, configuration, SteamPipe scripts.
-add_library(engine_steam STATIC
-    Source/Steam/SteamRuntime.cpp
-    Source/Steam/SteamConfig.cpp
-    Source/Steam/SteamSecrets.cpp
-    Source/Steam/SteamSession.cpp
-    Source/Steam/SteamBridgeImpl.cpp
-    Source/Steam/SteamProject.cpp
-)
-target_include_directories(engine_steam PUBLIC Source)
-target_include_directories(engine_steam SYSTEM PRIVATE "${JUCE_DIR}/modules")
-target_compile_features(engine_steam PUBLIC cxx_std_20)
-target_compile_definitions(engine_steam PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0
-    $<$<CONFIG:Debug>:DEBUG=1> $<$<CONFIG:Debug>:_DEBUG=1>)
-target_link_libraries(engine_steam PUBLIC engine_game_data)
-if(WIN32)
-    target_link_libraries(engine_steam PUBLIC crypt32)
-endif()
-
 add_library(engine_developer_api STATIC
     Source/DeveloperApi/DeveloperApi.cpp
     Source/DeveloperApi/GameDataCommands.cpp
-    Source/DeveloperApi/SteamCommands.cpp
     Source/DeveloperApi/HttpTransport.cpp
     Source/DeveloperApi/PersistenceCommands.cpp
     Source/DeveloperApi/RuntimeCommands.cpp
@@ -207,7 +187,7 @@ target_compile_features(engine_developer_api PUBLIC cxx_std_20)
 target_compile_definitions(engine_developer_api PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0
     $<$<CONFIG:Debug>:DEBUG=1> $<$<CONFIG:Debug>:_DEBUG=1>)
 target_link_libraries(engine_developer_api
-    PUBLIC engine_core engine_game_data engine_steam
+    PUBLIC engine_core engine_game_data
     PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
 if(WIN32)
     target_link_libraries(engine_developer_api PRIVATE ws2_32)
@@ -501,8 +481,6 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Views/InputBindingsPanel.h
     Source/Views/InputBindingsPanel.cpp
     Source/Views/DatabasePanel.cpp
-    Source/Views/SteamPanel.cpp
-    Source/Steam/EditorSteamService.cpp
     Source/Runtime/GameClientWindow.h
     Source/Runtime/GameClientWindow.cpp
     Source/Runtime/CameraDirector.h
@@ -1329,17 +1307,6 @@ if(WIN32)
 endif()
 add_test(NAME creation_engine_game_data_smoke COMMAND CreationEngineGameDataSmoke "${CMAKE_CURRENT_BINARY_DIR}/game-data-smoke")
 set_tests_properties(creation_engine_game_data_smoke PROPERTIES TIMEOUT 120)
-
-add_executable(CreationEngineSteamSmoke tests/SteamSmoke.cpp Source/Plugins/GamePlugins.cpp)
-target_compile_definitions(CreationEngineSteamSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
-target_link_libraries(CreationEngineSteamSmoke PRIVATE engine_steam engine_sqlite_persistence engine_rocksdb_persistence
-    ZLIB::ZLIB juce::juce_cryptography juce::juce_recommended_config_flags Threads::Threads)
-if(WIN32)
-    creation_engine_stage_package_dlls(CreationEngineSteamSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
-    creation_engine_stage_package_dlls(CreationEngineSteamSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
-endif()
-add_test(NAME creation_engine_steam_smoke COMMAND CreationEngineSteamSmoke "${CMAKE_CURRENT_BINARY_DIR}/steam-smoke")
-set_tests_properties(creation_engine_steam_smoke PROPERTIES TIMEOUT 60)
 
 add_executable(CreationEngineDeveloperApiConformance tests/DeveloperApiConformance.cpp)
 target_compile_definitions(CreationEngineDeveloperApiConformance PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)

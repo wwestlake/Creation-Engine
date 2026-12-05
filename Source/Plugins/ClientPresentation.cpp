@@ -1,7 +1,5 @@
 #include "ClientPresentation.h"
 
-#include "Steam/SteamBridgeImpl.h"
-#include "Steam/SteamSession.h"
 #include "Scene/Components.h"
 
 #include <algorithm>
@@ -204,18 +202,6 @@ bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::S
     if (source.readObjectDefinitions && !source.readObjectDefinitions(definitions_, error)) return false;
     std::string message;
     if (!host_.isLoaded() && !host_.loadBundled(message)) { error = juce::String(message); return false; }
-    // A client plugin named steam runs Steamworks for this player; give its scripts the bridge and the packaged configuration.
-    if (std::any_of(order.begin(), order.end(), [](const auto* plugin) { return plugin->name == "steam"; })) {
-        steam::Config steamConfig;
-        std::string steamError;
-        if (steam::LoadRuntimeConfig([&source](const std::string& path, std::string& text) { return source.readModule && source.readModule(path, text); },
-                                     "", steamConfig, steamError)) {
-            auto settings = steamConfig.RuntimeSettings();
-            if (const auto sdk = juce::SystemStats::getEnvironmentVariable("DJEHUTI_STEAM_SDK", {}); sdk.isNotEmpty()) settings.sdkPath = sdk.toStdString();
-            steam::Runtime::Instance().Configure(settings);
-        }
-        host_.setSteamBridge(steam::MakeSteamBridge());
-    }
     for (const auto* plugin : order) {
         const auto readSibling = [&source](const std::string& name, std::string& text) {
             return source.readModule && source.readModule("plugins/" + name, text);
