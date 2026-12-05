@@ -328,7 +328,7 @@ bool VerifyMaterialAssets(juce::var& result,String& error)
 
         const auto materialCount=[](const creation::assets::ProjectSession& s) {
             int count=0;
-            for (const auto& d : s.getManifest().assetCatalog.query({creation::assets::AssetKind::material})) if (d.mediaType==material::mediaType) ++count;
+            for (const auto& d : s.getManifest().assetCatalog.query({creation::assets::AssetKind::material})) if (material::IsMaterialGraphAsset(d)) ++count;
             return count;
         };
         const auto before=materialCount(project);
