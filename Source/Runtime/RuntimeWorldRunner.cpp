@@ -68,7 +68,11 @@ RuntimeGameSource FromResources(assets::GameResources resources,project::GameDoc
         },
         [resources,codeRoot=game.codeRoot()](const std::string& name,std::vector<std::uint8_t>& raw) {
             juce::MemoryBlock data;
-            if (!resources || name.empty() || name.find("..")!=std::string::npos || !resources.read(codeRoot+"audio/"+juce::String(name),data)) return false;
+            if (!resources || name.empty()) return false;
+            if (assets::IsAudioAssetReference(name)) {
+                // A registered audio asset by stable identity (asset:<id or version id>), wherever its publisher stored it.
+                if (!assets::ReadAudioAsset(resources,name,data)) return false;
+            } else if (name.find("..")!=std::string::npos || !resources.read(codeRoot+"audio/"+juce::String(name),data)) return false;
             raw.assign(static_cast<const std::uint8_t*>(data.getData()),static_cast<const std::uint8_t*>(data.getData())+data.getSize());
             return true;
         },
