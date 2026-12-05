@@ -38,6 +38,8 @@
 #include "Views/SceneBuiltinsPanel.h"
 #include "Views/SceneGraphPanel.h"
 #include "Views/DatabasePanel.h"
+#include "Views/SteamPanel.h"
+#include "Steam/EditorSteamService.h"
 #include "Runtime/GameClientWindow.h"
 #include "Runtime/CameraDirector.h"
 #include "Runtime/PossessionService.h"
@@ -150,6 +152,8 @@ private:
     // since lightPanel_ is no longer eagerly registered at startup.
     void EnsureLightPanelOpen();
     void EnsureDatabasePanelOpen();
+    void EnsureSteamPanelOpen();
+    std::unique_ptr<ce::views::SteamPanel> steamPanel_;
     std::unique_ptr<ce::views::DatabasePanel> databasePanel_;
     // Same lazy-registration shape again -- an editor for a specific
     // Material asset has no reason to be open before any Material is
@@ -265,6 +269,10 @@ private:
     std::shared_ptr<ce::gamedata::GameDataHost> GameDataHost() const;
     std::shared_ptr<ce::gamedata::GameDataHost> gameData_;
     mutable std::mutex gameDataMutex_;
+    // Steam integration of the open game (panel and steam.* Developer API commands). The snapshot is what API threads see.
+    std::shared_ptr<ce::steam::EditorSteamService> SteamService();
+    std::shared_ptr<ce::steam::EditorSteamService> steamService_;
+    ce::steam::EditorSteamService::Game steamGame_;
     ce::project::SceneDocumentInfo activeScene_;
     juce::Array<ce::project::GameDocumentInfo> games_;
     bool projectDirty_ = false;

@@ -1,5 +1,6 @@
 #include "Frust/EngineFrustHost.h"
 #include "Frust/HostBuffers.h"
+#include "Frust/SteamBridge.h"
 #include "engine/deterministic_math.h"
 #include "engine/terrain_lod.h"
 #include "Render/Scene/Vertex.h"
@@ -81,6 +82,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
     runtime.registerHostFunction("engine_gameplay_erase", reinterpret_cast<void*>(&EngineFrustHost::keyedErase));
     registerDataFunctions();
+    registerSteamFunctions();
     {
         std::size_t count = 0;
         const auto* functions = engine::dm::HostFunctions(count);
@@ -728,6 +730,50 @@ void EngineFrustHost::registerDataFunctions()
         auto* b = bridge();
         return text(b ? b->Status() : std::string("unsupported: game data is not available to this script"));
     });
+}
+
+// engine_steam_*: see docs/STEAM_INTEGRATION.md. A thin layer over the host's SteamBridge; the integration logic is the FRust
+// steam plugin. A host with no bridge (a game that does not use Steam) answers every call with "unavailable".
+void EngineFrustHost::registerSteamFunctions()
+{
+    static const auto bridge = []() -> SteamBridge* {
+        const auto* host = callbackHost();
+        return host != nullptr ? host->steam_.get() : nullptr;
+    };
+    static const auto text = [](const std::string& value) -> const char* {
+        if (CallbackScope::current == nullptr) return "";
+        return (CallbackScope::current->dataText = value).c_str();
+    };
+    static const auto str = [](const char* value) { return std::string(value != nullptr ? value : ""); };
+    using S = const char*;
+    using I = std::int64_t;
+    const auto add = [this](const char* name, auto fn) { runtime.registerHostFunction(name, reinterpret_cast<void*>(fn)); };
+
+    add("engine_steam_mode", +[]() -> S { auto* b = bridge(); return text(b ? b->Mode() : std::string("development")); });
+    add("engine_steam_configured_app_id", +[]() -> I { auto* b = bridge(); return b ? b->ConfiguredAppId() : 0; });
+    add("engine_steam_status", +[]() -> S { auto* b = bridge(); return text(b ? b->Status() : std::string("{\"state\":\"unavailable\"}")); });
+    add("engine_steam_init", +[]() -> bool { auto* b = bridge(); return b && b->Init(); });
+    add("engine_steam_pump", +[]() -> I { if (auto* b = bridge()) b->Pump(); return 0; });
+    add("engine_steam_shutdown", +[]() -> I { if (auto* b = bridge()) b->Shutdown(); return 0; });
+    add("engine_steam_state", +[]() -> S { auto* b = bridge(); return text(b ? b->State() : std::string("unavailable")); });
+    add("engine_steam_error", +[]() -> S { auto* b = bridge(); return text(b ? b->Error() : std::string("Steam is not available to this game.")); });
+    add("engine_steam_app_id", +[]() -> I { auto* b = bridge(); return b ? b->AppId() : 0; });
+    add("engine_steam_user_id", +[]() -> S { auto* b = bridge(); return text(b ? b->UserId() : std::string()); });
+    add("engine_steam_user_name", +[]() -> S { auto* b = bridge(); return text(b ? b->UserName() : std::string()); });
+    add("engine_steam_logged_on", +[]() -> bool { auto* b = bridge(); return b && b->LoggedOn(); });
+    add("engine_steam_owns_app", +[](I app) -> bool { auto* b = bridge(); return b && b->OwnsApp(app); });
+    add("engine_steam_ticket_create", +[]() -> S { auto* b = bridge(); return text(b ? b->TicketCreate() : std::string()); });
+    add("engine_steam_ticket_cancel", +[]() -> I { if (auto* b = bridge()) b->TicketCancel(); return 0; });
+    add("engine_steam_events", +[]() -> S { auto* b = bridge(); return text(b ? b->Events() : std::string("[]")); });
+
+    add("engine_steam_server_init", +[]() -> bool { auto* b = bridge(); return b && b->ServerInit(); });
+    add("engine_steam_server_ready", +[]() -> bool { auto* b = bridge(); return b && b->ServerReady(); });
+    add("engine_steam_server_validate", +[](S id, S ticket) -> I { auto* b = bridge(); return b ? b->ServerValidate(str(id), str(ticket)) : 99; });
+    add("engine_steam_server_end", +[](S id) -> I { if (auto* b = bridge()) b->ServerEnd(str(id)); return 0; });
+    add("engine_steam_server_pump", +[]() -> I { if (auto* b = bridge()) b->Pump(); return 0; });
+    add("engine_steam_server_events", +[]() -> S { auto* b = bridge(); return text(b ? b->Events() : std::string("[]")); });
+    add("engine_steam_server_error", +[]() -> S { auto* b = bridge(); return text(b ? b->Error() : std::string("Steam is not available to this game.")); });
+    add("engine_steam_server_shutdown", +[]() -> I { if (auto* b = bridge()) b->ServerShutdown(); return 0; });
 }
 
 std::int64_t EngineFrustHost::argumentCount()

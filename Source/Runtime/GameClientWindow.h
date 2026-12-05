@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Steam/SteamSession.h"
 #include <JuceHeader.h>
 
 #include "Gameplay/WorldSession.h"
@@ -81,6 +82,7 @@ private:
     developer::RuntimeCommands runtimeCommands_{RuntimeOperations()};
     std::shared_ptr<gamedata::GameDataHost> sharedGameData_;   // the editor's host, when playing in the editor
     GameDataRuntime gameData_;
+    steam::Session steam_;
     std::unique_ptr<gameplay::GameplayStore> gameplayStore_;
     std::unique_ptr<gameplay::WorldSession> authority_;
     juce::String inputMappingError_;

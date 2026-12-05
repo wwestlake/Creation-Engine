@@ -1,5 +1,6 @@
 #include "DeveloperApi.h"
 #include "GameDataCommands.h"
+#include "SteamCommands.h"
 #include "HttpTransport.h"
 #include "PersistenceCommands.h"
 
@@ -19,7 +20,7 @@ namespace ce::developer
 namespace
 {
 using Clock = std::chrono::steady_clock;
-using Action = std::variant<RuntimeAction, PersistenceAction, GameDataAction>;
+using Action = std::variant<RuntimeAction, PersistenceAction, GameDataAction, SteamAction>;
 
 struct Command {
     const char* name;
@@ -68,6 +69,18 @@ constexpr Command commands[] = {
     {"gamedata.import", Access::control, GameDataAction::importData},
     {"gamedata.export", Access::read, GameDataAction::exportData},
     {"gamedata.save", Access::control, GameDataAction::save},
+    {"steam.status", Access::read, SteamAction::status},
+    {"steam.config.get", Access::read, SteamAction::configGet},
+    {"steam.config.set", Access::control, SteamAction::configSet},
+    {"steam.plugin.enable", Access::control, SteamAction::pluginEnable},
+    {"steam.secret.set", Access::control, SteamAction::secretSet},
+    {"steam.secret.clear", Access::control, SteamAction::secretClear},
+    {"steam.validate", Access::read, SteamAction::validate},
+    {"steam.launch", Access::control, SteamAction::launch},
+    {"steam.build.prepare", Access::control, SteamAction::buildPrepare},
+    {"steam.build.upload", Access::control, SteamAction::buildUpload},
+    {"steam.operation", Access::read, SteamAction::operation},
+    {"steam.operation.cancel", Access::control, SteamAction::operationCancel},
 };
 
 Value Type(const char* type) { return Object({{"type", type}}); }
@@ -161,6 +174,8 @@ Value Parameters(const Command& command, const Settings& settings)
         return Struct({{"ticks", Integer(1, maxStepTicks)}}, {"ticks"});
     if (const auto* gameData = std::get_if<GameDataAction>(&command.action))
         return GameDataCommands::Parameters(*gameData);
+    if (const auto* steam = std::get_if<SteamAction>(&command.action))
+        return SteamCommands::Parameters(*steam);
     if (const auto* action = std::get_if<PersistenceAction>(&command.action)) {
         const auto limit = Integer(1, settings.limits.pageEntries);
         switch (*action) {
@@ -220,7 +235,7 @@ Value ResultSchema(const Command& command)
         }
         return result;
     }
-    if (std::holds_alternative<GameDataAction>(command.action)) return Type("object");
+    if (std::holds_alternative<GameDataAction>(command.action) || std::holds_alternative<SteamAction>(command.action)) return Type("object");
     switch (std::get<PersistenceAction>(command.action)) {
         case PersistenceAction::info:
             return Struct({{"provider", Type("string")}, {"session", Identifier()}, {"revision", DecimalSchema()},
@@ -430,7 +445,7 @@ struct DeveloperApi::Impl {
 
     Impl(Settings input, String mode, String version, RuntimeCommands& runtime, PersistenceMount mount)
         : settings(std::move(input)), mode(std::move(mode)), version(std::move(version)), runtime(runtime),
-          persistence(std::move(mount), settings.limits), gameData(settings.limits) {}
+          persistence(std::move(mount), settings.limits), gameData(settings.limits), steamService(settings.limits) {}
 
     bool Available(const Command& command) const
     {
@@ -438,6 +453,7 @@ struct DeveloperApi::Impl {
             return settings.allowAuthored || settings.allowFixture;
         const auto* storage = std::get_if<PersistenceAction>(&command.action);
         if (std::holds_alternative<GameDataAction>(command.action)) return gameData.Available();
+        if (std::holds_alternative<SteamAction>(command.action)) return steamService.Available();
         if (command.action==Action{RuntimeAction::uiInspect} || command.action==Action{RuntimeAction::uiInput})
             return runtime.SupportsUi();
         if (command.action==Action{RuntimeAction::vrInspect} || command.action==Action{RuntimeAction::vrInput})
@@ -451,7 +467,9 @@ struct DeveloperApi::Impl {
                        {"allowed", access == Access::control || command.permission == Access::read},
                        {"permission", command.permission == Access::read ? "read" : "control"},
                        {"description", std::holds_alternative<GameDataAction>(command.action)
-                                       ? GameDataCommands::Describe(std::get<GameDataAction>(command.action)) : ""},
+                                       ? GameDataCommands::Describe(std::get<GameDataAction>(command.action))
+                                       : std::holds_alternative<SteamAction>(command.action)
+                                       ? SteamCommands::Describe(std::get<SteamAction>(command.action)) : ""},
                        {"parameters", Parameters(command, settings)}, {"result", ResultSchema(command)},
                        {"execution", std::holds_alternative<RuntimeAction>(command.action) ? "engine_owner" : "persistence_worker"},
                        {"runningCancellation", command.cooperativeCancellation}});
@@ -545,6 +563,8 @@ struct DeveloperApi::Impl {
                 }
             } else if (const auto* data = std::get_if<GameDataAction>(&job.command->action)) {
                 result = gameData.Execute(*data, job.access, job.arguments);
+            } else if (const auto* steamAction = std::get_if<SteamAction>(&job.command->action)) {
+                result = steamService.Execute(*steamAction, job.access, job.arguments);
             } else {
                 result = persistence.Execute(std::get<PersistenceAction>(job.command->action), job.access, job.arguments,
                                              job.deadline, job.stop ? job.stop->get_token() : std::stop_token{});
@@ -596,6 +616,7 @@ struct DeveloperApi::Impl {
     RuntimeCommands& runtime;
     PersistenceCommands persistence;
     GameDataCommands gameData;
+    SteamCommands steamService;
     std::unique_ptr<HttpTransport> http;
     std::thread worker;
     std::mutex mutex;
@@ -656,6 +677,7 @@ void DeveloperApi::PumpOwner()
 }
 
 void DeveloperApi::SetGameData(GameDataProvider provider) { impl_->gameData.SetProvider(std::move(provider)); }
+void DeveloperApi::SetSteam(SteamServiceProvider provider) { impl_->steamService.SetProvider(std::move(provider)); }
 
 const Limits& DeveloperApi::GetLimits() const noexcept { return impl_->settings.limits; }
 
@@ -667,6 +689,7 @@ Value DeveloperApi::Discovery(Access access) const
     if (impl_->settings.allowAuthored) capabilities.append("authored_runtime");
     if (impl_->settings.allowFixture) capabilities.append("synthetic_runtime");
     if (impl_->gameData.Available()) capabilities.append("game_data");
+    if (impl_->steamService.Available()) capabilities.append("steam");
     if (impl_->persistence.Available()) {
         capabilities.append("persistence_inspection");
         if (impl_->persistence.Supports(PersistenceAction::execute)) capabilities.append("portable_index_queries");

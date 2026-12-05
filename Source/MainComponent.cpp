@@ -69,8 +69,9 @@ constexpr DockPanelMenuEntry kDockPanelMenuEntries[] = {
     { "lighting", "Lighting" },
     { "materials", "Materials" },
     { "terrain", "Terrain" },
-    { "editor-avatar", "Editor Avatar" },
     { "databases", "Game Databases" },
+    { "steam", "Steam" },
+    { "editor-avatar", "Editor Avatar" },
     { "content-browser", "Content Browser" },
     // "server"/"settings" deliberately not listed here -- both are still
     // non-functional PlaceholderPanel stubs ("coming soon"), which only
@@ -434,12 +435,13 @@ MainComponent::~MainComponent() {
     developerFixtureClient_.reset();
     developerApi_.reset();
     if (playModeSceneSnapshot_.isValid()) StopRuntime();
-    if (developerDiscoveryId_.isNotEmpty()) {
     if (auto host = GameDataHost()) host->Close();
-        juce::String error;
-        const auto current = creation::services::SuiteVfsJsonStore::loadJson("agents/engine-developer.json", error);
-        if (ce::developer::Get(current, "instance").toString() == developerDiscoveryId_)
-            creation::services::SuiteVfsJsonStore::removeJson("agents/engine-developer.json", error);
+    steamPanel_.reset();
+    steamService_.reset();
+    if (developerDiscoveryId_.isNotEmpty()) {
+        creation::services::SuiteVfsServiceClient registry;
+        if (registry.discover())
+            registry.deregisterApp("engine-developer", developerDiscoveryId_);
     }
     gameClients_.clear();
 }
@@ -654,6 +656,7 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
             else if (id == "materials") EnsureMaterialsPanelOpen();
             else if (id == "terrain") EnsureTerrainPanelOpen();
             else if (id == "databases") EnsureDatabasePanelOpen();
+            else if (id == "steam") EnsureSteamPanelOpen();
             else dockManager_->activatePanel(id);
         }
         return;
@@ -905,6 +908,41 @@ void MainComponent::EnsureDatabasePanelOpen() {
     dockManager_->activatePanel("databases");
 }
 
+void MainComponent::EnsureSteamPanelOpen() {
+    if (dockManager_ == nullptr) return;
+
+    if (!dockManager_->isRegistered("steam")) {
+        steamPanel_ = std::make_unique<ce::views::SteamPanel>([this] { return SteamService(); });
+        auto* panel = dockManager_->registerPanel("steam", "Steam",
+                                                   std::make_unique<NonOwningPanelHost>(*steamPanel_),
+                                                   CreationDock::DockTargetZone::Right);
+        panel->onCloseRequested = [this](CreationDock::DockPanel*) {
+            juce::MessageManager::callAsync([this] {
+                if (dockManager_ != nullptr) dockManager_->unregisterPanel("steam");
+                steamPanel_.reset();
+            });
+        };
+    } else if (steamPanel_) {
+        steamPanel_->Refresh();
+    }
+    dockManager_->activatePanel("steam");
+}
+
+std::shared_ptr<ce::steam::EditorSteamService> MainComponent::SteamService() {
+    std::lock_guard lock(gameDataMutex_);
+    if (!steamService_) {
+        ce::steam::EditorSteamService::Environment environment;
+        environment.current = [this] {
+            std::lock_guard inner(gameDataMutex_);
+            return steamGame_;
+        };
+        environment.workRoot = creation::suite::getCacheDirectory(suiteSettings_).getChildFile("EngineData").getChildFile("Steam");
+        environment.secretsDirectory = creation::suite::getCacheDirectory(suiteSettings_).getChildFile("Secrets").getChildFile("Steam");
+        steamService_ = std::make_shared<ce::steam::EditorSteamService>(std::move(environment));
+    }
+    return steamService_;
+}
+
 void MainComponent::EnsureLightPanelOpen() {
     if (dockManager_ == nullptr) return;
 
@@ -1095,6 +1133,11 @@ void MainComponent::RefreshGameData()
         previous = std::move(gameData_);
     }
     if (previous) previous->Close();   // flushes unsaved edits to the project first
+    {
+        std::lock_guard lock(gameDataMutex_);
+        steamGame_ = {projectSession_, activeGame_};
+    }
+    if (steamPanel_) steamPanel_->Refresh();
     if (!projectSession_.isValid() || activeGame_.id.isEmpty()) {
         if (databasePanel_) databasePanel_->Refresh();
         return;
@@ -1141,6 +1184,13 @@ bool MainComponent::StartDeveloperApi()
         developerApi_ = std::make_unique<DeveloperApi>(std::move(settings), "editor",
             JUCE_APPLICATION_VERSION_STRING, runtimeCommands_, std::move(mount));
         developerApi_->SetGameData([this] { return GameDataHost(); });
+        developerApi_->SetSteam([this]() -> std::shared_ptr<ce::steam::Service> {
+            {
+                std::lock_guard lock(gameDataMutex_);
+                if (!steamGame_.valid()) return nullptr;
+            }
+            return SteamService();
+        });
         const auto port = developerApi_->Start();
         const auto url = "http://127.0.0.1:" + juce::String(port);
         if (!fixtureOnly) {

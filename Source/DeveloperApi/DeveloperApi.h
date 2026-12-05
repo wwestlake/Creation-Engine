@@ -3,6 +3,7 @@
 #include "RuntimeCommands.h"
 #include "engine/persistence.h"
 #include "GameData/GameDataHost.h"
+#include "Steam/SteamService.h"
 
 #include <chrono>
 #include <functional>
@@ -78,6 +79,8 @@ public:
     const Limits& GetLimits() const noexcept;
     // The game project's databases (authored and runtime), resolved on demand. Null result: none open.
     void SetGameData(std::function<std::shared_ptr<gamedata::GameDataHost>()> provider);
+    // The Steam integration of the open game (editor only). Null result: none.
+    void SetSteam(std::function<std::shared_ptr<steam::Service>()> provider);
 
 private:
     struct Impl;
