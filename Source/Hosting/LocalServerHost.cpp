@@ -105,8 +105,13 @@ juce::StringArray BuildServerArguments(const LocalServerConfig& config, const ju
                 return fail("Keep the run directory, data directory and credentials outside the server distribution.");
     }
 
+    const bool hasParameters = !config.sessionParameters.isVoid() && !config.sessionParameters.isUndefined();
+    if (hasParameters && (config.sessionParameters.getDynamicObject() == nullptr || juce::JSON::toString(config.sessionParameters, true).getNumBytesAsUTF8() > 64 * 1024))
+        return fail("Session parameters must be a JSON object of at most 64 KiB.");
+
     juce::StringArray arguments;
     if (config.package != juce::File{}) arguments.addArray({"--package", config.package.getFullPathName()});
+    if (hasParameters) arguments.addArray({"--session-params", runDirectory.getChildFile(sessionParametersFileName).getFullPathName()});
     arguments.addArray({"--world", config.world});
     arguments.addArray({"--status-file", runDirectory.getChildFile(statusFileName).getFullPathName()});
     arguments.addArray({"--stop-file", runDirectory.getChildFile(stopFileName).getFullPathName()});
@@ -181,6 +186,13 @@ bool LocalServerHost::Launch(const LocalServerConfig& config, juce::String& erro
     if (const auto created = runDirectory_.createDirectory(); created.failed()) { error = created.getErrorMessage(); return false; }
     StopFile().deleteFile();
     StatusFile().deleteFile();
+    const auto parameters = runDirectory_.getChildFile(sessionParametersFileName);
+    parameters.deleteFile();
+    if (!config.sessionParameters.isVoid() && !config.sessionParameters.isUndefined()
+        && !parameters.replaceWithText(juce::JSON::toString(config.sessionParameters, true))) {
+        error = "Could not write the session parameters.";
+        return false;
+    }
     if (LogFile().existsAsFile()) LogFile().moveFileTo(runDirectory_.getChildFile(previousLogFileName));
 
     std::vector<std::string> argv;

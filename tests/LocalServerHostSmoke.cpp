@@ -73,11 +73,15 @@ int main(int argc, char* argv[])
         Check(BuildServerArguments(bad, run, error).isEmpty(), "public bind without trustedNetwork refused");
         bad = config; bad.package = root; // run directory inside the "distribution"
         Check(BuildServerArguments(bad, run, error).isEmpty(), "run directory inside the distribution refused");
+        bad = config; bad.sessionParameters = juce::JSON::parse("[1,2]");
+        Check(BuildServerArguments(bad, run, error).isEmpty(), "session parameters that are not an object refused");
         const auto good = BuildServerArguments(config, run, error);
         Check(good.contains("--status-file") && good.contains("--stop-file") && good.contains("--log-file"), "status, stop and log files passed");
         Check(good.contains("--gameplay-port") && good.contains("27640") && good.contains("--fake-server"), "port and extra arguments passed");
     }
 
+    config.sessionParameters = juce::JSON::parse(R"({"start":"reception","seed":42})");
+    Check(BuildServerArguments(config, run, error).contains("--session-params"), "session parameters passed as a file");
     LocalServerStatus status;
     {
         LocalServerHost host(run);
@@ -85,6 +89,8 @@ int main(int argc, char* argv[])
         Check(host.Launch(config, error), ("launch: " + error).toRawUTF8());
         Check(host.WaitUntilRunning(10000, status, error), ("running: " + error).toRawUTF8());
         Check(status.port == 27640 && status.world == "reception" && status.processId > 0, "status reports port, world and process");
+        const auto parameters = juce::JSON::parse(run.getChildFile(sessionParametersFileName).loadFileAsString());
+        Check(parameters["start"].toString() == "reception" && static_cast<int>(parameters["seed"]) == 42, "session parameters written for the server");
         Check(!host.Launch(config, error), "a second launch into a live run directory is refused");
     } // the host (the "client") goes away; the server must not
 

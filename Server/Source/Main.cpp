@@ -14,8 +14,13 @@
 #include "GameplayProcess.h"
 #include "Deployment/ClientLaunch.h"
 #include "Hosting/LocalServerHost.h"
+#include "engine/application_store.h"
+#include "engine/in_memory_persistence.h"
+#include "engine/rocksdb_persistence.h"
+#include "engine/sqlite_persistence.h"
 
 #include <cstdio>
+#include <filesystem>
 
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/suite/SuiteSettings.h>
@@ -171,6 +176,43 @@ int main(int argc, char* argv[]) {
     ce::physics::PhysicsWorld physics;
     physics.AttachToWorld(world);
     ce::frust::EngineFrustHost frustHost(world, true);
+    // --session-params <file>: game-defined starting parameters (a JSON object), read by FRust through engine_session_*.
+    if (const auto parametersPath = GameplayOption(args, "--session-params"); parametersPath.isNotEmpty()) {
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(parametersPath);
+        if (!file.existsAsFile() || file.getSize() > 64 * 1024 || !frustHost.setSessionParameters(file.loadFileAsString().toStdString())) {
+            std::cerr << "[server] --session-params must name a JSON object file of at most 64 KiB." << std::endl;
+            return 2;
+        }
+    }
+    // Application-level persistence for this server, independent of the worlds it runs (engine_app_*): under the package's
+    // data directory, or --app-store <dir> for a development server. Same provider as the world store.
+    std::unique_ptr<ce::persistence::ApplicationStore> applicationStore;
+    {
+        auto appStorePath = GameplayOption(args, "--app-store");
+        if (appStorePath.isEmpty() && package) appStorePath = dataDirectory.getChildFile("application").getFullPathName();
+        if (appStorePath.isNotEmpty()) {
+            using namespace ce::persistence;
+            auto provider = GameplayOption(args, "--provider");
+            if (provider.isEmpty()) provider = package ? package->profile.provider : juce::String("sqlite");
+            const auto directory = std::filesystem::u8path(juce::File::getCurrentWorkingDirectory().getChildFile(appStorePath).getFullPathName().toStdString());
+            std::shared_ptr<StorageProvider> storage;
+            std::string storageError = "Unknown persistence provider.";
+            if (provider == "memory") storage = CreateInMemoryProvider();
+            else if (provider == "rocksdb") { auto made = CreateRocksDBProvider({directory}); if (made) storage = std::move(made).Value(); else storageError = made.Error().message; }
+            else if (provider == "sqlite") { auto made = CreateSQLiteProvider({directory}); if (made) storage = std::move(made).Value(); else storageError = made.Error().message; }
+            const auto applicationId = package ? package->profile.applicationId : (config.gameId.isNotEmpty() ? config.gameId : juce::String("development"));
+            if (storage) {
+                auto opened = ApplicationStore::Open(std::move(storage), {applicationId.toStdString(), {}, provider != "memory"});
+                if (opened) applicationStore = std::move(opened).Value();
+                else storageError = opened.Error().message;
+            }
+            if (!applicationStore) {
+                std::cerr << "[server] Application data could not be opened: " << storageError << std::endl;
+                return 2;
+            }
+            frustHost.setApplicationStore(applicationStore.get());
+        }
+    }
     const float stepDt = config.dt >= 0.0f ? config.dt : static_cast<float>(1.0 / config.tickRateHz);
     ce::runtime::RuntimeWorldRunner worldRuntime(world, physics, frustHost, stepDt);
 

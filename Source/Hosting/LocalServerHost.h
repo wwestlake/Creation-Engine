@@ -52,6 +52,7 @@ struct LocalServerStatus {
 inline constexpr const char* statusFileName = "server.status.json";
 inline constexpr const char* stopFileName = "server.stop";
 inline constexpr const char* logFileName = "server.log";
+inline constexpr const char* sessionParametersFileName = "session.params.json";
 
 // The dedicated server's executable file name on this platform.
 [[nodiscard]] juce::String ServerExecutableName();
@@ -69,6 +70,7 @@ struct LocalServerConfig {
     juce::File dataDirectory;         // --data-dir, the server's writable world store root; empty: the package default
     juce::File credentials;           // --credentials, operator identities; must be outside the distribution
     juce::StringArray extraArguments; // further launch parameters, passed through verbatim
+    juce::var sessionParameters;      // game-defined starting parameters (a JSON object), or void; see engine_session_*
 };
 
 // The server's command line for this configuration and run directory, or empty with `error` set.

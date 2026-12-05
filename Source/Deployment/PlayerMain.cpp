@@ -1,5 +1,6 @@
 #include <JuceHeader.h>
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include "ClientLaunch.h"
 #include "Audio/AudioPreviewPlayer.h"
@@ -7,6 +8,10 @@
 #include "Gameplay/RemoteGameWindow.h"
 #include "GameUi/GameUiSession.h"
 #include "Hosting/LocalServerHost.h"
+#include "engine/application_store.h"
+#include "engine/in_memory_persistence.h"
+#include "engine/rocksdb_persistence.h"
+#include "engine/sqlite_persistence.h"
 #include "Render/ViewportComponent.h"
 #include "Runtime/GameClientWindow.h"
 
@@ -70,6 +75,12 @@ public:
         return true;
     }
 
+    ~PlayerWindow() override
+    {
+        // The running session holds a pointer to the application store; end it before the store closes.
+        clearContentComponent();
+    }
+
     void closeButtonPressed() override
     {
         if (auto* local=dynamic_cast<runtime::GameClientContent*>(getContentComponent()); local && !local->CommitAndStop()) {
@@ -115,6 +126,7 @@ private:
             }
             if (name=="audio.stop") { audio_.Stop(); Put(response,"ok",true); return response; }
             if (name=="server.launch" || name=="server.status" || name=="server.stop") return HostServer(name,argument);
+            if (name.startsWith("data.")) return ApplicationData(name,argument);
             if (name=="audio.play") { Put(response,"ok",PlayAudio(ReadString(argument,"resource"))); return response; }
             const bool supported=name=="start-local" || name=="connect" || name=="menu" || name=="quit";
             Put(response,"ok",supported);
@@ -123,7 +135,7 @@ private:
             juce::MessageManager::callAsync([owner,name,argument] {
                 if (!owner) return;
                 if (name=="start-local") owner->EnterLocal(ReadString(argument,"world",owner->launch_.world),
-                                                            static_cast<bool>(Get(argument,"vr")));
+                                                            static_cast<bool>(Get(argument,"vr")),Get(argument,"parameters"));
                 else if (name=="connect") owner->EnterRemote(argument);
                 else if (name=="menu") owner->ShowMenu();
                 else owner->closeButtonPressed();
@@ -185,11 +197,84 @@ private:
         const auto extra=Get(argument,"arguments");
         if (const auto* values=extra.getArray())
             for (const auto& value : *values) config.extraArguments.add(value.toString());
+        config.sessionParameters=Get(argument,"parameters");
         if (!host.Launch(config,error)) return respond(false,host.Status());
         hosting::LocalServerStatus status;
         const auto wait=static_cast<int>(Get(argument,"waitMs"));
         if (wait>0 && !host.WaitUntilRunning(juce::jmin(wait,60000),status,error)) return respond(false,status);
         return respond(true,host.Status());
+    }
+
+    // Application-level persistence for this installation (engine/application_store.h): independent of every world, save and
+    // server. Opened on first use under the data directory, with the package's durable provider (SQLite unless the profile
+    // names RocksDB; the memory provider keeps nothing between runs). Gameplay FRust uses engine_app_*; the menu UI, which runs
+    // before any world, uses app.data.get/put/erase/list.
+    persistence::ApplicationStore* AppStore()
+    {
+        if (appStore_ || appStoreFailed_) return appStore_.get();
+        using namespace persistence;
+        const auto& provider=launch_.package->profile.provider;
+        const auto directory=std::filesystem::u8path(launch_.data.getChildFile("application").getFullPathName().toStdString());
+        std::shared_ptr<StorageProvider> storage;
+        if (provider=="memory") storage=CreateInMemoryProvider();
+        else if (provider=="rocksdb") { if (auto made=CreateRocksDBProvider({directory})) storage=std::move(made).Value(); }
+        else if (auto made=CreateSQLiteProvider({directory})) storage=std::move(made).Value();
+        if (storage) {
+            auto opened=persistence::ApplicationStore::Open(std::move(storage),{launch_.package->profile.applicationId.toStdString(),{},provider!="memory"});
+            if (opened) appStore_=std::move(opened).Value();
+            else juce::Logger::writeToLog("Application data could not be opened: "+String(opened.Error().message));
+        } else juce::Logger::writeToLog("Application data could not be opened.");
+        appStoreFailed_=appStore_==nullptr;
+        return appStore_.get();
+    }
+
+    //   data.get   {collection, id}                 -> {ok, exists, text, version}
+    //   data.put   {collection, id, text, version?} -> {ok, version}   (version 0: must not exist yet)
+    //   data.erase {collection, id}                 -> {ok}
+    //   data.list  {collection, after?, limit?}     -> {ok, ids:[...]}
+    juce::var ApplicationData(const String& name,const juce::var& argument)
+    {
+        auto response=Object();
+        auto* store=AppStore();
+        const auto collection=ReadString(argument,"collection").toStdString(), id=ReadString(argument,"id").toStdString();
+        const auto fail=[&](const std::string& message) { Put(response,"ok",false); Put(response,"error",String(message)); return response; };
+        if (store==nullptr) return fail("Application data is not available.");
+        if (name=="data.get") {
+            auto document=store->Get(collection,id);
+            if (!document) return fail(document.Error().message);
+            Put(response,"ok",true); Put(response,"exists",document.Value().has_value());
+            if (document.Value()) {
+                Put(response,"text",String::fromUTF8(document.Value()->text.c_str()));
+                Put(response,"version",static_cast<juce::int64>(document.Value()->version.value));
+            }
+            return response;
+        }
+        if (name=="data.put") {
+            std::optional<persistence::RecordVersion> expected;
+            if (const auto version=Get(argument,"version"); !version.isVoid() && !version.isUndefined())
+                expected=persistence::RecordVersion{static_cast<std::uint64_t>(static_cast<juce::int64>(version))};
+            auto written=store->Put(collection,id,ReadString(argument,"text").toStdString(),expected);
+            if (!written) return fail(written.Error().message);
+            Put(response,"ok",true); Put(response,"version",static_cast<juce::int64>(written.Value().value));
+            return response;
+        }
+        if (name=="data.erase") {
+            auto erased=store->Erase(collection,id);
+            if (!erased) return fail(erased.Error().message);
+            Put(response,"ok",true);
+            return response;
+        }
+        if (name=="data.list") {
+            const auto limit=Get(argument,"limit");
+            auto ids=store->List(collection,ReadString(argument,"after").toStdString(),
+                                 limit.isVoid() ? std::size_t{100} : static_cast<std::size_t>(juce::jlimit(1,1000,static_cast<int>(limit))));
+            if (!ids) return fail(ids.Error().message);
+            juce::Array<juce::var> list;
+            for (const auto& value : ids.Value()) list.add(String::fromUTF8(value.c_str()));
+            Put(response,"ok",true); Put(response,"ids",list);
+            return response;
+        }
+        return fail("Unknown application data call.");
     }
 
     bool PlayAudio(const String& resource)
@@ -255,13 +340,22 @@ private:
         StartApi(menuCommands_,false);
     }
 
-    void EnterLocal(const String& name,bool useVr)
+    void EnterLocal(const String& name,bool useVr,const juce::var& parameters={})
     {
         if (!Token(name,64)) { Status("Choose a valid world name."); return; }
+        // Game-defined starting parameters (app.start-local {parameters:{...}}), handed to the session's FRust untouched.
+        String parameterText="{}";
+        if (!parameters.isVoid() && !parameters.isUndefined()) {
+            if (parameters.getDynamicObject()==nullptr) { Status("Session parameters must be a JSON object."); return; }
+            parameterText=juce::JSON::toString(parameters,true);
+            if (parameterText.getNumBytesAsUTF8()>64*1024) { Status("Session parameters are larger than 64 KiB."); return; }
+        }
         if (!Leave()) return;
         state_="loading";
         auto launch=launch_;
         launch.world=name;
+        launch.sessionParameters=parameterText.toStdString();
+        launch.applicationStore=AppStore();
         const auto began=juce::Time::getMillisecondCounterHiRes();
         auto content=std::make_unique<runtime::GameClientContent>(1,juce::ValueTree{},launch.package->game,*launch.package->entry(),
             creation::assets::ProjectSession{},creation::suite::SuiteSettings{},false,useVr,launch);
@@ -398,6 +492,8 @@ private:
     }
 
     ClientLaunch launch_;
+    std::unique_ptr<persistence::ApplicationStore> appStore_;
+    bool appStoreFailed_{};
     juce::ArgumentList arguments_;
     gameui::ProjectUi uiResources_;
     gameui::Session* menu_{};

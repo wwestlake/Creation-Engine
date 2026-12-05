@@ -11,6 +11,7 @@ add_library(engine_core STATIC
     src/persistence.cpp
     src/persistence_query.cpp
     src/in_memory_persistence.cpp
+    src/application_store.cpp
     src/job_scheduler.cpp
     src/scalar_field_mesher.cpp
     src/terrain_volume.cpp
