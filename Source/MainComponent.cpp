@@ -1100,6 +1100,8 @@ std::shared_ptr<ce::developer::ProjectFiles> MainComponent::ProjectFiles() const
         std::lock_guard lock(gameDataMutex_);
         previous = std::move(gameData_);
     }
+        projectFiles_ = (projectSession_.isValid() && activeGame_.id.isNotEmpty())
+            ? ce::runtime::MakeProjectCodeFiles(projectSession_, activeGame_.codeRoot()) : nullptr;
     if (previous) previous->Close();   // flushes unsaved edits to the project first
     if (!projectSession_.isValid() || activeGame_.id.isEmpty()) {
         if (databasePanel_) databasePanel_->Refresh();
