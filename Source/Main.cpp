@@ -7,6 +7,7 @@
 #include "Deployment/ExportCommands.h"
 #include <creation/ui/CreationSuiteLogos.h>
 #include <creation/ui/SuiteCommonSpacePanel.h>
+#include <creation/services/SuiteVfsServiceClient.h>
 
 class CreationEngineApplication final : public juce::JUCEApplication {
 public:
@@ -71,6 +72,15 @@ public:
             if (option + 1 < arguments.size()) terrainDemoOutput_ = juce::File::getCurrentWorkingDirectory().getChildFile(arguments[option + 1].text);
         }
         splashWindow_ = std::make_unique<StartupSplashWindow>(getApplicationName());
+        splashWindow_->report("Starting the Djehuti Suite storage service...", 0.02f);
+        // The editor does not derive from SuiteJUCEApplication, so it makes the same shared startup check here: the
+        // storage service is found or started, and answers, before anything opens a project.
+        if (const auto service = creation::services::SuiteVfsServiceClient::checkService(); !service.ready) {
+            splashWindow_.reset();
+            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, getApplicationName() + " cannot start",
+                service.problem, "Close", nullptr, juce::ModalCallbackFunction::create([this](int) { quit(); }));
+            return;
+        }
         splashWindow_->report("Preparing Djehuti Engine...", 0.04f);
 
         // Let the native splash paint before synchronous JUCE component

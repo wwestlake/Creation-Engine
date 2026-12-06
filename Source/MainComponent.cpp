@@ -13,6 +13,7 @@
 #include <unordered_map>
 
 #include <creation/services/SuiteVfsJsonStore.h>
+#include <creation/services/SuiteVfsServiceClient.h>
 
 #include <creation/ui/CreationSuiteLogos.h>
 #include "Assets/AssetPackStore.h"
@@ -121,8 +122,9 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
       startupProgressCallback_(std::move(startupProgressCallback)) {
     ReportStartupProgress("Preparing Engine runtime...", 0.10f);
     physicsWorld_.AttachToWorld(world_);
-    // See suiteProcessRegistration_'s header comment: this is what keeps
-    // CreationSuiteVfsService alive while this app is actually running.
+    // Note: this does NOT keep the storage service alive. RegisterSelf is a no-op for every program except the service
+    // (SuiteProcessRegistry.cpp). The service is ensured at startup by SuiteVfsServiceClient::checkService (Main.cpp) and
+    // started again on demand by SuiteVfsServiceClient::discover before every VFS operation.
     suiteProcessRegistration_.RegisterSelf("CreationEngine");
     importPanel_.SetObjectDefinitions(&objectDefinitions_);
     // ImportPanel is never mounted as a visible panel (Content Browser owns
@@ -1087,21 +1089,21 @@ std::shared_ptr<ce::gamedata::GameDataHost> MainComponent::GameDataHost() const
     return gameData_;
 }
 
-void MainComponent::RefreshGameData()
 std::shared_ptr<ce::developer::ProjectFiles> MainComponent::ProjectFiles() const
 {
     std::lock_guard lock(gameDataMutex_);
     return projectFiles_;
 }
 
+void MainComponent::RefreshGameData()
 {
     std::shared_ptr<ce::gamedata::GameDataHost> previous;
     {
         std::lock_guard lock(gameDataMutex_);
         previous = std::move(gameData_);
-    }
         projectFiles_ = (projectSession_.isValid() && activeGame_.id.isNotEmpty())
             ? ce::runtime::MakeProjectCodeFiles(projectSession_, activeGame_.codeRoot()) : nullptr;
+    }
     if (previous) previous->Close();   // flushes unsaved edits to the project first
     if (!projectSession_.isValid() || activeGame_.id.isEmpty()) {
         if (databasePanel_) databasePanel_->Refresh();
@@ -1149,15 +1151,16 @@ bool MainComponent::StartDeveloperApi()
         developerApi_ = std::make_unique<DeveloperApi>(std::move(settings), "editor",
             JUCE_APPLICATION_VERSION_STRING, runtimeCommands_, std::move(mount));
         developerApi_->SetGameData([this] { return GameDataHost(); });
+        developerApi_->SetProjectFiles([this] { return ProjectFiles(); });
         const auto port = developerApi_->Start();
         const auto url = "http://127.0.0.1:" + juce::String(port);
         if (!fixtureOnly) {
-        developerApi_->SetProjectFiles([this] { return ProjectFiles(); });
             developerDiscoveryId_ = juce::Uuid().toString();
-            juce::String error;
-            creation::services::SuiteVfsJsonStore::saveJson("agents/engine-developer.json",
-                Object({{"apiVersion", "1.0.0"}, {"processMode", "editor"}, {"url", url},
-                        {"instance", developerDiscoveryId_}}), error);
+            creation::services::SuiteVfsServiceClient registry;
+            if (registry.discover())
+                registry.registerApp(Object({{"app", "engine-developer"}, {"kind", "suite"}, {"apiVersion", "1.0.0"},
+                    {"processMode", "editor"}, {"baseUrl", url}, {"instance", developerDiscoveryId_},
+                    {"pid", (juce::int64) creation::services::SuiteProcessRegistry::CurrentProcessId()}}));
         }
         juce::Logger::writeToLog("Developer API " + url);
         return fixtureOnly;
@@ -1597,8 +1600,8 @@ bool MainComponent::LoadLastOpenedGameAndScene(juce::String& errorMessage)
         world_.ResetTick();
         activeGame_ = {};
         activeScene_ = {};
-        return true;
         RefreshGameData();
+        return true;
     }
 
     ce::project::SceneDocumentInfo resolvedScene;
@@ -1621,8 +1624,8 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
         return false;
     }
     activeGame_ = game;
-    ReportStartupProgress("Loading Game: " + game.name, 0.88f);
     RefreshGameData();
+    ReportStartupProgress("Loading Game: " + game.name, 0.88f);
     juce::String inputBindingsError;
     inputActionSystem_.LoadForGame(projectSession_, activeGame_, inputBindingsError);
     if (inputBindingsError.isNotEmpty()) {
