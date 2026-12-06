@@ -443,6 +443,13 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
     // Gravity strength per zone (m/s^2). The system gravity stays 9.81 down; a zone scales it through each body gravity factor.
     std::unordered_map<std::uint32_t, float> zoneGravity;
     float GravityOf(std::uint32_t zone) const { const auto found = zoneGravity.find(zone); return found == zoneGravity.end() ? 9.81f : found->second; }
+    PhysicsWorld::UpField upField;
+    JPH::Vec3 UpOf(std::uint32_t zone, JPH::Vec3Arg local) const
+    {
+        ce::engine::Vec3 up{0.0f, 1.0f, 0.0f};
+        if (!upField || !upField(zone, {local.GetX(), local.GetY(), local.GetZ()}, up)) return JPH::Vec3::sAxisY();
+        return JPH::Vec3(up.x, up.y, up.z).NormalizedOr(JPH::Vec3::sAxisY());
+    }
     JPH::JobSystemThreadPool jobSystem;
     JPH::TempAllocatorImpl tempAllocator;
     JPH::PhysicsSystem physicsSystem;
@@ -746,6 +753,18 @@ float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
             renderState.previousRotZ = renderState.currentRotZ;
         }
 
+        // Jolt applies each zone's gravity along the zone's -Y. Where up differs (a spatial body's surface away from the zone
+        // origin), the difference is added to every awake dynamic body, so the total is radial at the body's own position.
+        if (impl_->upField) {
+            for (const auto entity : dynamicView) {
+                const auto& rigidBody = dynamicView.get<RigidBodyComponent>(entity);
+                if (rigidBody.jphBody.IsInvalid() || rigidBody.motionType != MotionType::Dynamic || !bodyInterface.IsActive(rigidBody.jphBody)) continue;
+                const std::uint32_t zone = ZoneOfEntity(registry, entity);
+                const JPH::Vec3 up = impl_->UpOf(zone, JPH::Vec3(bodyInterface.GetCenterOfMassPosition(rigidBody.jphBody)));
+                const JPH::Vec3 correction = (JPH::Vec3::sAxisY() - up) * (impl_->GravityOf(zone) * kFixedStepSeconds);
+                if (correction.LengthSq() > 1e-12f) bodyInterface.AddLinearVelocity(rigidBody.jphBody, correction);
+            }
+        }
         impl_->physicsSystem.Update(kFixedStepSeconds, 1, &impl_->tempAllocator, &impl_->jobSystem);
         impl_->accumulatorSeconds -= kFixedStepSeconds;
 
@@ -1008,6 +1027,14 @@ void PhysicsWorld::SetZoneGravity(ce::engine::World& world, std::uint32_t zone, 
 
 float PhysicsWorld::ZoneGravity(std::uint32_t zone) const { return impl_->GravityOf(zone); }
 
+void PhysicsWorld::SetUpField(UpField field) { impl_->upField = std::move(field); }
+
+ce::engine::Vec3 PhysicsWorld::UpAt(std::uint32_t zone, ce::engine::Vec3 local) const
+{
+    const JPH::Vec3 up = impl_->UpOf(zone, JPH::Vec3(local.x, local.y, local.z));
+    return {up.GetX(), up.GetY(), up.GetZ()};
+}
+
 void PhysicsWorld::ShiftEntityFrame(entt::registry& registry, entt::entity entity, const ce::engine::FrameShift& shift)
 {
     using ce::engine::Vec3;
@@ -1145,8 +1172,14 @@ void PhysicsWorld::UpdateCharacter(ce::engine::World& world, std::int64_t entity
         characterZone = ZoneOfEntity(world.Registry(), entityHandle);
     }
 
-    const JPH::Vec3 gravity(0.0f, -impl_->GravityOf(characterZone), 0.0f);
-    const JPH::Vec3 horizontalIntent(desiredHorizontalX, 0.0f, desiredHorizontalZ);
+    // Up at the character itself (radial on a spatial body). The capsule stands along it, gravity pulls against it, and the
+    // walking intent, given in the zone's horizontal plane, is tilted into the plane the character stands on.
+    const JPH::Vec3 up = impl_->UpOf(characterZone, JPH::Vec3(character.GetPosition()));
+    const JPH::Quat tilt = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), up);
+    character.SetUp(up);
+    character.SetRotation(tilt);
+    const JPH::Vec3 gravity = up * -impl_->GravityOf(characterZone);
+    const JPH::Vec3 horizontalIntent = tilt * JPH::Vec3(desiredHorizontalX, 0.0f, desiredHorizontalZ);
     JPH::Vec3 newVelocity;
     if (character.IsSupported())
     {
@@ -1156,14 +1189,14 @@ void PhysicsWorld::UpdateCharacter(ce::engine::World& world, std::int64_t entity
         // intent plus optional jump plus one tick of gravity.
         newVelocity = character.GetGroundVelocity() + horizontalIntent + dt * gravity;
         if (jumpSpeed > 0.0f)
-            newVelocity += JPH::Vec3(0.0f, jumpSpeed, 0.0f);
+            newVelocity += up * jumpSpeed;
     }
     else
     {
         // Airborne: keep the vertical velocity Jolt is already tracking
         // (falling/jump arc), replace horizontal with fresh player intent.
         const auto currentVelocity = character.GetLinearVelocity();
-        newVelocity = JPH::Vec3(desiredHorizontalX, currentVelocity.GetY(), desiredHorizontalZ) + dt * gravity;
+        newVelocity = horizontalIntent + up * currentVelocity.Dot(up) + dt * gravity;
     }
     character.SetLinearVelocity(newVelocity);
 

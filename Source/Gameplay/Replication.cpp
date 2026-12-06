@@ -175,7 +175,8 @@ bool DecodeOrigin(const Message& message, engine::DVec3& origin)
 Poses WorldSession::CapturePoses(std::map<juce::String, engine::DVec3>* absolutes) const
 {
     Poses result;
-    std::vector<std::pair<std::int64_t, juce::String>> motion;
+    struct Moving { std::int64_t entity; juce::String id; engine::DQuat frame; };
+    std::vector<Moving> motion;
     {
         std::lock_guard lock(world_.RegistryMutex());
         const auto& registry = world_.Registry();
@@ -185,17 +186,23 @@ Poses WorldSession::CapturePoses(std::map<juce::String, engine::DVec3>* absolute
             const auto* flags = registry.try_get<scene::SceneFlags>(entity);
             if (flags != nullptr && flags->editorOnly) continue;
             const auto& id = view.get<const scene::InstanceId>(entity).value;
-            const auto& transform = view.get<const engine::Transform>(entity);
             const auto absolute = engine::ZoneManager::PositionOf(zones_, registry, entity);
             if (absolutes != nullptr) absolutes->emplace(id, absolute);
-            result.emplace(id, Pose{{static_cast<float>(absolute.x), static_cast<float>(absolute.y), static_cast<float>(absolute.z)}, transform.eulerRotationRadians, {}});
-            if (registry.all_of<physics::RigidBodyComponent>(entity))
-                motion.emplace_back(static_cast<std::int64_t>(entt::to_integral(entity)), id);
+            // Poses travel in the absolute frame (the client's frame is a translation of it): orientation and velocity are
+            // re-expressed from the entity's zone frame, which may be rotated on a spatial body.
+            const auto orientation = engine::ZoneManager::RotationOf(zones_, registry, entity);
+            result.emplace(id, Pose{{static_cast<float>(absolute.x), static_cast<float>(absolute.y), static_cast<float>(absolute.z)},
+                                    engine::EulerFromQuat(orientation), {}});
+            if (registry.all_of<physics::RigidBodyComponent>(entity)) {
+                const auto* member = registry.try_get<engine::ZoneMember>(entity);
+                motion.push_back({static_cast<std::int64_t>(entt::to_integral(entity)), id, zones_.FrameOf(member != nullptr ? member->zone : 0).rotation});
+            }
         }
     }
-    for (const auto& [entity, id] : motion) {
+    for (const auto& [entity, id, frame] : motion) {
         const auto body = physics_.CaptureBodyMotion(world_, entity);
-        result.at(id).velocity = {body.linearX, body.linearY, body.linearZ};
+        const auto velocity = frame.Rotate({body.linearX, body.linearY, body.linearZ});
+        result.at(id).velocity = {static_cast<float>(velocity.x), static_cast<float>(velocity.y), static_cast<float>(velocity.z)};
     }
     return result;
 }

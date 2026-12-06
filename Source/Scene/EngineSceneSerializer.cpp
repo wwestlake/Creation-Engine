@@ -338,9 +338,12 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
             tNode.setProperty("posY", transform->position.y, nullptr);
             tNode.setProperty("posZ", transform->position.z, nullptr);
         }
-        tNode.setProperty("rotX", transform->eulerRotationRadians.x, nullptr);
-        tNode.setProperty("rotY", transform->eulerRotationRadians.y, nullptr);
-        tNode.setProperty("rotZ", transform->eulerRotationRadians.z, nullptr);
+        // Likewise its absolute orientation: local Euler angles are relative to a zone frame that may be rotated.
+        const auto* orientation = absolute != nullptr ? reg.try_get<ce::engine::WorldRotation>(entity) : nullptr;
+        const auto euler = orientation != nullptr ? ce::engine::EulerFromQuat(orientation->rotation) : transform->eulerRotationRadians;
+        tNode.setProperty("rotX", euler.x, nullptr);
+        tNode.setProperty("rotY", euler.y, nullptr);
+        tNode.setProperty("rotZ", euler.z, nullptr);
         tNode.setProperty("scaleX", transform->scale.x, nullptr);
         tNode.setProperty("scaleY", transform->scale.y, nullptr);
         tNode.setProperty("scaleZ", transform->scale.z, nullptr);

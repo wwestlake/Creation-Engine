@@ -108,6 +108,14 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         zones_.SetMoveHook([this](engine::World& w, entt::entity e, std::uint32_t from, std::uint32_t to, const engine::FrameShift& shift) {
             return physics_.MoveEntityToZone(w, e, from, to, shift);
         });
+        // Radial gravity: up at any point of a zone that stands on a spatial body is away from the body's centre there.
+        physics_.SetUpField([this](std::uint32_t zone, engine::Vec3 local, engine::Vec3& up) {
+            const auto* body = zones_.BodyOfZone(zone);
+            if (body == nullptr) return false;
+            const auto& frame = zones_.FrameOf(zone);
+            up = frame.ToLocalDirection(body->UpAt(frame.ToWorldPoint(local)));
+            return true;
+        });
     }
     frust_.setZoneBindings({
         [this](std::int64_t id, double x, double y, double z, double extent, double gravity) {
@@ -1028,11 +1036,43 @@ Message WorldSession::Diagnostics() const
     const auto count = [](std::uint64_t value) { return juce::String(static_cast<juce::uint64>(value)); };
     const auto transport = transport_.GetMetrics();
     juce::Array<Message> clients;
+    const auto vector = [](engine::DVec3 v) { return Message(juce::Array<juce::var>{v.x, v.y, v.z}); };
     for (const auto& [id, client] : clients_) {
         const auto player = players_.find(client.identity.playerId);
-        clients.add(Object({{"connection", count(id)}, {"player", client.identity.playerId},
+        auto row = Object({{"connection", count(id)}, {"player", client.identity.playerId},
             {"entity", player == players_.end() ? juce::String{} : player->second.entityId},
-            {"state", client.closeRequested ? "closing" : client.identity.playerId.isEmpty() ? "admission" : "active"}}));
+            {"state", client.closeRequested ? "closing" : client.identity.playerId.isEmpty() ? "admission" : "active"}});
+        // The zone the player's entity is simulated in: its frame (origin, up) and the gravity acting on the player. On a
+        // spatial body gravity should point at the body's centre; `alignment` is the dot product of the player's effective up
+        // and the body's up at the player (1 when they agree), `frameAlignment` the same for the zone frame's up.
+        if (player != players_.end() && player->second.entityId.isNotEmpty()) {
+            std::lock_guard lock(world_.RegistryMutex());
+            const auto& registry = world_.Registry();
+            const auto entity = Find(registry, player->second.entityId);
+            if (entity != entt::null) {
+                const auto* member = registry.try_get<engine::ZoneMember>(entity);
+                const std::uint32_t zone = member != nullptr ? member->zone : 0;
+                const auto& frame = zones_.FrameOf(zone);
+                const auto frameUp = frame.rotation.Rotate({0.0, 1.0, 0.0});
+                const auto* transform = registry.try_get<engine::Transform>(entity);
+                const auto localUp = physics_.UpAt(zone, transform != nullptr ? transform->position : engine::Vec3{});
+                const auto up = engine::Normalize(frame.ToWorldDirection(localUp));
+                const auto gravity = static_cast<double>(physics_.ZoneGravity(zone));
+                const auto absolute = engine::ZoneManager::PositionOf(zones_, registry, entity);
+                const auto* body = zones_.BodyOfZone(zone);
+                Put(row, "zone", static_cast<int>(zone));
+                Put(row, "absolute", vector(absolute));
+                Put(row, "frameOrigin", vector(frame.origin));
+                Put(row, "frameUp", vector(frameUp));
+                Put(row, "gravity", vector(up * -gravity));
+                Put(row, "body", body != nullptr ? juce::var(static_cast<juce::int64>(body->id)) : juce::var(-1));
+                if (body != nullptr) {
+                    Put(row, "alignment", engine::Dot(up, body->UpAt(absolute)));
+                    Put(row, "frameAlignment", engine::Dot(frameUp, body->UpAt(absolute)));
+                }
+            }
+        }
+        clients.add(row);
     }
     auto diagnostics = Object({{"worldId", store_.Settings().worldId}, {"port", Port()}, {"clients", Message(std::move(clients))},
         {"provider", store_.Settings().provider}, {"revision", count(store_.Revision())}, {"checkpoints", count(checkpoints_)},
