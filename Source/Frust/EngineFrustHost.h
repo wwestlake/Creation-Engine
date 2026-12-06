@@ -27,10 +27,6 @@ namespace ce::input
 class InputActionSystem;
 }
 
-namespace ce::persistence
-{
-class ApplicationStore;
-}
 
 namespace ce::physics
 {
@@ -96,9 +92,6 @@ public:
     // AssetCatalog directly (MainComponent does), same provider-callback
     // pattern as the two providers just above, not a new convention.
     void setAssetExistsProvider(std::function<bool(const std::string&)> provider);
-    // Application-level persistence (engine/application_store.h): the host process's store, independent of worlds, saves and
-    // servers, behind engine_app_*. Null (the default) makes every engine_app_* call fail. Not owned.
-    void setApplicationStore(persistence::ApplicationStore* store) noexcept { applicationStore_ = store; }
     // Game-defined session starting parameters, a JSON object as text, behind engine_session_*. Supplied by whoever starts the
     // session (start-local, a hosted or dedicated server's --session-params); the Engine does not interpret them.
     // Returns false (and keeps no parameters) when the text is not a JSON object or exceeds 64 KiB.
@@ -286,12 +279,6 @@ private:
     static std::int64_t argumentLength(std::int64_t index);
     static std::int64_t argumentReadFloats(std::int64_t index, void* destination, std::int64_t count);
     static std::int64_t argumentReadInts(std::int64_t index, void* destination, std::int64_t count);
-    // Application documents (engine_app_*). Valid in any callback; false / "" when there is no store or the call is refused.
-    static const char* applicationGet(const char* collection, const char* id);
-    static bool applicationExists(const char* collection, const char* id);
-    static bool applicationPut(const char* collection, const char* id, const char* text);
-    static bool applicationErase(const char* collection, const char* id);
-    static const char* applicationList(const char* collection, const char* after, std::int64_t limit);
     // Session starting parameters (engine_session_*).
     static const char* sessionParametersText();
     static const char* sessionParameter(const char* key);
@@ -528,7 +515,6 @@ private:
     std::function<std::string()> activeGameIdProvider;
     std::function<std::string()> activeSceneIdProvider;
     std::function<bool(const std::string&)> assetExistsProvider;
-    persistence::ApplicationStore* applicationStore_ = nullptr;
     std::string sessionParameters_ = "{}";
     std::unordered_map<std::string, std::string> sessionParameterValues_;
     input::InputActionSystem* inputActionSystem_ = nullptr;

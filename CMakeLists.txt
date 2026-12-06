@@ -218,13 +218,6 @@ add_test(NAME creation_engine_persistence_smoke COMMAND CreationEnginePersistenc
 add_test(NAME creation_engine_sqlite_conformance
     COMMAND CreationEnginePersistenceSmoke --sqlite "${CMAKE_CURRENT_BINARY_DIR}/Testing")
 
-add_executable(CreationEngineApplicationStoreSmoke tests/ApplicationStoreSmoke.cpp)
-target_compile_definitions(CreationEngineApplicationStoreSmoke PRIVATE CE_APPLICATION_STORE_SQLITE=1)
-target_link_libraries(CreationEngineApplicationStoreSmoke PRIVATE engine_sqlite_persistence Threads::Threads)
-add_test(NAME creation_engine_application_store COMMAND CreationEngineApplicationStoreSmoke)
-add_test(NAME creation_engine_application_store_sqlite
-    COMMAND CreationEngineApplicationStoreSmoke --sqlite "${CMAKE_CURRENT_BINARY_DIR}/Testing")
-
 add_executable(CreationEngineSQLiteRecovery tests/SQLitePersistenceRecovery.cpp)
 target_link_libraries(CreationEngineSQLiteRecovery PRIVATE engine_sqlite_persistence djehuti_sqlite Threads::Threads)
 add_test(NAME creation_engine_sqlite_recovery

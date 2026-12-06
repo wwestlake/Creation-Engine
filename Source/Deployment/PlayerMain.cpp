@@ -8,12 +8,9 @@
 #include "Gameplay/RemoteGameWindow.h"
 #include "GameUi/GameUiSession.h"
 #include "Hosting/LocalServerHost.h"
-#include "engine/application_store.h"
-#include "engine/in_memory_persistence.h"
-#include "engine/rocksdb_persistence.h"
-#include "engine/sqlite_persistence.h"
 #include "Render/ViewportComponent.h"
 #include "Runtime/GameClientWindow.h"
+#include "Runtime/GameDataRuntime.h"
 
 namespace ce::deployment
 {
@@ -205,73 +202,73 @@ private:
         return respond(true,host.Status());
     }
 
-    // Application-level persistence for this installation (engine/application_store.h): independent of every world, save and
-    // server. Opened on first use under the data directory, with the package's durable provider (SQLite unless the profile
-    // names RocksDB; the memory provider keeps nothing between runs). Gameplay FRust uses engine_app_*; the menu UI, which runs
-    // before any world, uses app.data.get/put/erase/list.
-    persistence::ApplicationStore* AppStore()
+    // The game's data for this installation (GameData/GameDataHost.h), opened once on first use, before any world: authored
+    // databases from the package, and the application-scope databases (player profiles, cross-save rosters, settings) under
+    // <data directory>/gamedata/application. Every world of this run attaches its runtime databases to the same host, so
+    // gameplay FRust (engine_data_*) and the menu UI (app.data.*) see the same records.
+    std::shared_ptr<gamedata::GameDataHost> GameData()
     {
-        if (appStore_ || appStoreFailed_) return appStore_.get();
-        using namespace persistence;
-        const auto& provider=launch_.package->profile.provider;
-        const auto directory=std::filesystem::u8path(launch_.data.getChildFile("application").getFullPathName().toStdString());
-        std::shared_ptr<StorageProvider> storage;
-        if (provider=="memory") storage=CreateInMemoryProvider();
-        else if (provider=="rocksdb") { if (auto made=CreateRocksDBProvider({directory})) storage=std::move(made).Value(); }
-        else if (auto made=CreateSQLiteProvider({directory})) storage=std::move(made).Value();
-        if (storage) {
-            auto opened=persistence::ApplicationStore::Open(std::move(storage),{launch_.package->profile.applicationId.toStdString(),{},provider!="memory"});
-            if (opened) appStore_=std::move(opened).Value();
-            else juce::Logger::writeToLog("Application data could not be opened: "+String(opened.Error().message));
-        } else juce::Logger::writeToLog("Application data could not be opened.");
-        appStoreFailed_=appStore_==nullptr;
-        return appStore_.get();
+        if (gameData_ || gameDataFailed_) return gameData_;
+        juce::String error;
+        auto opened=runtime::OpenGameData(std::make_shared<runtime::ResourcesGameDataVfs>(launch_.package->resources),
+            launch_.package->profile.applicationId,launch_.package->game,launch_.data.getChildFile("gamedata").getFullPathName(),
+            launch_.package->profile.provider,false,error);
+        if (opened) gameData_=opened.host;
+        else juce::Logger::writeToLog(error);
+        gameDataFailed_=gameData_==nullptr;
+        return gameData_;
     }
 
-    //   data.get   {collection, id}                 -> {ok, exists, text, version}
-    //   data.put   {collection, id, text, version?} -> {ok, version}   (version 0: must not exist yet)
-    //   data.erase {collection, id}                 -> {ok}
-    //   data.list  {collection, after?, limit?}     -> {ok, ids:[...]}
+    // The menu UI's access to application-scope (or any open) game databases; records are {id, version, fields}.
+    //   data.get   {database, collection, id}                    -> {ok, exists, record}
+    //   data.put   {database, collection, id, fields, version?}  -> {ok, version}   (version given: must match)
+    //   data.erase {database, collection, id, version?}          -> {ok}
+    //   data.list  {database, collection, limit?, cursor?}       -> {ok, records:[...], cursor}
     juce::var ApplicationData(const String& name,const juce::var& argument)
     {
         auto response=Object();
-        auto* store=AppStore();
-        const auto collection=ReadString(argument,"collection").toStdString(), id=ReadString(argument,"id").toStdString();
         const auto fail=[&](const std::string& message) { Put(response,"ok",false); Put(response,"error",String(message)); return response; };
-        if (store==nullptr) return fail("Application data is not available.");
+        const auto host=GameData();
+        if (!host) return fail("Game data is not available.");
+        const auto store=host->Store(ReadString(argument,"database").toStdString());
+        if (!store) return fail("No open database \""+ReadString(argument,"database").toStdString()+"\".");
+        const auto collection=ReadString(argument,"collection").toStdString(), id=ReadString(argument,"id").toStdString();
+        const auto versionArgument=Get(argument,"version");
+        const auto expected=versionArgument.isVoid()||versionArgument.isUndefined() ? std::uint64_t{0}
+                                                                                     : static_cast<std::uint64_t>(static_cast<juce::int64>(versionArgument));
         if (name=="data.get") {
-            auto document=store->Get(collection,id);
-            if (!document) return fail(document.Error().message);
-            Put(response,"ok",true); Put(response,"exists",document.Value().has_value());
-            if (document.Value()) {
-                Put(response,"text",String::fromUTF8(document.Value()->text.c_str()));
-                Put(response,"version",static_cast<juce::int64>(document.Value()->version.value));
-            }
+            juce::var record;
+            const auto got=store->Get(collection,id,record);
+            if (!got && got.code!="not_found") return fail(got.message);
+            Put(response,"ok",true); Put(response,"exists",static_cast<bool>(got));
+            if (got) Put(response,"record",record);
             return response;
         }
         if (name=="data.put") {
-            std::optional<persistence::RecordVersion> expected;
-            if (const auto version=Get(argument,"version"); !version.isVoid() && !version.isUndefined())
-                expected=persistence::RecordVersion{static_cast<std::uint64_t>(static_cast<juce::int64>(version))};
-            auto written=store->Put(collection,id,ReadString(argument,"text").toStdString(),expected);
-            if (!written) return fail(written.Error().message);
-            Put(response,"ok",true); Put(response,"version",static_cast<juce::int64>(written.Value().value));
+            const auto written=store->Put(collection,id,Get(argument,"fields"),gamedata::WriteMode::upsert,{},expected);
+            if (!written) return fail(written.message);
+            juce::var record;
+            store->Get(collection,id,record);
+            Put(response,"ok",true); Put(response,"version",record.getProperty("version",0));
             return response;
         }
         if (name=="data.erase") {
-            auto erased=store->Erase(collection,id);
-            if (!erased) return fail(erased.Error().message);
+            const auto erased=store->Erase(collection,id,expected);
+            if (!erased && erased.code!="not_found") return fail(erased.message);
             Put(response,"ok",true);
             return response;
         }
         if (name=="data.list") {
+            gamedata::QuerySpec spec;
+            spec.collection=collection;
+            spec.primaryOnly=true;
+            spec.allowScan=true;
             const auto limit=Get(argument,"limit");
-            auto ids=store->List(collection,ReadString(argument,"after").toStdString(),
-                                 limit.isVoid() ? std::size_t{100} : static_cast<std::size_t>(juce::jlimit(1,1000,static_cast<int>(limit))));
-            if (!ids) return fail(ids.Error().message);
-            juce::Array<juce::var> list;
-            for (const auto& value : ids.Value()) list.add(String::fromUTF8(value.c_str()));
-            Put(response,"ok",true); Put(response,"ids",list);
+            spec.limit=limit.isVoid() ? 100 : juce::jlimit(1,1000,static_cast<int>(limit));
+            spec.cursor=ReadString(argument,"cursor").toStdString();
+            gamedata::QueryResult result;
+            if (const auto queried=store->Query(spec,result); !queried) return fail(queried.message);
+            Put(response,"ok",true); Put(response,"records",result.records); Put(response,"cursor",String(result.cursor));
             return response;
         }
         return fail("Unknown application data call.");
@@ -355,7 +352,7 @@ private:
         auto launch=launch_;
         launch.world=name;
         launch.sessionParameters=parameterText.toStdString();
-        launch.applicationStore=AppStore();
+        launch.gameData=GameData();
         const auto began=juce::Time::getMillisecondCounterHiRes();
         auto content=std::make_unique<runtime::GameClientContent>(1,juce::ValueTree{},launch.package->game,*launch.package->entry(),
             creation::assets::ProjectSession{},creation::suite::SuiteSettings{},false,useVr,launch);
@@ -492,8 +489,8 @@ private:
     }
 
     ClientLaunch launch_;
-    std::unique_ptr<persistence::ApplicationStore> appStore_;
-    bool appStoreFailed_{};
+    std::shared_ptr<gamedata::GameDataHost> gameData_;
+    bool gameDataFailed_{};
     juce::ArgumentList arguments_;
     gameui::ProjectUi uiResources_;
     gameui::Session* menu_{};

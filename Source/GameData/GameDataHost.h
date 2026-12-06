@@ -23,6 +23,13 @@
 //  * RUNTIME data (scope "runtime": inventories, ownership, world-specific tables) belongs to a game WORLD INSTANCE. The same
 //    schema serves any number of independent worlds. Records live in the world's own persistence session, committed in the
 //    same native transaction as the world checkpoint, so recovery restores one consistent world.
+//  * APPLICATION data (scope "application": player profiles, a cross-save character roster, settings, unlocks) belongs to the
+//    player's installation (or a server's data directory), not to any world, save or server session. Only the schema is in
+//    the project; the records live in a durable native session under  <store root>/application/<database>/  and survive
+//    starting, leaving and deleting worlds and switching between local play and servers. A newer schema version migrates
+//    the records in place (the previous session is kept); nothing is ever rebuilt or discarded, because there is no other
+//    copy. This replaced the separate document-style ApplicationStore (Chief Engineer decision GDO1-M3): one declaration
+//    mechanism and one FRust API (engine_data_*) for every kind of game data.
 namespace ce::gamedata
 {
 // The project's logical file space, as seen by game data. Implemented over the Suite VFS project session (editor), a
@@ -146,6 +153,7 @@ private:
 
     [[nodiscard]] std::string DataPath(const std::string& database, const char* leaf) const;
     Status OpenOne(const DatabaseSchema& schema, Authored& out);
+    Status OpenApplicationOne(const DatabaseSchema& schema, Authored& out);
     Status SaveLocked(Authored& database);
     void WriteState(const Authored& database, const std::string& dataText) const;
     void Saver();
@@ -154,6 +162,7 @@ private:
     std::shared_ptr<GameDataVfs> vfs_;
     mutable std::mutex mutex_;
     std::map<std::string, Authored> authored_;
+    std::map<std::string, Authored> application_;   // scope "application"; savedRevision is unused
     std::map<std::string, std::string> failed_;
     std::shared_ptr<RuntimeGameData> runtime_;
     std::thread saver_;

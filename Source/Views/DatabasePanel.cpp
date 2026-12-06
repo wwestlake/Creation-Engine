@@ -83,7 +83,7 @@ void DatabasePanel::Refresh()
         for (const auto& collection : store->Schema().collections) {
             entries_.push_back({store, info.name, collection.name});
             collectionBox_.addItem(juce::String(info.name) + " / " + juce::String(collection.name) +
-                                       (info.scope == gamedata::Scope::runtime ? "  (runtime)" : ""), id++);
+                                       (info.scope == gamedata::Scope::runtime ? "  (runtime)" : info.scope == gamedata::Scope::application ? "  (application)" : ""), id++);
         }
     }
     status_.setText(entries_.empty() ? (problems.isEmpty() ? juce::String("This game declares no databases.")

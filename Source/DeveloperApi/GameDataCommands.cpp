@@ -46,7 +46,7 @@ std::uint64_t Version(const Value& arguments, const char* name)
     return value.isVoid() ? 0 : ParseDecimal<std::uint64_t>(value);
 }
 
-const char* ScopeName(Scope scope) { return scope == Scope::authored ? "authored" : "runtime"; }
+const char* ScopeName(Scope scope) { return scope == Scope::authored ? "authored" : scope == Scope::runtime ? "runtime" : "application"; }
 
 } // namespace
 

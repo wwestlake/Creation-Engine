@@ -228,6 +228,7 @@ Status GameDataHost::Open()
 {
     std::lock_guard lock(mutex_);
     authored_.clear();
+    application_.clear();
     failed_.clear();
     for (const auto& name : DatabaseNames(*vfs_, location_.assetRoot)) {
         std::string text;
@@ -236,8 +237,13 @@ Status GameDataHost::Open()
         std::string error;
         if (!ParseSchemaText(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), schema, error)) { failed_[name] = error; continue; }
         if (schema.name != name) { failed_[name] = "The schema names database \"" + schema.name + "\" but lives under \"" + name + "\"."; continue; }
-        if (schema.scope != Scope::authored) continue;
+        if (schema.scope == Scope::runtime) continue;
         Authored one;
+        if (schema.scope == Scope::application) {
+            if (const auto opened = OpenApplicationOne(schema, one); !opened) { failed_[name] = opened.message; continue; }
+            application_.emplace(name, std::move(one));
+            continue;
+        }
         if (const auto opened = OpenOne(schema, one); !opened) { failed_[name] = opened.message; continue; }
         authored_.emplace(name, std::move(one));
     }
@@ -262,7 +268,10 @@ void GameDataHost::Close()
             if (database.store && database.store->Revision() != database.savedRevision) SaveLocked(database);
     for (auto& [name, database] : authored_)
         if (database.store) database.store->Close();
+    for (auto& [name, database] : application_)
+        if (database.store) database.store->Close();
     authored_.clear();
+    application_.clear();
     runtime_.reset();
 }
 
@@ -355,6 +364,49 @@ Status GameDataHost::OpenOne(const DatabaseSchema& schema, Authored& out)
     return Ok();
 }
 
+Status GameDataHost::OpenApplicationOne(const DatabaseSchema& schema, Authored& out)
+{
+    out.schema = schema;
+    out.directory = location_.storeRoot + "/application/" + schema.name;
+    if (const auto provider = OpenProvider(location_.provider, out.directory, out.provider); !provider) return provider;
+    const fs::path directory = fs::u8path(out.directory);
+    juce::var state;
+    if (std::string text; ReadFile(directory / "state.json", text)) state = ParseJson(text);
+    const auto stateVersion = state.isObject() ? static_cast<std::uint64_t>(static_cast<juce::int64>(state.getProperty("version", 0))) : 0;
+    const auto sessionName = [&](std::uint64_t version) { return schema.name + ".v" + std::to_string(version); };
+    const auto cacheSchema = [&] { WriteFile(directory / ("schema-v" + std::to_string(schema.version) + ".json"), Compact(SchemaToJson(schema))); };
+
+    if (stateVersion == 0 || stateVersion == schema.version) {
+        out.session = stateVersion == 0 ? sessionName(schema.version) : state.getProperty("session", {}).toString().toStdString();
+        // Never discard on failure: these records exist nowhere else.
+        if (const auto opened = OpenStore(out.provider, out.session, schema, true, out.store); !opened) return opened;
+        cacheSchema();
+    } else if (stateVersion < schema.version) {
+        std::string oldText;
+        if (!ReadFile(directory / ("schema-v" + std::to_string(stateVersion) + ".json"), oldText) &&
+            !vfs_->Read(DataPath(schema.name, ("schema-v" + std::to_string(stateVersion) + ".json").c_str()), oldText))
+            return Failure("not_found", "The previous schema (version " + std::to_string(stateVersion) + ") is not available to migrate from.");
+        DatabaseSchema old;
+        std::string error;
+        if (!ParseSchemaText(juce::String::fromUTF8(oldText.data(), static_cast<int>(oldText.size())), old, error))
+            return Failure("invalid_input", "The previous schema is invalid: " + error);
+        std::shared_ptr<GameDataStore> previous;
+        if (const auto opened = OpenStore(out.provider, state.getProperty("session", {}).toString().toStdString(), old, true, previous); !opened) return opened;
+        out.session = sessionName(schema.version);
+        if (const auto opened = OpenStore(out.provider, out.session, schema, true, out.store); !opened) return opened;
+        int copied = 0;
+        std::string report;
+        if (const auto migrated = MigrateRecords(*previous, *out.store, copied, report); !migrated) return migrated;
+        previous->Close();   // the previous session stays on disk
+        cacheSchema();
+    } else {
+        return Failure("conflict", "The stored application data is at schema version " + std::to_string(stateVersion) +
+                                       ", newer than this game's version " + std::to_string(schema.version) + ".");
+    }
+    WriteState(out, {});
+    return Ok();
+}
+
 void GameDataHost::WriteState(const Authored& database, const std::string& dataText) const
 {
     auto* state = new juce::DynamicObject();
@@ -433,6 +485,17 @@ std::vector<DatabaseInfo> GameDataHost::Databases() const
         out.push_back(info);
         seen.insert(name);
     }
+    for (const auto& [name, database] : application_) {
+        DatabaseInfo info;
+        info.name = name;
+        info.scope = Scope::application;
+        info.version = database.schema.version;
+        info.open = database.store != nullptr;
+        info.revision = database.store ? database.store->Revision() : 0;
+        info.error = database.error;
+        out.push_back(info);
+        seen.insert(name);
+    }
     if (runtime_) {
         for (const auto& schema : runtime_->Schemas()) {
             DatabaseInfo info;
@@ -467,6 +530,7 @@ std::shared_ptr<GameDataStore> GameDataHost::Store(const std::string& database) 
 {
     std::lock_guard lock(mutex_);
     if (const auto found = authored_.find(database); found != authored_.end()) return found->second.store;
+    if (const auto found = application_.find(database); found != application_.end()) return found->second.store;
     return runtime_ ? runtime_->Store(database) : nullptr;
 }
 
@@ -506,6 +570,10 @@ Status GameDataHost::CreateDatabase(const DatabaseSchema& schema)
         authored_.emplace(schema.name, std::move(one));
         wake_.notify_all();
         if (!saver_.joinable()) { stopping_ = false; saver_ = std::thread([this] { Saver(); }); }
+    } else if (schema.scope == Scope::application) {
+        Authored one;
+        if (const auto opened = OpenApplicationOne(schema, one); !opened) return opened;
+        application_.emplace(schema.name, std::move(one));
     }
     return Ok();
 }
@@ -547,6 +615,19 @@ Status GameDataHost::UpdateSchema(const DatabaseSchema& next, std::string& repor
     if (!vfs_->Write(DataPath(next.name, ("schema-v" + std::to_string(next.version) + ".json").c_str()), text, error) ||
         !vfs_->Write(DataPath(next.name, "schema.json"), text, error))
         return Failure("storage", "Writing the schema to the project failed: " + error);
+    if (const auto found = application_.find(next.name); found != application_.end()) {
+        // Application records migrate in place into a new session; the previous one stays on disk.
+        found->second.store->Close();
+        Authored reopened;
+        if (const auto opened = OpenApplicationOne(next, reopened); !opened) {
+            found->second.store.reset();
+            found->second.error = opened.message;
+            return opened;
+        }
+        found->second = std::move(reopened);
+        report += "application schema updated and its records migrated";
+        return Ok();
+    }
     report += "runtime schema updated; worlds migrate when next opened";
     return Ok();
 }

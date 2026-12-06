@@ -1,34 +1,29 @@
 # Application persistence and session parameters
 
-Chief Engineer decision GDO1-M3 (5 December 2026): cross-save player persistence is required. The Engine provides application-level persistence independent of worlds, saves and servers, and a generic way to start a session with game-defined parameters. The game defines its own profiles, character schemas, relationships and parameters. Status: implemented, compile-unverified in the Engine build (the store itself passes `CreationEngineApplicationStoreSmoke` on the in-memory provider).
+Chief Engineer decision GDO1-M3 (5 December 2026): cross-save player persistence is required. The Engine provides application-level persistence independent of worlds, saves and servers, and a generic way to start a session with game-defined parameters. The game defines its own profiles, character schemas, relationships and parameters. Status: implemented; application scope is covered by `CreationEngineGameDataSmoke`.
 
-## The application store
+## Application-scope game data
 
-`ce::persistence::ApplicationStore` (`EngineCore/include/engine/application_store.h`) is a persistence session of its own, `application:<application id>`, separate from every world session (`GameplayStore`). Starting, leaving or deleting a world, or switching between local play and a server, does not touch it.
+Application data is a third scope of game-defined data (`docs/GAME_DATA.md`), `"scope": "application"`, next to authored (project) and runtime (per world). There is one declaration mechanism and one FRust API for all three; the earlier separate document store (`ApplicationStore`, `engine_app_*`) was folded into it during integration on 5 December 2026, so the game has a single player-data store.
 
-- **Documents**: named collections of records, each an id (1 to 128 bytes) and a text payload (up to 4 MiB, usually JSON), with a record version for optimistic concurrency. `Get`, `Put` (optionally with the expected version; 0 means "must not exist"), `Erase`, `List` (ids in order, paged).
-- **Typed collections**: the game may pass its own `SessionSchema` and use the full persistence API (transactions, indexed queries, change journal) through `TypedSession()`. The namespace `engine.application` is reserved.
-- Providers: memory, SQLite or RocksDB, as for worlds.
+- **Declare** an application database like any other: `data/<database>/schema.json` with `"scope": "application"`, typed collections, indexes, references, versions (`gamedata.schema.create` or the Game Databases panel).
+- **Records** live outside the project and outside every world, in a durable native session under `<game data store root>/application/<database>/`. They survive starting, leaving and deleting worlds and switching between local play and servers. They are never rebuilt or discarded (there is no other copy); a higher schema version migrates them into a new session and keeps the previous one.
+- **FRust** uses the normal `engine_data_*` functions with the database's name.
 
-| Host | Where the store lives | Who uses it |
+| Host | Store root | Who uses it |
 |---|---|---|
-| Player | `<data directory>/application`, opened on first use, the package profile's provider (SQLite unless RocksDB is named; `memory` keeps nothing) | Gameplay FRust (`engine_app_*`) and the menu UI (`app.data.*`) |
-| Dedicated server | `<data directory>/application` for a package, or `--app-store <dir>` for a development server; the world store's provider | Server FRust (`engine_app_*`) |
-| Editor (Play in Editor) | none yet: `engine_app_*` returns false / "" | |
-
-### From FRust
-
-```
-extern fn engine_app_get(collection: String, id: String) -> String;      // "" when missing
-extern fn engine_app_exists(collection: String, id: String) -> bool;
-extern fn engine_app_put(collection: String, id: String, text: String) -> bool;
-extern fn engine_app_erase(collection: String, id: String) -> bool;
-extern fn engine_app_list(collection: String, after: String, limit: i64) -> String;  // JSON array of ids
-```
+| Player | `<data directory>/gamedata`, opened once before any world and shared by every world of the run | Gameplay FRust (`engine_data_*`) and the menu UI (`app.data.*`) |
+| Dedicated server | its game data store root (`<store>/gamedata` for a package; the Suite cache for a project) | Server FRust (`engine_data_*`) |
+| Editor (Play in Editor) | the editor's game data working storage (Suite cache `EngineData/<project>/<game>`) | Editor tools, `gamedata.*` Developer API, Play-in-Editor FRust |
 
 ### From the startup UI
 
-`engine_ui_call("app.data.get", {collection, id})` returns `{ok, exists, text, version}`; `app.data.put {collection, id, text, version?}` returns `{ok, version}`; `app.data.erase {collection, id}`; `app.data.list {collection, after?, limit?}` returns `{ok, ids}`.
+Records are `{id, version, fields}`.
+
+- `engine_ui_call("app.data.get", {database, collection, id})` returns `{ok, exists, record}`.
+- `app.data.put {database, collection, id, fields, version?}` returns `{ok, version}`. When `version` is given, the write is refused unless it matches.
+- `app.data.erase {database, collection, id, version?}` returns `{ok}`.
+- `app.data.list {database, collection, limit?, cursor?}` returns `{ok, records, cursor}`.
 
 ## Session parameters
 
@@ -43,4 +38,4 @@ extern fn engine_session_parameter(key: String) -> String;     // scalars as tex
 extern fn engine_session_has_parameter(key: String) -> bool;
 ```
 
-Not yet provided: per-player parameters carried in a remote join request (a protocol change), and an application store for Play in Editor.
+Not yet provided: per-player parameters carried in a remote join request (a protocol change). A presentation client joined to a remote server has no data bridge, so application data on that client is reachable only from the menu UI.

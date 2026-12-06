@@ -101,7 +101,8 @@ bool ParseSchema(const juce::var& document, DatabaseSchema& schema, std::string&
     const auto scope = document.getProperty("scope", "authored").toString();
     if (scope == "authored") schema.scope = Scope::authored;
     else if (scope == "runtime") schema.scope = Scope::runtime;
-    else return Fail(error, "Scope must be \"authored\" or \"runtime\".");
+    else if (scope == "application") schema.scope = Scope::application;
+    else return Fail(error, "Scope must be \"authored\", \"runtime\" or \"application\".");
     const auto version = document.getProperty("version", 1);
     if (!IsInteger(version) || static_cast<juce::int64>(version) < 1) return Fail(error, "Schema version must be a positive integer.");
     schema.version = static_cast<std::uint64_t>(static_cast<juce::int64>(version));
@@ -202,7 +203,7 @@ juce::var SchemaToJson(const DatabaseSchema& schema)
     auto* root = new juce::DynamicObject();
     root->setProperty("format", 1);
     root->setProperty("name", juce::String(schema.name));
-    root->setProperty("scope", schema.scope == Scope::authored ? "authored" : "runtime");
+    root->setProperty("scope", schema.scope == Scope::authored ? "authored" : schema.scope == Scope::runtime ? "runtime" : "application");
     root->setProperty("version", static_cast<juce::int64>(schema.version));
     auto* collections = new juce::DynamicObject();
     for (const auto& collection : schema.collections) {

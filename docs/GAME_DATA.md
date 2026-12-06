@@ -11,6 +11,7 @@ item table, a quest log or a leaderboard.
 |---|---|---|---|
 | Authored data (catalogs, definitions, tuning) | `"authored"` | the game project | **VFS**: `engine/games/<gameId>/data/<database>/schema.json`, `schema-v<N>.json`, `data.json` |
 | Runtime data (inventories, ownership, per-world tables) | `"runtime"` | one world instance | the world's own persistence session, committed in the **same native transaction as the world checkpoint** |
+| Application data (player profiles, cross-save rosters, settings, unlocks) | `"application"` | the player's installation or server data directory | a durable native session under `<store root>/application/<database>/`, outside every world; migrated in place, never rebuilt (`docs/APPLICATION_PERSISTENCE.md`) |
 
 * The project (VFS) is authoritative for authored schemas and datasets. The Engine keeps a *managed working copy* (a
   native SQLite session under the Suite cache `EngineData/<projectId>/<gameId>/`) so queries, indexes and transactions

@@ -28,7 +28,7 @@
 //   }
 namespace ce::gamedata
 {
-enum class Scope { authored, runtime };
+enum class Scope { authored, runtime, application };
 
 struct FieldSpec {
     std::string name;

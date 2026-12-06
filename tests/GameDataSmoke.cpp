@@ -381,6 +381,46 @@ void HostRuntimeAndBridge(const std::string& root)
 }
 } // namespace
 
+// Application scope: player data outside every world. Only the schema is in the project; the records survive host restarts
+// and are never rebuilt from the project, and a newer schema version migrates them.
+const char* kProfiles = R"({
+  "format": 1, "name": "profiles", "scope": "application", "version": 1,
+  "collections": {"players": {"fields": {"name": {"type": "string", "required": true}, "level": {"type": "int", "default": 1}}}}})";
+const char* kProfilesV2 = R"({
+  "format": 1, "name": "profiles", "scope": "application", "version": 2,
+  "collections": {"players": {"fields": {"name": {"type": "string", "required": true}, "level": {"type": "int", "default": 1},
+                                         "title": {"type": "string", "default": "novice"}}}}})";
+
+void ApplicationScope(const std::string& root)
+{
+    auto vfs = std::make_shared<MemoryGameDataVfs>();
+    vfs->files["engine/games/game/data/profiles/schema.json"] = kProfiles;
+    const auto store = root + "/application-host";
+    {
+        auto host = OpenHost(vfs, store);
+        const auto databases = host->Databases();
+        Require(databases.size() == 1 && databases[0].scope == Scope::application && databases[0].open, "application database opens without a world");
+        RequireOk(host->Store("profiles")->Put("players", "p1", Fields(R"({"name":"Ada","level":3})"), WriteMode::create), "put profile");
+        host->Close();
+    }
+    Require(vfs->files.count("engine/games/game/data/profiles/data.json") == 0, "application records are never written into the project");
+    {
+        auto host = OpenHost(vfs, store);
+        juce::var record;
+        RequireOk(host->Store("profiles")->Get("players", "p1", record), "profile survives a restart");
+        Require(static_cast<int>(record.getProperty("fields", {}).getProperty("level", 0)) == 3, "profile fields survive");
+        std::string report;
+        RequireOk(host->UpdateSchema(Parse(kProfilesV2), report), "application schema update");
+        RequireOk(host->Store("profiles")->Get("players", "p1", record), "profile survives migration");
+        Require(record.getProperty("fields", {}).getProperty("title", {}).toString() == "novice", "new field takes its default");
+        host->Close();
+    }
+    auto host = OpenHost(vfs, store);
+    juce::var record;
+    RequireOk(host->Store("profiles")->Get("players", "p1", record), "migrated profile survives a restart");
+    host->Close();
+}
+
 int main(int argc, char** argv)
 {
     try {
@@ -398,6 +438,7 @@ int main(int argc, char** argv)
         Reopen(root);
         UnrelatedCollection(root);
         HostRuntimeAndBridge(root);
+        ApplicationScope(root);
         std::cout << "game data smoke passed\n";
         return 0;
     } catch (const std::exception& error) {
