@@ -91,6 +91,7 @@ constexpr Command commands[] = {
     {"scene.open", Access::control, SceneAction::open},
     {"scene.create", Access::control, SceneAction::create},
     {"scene.save", Access::control, SceneAction::save},
+    {"scene.delete", Access::control, SceneAction::remove},
     {"scene.assets", Access::read, SceneAction::assets},
     {"scene.entities", Access::read, SceneAction::entities},
     {"scene.entity.get", Access::read, SceneAction::entityGet},

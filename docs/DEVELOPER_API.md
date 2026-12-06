@@ -171,6 +171,7 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | scene.material.assign | Control | meshAsset, material. Points the mesh asset's material slot at the material, as the Material Graph panel does. Returns persisted false: the editor keeps this assignment for the session only. |
 | scene.presentation.get / set | Read / Control | sun (direction, color, intensity), pointLights (up to 4: position, color, intensity), environment (enabled, timeOfDay, fogDensity, overcast); get adds the editor camera. Presentation belongs to the viewport, not the scene: persisted false. |
 | scene.select | Control | entity, or empty to clear. |
+| scene.delete | Control | sceneId, optional gameId. Deletes a scene as the Content Browser does; a game keeps at least one scene, and an open scene closes to the entry scene. |
 | scene.undo / scene.redo | Control | Undo or redo the last transform edit. |
 
 ## CLI and MCP

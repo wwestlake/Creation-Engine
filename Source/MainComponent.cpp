@@ -231,14 +231,7 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
             if (targetSceneId.isEmpty()) continue;
 
             juce::String error;
-            const bool wasActive = targetSceneId == activeScene_.id && game.id == activeGame_.id;
-            if (!ce::project::EngineGameDocumentStore::deleteScene(projectSession_, game, targetSceneId, error)) {
-                headerBar_.setStatusText("Could not delete scene: " + error);
-                return;
-            }
-            if (game.id == activeGame_.id) activeGame_ = game;
-            contentBrowserPanel_.Refresh();
-            if (wasActive) selectScene(game.entrySceneId);
+            if (!DeleteScene(game.id, targetSceneId, error)) headerBar_.setStatusText("Could not delete scene: " + error);
             return;
         }
     };
@@ -2162,6 +2155,21 @@ void MainComponent::createScene()
         safeThis->PlaceStarterContent(chosenTemplate);
         safeThis->headerBar_.setStatusText("Created scene: " + scene.name);
     });
+}
+
+bool MainComponent::DeleteScene(const juce::String& gameId, const juce::String& sceneId, juce::String& error)
+{
+    for (auto& game : games_) {
+        if (game.id != gameId) continue;
+        const bool wasActive = sceneId == activeScene_.id && game.id == activeGame_.id;
+        if (!ce::project::EngineGameDocumentStore::deleteScene(projectSession_, game, sceneId, error)) return false;
+        if (game.id == activeGame_.id) activeGame_ = game;
+        contentBrowserPanel_.Refresh();
+        if (wasActive) selectScene(game.entrySceneId);
+        return true;
+    }
+    error = "No game \"" + gameId + "\" in the project.";
+    return false;
 }
 
 bool MainComponent::CreateAndOpenScene(const juce::String& name, const juce::String& templateSceneId,

@@ -240,6 +240,8 @@ private:
     entt::entity PlaceAsset(creation::assets::AssetKind kind, const juce::String& id, const juce::String& versionId,
                             const juce::String& displayName, ce::engine::Vec3 position, juce::String& message);
     bool SaveActiveScene(juce::String& error);
+    // Deletes a scene of a game, as the Content Browser's Delete does; an open scene closes to the game's entry scene.
+    bool DeleteScene(const juce::String& gameId, const juce::String& sceneId, juce::String& error);
     bool CreateAndOpenScene(const juce::String& name, const juce::String& templateSceneId, ce::project::SceneDocumentInfo& scene,
                             juce::String& error);
     ce::developer::Value ExecuteSceneCommand(ce::developer::SceneAction action, const ce::developer::Value& arguments);

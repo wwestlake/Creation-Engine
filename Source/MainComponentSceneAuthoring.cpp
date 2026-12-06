@@ -183,6 +183,15 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         return sceneState();
     }
 
+    case SceneAction::remove: {
+        const auto gameId = Has(arguments, "gameId") ? Get(arguments, "gameId").toString() : activeGame_.id;
+        juce::String error;
+        if (!DeleteScene(gameId, Get(arguments, "sceneId").toString(), error)) Fail("failed", error, 409);
+        auto state = sceneState();
+        Put(state, "deleted", Get(arguments, "sceneId").toString());
+        return state;
+    }
+
     case SceneAction::save: {
         juce::String error;
         if (!SaveActiveScene(error)) Fail("failed", error, 500);

@@ -55,6 +55,7 @@ Value SceneCommands::Parameters(SceneAction action)
     };
     switch (action) {
         case SceneAction::open: return Fields({{"sceneId", Str()}, {"gameId", Str()}}, {"sceneId"});
+        case SceneAction::remove: return Fields({{"sceneId", Str()}, {"gameId", Str()}}, {"sceneId"});
         case SceneAction::create: return Fields({{"name", Str(128)}, {"template", Str()}}, {"name"});
         case SceneAction::assets: return Fields({{"kind", Pick({"render", "objectDefinition"})}, {"search", AnyStr()}}, {});
         case SceneAction::entities: return Fields({{"name", AnyStr()}, {"under", Str()}}, {});
@@ -100,6 +101,7 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
         case SceneAction::undo: return "Undoes the last transform edit, as Undo in the editor does.";
         case SceneAction::redo: return "Redoes the last undone transform edit.";
+        case SceneAction::remove: return "Deletes a scene (of the open game, or of gameId), as Delete in the Content Browser does; a game keeps at least one scene.";
     }
     return "";
 }
