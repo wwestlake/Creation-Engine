@@ -14,6 +14,7 @@
 #include <creation/frust/PluginRuntime.h>
 #include "node_system/node_library.h"
 #include "Frust/DataBridge.h"
+#include "Frust/SteamBridge.h"
 
 namespace ce { struct Vertex; }
 
@@ -225,6 +226,7 @@ public:
     // Game-defined databases (engine_data_*). Installed on the authority side only; without one every call fails with
     // "unsupported" and scripts see empty results.
     void setDataBridge(std::shared_ptr<DataBridge> bridge) { data_ = std::move(bridge); }
+    void setSteamBridge(std::shared_ptr<SteamBridge> bridge) { steam_ = std::move(bridge); }
     // The typed arguments of the request being handled (engine_gameplay_arg_*). The session validated structure and size;
     // `kind` is 0 integer, 1 number, 2 boolean, 3 text, 4 f32 array, 5 i64 array, or -1 for an index out of range.
     struct ArgumentBindings {
@@ -269,6 +271,8 @@ private:
     static bool keyedErase(const char* key);
     // engine_data_*: see Frust/DataBridge.h. Registered by registerDataFunctions().
     void registerDataFunctions();
+    // engine_steam_*: Steamworks through steam::Runtime (Steam/SteamRuntime.h).
+    void registerSteamFunctions();
     // Request arguments. Reads outside the request, out of range, or of the wrong kind return 0 / false / "" / -1.
     static std::int64_t argumentCount();
     static std::int64_t argumentKind(std::int64_t index);
@@ -354,6 +358,7 @@ private:
     GameplayBindings gameplay_;
     KeyedBindings keyed_;
     std::shared_ptr<DataBridge> data_;
+    std::shared_ptr<SteamBridge> steam_;
     ArgumentBindings arguments_;
 
     static std::int64_t currentTick();

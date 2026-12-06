@@ -1,8 +1,11 @@
 #include "ClientPresentation.h"
 
+#include "Steam/SteamBridgeImpl.h"
+#include "Steam/SteamConfig.h"
 #include "Scene/Components.h"
 
 #include <algorithm>
+#include <fstream>
 #include <cmath>
 #include <cstdlib>
 
@@ -202,6 +205,21 @@ bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::S
     if (source.readObjectDefinitions && !source.readObjectDefinitions(definitions_, error)) return false;
     std::string message;
     if (!host_.isLoaded() && !host_.loadBundled(message)) { error = juce::String(message); return false; }
+    // A client plugin named steam runs Steamworks for this player; give its scripts the bridge and the packaged configuration.
+    if (std::any_of(order.begin(), order.end(), [](const auto* plugin) { return plugin->name == "steam"; })) {
+        steam::Config steamConfig;
+        std::string steamError;
+        if (steam::LoadRuntimeConfig([&source](const std::string& path, std::string& text) { return source.readModule && source.readModule(path, text); },
+                                     "", steamConfig, steamError)) {
+            auto settings = steamConfig.RuntimeSettings();
+            if (const auto sdk = juce::SystemStats::getEnvironmentVariable("DJEHUTI_STEAM_SDK", {}); sdk.isNotEmpty()) settings.sdkPath = sdk.toStdString();
+            steam::Runtime::Instance().Configure(settings);
+        }
+        host_.setSteamBridge(steam::MakeSteamBridge());
+        steamActive_ = true;
+        steamLastState_.clear();
+        steamStatusPath_ = steamStatusFile_.empty() ? juce::SystemStats::getEnvironmentVariable("DJEHUTI_STEAM_STATUS", {}).toStdString() : steamStatusFile_;
+    }
     for (const auto* plugin : order) {
         const auto readSibling = [&source](const std::string& name, std::string& text) {
             return source.readModule && source.readModule("plugins/" + name, text);
@@ -219,6 +237,7 @@ bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::S
 
 void ClientPresentation::Stop()
 {
+    steamActive_ = false;
     if (!decor_.empty()) {
         std::lock_guard lock(world_.RegistryMutex());
         for (const auto& [handle, entity] : decor_) {
@@ -254,6 +273,11 @@ void ClientPresentation::Frame(std::int64_t tick, const juce::var& application, 
     application_ = application;
     player_ = playerPosition;
     host_.pluginEvent("on_client_frame", tick);
+    if (steamActive_ && steam::Runtime::Instance().State() != steamLastState_) {
+        // The steam plugin owns the lifecycle (init, pump, shutdown); the host only reports the state it reaches.
+        steamLastState_ = steam::Runtime::Instance().State();
+        if (!steamStatusPath_.empty()) std::ofstream(steamStatusPath_, std::ios::binary | std::ios::trunc) << steam::Runtime::Instance().StatusJson();
+    }
     mixer_.Release();
     const auto now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
     const auto elapsed = lastFrameSeconds_ > 0.0 ? std::clamp(now - lastFrameSeconds_, 0.0, 0.25) : 0.0;

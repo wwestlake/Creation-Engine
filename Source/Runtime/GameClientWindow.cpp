@@ -9,6 +9,7 @@
 #include "Character/CharacterMotion.h"
 #include "Character/CharacterSpawn.h"
 #include "Scene/EngineSceneSerializer.h"
+#include "Steam/SteamBridgeImpl.h"
 #include "Scene/Components.h"
 
 #include <cmath>
@@ -192,6 +193,7 @@ bool GameClientContent::Start(developer::Source requested)
             }
             storage.gameData=gameData_.runtime;
             frustHost_.setDataBridge(gameData_.bridge);
+            frustHost_.setSteamBridge(steam::MakeSteamBridge());
             gameplayStore_=std::make_unique<gameplay::GameplayStore>(std::move(storage));
             gameplay::SessionPolicy policy;
             // The client drives its characters exactly as Play in Editor does (Character/CharacterMotion.h): the same
@@ -224,6 +226,11 @@ bool GameClientContent::Start(developer::Source requested)
             // The client and shared plugins run exactly as in a remote client; a plugin that cannot load stops the start,
             // as a server plugin does.
             juce::String pluginError;
+            // A game with the steam plugin: the plugin runs Steamworks here exactly as in a remote client; the exported
+            // player reports its Steam state beside its data so a development launch can read it.
+            auto steamStatus = juce::SystemStats::getEnvironmentVariable("DJEHUTI_STEAM_STATUS", {});
+            if (steamStatus.isEmpty() && deployment_) steamStatus = deployment_.data.getChildFile("steam-status.json").getFullPathName();
+            presentation_.SetSteamStatusFile(steamStatus.toStdString());
             if (!presentation_.Start(presentationSource, pluginError)) {
                 authority_->Stop();
                 launchError_ = pluginError;

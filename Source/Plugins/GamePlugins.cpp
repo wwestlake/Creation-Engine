@@ -26,7 +26,9 @@ const std::set<std::string>& SharedCapabilities()
         "engine_current_tick", "engine_runtime_is_server", "engine_lod_level", "engine_lod_skirt_faces", "engine_lod_skirt_depth",
         "engine_entity_find_by_name", "engine_entity_find_by_instance_id", "engine_entity_instance_id", "engine_entity_list",
         "engine_entity_transform", "engine_active_game_id", "engine_active_scene_id", "engine_asset_exists",
-        "engine_object_definition_count", "engine_object_definition_id"};
+        "engine_object_definition_count", "engine_object_definition_id", "engine_steam_mode", "engine_steam_configured_app_id", "engine_steam_status",
+        "engine_steam_state", "engine_steam_error", "engine_steam_app_id", "engine_steam_user_id", "engine_steam_user_name",
+        "engine_steam_logged_on", "engine_steam_owns_app"};
     return names;
 }
 } // namespace
@@ -47,7 +49,7 @@ bool IsServerCapability(const std::string& name)
 {
     if (IsSharedCapability(name)) return false;
     for (const char* prefix : {"engine_gameplay_", "engine_runtime_entity_", "engine_body_", "engine_geometry_", "engine_terrain_",
-                               "engine_physics_", "engine_joint_", "engine_player_", "engine_spatial_", "pod_"})
+                               "engine_physics_", "engine_joint_", "engine_player_", "engine_spatial_", "engine_steam_server_", "pod_"})
         if (StartsWith(name, prefix)) return true;
     static const std::set<std::string> names{
         "engine_object_spawn", "engine_entity_attach", "engine_entity_detach", "engine_entity_set_transform", "engine_field_mesh",
@@ -58,7 +60,8 @@ bool IsServerCapability(const std::string& name)
 bool IsClientCapability(const std::string& name)
 {
     if (IsSharedCapability(name)) return false;
-    for (const char* prefix : {"engine_client_", "engine_anim_", "engine_input_", "engine_set_material_"})
+    if (IsServerCapability(name)) return false;   // engine_steam_server_* is the server's although it starts with engine_steam_
+    for (const char* prefix : {"engine_client_", "engine_anim_", "engine_input_", "engine_set_material_", "engine_steam_"})
         if (StartsWith(name, prefix)) return true;
     return false;
 }

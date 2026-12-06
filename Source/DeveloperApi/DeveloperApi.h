@@ -3,6 +3,7 @@
 #include "RuntimeCommands.h"
 #include "engine/persistence.h"
 #include "GameData/GameDataHost.h"
+#include "Steam/SteamService.h"
 
 #include <chrono>
 #include <functional>
@@ -81,6 +82,8 @@ public:
     void SetGameData(std::function<std::shared_ptr<gamedata::GameDataHost>()> provider);
     // The open game's code files (plugins, audio, cinematics), resolved on demand. Null result: no game project open.
     void SetProjectFiles(std::function<std::shared_ptr<ProjectFiles>()> provider);
+    // The Steam integration of the open game (editor only). Null result: none.
+    void SetSteam(std::function<std::shared_ptr<steam::Service>()> provider);
 
 private:
     struct Impl;

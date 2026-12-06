@@ -1,4 +1,6 @@
 #include <JuceHeader.h>
+#include "Steam/SteamBridgeImpl.h"
+#include "Steam/SteamConfig.h"
 
 #include <algorithm>
 #include <cmath>
@@ -264,6 +266,23 @@ int main(int argc, char* argv[]) {
                 if (!gameData) { std::cerr << "[server] " << loadError << std::endl; return 2; }
                 storage.gameData=gameData.runtime;
                 frustHost.setDataBridge(gameData.bridge);
+            }
+            if (resources) {
+                // A game that enables the Steam plugin gets the dedicated-server Steam interface (ticket validation); the plugin starts it.
+                ce::steam::Config steamConfig;
+                std::string steamError;
+                const auto resourcesCopy=resources;
+                if (ce::steam::LoadRuntimeConfig([resourcesCopy](const std::string& path,std::string& text) {
+                        juce::MemoryBlock block;
+                        if (!resourcesCopy.read(juce::String::fromUTF8(path.c_str()),block)) return false;
+                        text.assign(static_cast<const char*>(block.getData()),block.getSize());
+                        return true;
+                    },game.codeRoot().toStdString(),steamConfig,steamError)) {
+                    auto settings=steamConfig.RuntimeSettings();
+                    if (const auto sdk=juce::SystemStats::getEnvironmentVariable("DJEHUTI_STEAM_SDK",{}); sdk.isNotEmpty()) settings.sdkPath=sdk.toStdString();
+                    ce::steam::Runtime::Instance().Configure(settings);
+                    frustHost.setSteamBridge(ce::steam::MakeSteamBridge());
+                }
             }
         }
         store = std::make_unique<ce::gameplay::GameplayStore>(std::move(storage));

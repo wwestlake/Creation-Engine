@@ -32,6 +32,9 @@ public:
     // Loads the client and shared plugins. A game with none is valid and leaves this inactive. On failure, `error` says why.
     bool Start(const runtime::RuntimeGameSource& source, juce::String& error);
     void Stop();
+    // Where the Steam status (Runtime::StatusJson) is written whenever its state changes while the steam plugin runs. Empty:
+    // DJEHUTI_STEAM_STATUS, else nowhere. Set before Start.
+    void SetSteamStatusFile(std::string path) { steamStatusFile_ = std::move(path); }
     [[nodiscard]] bool Active() const noexcept { return active_; }
 
     // The world was replaced by a fresh baseline: forget local decor (it went with the old world) and tell the plugins.
@@ -57,6 +60,8 @@ public:
 private:
     engine::World& world_;
     frust::EngineFrustHost host_;
+    std::string steamStatusFile_, steamStatusPath_, steamLastState_;
+    bool steamActive_ = false;
     scene::ObjectDefinitionCatalog definitions_;
     std::unordered_map<std::int64_t, entt::entity> decor_;
     std::int64_t nextHandle_ = 1;
