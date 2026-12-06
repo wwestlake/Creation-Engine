@@ -20,7 +20,8 @@ ImportResult AudioAssetImporter::Import(const juce::File& sourceFile, ImportCont
 
     creation::assets::AssetDescriptor sourceDescriptor;
     juce::String persistenceError;
-    if (! assets::ProjectContentAssetStore::importSource(*context.projectSession, context.gameAssetRoot, sourceFile,
+    if (! assets::ProjectContentAssetStore::importSource(*context.projectSession, context.gameAssetRoot,
+                                                          assets::SourceFile::fromDisk(sourceFile), {},
                                                           creation::assets::AssetKind::audio, "Audio", tags,
                                                           sourceDescriptor, persistenceError,
                                                           context.pendingDisplayName, context.pendingDescription))

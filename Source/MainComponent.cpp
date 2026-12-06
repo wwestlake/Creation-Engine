@@ -1195,6 +1195,9 @@ bool MainComponent::StartDeveloperApi()
             JUCE_APPLICATION_VERSION_STRING, runtimeCommands_, std::move(mount));
         developerApi_->SetGameData([this] { return GameDataHost(); });
         developerApi_->SetProjectFiles([this] { return ProjectFiles(); });
+        developerApi_->SetSceneAuthoring([this](ce::developer::SceneAction action, const ce::developer::Value& arguments) {
+            return ExecuteSceneCommand(action, arguments);
+        });
         developerApi_->SetSteam([this]() -> std::shared_ptr<ce::steam::Service> {
             {
                 std::lock_guard lock(gameDataMutex_);
@@ -1547,21 +1550,31 @@ void MainComponent::saveSessionToDisk(bool userInitiated)
         if (userInitiated) headerBar_.setStatusText("No active game scene to save.");
         return;
     }
-    juce::String sceneError;
-    if (!ce::project::EngineGameDocumentStore::saveScene(projectSession_, activeGame_, activeScene_, world_, sceneError)) {
-        headerBar_.setStatusText("Scene save failed: " + sceneError);
+    juce::String error;
+    if (!SaveActiveScene(error)) {
+        headerBar_.setStatusText(error);
         return;
     }
-
-    juce::String commitError;
-    if (! projectSession_.commit(commitError))
-    {
-        headerBar_.setStatusText("Project save failed: " + commitError);
-        return;
-    }
-
     if (userInitiated)
         headerBar_.setStatusText("Saved " + activeGame_.name + " / " + activeScene_.name);
+}
+
+bool MainComponent::SaveActiveScene(juce::String& error)
+{
+    if (playModeSceneSnapshot_.isValid()) { error = "Stop the runtime before saving the authored scene."; return false; }
+    if (!projectSession_.isValid()) { error = "No active project session to save."; return false; }
+    if (activeGame_.id.isEmpty() || activeScene_.id.isEmpty()) { error = "No active game scene to save."; return false; }
+    juce::String sceneError;
+    if (!ce::project::EngineGameDocumentStore::saveScene(projectSession_, activeGame_, activeScene_, world_, sceneError)) {
+        error = "Scene save failed: " + sceneError;
+        return false;
+    }
+    juce::String commitError;
+    if (!projectSession_.commit(commitError)) {
+        error = "Project save failed: " + commitError;
+        return false;
+    }
+    return true;
 }
 
 void MainComponent::loadSessionFromDisk()
@@ -1749,7 +1762,19 @@ void MainComponent::CreateBuiltIn(ce::scene::BuiltInKind kind)
         return;
     }
 
-    const auto placement = ce::scene::ToVec3(viewport_.SpawnPosition());
+    const auto entity = CreateBuiltInAt(kind, ce::scene::ToVec3(viewport_.SpawnPosition()));
+    interactions_.select(entity);
+    sceneGraphPanel_.Refresh();
+    juce::String name;
+    {
+        std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        if (const auto* label = world_.Registry().try_get<ce::scene::Name>(entity)) name = label->value;
+    }
+    headerBar_.setStatusText("Added " + name + " to the scene.");
+}
+
+entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::engine::Vec3 placement)
+{
     const auto markerAsset = viewport_.Catalog().Find("Cube");
     entt::entity entity = entt::null;
     juce::String name;
@@ -1815,10 +1840,7 @@ void MainComponent::CreateBuiltIn(ce::scene::BuiltInKind kind)
         if (kind == ce::scene::BuiltInKind::playerStart)
             registry.emplace<ce::scene::PossessionSpawn>(entity, ce::scene::PossessionSpawn{ "player-1" });
     }
-
-    interactions_.select(entity);
-    sceneGraphPanel_.Refresh();
-    headerBar_.setStatusText("Added " + name + " to the scene.");
+    return entity;
 }
 
 void MainComponent::HandleAssetDropped(const juce::String& description, juce::Point<int> localPosition)
@@ -1844,6 +1866,16 @@ void MainComponent::HandleAssetDropped(const juce::String& description, juce::Po
                                                                  rayOrigin.z + rayDirection.z * t });
     }
 
+    juce::String error;
+    if (PlaceAsset(kind, id, versionId, displayName, dropPosition, error) == entt::null)
+        headerBar_.setStatusText(error);
+    else if (error.isNotEmpty())
+        headerBar_.setStatusText(error);
+}
+
+entt::entity MainComponent::PlaceAsset(creation::assets::AssetKind kind, const juce::String& id, const juce::String& versionId,
+                                       const juce::String& displayName, ce::engine::Vec3 dropPosition, juce::String& message)
+{
     // Placing an asset always goes through an Object Definition -- never a
     // bare entity referencing a raw mesh directly. Per
     // docs/ENGINE_ASSET_MANAGEMENT_PLAN.md: "Placing an object creates a
@@ -1865,28 +1897,29 @@ void MainComponent::HandleAssetDropped(const juce::String& description, juce::Po
 
             juce::String upsertError;
             if (!objectDefinitions_.upsert(wrapper, upsertError)) {
-                headerBar_.setStatusText("Could not place \"" + displayName + "\": " + upsertError);
-                return;
+                message = "Could not place \"" + displayName + "\": " + upsertError;
+                return entt::null;
             }
             juce::String saveError;
             if (!objectDefinitions_.Save(projectSession_, wrapper.id, saveError)) {
-                headerBar_.setStatusText("Could not place \"" + displayName + "\": " + saveError);
-                return;
+                message = "Could not place \"" + displayName + "\": " + saveError;
+                return entt::null;
             }
             definitionId = wrapper.id;
         }
     } else if (kind == creation::assets::AssetKind::objectDefinition) {
         definitionId = displayName;
     } else {
-        return;
+        message = "Only render assets and object definitions can be placed.";
+        return entt::null;
     }
 
     juce::String error;
     // instantiate() takes the registry lock itself -- don't take it again here.
     const auto result = ce::scene::ObjectFactory::instantiate(world_, objectDefinitions_, definitionId, dropPosition, error);
     if (result.root == entt::null) {
-        headerBar_.setStatusText("Could not place \"" + displayName + "\": " + error);
-        return;
+        message = "Could not place \"" + displayName + "\": " + error;
+        return entt::null;
     }
 
     // Materializes the mesh into the runtime GPU cache right away (rather
@@ -1916,9 +1949,10 @@ void MainComponent::HandleAssetDropped(const juce::String& description, juce::Po
                     registry.emplace<ce::scene::Animator>(meshEntity, ce::scene::Animator{ asset.animationClips, 0, 0.0f, false, true });
             }
         } else {
-            headerBar_.setStatusText("Placed \"" + displayName + "\", but its mesh hasn't loaded yet.");
+            message = "Placed \"" + displayName + "\", but its mesh hasn't loaded yet.";
         }
     }
+    return result.root;
 }
 
 void MainComponent::selectGame(const juce::String& gameId)
@@ -2120,23 +2154,30 @@ void MainComponent::createScene()
         ce::project::SceneDocumentInfo scene;
         juce::String error;
         const auto templateSceneId = chosenTemplate.starterSceneTemplateId.isEmpty() ? "DefaultScene" : chosenTemplate.starterSceneTemplateId;
-        if (!ce::project::EngineGameDocumentStore::createScene(safeThis->projectSession_, safeThis->activeGame_, name, scene,
-                                                                error, templateSceneId) ||
-            !safeThis->projectSession_.commit(error)) {
+        if (!safeThis->CreateAndOpenScene(name, templateSceneId, scene, error)) {
             showOperationError("Could Not Create Scene", error);
-            return;
-        }
-        for (auto& game : safeThis->games_)
-            if (game.id == safeThis->activeGame_.id) game = safeThis->activeGame_;
-
-        if (!safeThis->LoadGameAndScene(safeThis->activeGame_, scene, error)) {
-            showOperationError("Created Scene Could Not Be Loaded", error);
             return;
         }
 
         safeThis->PlaceStarterContent(chosenTemplate);
         safeThis->headerBar_.setStatusText("Created scene: " + scene.name);
     });
+}
+
+bool MainComponent::CreateAndOpenScene(const juce::String& name, const juce::String& templateSceneId,
+                                       ce::project::SceneDocumentInfo& scene, juce::String& error)
+{
+    if (activeGame_.id.isEmpty()) { error = "Open a Game before creating a Scene."; return false; }
+    if (!ce::project::EngineGameDocumentStore::createScene(projectSession_, activeGame_, name, scene, error, templateSceneId) ||
+        !projectSession_.commit(error))
+        return false;
+    for (auto& game : games_)
+        if (game.id == activeGame_.id) game = activeGame_;
+    if (!LoadGameAndScene(activeGame_, scene, error)) {
+        error = "The created scene could not be loaded: " + error;
+        return false;
+    }
+    return true;
 }
 
 void MainComponent::RenameGame(const juce::String& gameId)

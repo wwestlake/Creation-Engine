@@ -169,6 +169,14 @@ bytes as the request body, `Content-Type: application/octet-stream`.
   bytes" step to design around; one full PUT is naturally atomic from
   the watcher's point of view.
 
+- Prefer a self-contained `.glb`. A `.gltf` that names external buffers
+  or images must have each of those files PUT under `Imports/` at its
+  relative path first, then the `.gltf` last: the engine reads the
+  `.gltf` and exactly the files it names straight from the project VFS
+  (nothing is staged on disk) and stores only those files beside it in
+  the asset's source bundle. A reference outside the `.gltf`'s own
+  folder (an absolute path or `..`) is refused.
+
 ## 7. Read the result
 
 The engine's watcher is listening for exactly this write, on the

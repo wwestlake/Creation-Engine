@@ -234,6 +234,15 @@ private:
     // codebase already is).
     void HandleAssetDropped(const juce::String& description, juce::Point<int> localPosition);
     void CreateBuiltIn(ce::scene::BuiltInKind kind);
+    // The non-interactive cores of the editor's authoring actions, shared by its UI and the Developer API's scene commands.
+    entt::entity CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::engine::Vec3 position);
+    // Root of the placed object, or null. `message` holds why it failed, or a note on success (its mesh is still loading).
+    entt::entity PlaceAsset(creation::assets::AssetKind kind, const juce::String& id, const juce::String& versionId,
+                            const juce::String& displayName, ce::engine::Vec3 position, juce::String& message);
+    bool SaveActiveScene(juce::String& error);
+    bool CreateAndOpenScene(const juce::String& name, const juce::String& templateSceneId, ce::project::SceneDocumentInfo& scene,
+                            juce::String& error);
+    ce::developer::Value ExecuteSceneCommand(ce::developer::SceneAction action, const ce::developer::Value& arguments);
     // Input Combo Events plan -- re-derives frustHost_'s "input-combos"
     // node library from inputActionSystem_.Bindings().combos. Called
     // whenever the active Game's combo list changes: both game-load call

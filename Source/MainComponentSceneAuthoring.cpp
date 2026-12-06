@@ -1,0 +1,422 @@
+// The Developer API's scene commands (DeveloperApi/SceneCommands.h), executed on the message thread through the editor's own
+// authoring code: the same cores its menus, drops, panels and Save use, and the shared entity layer (Scene/SceneAuthoring.h).
+#include "MainComponent.h"
+
+#include "Scene/SceneAuthoring.h"
+
+namespace
+{
+using ce::developer::SceneAction;
+
+[[noreturn]] void Fail(const char* code, const juce::String& message, int status = 400)
+{
+    throw ce::developer::Failure{ code, message.toStdString(), status, {} };
+}
+
+bool Has(const juce::var& object, const char* name)
+{
+    const auto* dynamic = object.getDynamicObject();
+    return dynamic != nullptr && dynamic->hasProperty(juce::Identifier(name));
+}
+
+ce::engine::Vec3 Vec(const juce::var& array)
+{
+    const auto* items = array.getArray();
+    ce::engine::Vec3 v;
+    v.x = static_cast<float>(static_cast<double>((*items)[0]));
+    v.y = static_cast<float>(static_cast<double>((*items)[1]));
+    v.z = static_cast<float>(static_cast<double>((*items)[2]));
+    return v;
+}
+
+juce::var Triple(float x, float y, float z) { return juce::Array<juce::var>{ x, y, z }; }
+juce::var Triple(const juce::Vector3D<float>& v) { return Triple(v.x, v.y, v.z); }
+
+juce::Vector3D<float> Vec3D(const juce::var& array, juce::Vector3D<float> fallback)
+{
+    if (!array.isArray() || array.getArray()->size() != 3) return fallback;
+    const auto v = Vec(array);
+    return { v.x, v.y, v.z };
+}
+
+// position / rotationDegrees / scale as a Transform component patch (merged with whatever "components" already says).
+juce::var WithTransform(const juce::var& arguments, juce::var patch)
+{
+    if (!Has(arguments, "position") && !Has(arguments, "rotationDegrees") && !Has(arguments, "scale")) return patch;
+    if (!patch.isObject()) patch = ce::developer::Object();
+    auto components = ce::developer::Get(patch, "components");
+    if (!components.isObject()) { components = ce::developer::Object(); ce::developer::Put(patch, "components", components); }
+    auto transform = ce::developer::Get(components, "Transform");
+    if (!transform.isObject()) { transform = ce::developer::Object(); ce::developer::Put(components, "Transform", transform); }
+    const auto put = [&](const char* name, const char* x, const char* y, const char* z, double scale) {
+        if (!Has(arguments, name)) return;
+        const auto v = Vec(ce::developer::Get(arguments, name));
+        ce::developer::Put(transform, x, v.x * scale);
+        ce::developer::Put(transform, y, v.y * scale);
+        ce::developer::Put(transform, z, v.z * scale);
+    };
+    put("position", "posX", "posY", "posZ", 1.0);
+    put("rotationDegrees", "rotX", "rotY", "rotZ", juce::MathConstants<double>::pi / 180.0);
+    put("scale", "scaleX", "scaleY", "scaleZ", 1.0);
+    return patch;
+}
+
+bool ReadOnly(SceneAction action)
+{
+    switch (action) {
+        case SceneAction::list: case SceneAction::assets: case SceneAction::entities: case SceneAction::entityGet:
+        case SceneAction::components: case SceneAction::materials: case SceneAction::presentationGet: return true;
+        default: return false;
+    }
+}
+
+bool SameTransform(const ce::scene::Transform& a, const ce::scene::Transform& b)
+{
+    return a.position.x == b.position.x && a.position.y == b.position.y && a.position.z == b.position.z &&
+           a.eulerRotationRadians.x == b.eulerRotationRadians.x && a.eulerRotationRadians.y == b.eulerRotationRadians.y &&
+           a.eulerRotationRadians.z == b.eulerRotationRadians.z && a.scale.x == b.scale.x && a.scale.y == b.scale.y && a.scale.z == b.scale.z;
+}
+} // namespace
+
+ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneAction action, const ce::developer::Value& arguments)
+{
+    using namespace ce::developer;
+    namespace authoring = ce::scene::authoring;
+
+    if (!ReadOnly(action) && RuntimePhase() != Phase::stopped)
+        Fail("conflict", "Stop the runtime before authoring the scene: edits made while it runs are discarded when it stops.", 409);
+    if (!projectSession_.isValid()) Fail("unavailable", "No project is open.", 409);
+    const bool needsScene = action != SceneAction::list && action != SceneAction::open && action != SceneAction::create &&
+                            action != SceneAction::assets && action != SceneAction::components && action != SceneAction::materials &&
+                            action != SceneAction::materialAssign && action != SceneAction::presentationGet &&
+                            action != SceneAction::presentationSet;
+    if (needsScene && activeScene_.id.isEmpty()) Fail("unavailable", "No scene is open. scene.open or scene.create opens one.", 409);
+
+    const auto changed = [this] {
+        sceneGraphPanel_.Refresh();
+        propertiesPanel_.Refresh();
+        viewport_.RefreshDesktopGizmo();
+        viewport_.MarkFrameSnapshotDirty();
+    };
+    const auto findEntity = [this](const juce::var& reference) {
+        std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        const auto entity = authoring::Find(world_.Registry(), reference.toString());
+        if (entity == entt::null) Fail("not_found", "No entity \"" + reference.toString() + "\" in the open scene.", 404);
+        return entity;
+    };
+    const auto describe = [this](entt::entity entity) {
+        std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        return authoring::ToJson(world_.Registry(), entity);
+    };
+    // Applies an entity patch the way a hand edit does: a transform change goes on the undo stack.
+    const auto apply = [this](entt::entity entity, const juce::var& patch) {
+        if (!patch.isObject()) return;
+        ce::scene::Transform before, after;
+        bool hadTransform = false, hasTransform = false;
+        juce::String error;
+        {
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            auto& registry = world_.Registry();
+            if (const auto* flags = registry.try_get<ce::scene::SceneFlags>(entity); flags != nullptr && flags->locked) {
+                const auto attributes = Get(patch, "attributes");
+                const bool unlocking = Has(attributes, "locked") && !static_cast<bool>(Get(attributes, "locked"));
+                if (!unlocking) Fail("conflict", "The entity is locked. Unlock it first (attributes.locked = false).", 409);
+            }
+            if (const auto* t = registry.try_get<ce::scene::Transform>(entity)) { before = *t; hadTransform = true; }
+            if (!authoring::Apply(registry, entity, patch, error)) Fail("invalid_input", error);
+            if (const auto* t = registry.try_get<ce::scene::Transform>(entity)) { after = *t; hasTransform = true; }
+        }
+        if (hadTransform && hasTransform && !SameTransform(before, after)) interactions_.recordTransformEdit(entity, before, after);
+        if (Has(Get(patch, "attributes"), "meshAssetId")) viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
+    };
+    const auto placementPatch = [&arguments]() {
+        auto patch = Object();
+        if (Has(arguments, "name")) Put(patch, "attributes", Object({{"name", Get(arguments, "name")}}));
+        if (Has(arguments, "parent")) {
+            const auto parent = Get(arguments, "parent").toString();
+            Put(patch, "parent", parent.isEmpty() ? juce::var() : juce::var(parent));
+        }
+        return WithTransform(arguments, patch);
+    };
+    const auto sceneState = [this] {
+        juce::Array<juce::var> games;
+        for (const auto& game : games_) {
+            juce::Array<juce::var> scenes;
+            for (const auto& scene : game.scenes) scenes.add(Object({{"id", scene.id}, {"name", scene.name}}));
+            games.add(Object({{"id", game.id}, {"name", game.name}, {"entrySceneId", game.entrySceneId}, {"scenes", scenes}}));
+        }
+        return Object({{"projectId", projectSession_.getProjectId()}, {"projectName", projectSession_.getManifest().projectName},
+                       {"gameId", activeGame_.id}, {"gameName", activeGame_.name}, {"sceneId", activeScene_.id},
+                       {"sceneName", activeScene_.name}, {"games", games}});
+    };
+
+    switch (action) {
+    case SceneAction::list:
+        return sceneState();
+
+    case SceneAction::open: {
+        const auto gameId = Has(arguments, "gameId") ? Get(arguments, "gameId").toString() : activeGame_.id;
+        const ce::project::GameDocumentInfo* game = nullptr;
+        for (const auto& candidate : games_) if (candidate.id == gameId) game = &candidate;
+        if (game == nullptr) Fail("not_found", "No game \"" + gameId + "\" in the project.", 404);
+        const ce::project::SceneDocumentInfo* scene = nullptr;
+        for (const auto& candidate : game->scenes) if (candidate.id == Get(arguments, "sceneId").toString()) scene = &candidate;
+        if (scene == nullptr) Fail("not_found", "No scene \"" + Get(arguments, "sceneId").toString() + "\" in " + game->name + ".", 404);
+        const auto chosenGame = *game;
+        const auto chosenScene = *scene;
+        if (activeScene_.id.isNotEmpty()) {
+            juce::String error;
+            if (!SaveActiveScene(error)) Fail("conflict", "The open scene could not be saved before switching: " + error, 409);
+        }
+        juce::String error;
+        if (!LoadGameAndScene(chosenGame, chosenScene, error)) Fail("failed", "The scene could not be opened: " + error, 500);
+        return sceneState();
+    }
+
+    case SceneAction::create: {
+        ce::project::SceneDocumentInfo scene;
+        juce::String error;
+        if (activeScene_.id.isNotEmpty() && !SaveActiveScene(error))
+            Fail("conflict", "The open scene could not be saved before creating another: " + error, 409);
+        const auto templateId = Has(arguments, "template") ? Get(arguments, "template").toString() : juce::String("DefaultScene");
+        if (!CreateAndOpenScene(Get(arguments, "name").toString(), templateId, scene, error)) Fail("failed", error, 500);
+        return sceneState();
+    }
+
+    case SceneAction::save: {
+        juce::String error;
+        if (!SaveActiveScene(error)) Fail("failed", error, 500);
+        headerBar_.setStatusText("Saved " + activeGame_.name + " / " + activeScene_.name);
+        auto state = sceneState();
+        Put(state, "saved", true);
+        Put(state, "projectRevision", projectSession_.getManifest().revision);
+        return state;
+    }
+
+    case SceneAction::assets: {
+        const auto kind = Get(arguments, "kind").toString();
+        const auto search = Get(arguments, "search").toString();
+        juce::Array<juce::var> render, definitions;
+        if (kind.isEmpty() || kind == "render")
+            for (const auto& asset : projectSession_.getManifest().assetCatalog.assets) {
+                if (asset.kind != creation::assets::AssetKind::render) continue;
+                if (search.isNotEmpty() && !asset.displayName.containsIgnoreCase(search) && !asset.logicalPath.containsIgnoreCase(search)) continue;
+                if (render.size() >= 500) break;
+                render.add(Object({{"asset", asset.id}, {"version", asset.versionId}, {"name", asset.displayName}, {"path", asset.logicalPath}}));
+            }
+        if (kind.isEmpty() || kind == "objectDefinition")
+            for (const auto& id : objectDefinitions_.ids()) {
+                if (search.isNotEmpty() && !id.containsIgnoreCase(search)) continue;
+                if (definitions.size() >= 500) break;
+                const auto* definition = objectDefinitions_.find(id);
+                definitions.add(Object({{"asset", id}, {"name", definition != nullptr ? definition->displayName : id}}));
+            }
+        return Object({{"render", render}, {"objectDefinitions", definitions}});
+    }
+
+    case SceneAction::entities: {
+        const auto name = Get(arguments, "name").toString();
+        juce::Array<juce::var> rows;
+        {
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            auto& registry = world_.Registry();
+            std::vector<entt::entity> candidates;
+            if (Has(arguments, "under")) {
+                const auto root = authoring::Find(registry, Get(arguments, "under").toString());
+                if (root == entt::null) Fail("not_found", "No entity \"" + Get(arguments, "under").toString() + "\" in the open scene.", 404);
+                candidates = authoring::Subtree(registry, root);
+            } else {
+                for (const auto entity : registry.storage<entt::entity>()) candidates.push_back(entity);
+            }
+            for (const auto entity : candidates) {
+                if (!authoring::Authorable(registry, entity)) continue;
+                if (name.isNotEmpty()) {
+                    const auto* label = registry.try_get<ce::scene::Name>(entity);
+                    if (label == nullptr || !label->value.containsIgnoreCase(name)) continue;
+                }
+                rows.add(authoring::Summary(registry, entity));
+            }
+        }
+        return Object({{"count", rows.size()}, {"entities", rows}});
+    }
+
+    case SceneAction::entityGet:
+        return describe(findEntity(Get(arguments, "entity")));
+
+    case SceneAction::entityCreate: {
+        const auto kind = Get(arguments, "kind").toString();
+        const auto position = Has(arguments, "position") ? Vec(Get(arguments, "position")) : ce::scene::ToVec3(viewport_.SpawnPosition());
+        entt::entity entity = entt::null;
+        if (kind == "empty" || kind == "folder") {
+            entt::entity parent = entt::null;
+            if (Has(arguments, "parent") && Get(arguments, "parent").toString().isNotEmpty()) parent = findEntity(Get(arguments, "parent"));
+            const auto name = Has(arguments, "name") ? Get(arguments, "name").toString() : juce::String(kind == "folder" ? "Folder" : "Entity");
+            entity = authoring::CreateEmpty(world_, name, kind == "folder", position, parent);
+            if (kind == "empty" && (Has(arguments, "rotationDegrees") || Has(arguments, "scale"))) apply(entity, WithTransform(arguments, Object()));
+        } else {
+            static const std::pair<const char*, ce::scene::BuiltInKind> kinds[] = {
+                {"spawner", ce::scene::BuiltInKind::spawner}, {"playerStart", ce::scene::BuiltInKind::playerStart},
+                {"cameraMarker", ce::scene::BuiltInKind::cameraMarker}, {"triggerVolume", ce::scene::BuiltInKind::triggerVolume},
+                {"waypoint", ce::scene::BuiltInKind::waypoint}, {"audioEmitter", ce::scene::BuiltInKind::audioEmitter} };
+            for (const auto& [token, builtIn] : kinds)
+                if (kind == token) entity = CreateBuiltInAt(builtIn, position);
+            if (entity == entt::null) Fail("invalid_input", "Unknown entity kind \"" + kind + "\".");
+            auto patch = placementPatch();
+            if (auto* object = patch.getDynamicObject(); object != nullptr && object->getProperties().size() > 0) apply(entity, patch);
+        }
+        changed();
+        return describe(entity);
+    }
+
+    case SceneAction::entityInstantiate: {
+        const auto asset = Get(arguments, "asset").toString();
+        auto kind = creation::assets::AssetKind::unknown;
+        juce::String versionId, displayName;
+        const auto& catalog = projectSession_.getManifest().assetCatalog;
+        const auto* descriptor = Has(arguments, "version") ? catalog.findByVersionId(Get(arguments, "version").toString()) : catalog.findById(asset);
+        if (descriptor != nullptr && descriptor->id == asset && descriptor->kind == creation::assets::AssetKind::render) {
+            kind = creation::assets::AssetKind::render;
+            versionId = descriptor->versionId;
+            displayName = descriptor->displayName;
+        } else if (objectDefinitions_.find(asset) != nullptr) {
+            kind = creation::assets::AssetKind::objectDefinition;
+            displayName = asset;
+        } else {
+            Fail("not_found", "No render asset or object definition \"" + asset + "\" in the project. scene.assets lists them.", 404);
+        }
+        const auto position = Has(arguments, "position") ? Vec(Get(arguments, "position")) : ce::scene::ToVec3(viewport_.SpawnPosition());
+        juce::String message;
+        const auto root = PlaceAsset(kind, asset, versionId, displayName, position, message);
+        if (root == entt::null) Fail("failed", message, 500);
+        auto patch = placementPatch();
+        if (auto* object = patch.getDynamicObject(); object != nullptr && object->getProperties().size() > 0) apply(root, patch);
+        changed();
+        auto result = describe(root);
+        if (message.isNotEmpty()) Put(result, "note", message);
+        return result;
+    }
+
+    case SceneAction::entityDuplicate: {
+        const auto original = findEntity(Get(arguments, "entity"));
+        juce::String error;
+        const auto copy = authoring::Duplicate(world_, original, error);
+        if (copy == entt::null) Fail("failed", error, 500);
+        changed();
+        return describe(copy);
+    }
+
+    case SceneAction::entityRemove: {
+        const auto entity = findEntity(Get(arguments, "entity"));
+        int removed = 0;
+        {
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            removed = static_cast<int>(authoring::Subtree(world_.Registry(), entity).size());
+        }
+        const bool wasSelected = interactions_.selected() == entity;
+        propertiesPanel_.DeleteEntity(entity);
+        if (wasSelected) interactions_.select(entt::null);
+        changed();
+        return Object({{"removed", removed}});
+    }
+
+    case SceneAction::entitySet: {
+        const auto entity = findEntity(Get(arguments, "entity"));
+        auto patch = Object();
+        if (Has(arguments, "attributes")) Put(patch, "attributes", Get(arguments, "attributes"));
+        if (Has(arguments, "components")) Put(patch, "components", Get(arguments, "components"));
+        if (Has(arguments, "parent")) {
+            const auto parent = Get(arguments, "parent");
+            Put(patch, "parent", parent.isVoid() || parent.toString().isEmpty() ? juce::var() : juce::var(parent.toString()));
+        }
+        apply(entity, WithTransform(arguments, patch));
+        changed();
+        return describe(entity);
+    }
+
+    case SceneAction::components:
+        return authoring::Catalog();
+
+    case SceneAction::materials: {
+        juce::Array<juce::var> installed;
+        for (const auto& name : viewport_.Catalog().MaterialNames()) installed.add(name);
+        return Object({{"installed", installed}, {"library", viewport_.MaterialDiagnostics()}});
+    }
+
+    case SceneAction::materialAssign: {
+        const auto mesh = Get(arguments, "meshAsset").toString();
+        const auto material = Get(arguments, "material").toString();
+        if (!viewport_.Catalog().AssignMaterial(mesh, material))
+            Fail("not_found", "\"" + mesh + "\" isn't a known mesh asset.", 404);
+        viewport_.MarkFrameSnapshotDirty();
+        // The editor's assignment lives in its asset catalog for this session; the scene save does not record it.
+        return Object({{"assigned", true}, {"meshAsset", mesh}, {"material", material}, {"persisted", false}});
+    }
+
+    case SceneAction::presentationGet: {
+        const auto sun = viewport_.GetSunLight();
+        juce::Array<juce::var> lights;
+        for (int i = 0; i < viewport_.GetPointLightCount(); ++i) {
+            const auto light = viewport_.GetPointLight(i);
+            lights.add(Object({{"position", Triple(light.position)}, {"color", Triple(light.color)}, {"intensity", light.intensity}}));
+        }
+        const auto environment = viewport_.GetEnvironment();
+        return Object({
+            {"sun", Object({{"direction", Triple(sun.direction)}, {"color", Triple(sun.color)}, {"intensity", sun.intensity}})},
+            {"pointLights", lights}, {"maxPointLights", ce::kMaxPointLights},
+            {"environment", Object({{"enabled", environment.enabled}, {"timeOfDay", environment.timeOfDay},
+                                    {"fogDensity", environment.fogDensity}, {"overcast", environment.overcast}})},
+            {"camera", Object({{"position", Triple(viewport_.CameraPosition())}, {"forward", Triple(viewport_.CameraForward())}})},
+            {"persisted", false}});
+    }
+
+    case SceneAction::presentationSet: {
+        if (Has(arguments, "sun")) {
+            const auto values = Get(arguments, "sun");
+            auto sun = viewport_.GetSunLight();
+            sun.direction = Vec3D(Get(values, "direction"), sun.direction);
+            sun.color = Vec3D(Get(values, "color"), sun.color);
+            if (Has(values, "intensity")) sun.intensity = static_cast<float>(static_cast<double>(Get(values, "intensity")));
+            viewport_.SetSunLight(sun);
+        }
+        if (Has(arguments, "pointLights")) {
+            const auto* lights = Get(arguments, "pointLights").getArray();
+            if (lights->size() > ce::kMaxPointLights)
+                Fail("invalid_input", "At most " + juce::String(ce::kMaxPointLights) + " point lights.");
+            while (viewport_.GetPointLightCount() > 0) viewport_.RemovePointLight(viewport_.GetPointLightCount() - 1);
+            for (int i = 0; i < lights->size(); ++i) {
+                viewport_.AddPointLight();
+                ce::PointLight light;
+                const auto& values = (*lights)[i];
+                light.position = Vec3D(Get(values, "position"), light.position);
+                light.color = Vec3D(Get(values, "color"), light.color);
+                if (Has(values, "intensity")) light.intensity = static_cast<float>(static_cast<double>(Get(values, "intensity")));
+                viewport_.SetPointLight(i, light);
+            }
+        }
+        if (Has(arguments, "environment")) {
+            const auto values = Get(arguments, "environment");
+            auto environment = viewport_.GetEnvironment();
+            if (Has(values, "enabled")) environment.enabled = static_cast<bool>(Get(values, "enabled"));
+            if (Has(values, "timeOfDay")) environment.timeOfDay = static_cast<float>(static_cast<double>(Get(values, "timeOfDay")));
+            if (Has(values, "fogDensity")) environment.fogDensity = static_cast<float>(static_cast<double>(Get(values, "fogDensity")));
+            if (Has(values, "overcast")) environment.overcast = static_cast<float>(static_cast<double>(Get(values, "overcast")));
+            viewport_.SetEnvironment(environment);
+        }
+        lightPanel_.RefreshFromViewport();
+        viewport_.MarkFrameSnapshotDirty();
+        return ExecuteSceneCommand(SceneAction::presentationGet, Object());
+    }
+
+    case SceneAction::select: {
+        const auto reference = Get(arguments, "entity").toString();
+        interactions_.select(reference.isEmpty() ? entt::null : findEntity(reference));
+        return Object({{"selected", reference}});
+    }
+
+    case SceneAction::undo:
+        return Object({{"done", interactions_.undo()}});
+    case SceneAction::redo:
+        return Object({{"done", interactions_.redo()}});
+    }
+    Fail("unsupported", "Unknown scene command.", 404);
+}

@@ -4,6 +4,7 @@
 #include "engine/persistence.h"
 #include "GameData/GameDataHost.h"
 #include "Steam/SteamService.h"
+#include "SceneCommands.h"
 
 #include <chrono>
 #include <functional>
@@ -84,6 +85,8 @@ public:
     void SetProjectFiles(std::function<std::shared_ptr<ProjectFiles>()> provider);
     // The Steam integration of the open game (editor only). Null result: none.
     void SetSteam(std::function<std::shared_ptr<steam::Service>()> provider);
+    // The editor's scene authoring operations, run on the thread that calls PumpOwner. Unset: no scene commands.
+    void SetSceneAuthoring(SceneOperations operations);
 
 private:
     struct Impl;

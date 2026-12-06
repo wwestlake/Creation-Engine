@@ -8,6 +8,7 @@
 #include "Scene/EngineSceneSerializer.h"
 
 #include <iterator>
+#include <map>
 
 namespace ce::project
 {
@@ -113,6 +114,27 @@ bool CopyStarterScene(creation::assets::ProjectSession& session,
         return false;
     }
 
+    // Every entity a scene starts with is an instance of that scene: it gets its own instance id (the template's, if it has any,
+    // would be shared by every scene made from it), and references between the template's entities follow the new ids.
+    {
+        std::map<juce::String, juce::String> renamed;
+        auto entities = sceneTree.getChildWithName("Entities");
+        for (auto entity : entities) {
+            const auto fresh = juce::Uuid().toString();
+            if (const auto old = entity.getProperty("instanceId").toString(); old.isNotEmpty()) renamed[old] = fresh;
+            entity.setProperty("instanceId", fresh, nullptr);
+        }
+        const auto follow = [&renamed](juce::ValueTree node, const char* property) {
+            if (const auto found = renamed.find(node.getProperty(property).toString()); found != renamed.end())
+                node.setProperty(property, found->second, nullptr);
+        };
+        for (auto entity : entities) {
+            if (auto attached = entity.getChildWithName("Attached"); attached.isValid()) follow(attached, "parent");
+            if (auto joints = entity.getChildWithName("Joints"); joints.isValid())
+                for (auto joint : joints) follow(joint, "other");
+        }
+    }
+
     juce::ValueTree document("CreationEngineSceneDocument");
     document.setProperty("gameId", game.id, nullptr);
     document.setProperty("sceneId", scene.id, nullptr);
@@ -216,72 +238,6 @@ void AssignPackagedInputMapping(GameDocumentInfo& game)
     game.inputMappingAssetVersionId = {};
 }
 
-// Version 1.0.8's DefaultScene rendered eleven visible starter objects but
-// authored no physics components for them. This intentionally narrow data
-// migration recognizes only that complete, untouched layout; it never turns
-// arbitrary mesh assets or partially configured designer scenes into bodies.
-bool UpgradeUntouchedLegacyDefaultScenePhysics(juce::ValueTree sceneTree)
-{
-    struct StaticColliderSpec
-    {
-        const char* name;
-        const char* meshAssetId;
-        int shape;
-        float halfExtentX;
-        float halfExtentY;
-        float halfExtentZ;
-        float radius;
-    };
-
-    static constexpr StaticColliderSpec specs[] {
-        { "Floor",        "Cube",   0, 15.0f, 0.05f, 15.0f, 0.0f },
-        { "North Wall",   "Cube",   0, 15.0f, 1.25f, 0.05f, 0.0f },
-        { "South Wall",   "Cube",   0, 15.0f, 1.25f, 0.05f, 0.0f },
-        { "West Wall",    "Cube",   0, 0.05f, 1.25f, 15.0f, 0.0f },
-        { "East Wall",    "Cube",   0, 0.05f, 1.25f, 15.0f, 0.0f },
-        { "Center Block", "Cube",   0, 0.50f, 0.50f, 0.50f, 0.0f },
-        { "Blue Sphere",  "Sphere", 1, 0.00f, 0.00f, 0.00f, 0.75f },
-        { "Gold Sphere",  "Sphere", 1, 0.00f, 0.00f, 0.00f, 1.00f },
-        { "Green Block",  "Cube",   0, 0.80f, 0.80f, 0.80f, 0.0f },
-        { "Purple Block", "Cube",   0, 1.20f, 1.20f, 1.20f, 0.0f },
-        { "Orange Block", "Cube",   0, 0.60f, 0.60f, 0.60f, 0.0f },
-    };
-
-    const auto entities = sceneTree.getChildWithName("Entities");
-    if (!entities.isValid() || entities.getNumChildren() != static_cast<int>(std::size(specs)))
-        return false;
-
-    for (int index = 0; index < entities.getNumChildren(); ++index)
-    {
-        const auto entity = entities.getChild(index);
-        const auto& spec = specs[index];
-        if (!entity.hasType("Entity") || entity.getProperty("name").toString() != spec.name ||
-            entity.getProperty("meshAssetId").toString() != spec.meshAssetId ||
-            entity.getChildWithName("RigidBody").isValid() || entity.getChildWithName("Collider").isValid())
-            return false;
-    }
-
-    for (int index = 0; index < entities.getNumChildren(); ++index)
-    {
-        auto entity = entities.getChild(index);
-        const auto& spec = specs[index];
-        juce::ValueTree rigidBody("RigidBody");
-        rigidBody.setProperty("motionType", 0, nullptr); // Static
-        entity.addChild(rigidBody, -1, nullptr);
-
-        juce::ValueTree collider("Collider");
-        collider.setProperty("shape", spec.shape, nullptr);
-        collider.setProperty("halfExtentX", spec.halfExtentX, nullptr);
-        collider.setProperty("halfExtentY", spec.halfExtentY, nullptr);
-        collider.setProperty("halfExtentZ", spec.halfExtentZ, nullptr);
-        collider.setProperty("radius", spec.radius, nullptr);
-        collider.setProperty("halfHeight", 0.5f, nullptr);
-        collider.setProperty("collisionLayer", 0, nullptr);
-        collider.setProperty("isSensor", false, nullptr);
-        entity.addChild(collider, -1, nullptr);
-    }
-    return true;
-}
 } // namespace
 
 juce::String GameDocumentInfo::scenePath(const juce::String& sceneId) const
@@ -443,27 +399,23 @@ bool EngineGameDocumentStore::saveScene(creation::assets::ProjectSession& sessio
 
 bool EngineGameDocumentStore::readSceneState(const creation::assets::ProjectSession& session,
                                              const GameDocumentInfo& game, const SceneDocumentInfo& scene,
-                                             juce::ValueTree& state, juce::String& errorMessage, bool* upgradedLegacy)
+                                             juce::ValueTree& state, juce::String& errorMessage)
 {
     juce::MemoryBlock bytes;
     if (!session.readEntry(game.scenePath(scene.id),bytes)) {
         errorMessage="Could not read scene "+scene.name+".";
         return false;
     }
-    return decodeScene(bytes,scene,state,errorMessage,upgradedLegacy);
+    return decodeScene(bytes,scene,state,errorMessage);
 }
 
 bool EngineGameDocumentStore::decodeScene(const juce::MemoryBlock& bytes,const SceneDocumentInfo& scene,
-                                         juce::ValueTree& state,juce::String& errorMessage,bool* upgradedLegacy)
+                                         juce::ValueTree& state,juce::String& errorMessage)
 {
     const auto document=juce::ValueTree::fromXml(bytes.toString());
     state = document.hasType("CreationEngineSceneDocument")
         ? document.getChildWithName("CreationEngineScene") : document;
-    if (state.hasType("CreationEngineScene")) {
-        const bool upgraded = UpgradeUntouchedLegacyDefaultScenePhysics(state);
-        if (upgradedLegacy != nullptr) *upgradedLegacy = upgraded;
-        return true;
-    }
+    if (state.hasType("CreationEngineScene")) return true;
     errorMessage = "Invalid scene data: " + scene.name;
     return false;
 }
@@ -514,19 +466,13 @@ bool EngineGameDocumentStore::loadScene(creation::assets::ProjectSession& sessio
                                         juce::String& errorMessage)
 {
     juce::ValueTree sceneState;
-    bool upgradedLegacyDefaultScene = false;
-    if (!readSceneState(session, game, scene, sceneState, errorMessage, &upgradedLegacyDefaultScene)) return false;
+    if (!readSceneState(session, game, scene, sceneState, errorMessage)) return false;
     if (!restoreSceneState(world, scene, sceneState)) {
         errorMessage = "Scene data could not be restored: " + scene.name;
         return false;
     }
 
     world.ResetTick();
-    if (upgradedLegacyDefaultScene && !saveScene(session, game, scene, world, errorMessage))
-    {
-        errorMessage = "Could not persist the Default Scene collision upgrade: " + errorMessage;
-        return false;
-    }
     return true;
 }
 

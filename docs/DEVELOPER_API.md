@@ -146,6 +146,33 @@ A running host with a game exposes the game's own databases (see [GAME_DATA.md](
 
 Set `DJEHUTI_DEV_LIMITS` (JSON with `requestBytes` and `responseBytes`) to raise the payload caps for bulk import/export.
 
+## Scene authoring
+
+The editor exposes its own scene authoring (capability `scene_authoring`). The commands run on the editor's message thread through the code its menus, viewport drops, panels and Save use, and the entity layer shared with the panels (`Source/Scene/SceneAuthoring.h`). An entity is read and written in the form a scene save writes, so what can be authored is exactly what is saved and nothing else is a second construction path. Edits change the open scene as a hand edit does; `scene.save` writes it to the project (VFS). Mutations are refused while the runtime is running or paused, because stopping restores the scene from before Play.
+
+An entity is named by its instance id, or `#<id>` for one without. Its JSON form is `{ entity, parent, attributes: { name, instanceId, visible, locked, editorOnly, builtInKind, meshAssetId, ... }, components: { Transform: { posX, ..., rotX (radians), ..., scaleX, ... }, Tint, Material, RigidBody, Collider, Spawner, CharacterInstance, Attached, Joints, Behaviors, ObjectState } }`. A component with child nodes lists them in `items`, each with its `type`. `scene.components` returns every attribute and component with defaults and enumerations.
+
+| Command | Permission | Arguments and result |
+| --- | --- | --- |
+| scene.list | Read | The project's games and the open game's scenes; which is open. |
+| scene.open | Control | sceneId, optional gameId. Saves the open scene, then opens the chosen one. |
+| scene.create | Control | name, optional template (scene template id, default DefaultScene). Saves the open scene, creates and opens the new one. |
+| scene.save | Control | Saves the open scene and commits the project. |
+| scene.assets | Read | Optional kind (render, objectDefinition) and search. Placeable assets with ids and versions. |
+| scene.entities | Read | Optional name (substring) and under (an entity: its subtree). Entity summaries. |
+| scene.entity.get | Read | entity. The entity in full. |
+| scene.entity.create | Control | kind (empty, folder, spawner, playerStart, cameraMarker, triggerVolume, waypoint, audioEmitter), optional name, parent, position, rotationDegrees, scale. |
+| scene.entity.instantiate | Control | asset (render asset id or object definition id), optional version and the placement fields. Places it through its object definition, as a viewport drop does. |
+| scene.entity.duplicate | Control | entity. Copies it and its descendants with fresh instance and spawn ids; joints and attachments inside the copy follow it. |
+| scene.entity.remove | Control | entity. Removes it and its descendants, as Delete does. |
+| scene.entity.set | Control | entity and any of attributes (null removes one), components (an object merges, null removes), parent (a reference, or null for the root), position, rotationDegrees, scale. Transform changes go on the editor's undo stack. A locked entity must be unlocked in the same call. |
+| scene.components | Read | The component and attribute catalog. |
+| scene.materials | Read | Installed materials and the project's material library diagnostics. |
+| scene.material.assign | Control | meshAsset, material. Points the mesh asset's material slot at the material, as the Material Graph panel does. Returns persisted false: the editor keeps this assignment for the session only. |
+| scene.presentation.get / set | Read / Control | sun (direction, color, intensity), pointLights (up to 4: position, color, intensity), environment (enabled, timeOfDay, fogDensity, overcast); get adds the editor camera. Presentation belongs to the viewport, not the scene: persisted false. |
+| scene.select | Control | entity, or empty to clear. |
+| scene.undo / scene.redo | Control | Undo or redo the last transform edit. |
+
 ## CLI and MCP
 
 Both tools use Python 3.9 or later and the standard library. Set DJEHUTI_DEV_URL and inject one credential as DJEHUTI_DEV_TOKEN in the tool process. The client connects directly to literal IPv4 loopback.

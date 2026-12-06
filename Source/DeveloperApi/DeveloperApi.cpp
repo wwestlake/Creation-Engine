@@ -1,6 +1,7 @@
 #include "DeveloperApi.h"
 #include "GameDataCommands.h"
 #include "SteamCommands.h"
+#include "SceneCommands.h"
 #include "HttpTransport.h"
 #include "PersistenceCommands.h"
 #include "ProjectFileCommands.h"
@@ -21,7 +22,7 @@ namespace ce::developer
 namespace
 {
 using Clock = std::chrono::steady_clock;
-using Action = std::variant<RuntimeAction, PersistenceAction, GameDataAction, ProjectFileAction, SteamAction>;
+using Action = std::variant<RuntimeAction, PersistenceAction, GameDataAction, ProjectFileAction, SteamAction, SceneAction>;
 
 struct Command {
     const char* name;
@@ -86,7 +87,33 @@ constexpr Command commands[] = {
     {"steam.build.upload", Access::control, SteamAction::buildUpload},
     {"steam.operation", Access::read, SteamAction::operation},
     {"steam.operation.cancel", Access::control, SteamAction::operationCancel},
+    {"scene.list", Access::read, SceneAction::list},
+    {"scene.open", Access::control, SceneAction::open},
+    {"scene.create", Access::control, SceneAction::create},
+    {"scene.save", Access::control, SceneAction::save},
+    {"scene.assets", Access::read, SceneAction::assets},
+    {"scene.entities", Access::read, SceneAction::entities},
+    {"scene.entity.get", Access::read, SceneAction::entityGet},
+    {"scene.entity.create", Access::control, SceneAction::entityCreate},
+    {"scene.entity.instantiate", Access::control, SceneAction::entityInstantiate},
+    {"scene.entity.duplicate", Access::control, SceneAction::entityDuplicate},
+    {"scene.entity.remove", Access::control, SceneAction::entityRemove},
+    {"scene.entity.set", Access::control, SceneAction::entitySet},
+    {"scene.components", Access::read, SceneAction::components},
+    {"scene.materials", Access::read, SceneAction::materials},
+    {"scene.material.assign", Access::control, SceneAction::materialAssign},
+    {"scene.presentation.get", Access::read, SceneAction::presentationGet},
+    {"scene.presentation.set", Access::control, SceneAction::presentationSet},
+    {"scene.select", Access::control, SceneAction::select},
+    {"scene.undo", Access::control, SceneAction::undo},
+    {"scene.redo", Access::control, SceneAction::redo},
 };
+
+// Runtime control and scene authoring change the editor's own world: they run on its message thread, not the worker.
+bool OwnerThread(const Command& command)
+{
+    return std::holds_alternative<RuntimeAction>(command.action) || std::holds_alternative<SceneAction>(command.action);
+}
 
 Value Type(const char* type) { return Object({{"type", type}}); }
 Value Integer(int low, int high) { return Object({{"type", "integer"}, {"minimum", low}, {"maximum", high}}); }
@@ -183,6 +210,8 @@ Value Parameters(const Command& command, const Settings& settings)
         return ProjectFileCommands::Parameters(*files);
     if (const auto* steam = std::get_if<SteamAction>(&command.action))
         return SteamCommands::Parameters(*steam);
+    if (const auto* scene = std::get_if<SceneAction>(&command.action))
+        return SceneCommands::Parameters(*scene);
     if (const auto* action = std::get_if<PersistenceAction>(&command.action)) {
         const auto limit = Integer(1, settings.limits.pageEntries);
         switch (*action) {
@@ -243,7 +272,7 @@ Value ResultSchema(const Command& command)
         return result;
     }
     if (std::holds_alternative<GameDataAction>(command.action) || std::holds_alternative<ProjectFileAction>(command.action)
-        || std::holds_alternative<SteamAction>(command.action)) return Type("object");
+        || std::holds_alternative<SteamAction>(command.action) || std::holds_alternative<SceneAction>(command.action)) return Type("object");
     switch (std::get<PersistenceAction>(command.action)) {
         case PersistenceAction::info:
             return Struct({{"provider", Type("string")}, {"session", Identifier()}, {"revision", DecimalSchema()},
@@ -463,6 +492,7 @@ struct DeveloperApi::Impl {
         if (std::holds_alternative<GameDataAction>(command.action)) return gameData.Available();
         if (std::holds_alternative<ProjectFileAction>(command.action)) return projectFiles.Available();
         if (std::holds_alternative<SteamAction>(command.action)) return steamService.Available();
+        if (std::holds_alternative<SceneAction>(command.action)) return scene.Available();
         if (command.action==Action{RuntimeAction::uiInspect} || command.action==Action{RuntimeAction::uiInput})
             return runtime.SupportsUi();
         if (command.action==Action{RuntimeAction::vrInspect} || command.action==Action{RuntimeAction::vrInput})
@@ -480,9 +510,11 @@ struct DeveloperApi::Impl {
                                        : std::holds_alternative<ProjectFileAction>(command.action)
                                        ? ProjectFileCommands::Describe(std::get<ProjectFileAction>(command.action))
                                        : std::holds_alternative<SteamAction>(command.action)
-                                       ? SteamCommands::Describe(std::get<SteamAction>(command.action)) : ""},
+                                       ? SteamCommands::Describe(std::get<SteamAction>(command.action))
+                                       : std::holds_alternative<SceneAction>(command.action)
+                                       ? SceneCommands::Describe(std::get<SceneAction>(command.action)) : ""},
                        {"parameters", Parameters(command, settings)}, {"result", ResultSchema(command)},
-                       {"execution", std::holds_alternative<RuntimeAction>(command.action) ? "engine_owner" : "persistence_worker"},
+                       {"execution", OwnerThread(command) ? "engine_owner" : "persistence_worker"},
                        {"runningCancellation", command.cooperativeCancellation}});
     }
 
@@ -545,7 +577,7 @@ struct DeveloperApi::Impl {
         if (running >= settings.limits.concurrentJobs) return nullptr;
         Job* chosen = nullptr;
         for (auto& [key, job] : jobs) {
-            if (job.state == State::queued && std::holds_alternative<RuntimeAction>(job.command->action) == owner &&
+            if (job.state == State::queued && OwnerThread(*job.command) == owner &&
                 (!chosen || job.deadline < chosen->deadline))
                 chosen = &job;
         }
@@ -578,6 +610,8 @@ struct DeveloperApi::Impl {
                 result = projectFiles.Execute(*files, job.arguments);
             } else if (const auto* steamAction = std::get_if<SteamAction>(&job.command->action)) {
                 result = steamService.Execute(*steamAction, job.access, job.arguments);
+            } else if (const auto* sceneAction = std::get_if<SceneAction>(&job.command->action)) {
+                result = scene.Execute(*sceneAction, job.arguments);
             } else {
                 result = persistence.Execute(std::get<PersistenceAction>(job.command->action), job.access, job.arguments,
                                              job.deadline, job.stop ? job.stop->get_token() : std::stop_token{});
@@ -631,6 +665,7 @@ struct DeveloperApi::Impl {
     GameDataCommands gameData;
     ProjectFileCommands projectFiles;
     SteamCommands steamService;
+    SceneCommands scene;
     std::unique_ptr<HttpTransport> http;
     std::thread worker;
     std::mutex mutex;
@@ -693,6 +728,7 @@ void DeveloperApi::PumpOwner()
 void DeveloperApi::SetGameData(GameDataProvider provider) { impl_->gameData.SetProvider(std::move(provider)); }
 void DeveloperApi::SetProjectFiles(ProjectFilesProvider provider) { impl_->projectFiles.SetProvider(std::move(provider)); }
 void DeveloperApi::SetSteam(SteamServiceProvider provider) { impl_->steamService.SetProvider(std::move(provider)); }
+void DeveloperApi::SetSceneAuthoring(SceneOperations operations) { impl_->scene.SetProvider(std::move(operations)); }
 
 const Limits& DeveloperApi::GetLimits() const noexcept { return impl_->settings.limits; }
 
@@ -706,6 +742,7 @@ Value DeveloperApi::Discovery(Access access) const
     if (impl_->gameData.Available()) capabilities.append("game_data");
     if (impl_->projectFiles.Available()) capabilities.append("project_code_files");
     if (impl_->steamService.Available()) capabilities.append("steam");
+    if (impl_->scene.Available()) capabilities.append("scene_authoring");
     if (impl_->persistence.Available()) {
         capabilities.append("persistence_inspection");
         if (impl_->persistence.Supports(PersistenceAction::execute)) capabilities.append("portable_index_queries");

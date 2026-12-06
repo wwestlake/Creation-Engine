@@ -92,6 +92,9 @@ public:
     bool beginRotation(entt::entity entity, int axisIndex, float angleRadians);
     void updateRotation(float angleRadians);
 
+    // Records a transform change made outside a drag (typed values, the Developer API) so Undo reverts it like a drag.
+    void recordTransformEdit(entt::entity entity, const scene::Transform& before, const scene::Transform& after);
+
     bool undo();
     bool redo();
 

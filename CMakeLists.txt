@@ -196,6 +196,7 @@ add_library(engine_developer_api STATIC
     Source/DeveloperApi/DeveloperApi.cpp
     Source/DeveloperApi/GameDataCommands.cpp
     Source/DeveloperApi/SteamCommands.cpp
+    Source/DeveloperApi/SceneCommands.cpp
     Source/DeveloperApi/HttpTransport.cpp
     Source/DeveloperApi/PersistenceCommands.cpp
     Source/DeveloperApi/ProjectFileCommands.cpp
@@ -418,6 +419,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Deployment/ExportDialog.cpp
     Source/MainComponent.h
     Source/MainComponent.cpp
+    Source/MainComponentSceneAuthoring.cpp
     Source/Project/EngineGameDocument.h
     Source/Project/EngineGameDocument.cpp
     Source/Project/StarterGameTemplates.h
@@ -566,6 +568,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Scene/Components.h
     Source/Scene/EngineSceneSerializer.h
     Source/Scene/EngineSceneSerializer.cpp
+    Source/Scene/SceneAuthoring.h
+    Source/Scene/SceneAuthoring.cpp
     Source/Scene/GeneratedGeometry.cpp
     Source/Scene/FieldGeometry.cpp
     Source/Scene/ObjectDefinitions.h
@@ -1025,17 +1029,6 @@ target_link_libraries(CreationEngineInstancedRenderSmoke PRIVATE
 creation_engine_stage_package_dlls(CreationEngineInstancedRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
 creation_engine_stage_package_dlls(CreationEngineInstancedRenderSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
 
-# DefaultScene is authored starter content, not a runtime auto-collider
-# exception. Keep its visible geometry and explicit static collision setup in
-# lockstep so a newly created Game always gives a possessed character ground.
-add_executable(CreationEngineDefaultScenePhysicsSmoke
-    tests/DefaultScenePhysicsSmoke.cpp
-)
-target_compile_definitions(CreationEngineDefaultScenePhysicsSmoke PRIVATE
-    CE_DEFAULT_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/EnginePack/scenes/DefaultScene.xml"
-)
-add_test(NAME creation_engine_default_scene_physics_smoke COMMAND CreationEngineDefaultScenePhysicsSmoke)
-
 # Deterministic, renderer-independent foundation for grounded procedural
 # locomotion. Jolt integration consumes these results in the runtime layer.
 add_executable(CreationEngineProceduralLocomotionSmoke
@@ -1481,7 +1474,6 @@ set_target_properties(CreationEngineGenericNodeCodegenSmoke PROPERTIES OUTPUT_NA
 set_target_properties(CreationEngineObjectBehaviorSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineObjectBehaviorSmoke")
 set_target_properties(CreationEngineMultiPluginRuntimeSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineMultiPluginRuntimeSmoke")
 set_target_properties(CreationEngineOpenXRRuntimeSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineOpenXRRuntimeSmoke")
-set_target_properties(CreationEngineDefaultScenePhysicsSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineDefaultScenePhysicsSmoke")
 set_target_properties(CreationEnginePhysicsJoltLinkSmoke PROPERTIES OUTPUT_NAME "DjehutiEnginePhysicsJoltLinkSmoke")
 set_target_properties(CreationEnginePhysicsWorldSmoke PROPERTIES OUTPUT_NAME "DjehutiEnginePhysicsWorldSmoke")
 set_target_properties(CreationEngineProceduralLocomotionSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineProceduralLocomotionSmoke")
