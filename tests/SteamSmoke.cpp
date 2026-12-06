@@ -195,6 +195,22 @@ int main(int argc, char** argv)
         Expect(HexDecode("00ff7A", bytes) && bytes.size() == 3 && bytes[1] == 255 && HexEncode(bytes.data(), bytes.size()) == "00ff7a", "hex round trip");
         Expect(!HexDecode("abc", bytes) && !HexDecode("zz", bytes), "bad hex refused");
     }
+    // Optional live check against the signed-in Steam client: DJEHUTI_STEAM_LIVE_SDK names the Steamworks SDK (its sdk folder,
+    // redistributable_bin\win64, or steam_api64.dll). Development AppID 480 only; nothing is uploaded or changed.
+    if (const char* liveSdk = std::getenv("DJEHUTI_STEAM_LIVE_SDK"); liveSdk != nullptr && *liveSdk != 0) {
+        auto& runtime = Runtime::Instance();
+        Settings settings;
+        settings.enabled = true;
+        settings.sdkPath = liveSdk;
+        runtime.Configure(settings);
+        const bool ready = runtime.Init();
+        for (int i = 0; i < 20; ++i) runtime.Pump();
+        std::printf("Steam live: init=%d state=%s app=%u loggedOn=%d steamIdPresent=%d personaPresent=%d owns480=%d error=%s\n",
+                    ready, runtime.State().c_str(), runtime.AppId(), runtime.LoggedOn(), !runtime.SteamId().empty(),
+                    !runtime.PersonaName().empty(), runtime.OwnsApp(480), runtime.LastError().c_str());
+        Expect(ready && runtime.AppId() == 480 && runtime.LoggedOn() && !runtime.SteamId().empty(), "live Steamworks initializes as AppID 480 with the signed-in user");
+        runtime.Shutdown();
+    }
     std::printf("Steam integration smoke passed.\n");
     return 0;
 }
