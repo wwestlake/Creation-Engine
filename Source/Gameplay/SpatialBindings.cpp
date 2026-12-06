@@ -61,11 +61,11 @@ void WorldSession::BindSpatial()
             const auto region = spatial_->EntityRegion(juce::String(id));
             return region ? RegionName(*region).toStdString() : std::string{};
         },
-        [this](const std::string& name, double x, double y, double z, const std::string& behavior) {
+        [this](const std::string& name, double x, double y, double z, const std::string& behavior, const std::string& wanted) {
             const auto position = Position(x, y, z);
             if (!position || !runner_.IsPlaying() || (!behavior.empty() && !frust_.isObjectBehaviorLoaded(behavior)))
                 return std::string{};
-            const auto id = spatial_->Create(juce::String(name), *position, juce::String(behavior));
+            const auto id = spatial_->Create(juce::String(name), *position, juce::String(behavior), juce::String(wanted));
             if (id.isNotEmpty()) addedRuntimeEntities_ = true;
             return id.toStdString();
         },

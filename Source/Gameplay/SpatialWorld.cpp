@@ -485,7 +485,7 @@ entt::entity SpatialWorld::Find(const juce::String& id) const
     return entt::null;
 }
 
-juce::String SpatialWorld::Create(const juce::String& name, engine::DVec3 position, const juce::String& behavior)
+juce::String SpatialWorld::Create(const juce::String& name, engine::DVec3 position, const juce::String& behavior, const juce::String& wanted)
 {
     const auto time = Clock::now();
     const auto region = Locate(position);
@@ -495,7 +495,8 @@ juce::String SpatialWorld::Create(const juce::String& name, engine::DVec3 positi
     if (registry.view<const scene::RuntimeCreated>().size() >= maxRuntimeEntities
         || registry.view<const scene::InstanceId>().size() >= maxResidentEntities
         || (!cells_.contains(*region) && cells_.size() >= maxRegions)) return {};
-    const auto id = juce::Uuid().toString();
+    if (wanted.isNotEmpty() && (!Identifier(wanted, 128) || managed_.contains(wanted) || Find(wanted) != entt::null)) return {};
+    const auto id = wanted.isNotEmpty() ? wanted : juce::Uuid().toString();
     const auto entity = registry.create();
     registry.emplace<scene::RuntimeCreated>(entity);
     registry.emplace<scene::InstanceId>(entity, id);

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <deque>
 
 #include "node_system/core_control_flow.h"
 
@@ -49,6 +50,7 @@ public:
     std::string variableValue, animationClip, gameId, sceneId;
     std::array<std::string, 5> gameplayText;
     std::string address, membership, newEntity, instance, playerText, definitionText, dataText, sessionText;
+    std::deque<std::string> keyedIds; // every keyed id returned in this callback stays valid until it returns
     bool isDraftOwner = false;
     static thread_local CallbackScope* current;
 
@@ -103,6 +105,8 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_spatial_address", reinterpret_cast<void*>(&EngineFrustHost::regionAt));
     runtime.registerHostFunction("engine_spatial_entity_region", reinterpret_cast<void*>(&EngineFrustHost::entityRegion));
     runtime.registerHostFunction("engine_runtime_entity_create", reinterpret_cast<void*>(&EngineFrustHost::createRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_entity_create_keyed", reinterpret_cast<void*>(&EngineFrustHost::createKeyedRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_keyed_id", reinterpret_cast<void*>(&EngineFrustHost::runtimeKeyedId));
     runtime.registerHostFunction("engine_runtime_entity_destroy", reinterpret_cast<void*>(&EngineFrustHost::destroyRuntimeEntity));
     runtime.registerHostFunction("engine_runtime_entity_move", reinterpret_cast<void*>(&EngineFrustHost::moveRuntimeEntity));
     runtime.registerHostFunction("engine_runtime_entity_position", reinterpret_cast<void*>(&EngineFrustHost::entityPosition));
@@ -906,7 +910,28 @@ const char* EngineFrustHost::createRuntimeEntity(const char* name, double x, dou
 {
     auto* host = callbackHost();
     if (host == nullptr || name == nullptr || behavior == nullptr || !host->spatial_.create) return "";
-    return (CallbackScope::current->newEntity = host->spatial_.create(name, x, y, z, behavior)).c_str();
+    return (CallbackScope::current->newEntity = host->spatial_.create(name, x, y, z, behavior, {})).c_str();
+}
+std::string EngineFrustHost::keyedId(const char* name, std::int64_t key)
+{
+    if (name == nullptr) return {};
+    const std::string base(name);
+    if (base.empty() || base.size() > 80) return {};
+    for (const char c : base)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return {};
+    return base + "." + std::to_string(key);
+}
+const char* EngineFrustHost::runtimeKeyedId(const char* name, std::int64_t key)
+{
+    if (CallbackScope::current == nullptr) return "";
+    return CallbackScope::current->keyedIds.emplace_back(keyedId(name, key)).c_str();
+}
+const char* EngineFrustHost::createKeyedRuntimeEntity(const char* name, std::int64_t key, double x, double y, double z, const char* behavior)
+{
+    auto* host = callbackHost();
+    const auto id = keyedId(name, key);
+    if (host == nullptr || id.empty() || behavior == nullptr || !host->spatial_.create) return "";
+    return CallbackScope::current->keyedIds.emplace_back(host->spatial_.create(name, x, y, z, behavior, id)).c_str();
 }
 bool EngineFrustHost::destroyRuntimeEntity(const char* id)
 {

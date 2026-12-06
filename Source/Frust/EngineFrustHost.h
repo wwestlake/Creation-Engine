@@ -119,7 +119,8 @@ public:
     struct SpatialBindings {
         std::function<std::string(double, double, double)> address;
         std::function<std::string(const std::string&)> membership;
-        std::function<std::string(const std::string&, double, double, double, const std::string&)> create;
+        // (name, x, y, z, behavior, id): `id` empty lets the engine choose one; otherwise it is used as given (see keyedId).
+        std::function<std::string(const std::string&, double, double, double, const std::string&, const std::string&)> create;
         std::function<bool(const std::string&)> destroy;
         std::function<bool(const std::string&, double, double, double)> transform;
         std::function<bool(const std::string&, std::int64_t, const std::string&)> begin;
@@ -290,6 +291,12 @@ private:
     static const char* regionAt(double x, double y, double z);
     static const char* entityRegion(const char* id);
     static const char* createRuntimeEntity(const char* name, double x, double y, double z, const char* behavior);
+    // Integer-keyed runtime entities (engine_runtime_keyed_id, engine_runtime_entity_create_keyed). The id of the entity a
+    // game addresses by (name, key) is "<name>.<key>", made by the engine, so a server can keep a table of its entities by
+    // integer (a chunk index, a slot) and find any of them again, after eviction or a restart, without building text.
+    [[nodiscard]] static std::string keyedId(const char* name, std::int64_t key);
+    static const char* runtimeKeyedId(const char* name, std::int64_t key);
+    static const char* createKeyedRuntimeEntity(const char* name, std::int64_t key, double x, double y, double z, const char* behavior);
     static bool destroyRuntimeEntity(const char* id);
     static bool moveRuntimeEntity(const char* id, double x, double y, double z);
     static bool defineBody(std::int64_t id, double x, double y, double z, double extent, double gravity);

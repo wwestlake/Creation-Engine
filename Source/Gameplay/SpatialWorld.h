@@ -61,7 +61,9 @@ public:
     [[nodiscard]] Message Inspect() const;
     [[nodiscard]] std::uint64_t Generation() const noexcept { return generation_; }
 
-    juce::String Create(const juce::String& name, engine::DVec3 position, const juce::String& behavior);
+    // Creates a runtime entity. `id` empty: the engine makes a unique one. Otherwise that id is used, and refused when an
+    // entity with it is resident; an id held by an entity in an unloaded region is the caller's to avoid (its own table).
+    juce::String Create(const juce::String& name, engine::DVec3 position, const juce::String& behavior, const juce::String& id = {});
     // Creates a runtime object from an authored definition (model, material, collider, behaviors and every child part) at an
     // absolute position. Returns the root's instance id, or empty when the definition is unknown or a limit is reached.
     juce::String Spawn(const scene::ObjectDefinitionCatalog& catalog, const juce::String& definitionId, engine::DVec3 position,
