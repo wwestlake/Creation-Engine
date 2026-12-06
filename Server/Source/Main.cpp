@@ -14,6 +14,14 @@
 #include "GameplayProcess.h"
 #include "Deployment/ClientLaunch.h"
 #include "Runtime/GameDataRuntime.h"
+#include "Hosting/LocalServerHost.h"
+#include "engine/application_store.h"
+#include "engine/in_memory_persistence.h"
+#include "engine/rocksdb_persistence.h"
+#include "engine/sqlite_persistence.h"
+
+#include <cstdio>
+#include <filesystem>
 
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/suite/SuiteSettings.h>
@@ -100,12 +108,44 @@ bool OpenProjectResources(const ServerConfig& config, ce::assets::GameResources&
     return true;
 }
 
+// --status-file (Source/Hosting/LocalServerHost.h): a host that launched this server reads its state, port and heartbeat from
+// here. Any exit that did not publish a final state is reported as failed, with the details in the log.
+struct HostedStatus {
+    ce::hosting::ServerStatusWriter writer;
+    juce::String world;
+    int port = 0;
+    bool finished = false;
+    void Publish(ce::hosting::ServerState state, std::int64_t tick, const juce::String& error = {})
+    {
+        writer.Publish(state, port, world, tick, error);
+        finished = state == ce::hosting::ServerState::stopped || state == ce::hosting::ServerState::failed;
+    }
+    ~HostedStatus()
+    {
+        if (!finished) writer.Publish(ce::hosting::ServerState::failed, port, world, 0, "The server exited with an error. See its log.");
+    }
+};
+
 } // namespace
 
 int main(int argc, char* argv[]) {
     juce::ScopedJuceInitialiser_GUI juceInit; // pulls in message loop/timer plumbing engine_core relies on.
 
     const juce::ArgumentList args(argc, argv);
+    // --log-file: a detached, hosted server has no console. Send standard output and error to the host's log.
+    if (const auto logPath = GameplayOption(args, "--log-file"); logPath.isNotEmpty()) {
+        const auto log = juce::File::getCurrentWorkingDirectory().getChildFile(logPath);
+        log.getParentDirectory().createDirectory();
+        if (std::freopen(log.getFullPathName().toRawUTF8(), "a", stdout) == nullptr
+            || std::freopen(log.getFullPathName().toRawUTF8(), "a", stderr) == nullptr)
+            return 2;
+        std::setvbuf(stdout, nullptr, _IOLBF, 4096);
+    }
+    const auto statusPath = GameplayOption(args, "--status-file");
+    HostedStatus hosted{ce::hosting::ServerStatusWriter(statusPath.isEmpty() ? juce::File{}
+        : juce::File::getCurrentWorkingDirectory().getChildFile(statusPath))};
+    hosted.world = GameplayOption(args, "--world");
+    hosted.Publish(ce::hosting::ServerState::starting, 0);
     namespace deploy=ce::deployment;
     const auto explicitPackage=GameplayOption(args,"--package");
     const auto beside=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
@@ -156,6 +196,43 @@ int main(int argc, char* argv[]) {
     ce::physics::PhysicsWorld physics;
     physics.AttachToWorld(world);
     ce::frust::EngineFrustHost frustHost(world, true);
+    // --session-params <file>: game-defined starting parameters (a JSON object), read by FRust through engine_session_*.
+    if (const auto parametersPath = GameplayOption(args, "--session-params"); parametersPath.isNotEmpty()) {
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(parametersPath);
+        if (!file.existsAsFile() || file.getSize() > 64 * 1024 || !frustHost.setSessionParameters(file.loadFileAsString().toStdString())) {
+            std::cerr << "[server] --session-params must name a JSON object file of at most 64 KiB." << std::endl;
+            return 2;
+        }
+    }
+    // Application-level persistence for this server, independent of the worlds it runs (engine_app_*): under the package's
+    // data directory, or --app-store <dir> for a development server. Same provider as the world store.
+    std::unique_ptr<ce::persistence::ApplicationStore> applicationStore;
+    {
+        auto appStorePath = GameplayOption(args, "--app-store");
+        if (appStorePath.isEmpty() && package) appStorePath = dataDirectory.getChildFile("application").getFullPathName();
+        if (appStorePath.isNotEmpty()) {
+            using namespace ce::persistence;
+            auto provider = GameplayOption(args, "--provider");
+            if (provider.isEmpty()) provider = package ? package->profile.provider : juce::String("sqlite");
+            const auto directory = std::filesystem::u8path(juce::File::getCurrentWorkingDirectory().getChildFile(appStorePath).getFullPathName().toStdString());
+            std::shared_ptr<StorageProvider> storage;
+            std::string storageError = "Unknown persistence provider.";
+            if (provider == "memory") storage = CreateInMemoryProvider();
+            else if (provider == "rocksdb") { auto made = CreateRocksDBProvider({directory}); if (made) storage = std::move(made).Value(); else storageError = made.Error().message; }
+            else if (provider == "sqlite") { auto made = CreateSQLiteProvider({directory}); if (made) storage = std::move(made).Value(); else storageError = made.Error().message; }
+            const auto applicationId = package ? package->profile.applicationId : (config.gameId.isNotEmpty() ? config.gameId : juce::String("development"));
+            if (storage) {
+                auto opened = ApplicationStore::Open(std::move(storage), {applicationId.toStdString(), {}, provider != "memory"});
+                if (opened) applicationStore = std::move(opened).Value();
+                else storageError = opened.Error().message;
+            }
+            if (!applicationStore) {
+                std::cerr << "[server] Application data could not be opened: " << storageError << std::endl;
+                return 2;
+            }
+            frustHost.setApplicationStore(applicationStore.get());
+        }
+    }
     const float stepDt = config.dt >= 0.0f ? config.dt : static_cast<float>(1.0 / config.tickRateHz);
     ce::runtime::RuntimeWorldRunner worldRuntime(world, physics, frustHost, stepDt);
 
@@ -309,12 +386,25 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (local) return RunLocalGameplayProbe(*authority, args, config.ticks);
+    if (local) { hosted.finished = true; return RunLocalGameplayProbe(*authority, args, config.ticks); }
     if (remote) std::cout << "Gameplay UDP port " << authority->Port() << std::endl;
+    hosted.world = worldId;
+    if (remote) hosted.port = authority->Port();
+    hosted.Publish(ce::hosting::ServerState::running, world.CurrentTick());
+    // The final state a host sees: stopping while the world checkpoints, then stopped or failed.
+    const auto finish = [&](bool stopped) {
+        hosted.Publish(stopped ? ce::hosting::ServerState::stopped : ce::hosting::ServerState::failed, world.CurrentTick(),
+                       stopped ? juce::String{} : (loadError.isNotEmpty() ? loadError : juce::String("The world could not be stopped cleanly.")));
+        return stopped ? 0 : 2;
+    };
+    const auto stopHosted = [&] {
+        hosted.Publish(ce::hosting::ServerState::stopping, world.CurrentTick());
+        return finish(stop());
+    };
     if (config.ticks >= 0) {
         for (int i = 0; i < config.ticks; ++i) { if (authority) authority->Pump(); tick(); }
         std::cout << "[server] completed " << world.CurrentTick() << " ticks" << std::endl;
-        return stop() ? 0 : 2;
+        return stopHosted();
     }
 
     if (developerSettings.enabled) {
@@ -355,9 +445,10 @@ int main(int argc, char* argv[]) {
                 api.PumpOwner();
                 if (authority) authority->Pump();
                 if (phase == Phase::running) tick();
+                hosted.writer.Heartbeat(hosted.port, hosted.world, world.CurrentTick());
                 juce::Thread::sleep(tickIntervalMs);
             }
-            return stop() ? 0 : 2;
+            return stopHosted();
         } catch (const Failure& failure) {
             std::cerr << "[server] " << failure.message << std::endl;
             return 2;
@@ -376,7 +467,8 @@ int main(int argc, char* argv[]) {
             const auto uptimeSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
             std::cout << "[server] tick=" << world.CurrentTick() << " uptime=" << uptimeSeconds << "s" << std::endl;
         }
+        hosted.writer.Heartbeat(hosted.port, hosted.world, world.CurrentTick());
         juce::Thread::sleep(tickIntervalMs);
     }
-    return stop() ? 0 : 2;
+    return stopHosted();
 }

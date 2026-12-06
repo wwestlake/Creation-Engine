@@ -218,6 +218,13 @@ add_test(NAME creation_engine_persistence_smoke COMMAND CreationEnginePersistenc
 add_test(NAME creation_engine_sqlite_conformance
     COMMAND CreationEnginePersistenceSmoke --sqlite "${CMAKE_CURRENT_BINARY_DIR}/Testing")
 
+add_executable(CreationEngineApplicationStoreSmoke tests/ApplicationStoreSmoke.cpp)
+target_compile_definitions(CreationEngineApplicationStoreSmoke PRIVATE CE_APPLICATION_STORE_SQLITE=1)
+target_link_libraries(CreationEngineApplicationStoreSmoke PRIVATE engine_sqlite_persistence Threads::Threads)
+add_test(NAME creation_engine_application_store COMMAND CreationEngineApplicationStoreSmoke)
+add_test(NAME creation_engine_application_store_sqlite
+    COMMAND CreationEngineApplicationStoreSmoke --sqlite "${CMAKE_CURRENT_BINARY_DIR}/Testing")
+
 add_executable(CreationEngineSQLiteRecovery tests/SQLitePersistenceRecovery.cpp)
 target_link_libraries(CreationEngineSQLiteRecovery PRIVATE engine_sqlite_persistence djehuti_sqlite Threads::Threads)
 add_test(NAME creation_engine_sqlite_recovery
@@ -335,6 +342,18 @@ add_library(engine_material_assets STATIC Source/Material/MaterialAssets.cpp Sou
 target_include_directories(engine_material_assets PUBLIC Source)
 target_compile_definitions(engine_material_assets PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
 target_link_libraries(engine_material_assets PUBLIC creation_suite_material_system creation_suite_asset_system node_system ZLIB::ZLIB juce::juce_core)
+
+# Hosting a local dedicated server as a detached process the client configures, launches, monitors and terminates
+# (Source/Hosting/LocalServerHost.h). juce_core only: the Editor, the Player and the Server (status writer) all link it.
+add_library(engine_local_server_host STATIC Source/Hosting/LocalServerHost.cpp Source/Hosting/LocalServerProcess.cpp)
+target_include_directories(engine_local_server_host PUBLIC Source)
+target_compile_definitions(engine_local_server_host PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(engine_local_server_host PUBLIC ZLIB::ZLIB juce::juce_core)
+
+add_executable(CreationEngineLocalServerHostSmoke tests/LocalServerHostSmoke.cpp)
+target_link_libraries(CreationEngineLocalServerHostSmoke PRIVATE engine_local_server_host)
+add_test(NAME creation_engine_local_server_host COMMAND CreationEngineLocalServerHostSmoke)
+set_tests_properties(creation_engine_local_server_host PROPERTIES TIMEOUT 60)
 
 set(creation_engine_game_ui_model
     Source/GameUi/GameUiDefinition.cpp
@@ -627,6 +646,7 @@ if (CREATION_ENGINE_HAS_OPENXR)
 endif()
 
 target_link_libraries(CreationEngineEditor PRIVATE
+    engine_local_server_host
     engine_developer_api
     engine_deployment_common
     engine_material_assets
@@ -1121,6 +1141,9 @@ target_compile_definitions(CreationEngineServer PRIVATE
 )
 
 target_link_libraries(CreationEngineServer PRIVATE
+    engine_local_server_host
+    engine_sqlite_persistence
+    engine_rocksdb_persistence
     enet
     engine_developer_api
     engine_deployment_common
@@ -1186,7 +1209,8 @@ if(WIN32)
         JUCE_APPLICATION_NAME_STRING="DjehutiGamePlayer"
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:CreationEnginePlayer,JUCE_VERSION>")
     target_link_libraries(CreationEnginePlayer PRIVATE
-        engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
+        engine_local_server_host engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
+        engine_sqlite_persistence engine_rocksdb_persistence
         node_system node_library_loader creation_suite_material_system creation_suite_asset_system
         creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB
         juce::juce_gui_extra juce::juce_opengl juce::juce_cryptography juce::juce_audio_basics

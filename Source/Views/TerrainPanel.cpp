@@ -190,7 +190,7 @@ void TerrainPanel::RefreshLists()
     if (session == nullptr || !session->isValid()) { materials_.setSelectedId(1, juce::dontSendNotification); return; }
     int id = 2;
     for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::material}))
-        if (descriptor.mediaType == material::mediaType) {
+        if (material::IsMaterialGraphAsset(descriptor)) {
             materials_.addItem(descriptor.displayName, id++);
             if (descriptor.displayName == editor_.Material()) materials_.setSelectedId(id - 1, juce::dontSendNotification);
         }

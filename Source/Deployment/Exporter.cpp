@@ -294,6 +294,12 @@ struct Discovery {
             for (const auto& descriptor : resources.catalog->assets)
                 if ((descriptor.logicalPath.startsWith(gameRoot) || descriptor.logicalPath.startsWith(codeRoot)) &&
                     !PrivatePath(descriptor.logicalPath) && !asset(&descriptor,error)) return false;
+        // Registered audio assets are exported wherever their publisher stored them (Djehuti Station renders outside the game
+        // roots). Scripts name them at run time by asset:<id>, which no static scan can see, so every registered audio asset
+        // of the project travels with the game.
+        if (resources.catalog)
+            for (const auto& descriptor : resources.catalog->query({creation::assets::AssetKind::audio}))
+                if (!PrivatePath(descriptor.logicalPath) && !asset(&descriptor,error)) return false;
         // Material graphs are exported with every texture they reference. A graph whose reference does not resolve would ship a
         // material that cannot render, so it stops the export and says which material and which reference.
         {

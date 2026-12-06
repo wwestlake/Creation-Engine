@@ -117,17 +117,20 @@ void MaterialGraphPanel::refreshLists()
     savedMaterials_.clear(juce::dontSendNotification);
     textureAssets_.clear(juce::dontSendNotification);
     savedMaterialPaths_.clear();
+    savedMaterialAssets_.clear();
     textureAssetReferences_.clear();
     auto* session = host_.session ? host_.session() : nullptr;
     if (session == nullptr || !session->isValid()) return;
     int id = 1;
     for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::material})) {
-        if (descriptor.mediaType != material::mediaType) continue;
+        if (!material::IsMaterialGraphAsset(descriptor)) continue;
         savedMaterials_.addItem(descriptor.displayName, id++);
         savedMaterialPaths_.push_back(descriptor.logicalPath);
+        savedMaterialAssets_.push_back(descriptor);
     }
     id = 1;
     for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::texture})) {
+        if (!material::IsImageTextureAsset(descriptor)) continue; // a texture set is not an image a slot can sample
         textureAssets_.addItem(descriptor.displayName, id++);
         textureAssetReferences_.push_back(material::MakeAssetReference((descriptor.versionId.isEmpty() ? descriptor.id : descriptor.versionId).toStdString()));
     }
@@ -160,7 +163,7 @@ void MaterialGraphPanel::openSelected()
     juce::String name;
     std::string graphText, error;
     std::unique_ptr<node_system::Graph> loaded;
-    if (!material::DecodeMaterialDocument(bytes, name, graphText, loaded, error)) {
+    if (!material::DecodeMaterialAsset(savedMaterialAssets_[static_cast<std::size_t>(index)], bytes, name, graphText, loaded, error)) {
         Report(juce::String(error), 0xffff6b6b);
         return;
     }
