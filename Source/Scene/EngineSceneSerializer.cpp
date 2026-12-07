@@ -15,12 +15,14 @@ namespace
 {
 // Compact surface encodings for replication, by mesh. A mesh is immutable once installed, so its encoding is made once and
 // reused for every snapshot while the mesh is alive; entries for meshes that are gone are pruned as the cache grows.
+struct CompactEntry { std::weak_ptr<const GeometryData> mesh; juce::ValueTree encoded; };
+std::mutex compactMutex;
+std::unordered_map<const GeometryData*, CompactEntry> compactCache;
+
 juce::ValueTree CompactSurface(const Geometry& geometry)
 {
-    struct Entry { std::weak_ptr<const GeometryData> mesh; juce::ValueTree encoded; };
-    static std::mutex mutex;
-    static std::unordered_map<const GeometryData*, Entry> cache;
-    std::lock_guard lock(mutex);
+    auto& cache = compactCache;
+    std::lock_guard lock(compactMutex);
     const auto found = cache.find(geometry.get());
     if (found != cache.end() && !found->second.mesh.expired()) return found->second.encoded.createCopy();
     auto encoded = WriteGeometry("GeneratedSurface", *geometry, GeometryEncoding::compact);
@@ -29,7 +31,7 @@ juce::ValueTree CompactSurface(const Geometry& geometry)
     encoded.setProperty("encoding", ++serial, nullptr);
     if (cache.size() >= 4096)
         for (auto it = cache.begin(); it != cache.end();) it = it->second.mesh.expired() ? cache.erase(it) : std::next(it);
-    cache.insert_or_assign(geometry.get(), Entry{geometry, encoded});
+    cache.insert_or_assign(geometry.get(), CompactEntry{geometry, encoded});
     return encoded.createCopy();
 }
 
@@ -539,6 +541,12 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
     }
     return entityNode;
 }
+void EngineSceneSerializer::releaseReplicationEncodings()
+{
+    std::lock_guard lock(compactMutex);
+    compactCache.clear();
+}
+
 juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world, SceneWriteMode mode)
 {
     std::lock_guard<std::mutex> lock(world.RegistryMutex());

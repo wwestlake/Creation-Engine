@@ -14,6 +14,8 @@ class EngineSceneSerializer final
 {
 public:
     static juce::ValueTree serializeScene(ce::engine::World& world, SceneWriteMode mode = SceneWriteMode::full);
+    // Drops the cached compact surface encodings replication snapshots reuse (a world that stops no longer needs them).
+    static void releaseReplicationEncodings();
     static bool restoreScene(ce::engine::World& world, const juce::ValueTree& state);
     // With `zones`, root entities are placed by their absolute (double) saved position into zones; without, positions are local.
     static bool appendScene(ce::engine::World& world, const juce::ValueTree& state, ce::engine::ZoneManager* zones = nullptr);

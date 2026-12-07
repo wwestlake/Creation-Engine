@@ -4,6 +4,7 @@
 #include "Physics/PhysicsComponents.h"
 #include "Physics/PhysicsWorld.h"
 #include "Scene/Components.h"
+#include "Scene/EngineSceneSerializer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -365,6 +366,8 @@ bool WorldSession::Stop()
     fieldJobs_.clear();
     geometryRequested_.clear();
     held_.clear();
+    cellWires_.clear();
+    scene::EngineSceneSerializer::releaseReplicationEncodings();
     runner_.Stop();
     if (spatial_) spatial_->Reset();
     terrain_.reset();
