@@ -1,0 +1,228 @@
+manifest "{\"name\":\"collection_ownership\",\"version\":\"0.1.0\",\"description\":\"Array and Vector ownership (FrustLang#47)\",\"entryPoints\":[],\"intendedApplications\":[\"creation-engine\"],\"requiredHostFunctions\":[{\"name\":\"host_sum\",\"description\":\"Sums a Vector<i64>.\"},{\"name\":\"host_sum_array\",\"description\":\"Sums an Array<i64, 4>.\"}]}";
+
+// Each function returns a hand-predicted value (noted beside it) and is run many times by
+// CollectionOwnershipSmoke, which checks the heap is back where it started. Collections are handed to
+// the host so the optimizer can't delete the allocations.
+extern fn host_sum(v: Vector<i64>) -> i64;
+extern fn host_sum_array(a: Array<i64, 4>) -> i64;
+
+struct Holder {
+    data: Vector<i64>,
+    tag: i64
+}
+
+// 1 + 2 + ... + n
+fn make(n: i64) -> Vector<i64> = {
+    let mut v: Vector<i64> = Vector::new();
+    for i in 1..n + 1 {
+        v.push(i);
+    };
+    v
+}
+
+fn make_array(base: i64) -> Array<i64, 4> = {
+    let mut a: Array<i64, 4> = Array::new();
+    a[0] = base;
+    a[1] = base;
+    a[2] = base;
+    a[3] = base;
+    a
+}
+
+fn total(v: Vector<i64>) -> i64 = host_sum(v)
+
+// 6: freed at block end
+pub fn scope_exit() -> i64 = {
+    let mut v: Vector<i64> = Vector::new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    host_sum(v)
+}
+
+// 4950: one Vector per iteration, each freed before the next
+pub fn loop_iterations() -> i64 = {
+    let mut acc = 0;
+    for i in 0..100 {
+        let mut v: Vector<i64> = Vector::new();
+        v.push(i);
+        acc = acc + host_sum(v);
+    };
+    acc
+}
+
+fn early(n: i64) -> i64 = {
+    let mut v: Vector<i64> = Vector::new();
+    v.push(n);
+    if n > 5 {
+        return host_sum(v) * 2;
+    };
+    host_sum(v)
+}
+
+// 17: early(7) = 14 returns early, early(3) = 3 falls through
+pub fn early_return() -> i64 = early(7) + early(3)
+
+// 16: odd i below 9 (1 + 3 + 5 + 7); continue and break free the iteration's Vector
+pub fn break_continue() -> i64 = {
+    let mut acc = 0;
+    let mut i = 0;
+    loop {
+        let mut v: Vector<i64> = Vector::new();
+        v.push(i);
+        i = i + 1;
+        if i > 9 {
+            break;
+        };
+        if (i - 1) % 2 == 0 {
+            continue;
+        };
+        acc = acc + host_sum(v);
+    };
+    acc
+}
+
+// 10: a moved Vector is freed once, by its new owner
+pub fn move_let() -> i64 = {
+    let a = make(4);
+    let b = a;
+    host_sum(b)
+}
+
+// 10: a call's result taken by a let
+pub fn returned_owned() -> i64 = {
+    let v = make(4);
+    host_sum(v)
+}
+
+// 20: temporaries passed straight to calls, freed when their statements end
+pub fn temporaries() -> i64 = {
+    make(9);
+    let x = host_sum(make(4));
+    x + total(make(4))
+}
+
+// 10: the old value is freed on assignment; x = x is a no-op
+pub fn reassign() -> i64 = {
+    let mut v = make(3);
+    v = make(2);
+    v = make(4);
+    v = v;
+    host_sum(v)
+}
+
+fn conditional(flag: bool) -> i64 = {
+    let a = make(3);
+    let r = if (flag) {
+        let b = a;
+        host_sum(b)
+    } else {
+        0
+    };
+    r
+}
+
+// 6: moved in one branch, freed by the slot in the other
+pub fn conditional_move() -> i64 = conditional(true) + conditional(false)
+
+// 10: a borrowed parameter is not freed by the callee
+pub fn borrowed_param() -> i64 = {
+    let v = make(4);
+    let a = total(v);
+    let b = total(v);
+    a + b - 10
+}
+
+// 40: Arrays own their element block the same way
+pub fn arrays() -> i64 = {
+    let a = make_array(5);
+    let mut b: Array<i64, 4> = Array::new();
+    b[0] = 5;
+    b[3] = 15;
+    host_sum_array(a) + host_sum_array(b)
+}
+
+fn pick(flag: bool) -> i64 = {
+    let v: Vector<i64> = if (flag) { make(2) } else { make(3) };
+    host_sum(v)
+}
+
+// 9: an if whose branches each make a Vector gives the let whichever ran
+pub fn if_temporaries() -> i64 = pick(true) + pick(false)
+
+fn choose(k: i64) -> i64 = {
+    let v: Vector<i64> = match (k) {
+        0 => make(1)
+        1 => make(2)
+        _ => make(3)
+    };
+    host_sum(v)
+}
+
+// 10: the same through match
+pub fn match_temporaries() -> i64 = choose(0) + choose(1) + choose(2)
+
+// 7: a block's own Vector moves out as the block's value
+pub fn block_tail() -> i64 = {
+    let v: Vector<i64> = {
+        let mut w: Vector<i64> = Vector::new();
+        w.push(7);
+        w
+    };
+    host_sum(v)
+}
+
+// 13: an own struct frees its Vector field when dropped; assigning the field frees the old one
+pub fn own_struct_field() -> i64 = {
+    let h: Holder = own Holder { data: make(4), tag: 0 };
+    let first = host_sum(h.data);
+    h.data = make(1);
+    first + host_sum(h.data) + 2
+}
+
+// 6: the last strong reference to a shared struct frees its Vector field
+pub fn shared_struct_field() -> i64 = {
+    let s: Holder = shared Holder { data: make(3), tag: 1 };
+    host_sum(s.data)
+}
+
+// 1: a temporary in a while condition is freed every time the condition runs
+pub fn while_condition() -> i64 = {
+    let mut count = 0;
+    while (host_sum(make(1)) > count) {
+        count = count + 1;
+    };
+    count
+}
+
+// 5: a borrow of an owned binding, made through a block
+pub fn borrow_alias() -> i64 = {
+    let a = make(2);
+    let r = { a };
+    host_sum(r) + host_sum(a) - 1
+}
+
+// 49995000: regression for FrustLang#47 - 10,000 iterations each making an Array and two Vectors (one a temporary);
+// the heap must be exactly where it started afterwards
+pub fn churn() -> i64 = {
+    let mut acc = 0;
+    for i in 0..10000 {
+        let mut a: Array<i64, 4> = Array::new();
+        a[0] = i;
+        let mut v: Vector<i64> = Vector::new();
+        v.push(host_sum_array(a));
+        acc = acc + host_sum(v) + host_sum(make(0));
+    };
+    acc
+}
+
+struct Point {
+    x: i64
+}
+
+// 1: control case - a plain struct literal is still never freed (outside FrustLang#47), so the smoke test must see one
+// unfreed allocation per run here; this proves the leak check can fail
+pub fn known_leak() -> i64 = {
+    let p = Point { x: 1 };
+    p.x
+}
