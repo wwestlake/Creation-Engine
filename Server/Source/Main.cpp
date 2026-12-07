@@ -387,7 +387,19 @@ int main(int argc, char* argv[]) {
     };
     const auto stopHosted = [&] {
         hosted.Publish(ce::hosting::ServerState::stopping, world.CurrentTick());
-        return finish(stop());
+        // How long the stop took and where (the final checkpoint's phases), so shutdown cost can be seen from the console.
+        const auto began = juce::Time::getMillisecondCounterHiRes();
+        const bool stopped = stop();
+        std::cout << "[server] stop took " << juce::roundToInt(juce::Time::getMillisecondCounterHiRes() - began) << " ms";
+        if (authority) {
+            const auto timing = authority->Diagnostics().getProperty("checkpointMillis", {});
+            std::cout << "; last checkpoint " << juce::roundToInt(static_cast<double>(timing.getProperty("total", 0.0))) << " ms (snapshot "
+                      << juce::roundToInt(static_cast<double>(timing.getProperty("snapshot", 0.0))) << ", regions "
+                      << juce::roundToInt(static_cast<double>(timing.getProperty("regions", 0.0))) << ", commit "
+                      << juce::roundToInt(static_cast<double>(timing.getProperty("commit", 0.0))) << ")";
+        }
+        std::cout << std::endl;
+        return finish(stopped);
     };
     if (config.ticks >= 0) {
         for (int i = 0; i < config.ticks; ++i) { if (authority) authority->Pump(); tick(); }

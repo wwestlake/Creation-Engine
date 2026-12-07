@@ -372,13 +372,24 @@ bool WorldSession::Stop()
 bool WorldSession::CheckpointNow()
 {
     if (!runner_.IsPlaying()) return false;
+    const auto began = Clock::now();
+    const auto since = [](Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); };
     AssignIdentities();
     ce::gameplay::Checkpoint checkpoint{runner_.Game().id, runner_.Scene().id, world_.CurrentTick(),
         Snapshot(), players_, persistent_, {}};
+    CheckpointTiming timing;
+    timing.snapshot = since(began);
     error_.clear();
     TakeKeyedForCheckpoint(checkpoint);
+    const auto regionsBegan = Clock::now();
     if (spatial_ && !spatial_->PrepareCheckpoint(checkpoint.state, checkpoint.regions, error_)) return false;
+    timing.regions = since(regionsBegan);
+    const auto commitBegan = Clock::now();
     if (!store_.Commit(checkpoint, error_)) return false;
+    timing.commit = since(commitBegan);
+    timing.total = since(began);
+    timing.slowest = std::max(checkpointTiming_.slowest, timing.total);
+    checkpointTiming_ = timing;
     for (const auto& [key, array] : checkpoint.keyed) dirtyKeyed_.erase(key);
     for (const auto& key : checkpoint.erased) erasedKeyed_.erase(key);
     if (spatial_) spatial_->CheckpointCommitted(checkpoint.regions);
@@ -1076,6 +1087,8 @@ Message WorldSession::Diagnostics() const
     }
     auto diagnostics = Object({{"worldId", store_.Settings().worldId}, {"port", Port()}, {"clients", Message(std::move(clients))},
         {"provider", store_.Settings().provider}, {"revision", count(store_.Revision())}, {"checkpoints", count(checkpoints_)},
+        {"checkpointMillis", Object({{"snapshot", checkpointTiming_.snapshot}, {"regions", checkpointTiming_.regions},
+                                     {"commit", checkpointTiming_.commit}, {"total", checkpointTiming_.total}, {"slowest", checkpointTiming_.slowest}})},
         {"rejected", count(rejected_)}, {"syncFailures", count(syncFailures_)}, {"error", error_},
         {"sentPackets", count(transport.sentPackets)}, {"receivedPackets", count(transport.receivedPackets)},
         {"sentBytes", count(transport.sentBytes)}, {"receivedBytes", count(transport.receivedBytes)},

@@ -225,6 +225,8 @@ private:
     juce::ValueTree fetchedScene_;
     std::int64_t nextBaseline_ = 1;
     std::uint64_t lastCheckpointTick_ = 0, rejected_ = 0, syncFailures_ = 0, checkpoints_ = 0;
+    // Where the last checkpoint's time went (milliseconds): taking the world snapshot, preparing spatial regions, committing.
+    struct CheckpointTiming { double snapshot = 0.0, regions = 0.0, commit = 0.0, total = 0.0, slowest = 0.0; } checkpointTiming_;
     std::uint64_t maxTickMicros_ = 0, tickCount_ = 0, totalTickMicros_ = 0;
 };
 } // namespace ce::gameplay
