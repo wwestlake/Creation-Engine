@@ -136,6 +136,7 @@ private:
         // The region cells (content hash) of the last synchronization queued for this client: a later one sends only the
         // cells that changed and tells the client to keep the rest.
         std::map<juce::String, std::uint64_t> sentCells;
+        std::size_t lastCellsSent = 0, lastCellsKept = 0;
         Clock::time_point spatialDeadline{};
         std::uint64_t spatialGeneration = 0;
         // The frame this client's poses are relative to; moved (with a full resynchronization) when the player has walked far from it.
@@ -252,6 +253,11 @@ private:
     struct CheckpointTiming { double snapshot = 0.0, regions = 0.0, commit = 0.0, total = 0.0, slowest = 0.0; } checkpointTiming_;
     std::uint64_t maxTickMicros_ = 0, tickCount_ = 0, totalTickMicros_ = 0;
     std::uint64_t spatialSyncs_ = 0, spatialCellsSent_ = 0, spatialCellsKept_ = 0;
+    // The replicated form of each region cell as last built: its fingerprint, wire, content hash and revision.
+    struct CellWire { std::uint64_t fingerprint = 0, hash = 0, revision = 0; std::string wire; };
+    std::map<juce::String, CellWire> cellWires_;
+    std::uint64_t cellRevision_ = 0;
+    std::uint64_t snapshotMaxMicros_ = 0, baselineMaxMicros_ = 0; // replication snapshot; one client's synchronization (with it)
     // Where tick time goes: inputs and geometry requests, the simulation step (physics, hooks, requests), spatial residency
     // and job deliveries, checkpoints, and publishing to clients. Maximum and total microseconds of each.
     enum TickPhase { phaseGeometry, phaseSimulate, phaseSpatial, phaseCheckpoint, phasePublish, tickPhases };

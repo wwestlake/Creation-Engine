@@ -24,6 +24,9 @@ juce::ValueTree CompactSurface(const Geometry& geometry)
     const auto found = cache.find(geometry.get());
     if (found != cache.end() && !found->second.mesh.expired()) return found->second.encoded.createCopy();
     auto encoded = WriteGeometry("GeneratedSurface", *geometry, GeometryEncoding::compact);
+    // A serial that is never reused names this encoding, so replication can recognise it without reading its bytes.
+    static juce::int64 serial = 0;
+    encoded.setProperty("encoding", ++serial, nullptr);
     if (cache.size() >= 4096)
         for (auto it = cache.begin(); it != cache.end();) it = it->second.mesh.expired() ? cache.erase(it) : std::next(it);
     cache.insert_or_assign(geometry.get(), Entry{geometry, encoded});

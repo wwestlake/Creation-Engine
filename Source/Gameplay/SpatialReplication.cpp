@@ -11,6 +11,25 @@ Message IntegerWire(std::int64_t value) { return Message(static_cast<juce::int64
 
 // A region cell is its entity documents only. Poses change every tick and travel in their own part sequence ("poses"), so a
 // cell whose entities did not change keeps its content hash and the client keeps its copy of it.
+// A fingerprint of a cell's entity documents that does not read mesh payloads: a compact surface carries the serial of its
+// encoding (scene::CompactSurface), which identifies its bytes. Equal fingerprints mean an equal cell, so its wire is reused.
+std::uint64_t Fingerprint(const juce::ValueTree& tree, std::uint64_t hash = 14695981039346656037ull)
+{
+    const auto mix = [&hash](const juce::String& text) {
+        for (auto p = text.getCharPointer(); !p.isEmpty(); ++p) { hash ^= static_cast<std::uint64_t>(*p); hash *= 1099511628211ull; }
+        hash ^= 0xff; hash *= 1099511628211ull;
+    };
+    mix(tree.getType().toString());
+    const bool encoded = tree.hasProperty("encoding");
+    for (int i = 0; i < tree.getNumProperties(); ++i) {
+        const auto name = tree.getPropertyName(i);
+        mix(name.toString());
+        if (!(encoded && name == juce::Identifier("bytes"))) mix(tree.getProperty(name).toString());
+    }
+    for (const auto child : tree) hash = Fingerprint(child, hash);
+    return hash;
+}
+
 std::string CellDocument(const juce::ValueTree& entities)
 {
     juce::ValueTree root("CreationEngineScene");
@@ -54,8 +73,16 @@ bool WorldSession::QueueSpatialBaseline(Client& client, std::int64_t base, engin
     std::map<juce::String, std::uint64_t> sent;
     juce::Array<Message> keep;
     for (const auto& [region, cell] : cells) {
-        const auto wire = CellDocument(cell);
-        const auto hash = SpatialCellHash(wire);
+        const auto print = Fingerprint(cell);
+        auto& cached = cellWires_[region];
+        if (cached.fingerprint != print || cached.wire.empty()) {
+            cached.wire = CellDocument(cell);
+            cached.hash = SpatialCellHash(cached.wire);
+            cached.fingerprint = print;
+            cached.revision = ++cellRevision_; // the cell's authoritative revision: a new one for every content change
+        }
+        const auto& wire = cached.wire;
+        const auto hash = cached.hash;
         sent.emplace(region, hash);
         if (const auto before = client.sentCells.find(region); before != client.sentCells.end() && before->second == hash) {
             keep.add(Message(juce::Array<Message>{region, SpatialCellHashText(hash)}));
@@ -72,6 +99,8 @@ bool WorldSession::QueueSpatialBaseline(Client& client, std::int64_t base, engin
         {"keep", Message(std::move(keep))}})));
     parts.push_back(Encode(Object({{"type", "spatial_end"}, {"base", IntegerWire(base)}, {"application", application}})));
     client.sentCells = std::move(sent);
+    client.lastCellsSent = cells.size() - keptCells;
+    client.lastCellsKept = keptCells;
     client.spatialGeneration = spatial_->Generation();
     client.spatialOutput = std::move(parts);
     client.spatialDeadline = Clock::now() + std::chrono::seconds(spatialSyncSeconds(static_cast<int>(client.spatialOutput.size())));

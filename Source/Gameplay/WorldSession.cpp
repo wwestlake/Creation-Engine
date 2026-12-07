@@ -1141,6 +1141,8 @@ Message WorldSession::Diagnostics() const
                 const auto* body = zones_.BodyOfZone(zone);
                 Put(row, "zone", static_cast<int>(zone));
                 Put(row, "held", held_.contains(client.character));
+                Put(row, "cells", Object({{"held", static_cast<int>(client.sentCells.size())},
+                    {"lastSent", static_cast<int>(client.lastCellsSent)}, {"lastKept", static_cast<int>(client.lastCellsKept)}}));
                 Put(row, "absolute", vector(absolute));
                 Put(row, "frameOrigin", vector(frame.origin));
                 Put(row, "frameUp", vector(frameUp));
@@ -1175,7 +1177,8 @@ Message WorldSession::Diagnostics() const
         {"staleResults", count(staleFieldResults_)}, {"undeliveredResults", count(undeliveredFieldResults_)},
         {"heldCharacterTicks", count(heldTicks_)}}));
     Put(diagnostics, "spatialSync", Object({{"synchronizations", count(spatialSyncs_)}, {"cellsSent", count(spatialCellsSent_)},
-        {"cellsKept", count(spatialCellsKept_)}}));
+        {"cellsKept", count(spatialCellsKept_)}, {"snapshotMaxMicros", count(snapshotMaxMicros_)},
+        {"synchronizationMaxMicros", count(baselineMaxMicros_)}}));
     {
         static constexpr const char* names[] = {"geometry", "simulate", "spatial", "checkpoint", "publish"};
         auto phases = Object();

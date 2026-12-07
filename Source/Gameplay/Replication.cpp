@@ -232,6 +232,12 @@ void WorldSession::Publish(bool initialOnly)
     std::map<juce::String, engine::DVec3> absolutes;
     const auto all = CapturePoses(&absolutes);
     const auto membership = spatial_ ? spatial_->ResidentMembership() : std::map<juce::String, Region>{};
+    if (cellWires_.size() > 64) {
+        // Cells of regions that are no longer resident are forgotten; they are built again if the region returns.
+        std::set<juce::String> live{"common"};
+        for (const auto& [entity, region] : membership) { (void)entity; live.insert(RegionName(region)); }
+        for (auto it = cellWires_.begin(); it != cellWires_.end();) it = live.contains(it->first) ? std::next(it) : cellWires_.erase(it);
+    }
     juce::ValueTree document;
     const auto wireTick = Message(static_cast<juce::int64>(tick));
     const auto sharedApplication=PublishedApplication();
@@ -279,7 +285,12 @@ void WorldSession::Publish(bool initialOnly)
                 [](const auto& a, const auto& b) { return a.first == b.first; });
         const bool spatialChanged = spatial_ && client.spatialGeneration != spatial_->Generation();
         if (client.synchronize || client.baseline == 0 || structural || spatialChanged || tick - client.baselineTick >= keyframeEveryTicks) {
-            if (!document.isValid()) document = Snapshot(scene::SceneWriteMode::replication);
+            const auto syncBegan = Clock::now();
+            if (!document.isValid()) {
+                document = Snapshot(scene::SceneWriteMode::replication);
+                snapshotMaxMicros_ = std::max(snapshotMaxMicros_, static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - syncBegan).count()));
+            }
             if (client.synchronize || client.baseline == 0) client.sentCells.clear(); // a full synchronization
             auto visible = document.createCopy();
             const auto entities = visible.getChildWithName("Entities");
@@ -308,6 +319,8 @@ void WorldSession::Publish(bool initialOnly)
                 Deny(id, client, "synchronization_failed");
                 continue;
             }
+            baselineMaxMicros_ = std::max(baselineMaxMicros_, static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - syncBegan).count()));
             client.baseline = baseline;
             client.baselineTick = tick;
             client.baselinePoses = std::move(relevant);
