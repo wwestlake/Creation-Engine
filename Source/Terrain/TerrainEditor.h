@@ -99,7 +99,7 @@ public:
     [[nodiscard]] juce::var Inspect() const;
     [[nodiscard]] const engine::TerrainVolume* Volume() const noexcept { return volume_.get(); }
     // A chunk's installed state, for verification: nullptr when it has no mesh.
-    struct ChunkInfo { scene::Geometry surface, collision; int level = -1; int skirtFaces = 0; entt::entity entity = entt::null; };
+    struct ChunkInfo { scene::Geometry surface, collision; int level = -1; engine::LodSeams seams; entt::entity entity = entt::null; };
     [[nodiscard]] std::optional<ChunkInfo> ChunkAt(const engine::TerrainChunkCoord& c) const;
     [[nodiscard]] std::size_t PendingBuilds() const noexcept { return pending_; }
 
@@ -109,7 +109,7 @@ private:
         engine::TerrainChunkCoord coord;
         entt::entity entity = entt::null;
         int level = -1;
-        int skirtFaces = 0;
+        engine::LodSeams seams;
         scene::Geometry surface, collision;
         physics::PhysicsWorld::CookedCollisionPtr cooked;
         scene::TerrainChunk info;
@@ -128,7 +128,7 @@ private:
     void UpdateLod();
     void Begin(std::unique_ptr<engine::TerrainVolume> volume, const engine::LodPolicy& lod, const juce::String& material);
     void Dispatch(const engine::TerrainChunkCoord& coord);
-    void Install(Record& record, std::uint64_t serial, int level, int skirtFaces, scene::FieldGeometry&& built);
+    void Install(Record& record, std::uint64_t serial, int level, const engine::LodSeams& seams, scene::FieldGeometry&& built);
     void Reinstall(Record& record);
     void PlaceEntity(Record& record);
     void RemoveEntities();

@@ -8,8 +8,8 @@
 
 namespace ce::scene
 {
-// A meshed field chunk as the runtime and the editor install it: the visible surface (with any level-of-detail flanges), the
-// collision geometry (the surface alone, never the flanges) and the cooked collision shape. Pure and thread-safe, so a worker
+// A meshed field chunk as the runtime and the editor install it: the visible surface, the collision geometry (the same mesh:
+// level-of-detail seams are closed in it, see scalar_field_mesher.h) and the cooked collision shape. Pure and thread-safe, so a worker
 // runs it. Shared by the authoritative field path (engine_field_mesh) and the editor's terrain tools, so both build exactly the
 // same geometry from the same chunk.
 struct FieldGeometry
@@ -19,8 +19,7 @@ struct FieldGeometry
     Geometry collision;
     physics::PhysicsWorld::CookedCollisionPtr cooked;
     std::size_t vertices = 0;
-    std::size_t surfaceTriangles = 0;                    // the ground itself
-    std::size_t flangeTriangles = 0;                     // level-of-detail seam geometry, in `surface` only
+    std::size_t surfaceTriangles = 0;
     double meshMicros = 0.0, cookMicros = 0.0;
 };
 

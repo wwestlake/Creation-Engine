@@ -112,7 +112,7 @@ void WorldSession::BindSpatial()
                              : spatial_->SubmitSurface(juce::String(id), nullptr);
         },
         [this](const std::string& id, const std::string& material, std::vector<float>&& field, std::vector<std::uint16_t>&& materialIds,
-               std::array<int, 3> cells, double spacing, std::array<double, 3> origin, std::uint8_t skirtFaces, double skirtDepth) {
+               std::array<int, 3> cells, double spacing, std::array<double, 3> origin, const engine::LodSeams& seams) {
             if (!runner_.IsPlaying() || !Identifier(juce::String(id), 128) || material.size() > 256 || !std::isfinite(spacing)
                 || spacing <= 0.0 || spacing > 1000.0) return false;
             for (const auto value : origin) if (!std::isfinite(value)) return false;
@@ -124,7 +124,7 @@ void WorldSession::BindSpatial()
             const auto sequence = ++fieldSequence_;
             fieldJobs_[entity] = sequence;
             jobs_.Submit<FieldBuild>(0,
-                [field = std::move(field), materialIds = std::move(materialIds), cells, spacing, origin, material, skirtFaces, skirtDepth](const engine::JobCancellation& cancel) {
+                [field = std::move(field), materialIds = std::move(materialIds), cells, spacing, origin, material, seams](const engine::JobCancellation& cancel) {
                     if (cancel.Requested()) return FieldBuild{};
                     engine::FieldChunk chunk;
                     chunk.cells = cells;
@@ -132,8 +132,8 @@ void WorldSession::BindSpatial()
                     chunk.origin = origin;
                     chunk.values = field;
                     chunk.materials = materialIds;
-                    chunk.skirtFaces = skirtFaces;
-                    chunk.skirtDepth = static_cast<float>(skirtDepth);
+                    chunk.faceCoarsening = seams.faces;
+                    chunk.lineCoarsening = seams.lines;
                     return scene::BuildFieldGeometry(chunk, material);
                 },
                 [this, entity, sequence](FieldBuild&& build) {

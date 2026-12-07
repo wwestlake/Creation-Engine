@@ -23,7 +23,7 @@ bool EndsWith(const std::string& value, const std::string& suffix) { return valu
 const std::set<std::string>& SharedCapabilities()
 {
     static const std::set<std::string> names{
-        "engine_current_tick", "engine_runtime_is_server", "engine_lod_level", "engine_lod_skirt_faces", "engine_lod_skirt_depth",
+        "engine_current_tick", "engine_runtime_is_server", "engine_lod_level", "engine_lod_seams",
         "engine_entity_find_by_name", "engine_entity_find_by_instance_id", "engine_entity_instance_id", "engine_entity_list",
         "engine_entity_transform", "engine_active_game_id", "engine_active_scene_id", "engine_asset_exists",
         "engine_object_definition_count", "engine_object_definition_id", "engine_steam_mode", "engine_steam_configured_app_id", "engine_steam_status",

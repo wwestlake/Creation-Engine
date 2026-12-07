@@ -16,6 +16,7 @@
 #include <entt/entt.hpp>
 #include <creation/frust/PanicGuard.h>
 #include <creation/frust/PluginRuntime.h>
+#include "engine/terrain_lod.h"
 #include "node_system/node_library.h"
 #include "Frust/DataBridge.h"
 #include "Frust/SteamBridge.h"
@@ -132,10 +133,9 @@ public:
         std::function<bool(std::int64_t)> index;
         std::function<bool(bool)> finish;
         std::function<bool(const std::string&, bool)> remove;
-        // Volumetric chunk: (entity, material, field samples, per-sample material ids, cells per axis, spacing, origin,
-        // skirt faces, skirt depth).
+        // Volumetric chunk: (entity, material, field samples, per-sample material ids, cells per axis, spacing, origin, seams).
         std::function<bool(const std::string&, const std::string&, std::vector<float>&&, std::vector<std::uint16_t>&&,
-                           std::array<int, 3>, double, std::array<double, 3>, std::uint8_t, double)> fieldMesh;
+                           std::array<int, 3>, double, std::array<double, 3>, const engine::LodSeams&)> fieldMesh;
         // Whole-mesh submission: validates, copies and installs the vertices and triangle indices in one call.
         std::function<bool(const std::string&, std::int64_t, const std::string&, std::vector<Vertex>&&, std::vector<std::uint32_t>&&)> submit;
         // (entity, flag): the entity's generated geometry is rebuilt by the game from its own state instead of being saved.
@@ -344,14 +344,14 @@ private:
     // Meshes a sampled scalar field on a worker and installs the surface and static collision on the entity when it finishes.
     // `field` is a Vector<f32> of (cells + 4)^3 samples, x fastest; `materials` is an optional Vector<i64> of the same length
     // holding a material id per sample (pass an empty Vector for none). See engine/scalar_field_mesher.h for the layout.
-    // `skirtFaces` (bits -x +x -y +y -z +z) and `skirtDepth` hang skirts along the faces that border a chunk of another level of
-    // detail; pass 0 and 0.0 for none. See engine/terrain_lod.h.
+    // `seams` (engine_lod_seams, engine::LodSeams::Pack) gives the spacing of each face and chunk edge where the chunk borders
+    // another level of detail, so the chunks meet watertight; pass 0 where every neighbour shares the chunk's level.
     static bool fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
                           std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
-                          std::int64_t skirtFaces, double skirtDepth);
+                          std::int64_t seams);
     bool submitFieldMesh(const char* id, const char* material, std::span<const float> field, std::span<const std::int64_t> materials,
                          std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY,
-                         double originZ, std::int64_t skirtFaces, double skirtDepth);
+                         double originZ, std::int64_t seams);
     // Background jobs (see JobBindings).
     static std::int64_t jobSubmit(const char* function, const void* input, std::int64_t tag);
     static std::int64_t jobId();
@@ -365,7 +365,7 @@ private:
     static std::int64_t jobReadFloats(void* destination, std::int64_t count);
     static std::int64_t jobReadInts(void* destination, std::int64_t count);
     static bool jobFieldMesh(const char* id, const char* material, std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ,
-                             double spacing, double originX, double originY, double originZ, std::int64_t skirtFaces, double skirtDepth);
+                             double spacing, double originX, double originY, double originZ, std::int64_t seams);
     // Terrain level of detail (engine/terrain_lod.h): pure functions, exact at any absolute distance. Neighbour levels are -1
     // where nothing is loaded.
     // Authored terrain (editor only): op 0 raise, 1 lower, 2 smooth, 3 flatten, 4 paint; the brush arguments are those of
@@ -376,10 +376,9 @@ private:
     static double terrainHeight(double x, double z);
     static bool terrainLoad(const char* name, const char* material);
     static std::int64_t lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current);
-    static std::int64_t lodSkirtFaces(std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp,
-                                      std::int64_t zm, std::int64_t zp);
-    static double lodSkirtDepth(double baseSpacing, std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym,
-                                std::int64_t yp, std::int64_t zm, std::int64_t zp);
+    // A chunk's packed seams (engine::LodSeams::Pack) from its level and a Vector<i64> of 18 neighbour levels: the six face
+    // neighbours (-x +x -y +y -z +z), then the twelve edge neighbours in engine::LodEdgeNeighbours order. -1 on bad input.
+    static std::int64_t lodSeams(std::int64_t level, const void* neighbours);
     SpatialBindings spatial_;
     ObjectBindings objects_;
     ClientBindings client_;

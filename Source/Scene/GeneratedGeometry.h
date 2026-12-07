@@ -36,8 +36,8 @@ struct ReconstructibleGeometry { bool ready = false; };
 struct TerrainChunk {
     int x = 0, y = 0, z = 0;
     int level = 0;                      // level of detail this mesh was built at (0 = finest)
-    int skirtFaces = 0;                 // faces that carry a seam flange (bits -x +x -y +y -z +z)
-    std::uint32_t surfaceTriangles = 0, flangeTriangles = 0, collisionTriangles = 0;
+    std::int64_t seams = 0;             // the seam spacings it was meshed with (engine::LodSeams::Pack)
+    std::uint32_t surfaceTriangles = 0, collisionTriangles = 0;
 };
 
 } // namespace ce::scene

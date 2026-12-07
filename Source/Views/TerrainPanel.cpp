@@ -353,7 +353,7 @@ juce::String TerrainPanel::StatsText() const
     text << "Chunks: " << number(counts["meshed"]) << " meshed of " << number(counts["chunks"]) << " (" << number(counts["empty"]) << " empty)   per level:";
     if (const auto* levels = counts["chunksPerLevel"].getArray()) for (int i = 0; i < levels->size(); ++i) text << " L" << i << "=" << number((*levels)[i]);
     text << "\n";
-    text << "Triangles: surface " << number(counts["surfaceTriangles"]) << "  flanges " << number(counts["flangeTriangles"]) << "  collision "
+    text << "Triangles: surface " << number(counts["surfaceTriangles"]) << "  collision "
          << number(counts["collisionTriangles"]) << "  vertices " << number(counts["vertices"]) << "\n";
     text << "Build: last mesh " << juce::String(static_cast<double>(timing["lastMeshMicros"]) / 1000.0, 1) << " ms, mean " << juce::String(static_cast<double>(timing["meanMeshMicros"]) / 1000.0, 1)
          << " ms, max " << juce::String(static_cast<double>(timing["maxMeshMicros"]) / 1000.0, 1) << " ms, last cook " << juce::String(static_cast<double>(timing["lastCookMicros"]) / 1000.0, 1) << " ms\n";

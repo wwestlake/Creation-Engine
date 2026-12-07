@@ -147,8 +147,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_terrain_height", reinterpret_cast<void*>(&EngineFrustHost::terrainHeight));
     runtime.registerHostFunction("engine_terrain_load", reinterpret_cast<void*>(&EngineFrustHost::terrainLoad));
     runtime.registerHostFunction("engine_lod_level", reinterpret_cast<void*>(&EngineFrustHost::lodLevel));
-    runtime.registerHostFunction("engine_lod_skirt_faces", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtFaces));
-    runtime.registerHostFunction("engine_lod_skirt_depth", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtDepth));
+    runtime.registerHostFunction("engine_lod_seams", reinterpret_cast<void*>(&EngineFrustHost::lodSeams));
     runtime.registerHostFunction("engine_current_tick", reinterpret_cast<void*>(&EngineFrustHost::currentTick));
     runtime.registerHostFunction("engine_runtime_is_server", reinterpret_cast<void*>(&EngineFrustHost::runtimeIsServer));
     runtime.registerHostFunction("engine_first_transform_entity", reinterpret_cast<void*>(&EngineFrustHost::firstTransformEntity));
@@ -1079,18 +1078,18 @@ bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const ch
 }
 bool EngineFrustHost::fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
                                 std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
-                                std::int64_t skirtFaces, double skirtDepth)
+                                std::int64_t seams)
 {
     auto* host = callbackHost();
     if (!host) return false;
     const auto samples = ReadVector<float>(field);
     const auto ids = ReadVector<std::int64_t>(materials);
     if (!samples || !ids) return false;
-    return host->submitFieldMesh(id, material, *samples, *ids, cellsX, cellsY, cellsZ, spacing, originX, originY, originZ, skirtFaces, skirtDepth);
+    return host->submitFieldMesh(id, material, *samples, *ids, cellsX, cellsY, cellsZ, spacing, originX, originY, originZ, seams);
 }
 bool EngineFrustHost::submitFieldMesh(const char* id, const char* material, std::span<const float> samples, std::span<const std::int64_t> ids,
                                       std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX,
-                                      double originY, double originZ, std::int64_t skirtFaces, double skirtDepth)
+                                      double originY, double originZ, std::int64_t seams)
 {
     if (!id || !material || !spatial_.fieldMesh || (!ids.empty() && ids.size() != samples.size())) return false;
     std::vector<std::uint16_t> copiedIds;
@@ -1102,9 +1101,9 @@ bool EngineFrustHost::submitFieldMesh(const char* id, const char* material, std:
     const auto axis = [](std::int64_t cells) { return cells >= 1 && cells <= 64 ? static_cast<int>(cells) : 0; };
     const std::array<int, 3> cells{axis(cellsX), axis(cellsY), axis(cellsZ)};
     if (cells[0] == 0 || cells[1] == 0 || cells[2] == 0) return false;
-    if (skirtFaces < 0 || skirtFaces > 63 || !std::isfinite(skirtDepth) || skirtDepth < 0.0 || skirtDepth > 1.0e6) return false;
+    if (seams < 0 || seams >= (std::int64_t{1} << 54)) return false;
     return spatial_.fieldMesh(id, material, std::vector<float>(samples.begin(), samples.end()), std::move(copiedIds), cells,
-                              spacing, {originX, originY, originZ}, static_cast<std::uint8_t>(skirtFaces), skirtDepth);
+                              spacing, {originX, originY, originZ}, engine::LodSeams::Unpack(seams));
 }
 
 // Background jobs ------------------------------------------------------------------------------------------------------
@@ -1250,21 +1249,13 @@ std::int64_t EngineFrustHost::jobReadInts(void* destination, std::int64_t count)
     return static_cast<std::int64_t>(values.size());
 }
 bool EngineFrustHost::jobFieldMesh(const char* id, const char* material, std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ,
-                                   double spacing, double originX, double originY, double originZ, std::int64_t skirtFaces, double skirtDepth)
+                                   double spacing, double originX, double originY, double originZ, std::int64_t seams)
 {
     auto* host = callbackHost();
     if (!host || !host->doneJob_) return false;
     return host->submitFieldMesh(id, material, host->doneJob_->floats, host->doneJob_->ints, cellsX, cellsY, cellsZ, spacing,
-                                 originX, originY, originZ, skirtFaces, skirtDepth);
+                                 originX, originY, originZ, seams);
 }
-namespace
-{
-engine::LodNeighbours LodNeighboursOf(std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp, std::int64_t zm, std::int64_t zp)
-{
-    const auto level = [](std::int64_t v) { return v < 0 ? -1 : static_cast<int>(std::min<std::int64_t>(v, 16)); };
-    return {level(xm), level(xp), level(ym), level(yp), level(zm), level(zp)};
-}
-} // namespace
 bool EngineFrustHost::terrainEdit(std::int64_t op, double x, double y, double z, double radius, double strength, std::int64_t material)
 {
     auto* host = callbackHost();
@@ -1293,16 +1284,16 @@ std::int64_t EngineFrustHost::lodLevel(double distance, double baseDistance, std
     policy.hysteresis = hysteresis;
     return engine::SelectLodLevel(policy, std::isfinite(distance) ? std::max(distance, 0.0) : 0.0, static_cast<int>(std::clamp<std::int64_t>(current, -1, 16)));
 }
-std::int64_t EngineFrustHost::lodSkirtFaces(std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp,
-                                            std::int64_t zm, std::int64_t zp)
+std::int64_t EngineFrustHost::lodSeams(std::int64_t level, const void* neighbours)
 {
-    return engine::LodSkirtFaces(static_cast<int>(std::clamp<std::int64_t>(level, 0, 16)), LodNeighboursOf(xm, xp, ym, yp, zm, zp));
-}
-double EngineFrustHost::lodSkirtDepth(double baseSpacing, std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym,
-                                      std::int64_t yp, std::int64_t zm, std::int64_t zp)
-{
-    return engine::LodSkirtDepth(std::isfinite(baseSpacing) ? baseSpacing : 1.0, static_cast<int>(std::clamp<std::int64_t>(level, 0, 16)),
-                                 LodNeighboursOf(xm, xp, ym, yp, zm, zp));
+    const auto levels = ReadVector<std::int64_t>(neighbours);
+    if (!levels || levels->size() != 18) return -1;
+    const auto clampLevel = [](std::int64_t v) { return v < 0 ? -1 : static_cast<int>(std::min<std::int64_t>(v, 16)); };
+    engine::LodNeighbours faces;
+    engine::LodEdgeNeighbours edges;
+    for (int i = 0; i < 6; ++i) faces[i] = clampLevel((*levels)[i]);
+    for (int i = 0; i < 12; ++i) edges[i] = clampLevel((*levels)[6 + i]);
+    return engine::LodSeamsFor(static_cast<int>(std::clamp<std::int64_t>(level, 0, 16)), faces, edges).Pack();
 }
 bool EngineFrustHost::geometryRemove(const char* id, bool collision)
 {

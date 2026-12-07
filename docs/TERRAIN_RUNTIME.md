@@ -17,7 +17,7 @@ Terrain panel ──save──▶ terrain asset (the volume)  ──────
 `terrain::BakeTerrain` (`Source/Terrain/TerrainBake.h`) meshes every chunk of a `TerrainVolume` at the finest level and creates, in a scene's world:
 
 - one entity per chunk (16 for the demonstration terrain), named `Terrain chunk x y z`, instance id `terrain-x-y-z`, placed at the chunk's origin;
-- on a chunk with ground: `GeneratedSurface` (with the per-vertex geological blend and the material graph asset's name), `GeneratedCollider` (the surface, no flanges: every baked chunk is the same level), and a static `RigidBodyComponent` plus `ColliderComponent`, which is what makes the physics world create a body from the generated shape;
+- on a chunk with ground: `GeneratedSurface` (with the per-vertex geological blend and the material graph asset's name), `GeneratedCollider` (the same mesh as the surface), and a static `RigidBodyComponent` plus `ColliderComponent`, which is what makes the physics world create a body from the generated shape;
 - on every chunk, the `RuntimeCreated` mark: the spatial service replaces geometry only on runtime-managed entities, and an authoritative edit has to replace it. A chunk with no ground yet still gets its entity, so an edit that raises ground into it has something to fill.
 
 The result is ordinary scene content. The Editor, the Player and the Server load it with the scene loader; the spatial world partitions it into regions, persists it in checkpoints and replicates it to clients with no terrain-specific code. The Terrain panel's tool entities are not scene content (`TERRAIN_AUTHORING.md`); the bake is what makes a terrain part of a scene.

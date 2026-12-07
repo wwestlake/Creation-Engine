@@ -118,7 +118,7 @@ void TerrainEditor::Begin(std::unique_ptr<engine::TerrainVolume> volume, const e
     const double sx = (volume_->SampleCounts()[0] - 1) * static_cast<double>(layout.spacing), sy = (volume_->SampleCounts()[1] - 1) * static_cast<double>(layout.spacing),
                  sz = (volume_->SampleCounts()[2] - 1) * static_cast<double>(layout.spacing);
     viewport_.SetFarPlane(static_cast<float>(std::clamp(std::sqrt(sx * sx + sy * sy + sz * sz) * 2.5, 100.0, 50000.0)));
-    for (const auto& c : volume_->AllChunks()) { chunks_[c].coord = c; chunks_[c].info = {c.x, c.y, c.z, 0, 0, 0, 0, 0}; }
+    for (const auto& c : volume_->AllChunks()) { chunks_[c].coord = c; chunks_[c].info = {c.x, c.y, c.z, 0, 0, 0, 0}; }
     edits_ = rejectedEdits_ = builds_ = failures_ = 0;
     lastMeshMicros_ = maxMeshMicros_ = totalMeshMicros_ = lastCookMicros_ = 0.0;
     recentMeshMicros_.clear();
@@ -250,17 +250,15 @@ void TerrainEditor::Dispatch(const engine::TerrainChunkCoord& coord)
     if (found == chunks_.end() || !volume_ || !planner_) return;
     auto& record = found->second;
     const int level = std::max(0, planner_->LevelOf(ToPlanner(coord)));
-    const auto neighbours = planner_->NeighboursOfCurrent(ToPlanner(coord));
-    const auto faces = engine::LodSkirtFaces(level, neighbours);
-    const double depth = engine::LodSkirtDepth(volume_->GetLayout().spacing, level, neighbours);
+    const auto seams = planner_->SeamsOf(ToPlanner(coord));
     auto input = std::make_shared<BuildInput>();
     if (!volume_->ExtractChunk(coord, level, input->values, input->materials, input->chunk)) {
         ++failures_;
         lastError_ = "A chunk could not be sampled at level " + juce::String(level) + ".";
         return;
     }
-    input->chunk.skirtFaces = faces;
-    input->chunk.skirtDepth = static_cast<float>(depth);
+    input->chunk.faceCoarsening = seams.faces;
+    input->chunk.lineCoarsening = seams.lines;
     const auto serial = ++record.requested;
     const auto epoch = epoch_;
     ++pending_;
@@ -269,12 +267,12 @@ void TerrainEditor::Dispatch(const engine::TerrainChunkCoord& coord)
             if (cancel.Requested()) return {};
             return scene::BuildFieldGeometry(input->chunk, material);
         },
-        [this, coord, serial, level, faces, epoch](scene::FieldGeometry&& built) {
+        [this, coord, serial, level, seams, epoch](scene::FieldGeometry&& built) {
             if (pending_ > 0) --pending_;
             if (epoch != epoch_) return;
             const auto it = chunks_.find(coord);
             if (it == chunks_.end()) return;
-            Install(it->second, serial, level, static_cast<int>(faces), std::move(built));
+            Install(it->second, serial, level, seams, std::move(built));
         },
         [this, epoch](const std::string& message) {
             if (pending_ > 0) --pending_;
@@ -284,18 +282,17 @@ void TerrainEditor::Dispatch(const engine::TerrainChunkCoord& coord)
         });
 }
 
-void TerrainEditor::Install(Record& record, std::uint64_t serial, int level, int skirtFaces, scene::FieldGeometry&& built)
+void TerrainEditor::Install(Record& record, std::uint64_t serial, int level, const engine::LodSeams& seams, scene::FieldGeometry&& built)
 {
     if (serial < record.requested) return;   // a newer build of this chunk is on its way
     record.level = level;
-    record.skirtFaces = skirtFaces;
+    record.seams = seams;
     record.surface = built.empty ? nullptr : built.surface;
     record.collision = built.empty ? nullptr : built.collision;
     record.cooked = std::move(built.cooked);
     record.meshMicros = built.meshMicros;
     record.cookMicros = built.cookMicros;
-    record.info = {record.coord.x, record.coord.y, record.coord.z, level, skirtFaces,
-                   static_cast<std::uint32_t>(built.surfaceTriangles), static_cast<std::uint32_t>(built.flangeTriangles),
+    record.info = {record.coord.x, record.coord.y, record.coord.z, level, seams.Pack(), static_cast<std::uint32_t>(built.surfaceTriangles),
                    record.collision ? static_cast<std::uint32_t>(record.collision->indices.size() / 3) : 0u};
     ++builds_;
     lastMeshMicros_ = built.meshMicros;
@@ -438,7 +435,7 @@ std::optional<TerrainEditor::ChunkInfo> TerrainEditor::ChunkAt(const engine::Ter
 {
     const auto it = chunks_.find(c);
     if (it == chunks_.end() || !it->second.surface) return std::nullopt;
-    return ChunkInfo{it->second.surface, it->second.collision, it->second.level, it->second.skirtFaces, it->second.entity};
+    return ChunkInfo{it->second.surface, it->second.collision, it->second.level, it->second.seams, it->second.entity};
 }
 
 juce::var TerrainEditor::Inspect() const
@@ -466,7 +463,7 @@ juce::var TerrainEditor::Inspect() const
     layoutObject->setProperty("fieldBytes", static_cast<juce::int64>(volume_->SampleCount() * (sizeof(float) + sizeof(std::uint16_t))));
     root->setProperty("layout", juce::var(layoutObject));
 
-    std::uint64_t surface = 0, flange = 0, collision = 0, vertices = 0;
+    std::uint64_t surface = 0, collision = 0, vertices = 0;
     int meshed = 0, empty = 0;
     int perLevel[8] = {};
     for (const auto& [coord, record] : chunks_) {
@@ -474,7 +471,6 @@ juce::var TerrainEditor::Inspect() const
         if (!record.surface) { ++empty; continue; }
         ++meshed;
         surface += record.info.surfaceTriangles;
-        flange += record.info.flangeTriangles;
         collision += record.info.collisionTriangles;
         vertices += record.surface->vertices.size();
         ++perLevel[std::clamp(record.level, 0, 7)];
@@ -484,7 +480,6 @@ juce::var TerrainEditor::Inspect() const
     counts->setProperty("meshed", meshed);
     counts->setProperty("empty", empty);
     counts->setProperty("surfaceTriangles", static_cast<juce::int64>(surface));
-    counts->setProperty("flangeTriangles", static_cast<juce::int64>(flange));
     counts->setProperty("collisionTriangles", static_cast<juce::int64>(collision));
     counts->setProperty("vertices", static_cast<juce::int64>(vertices));
     juce::Array<juce::var> levels;
