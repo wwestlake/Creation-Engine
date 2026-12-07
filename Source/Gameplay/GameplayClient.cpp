@@ -43,7 +43,9 @@ bool GameplayClient::Connect(juce::String& error)
     vrResult_=Message{}; vrPlayers_=Message{}; vrSequence_=trackingSequence_=vrTick_=0;
     vrTrackingSent_=vrReceived_={}; trackingSent_=false;
     spatialAssembly_.reset();
+    cells_.clear();
     lastSpatialParts_ = 0;
+    lastKeptCells_ = 0;
     baselinePoses_.clear();
     poses_.clear();
     previous_.clear();
@@ -359,6 +361,6 @@ Message GameplayClient::Inspect() const
     return Object({{"state", states[static_cast<int>(state_)]}, {"reason", reason_}, {"player", settings_.player},
         {"world", settings_.world}, {"scene", scene_}, {"entity", entity_}, {"base", Wire(baseline_)},
         {"tick", Wire(tick_)}, {"origin", EncodeOrigin(origin_)}, {"poses", EncodePoses(poses_)}, {"application", application_}, {"resultSeq", Wire(resultSequence_)},
-        {"resultOk", requestAccepted_},{"vrResult",vrResult_},{"vrPlayers",ObservedVrPlayers()}, {"spatialParts", lastSpatialParts_}, {"surfaces", Message(std::move(surfaces))}});
+        {"resultOk", requestAccepted_},{"vrResult",vrResult_},{"vrPlayers",ObservedVrPlayers()}, {"spatialParts", lastSpatialParts_}, {"keptCells", lastKeptCells_}, {"surfaces", Message(std::move(surfaces))}});
 }
 } // namespace ce::gameplay

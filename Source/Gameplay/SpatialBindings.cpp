@@ -35,6 +35,11 @@ bool ValidVertex(const Vertex& vertex)
 
 void WorldSession::BindSpatial()
 {
+    frust_.setJobBindings({[this](std::function<void()> run, std::function<void()> deliver) {
+        if (!runner_.IsPlaying()) return false;
+        jobs_.Submit(1, [run = std::move(run)](const engine::JobCancellation&) { run(); }, std::move(deliver));
+        return true;
+    }});
     if (!spatial_) return;
     frust_.setObjectBindings({
         [this](const std::string& definition, double x, double y, double z) {
@@ -116,6 +121,8 @@ void WorldSession::BindSpatial()
             if (field.size() != count || (!materialIds.empty() && materialIds.size() != count)) return false;
             for (const auto value : field) if (!std::isfinite(value)) return false;
             const juce::String entity(id);
+            const auto sequence = ++fieldSequence_;
+            fieldJobs_[entity] = sequence;
             jobs_.Submit<FieldBuild>(0,
                 [field = std::move(field), materialIds = std::move(materialIds), cells, spacing, origin, material, skirtFaces, skirtDepth](const engine::JobCancellation& cancel) {
                     if (cancel.Requested()) return FieldBuild{};
@@ -129,17 +136,33 @@ void WorldSession::BindSpatial()
                     chunk.skirtDepth = static_cast<float>(skirtDepth);
                     return scene::BuildFieldGeometry(chunk, material);
                 },
-                [this, entity](FieldBuild&& build) {
+                [this, entity, sequence](FieldBuild&& build) {
+                    // Only the entity's newest job installs; an older one finishing late would overwrite newer geometry.
+                    const auto job = fieldJobs_.find(entity);
+                    if (job == fieldJobs_.end() || job->second != sequence) { ++staleFieldResults_; return; }
+                    fieldJobs_.erase(job);
+                    // Surface and collider are installed together or not at all, so what is seen is what is walked on. A result
+                    // for an entity no longer resident is dropped: a reconstructible entity is rebuilt when it is loaded again.
+                    bool installed;
                     if (build.empty) {
-                        spatial_->SubmitSurface(entity, nullptr);
-                        spatial_->SubmitCollider(entity, nullptr, scene::GeneratedCollisionKind::staticTriangles);
-                        return;
+                        installed = spatial_->SubmitSurface(entity, nullptr)
+                            && spatial_->SubmitCollider(entity, nullptr, scene::GeneratedCollisionKind::staticTriangles);
+                    } else {
+                        scene::GeometryData surface = *build.surface, collision = *build.collision;
+                        installed = spatial_->SubmitSurface(entity, &surface);
+                        if (installed && !spatial_->SubmitCollider(entity, &collision, scene::GeneratedCollisionKind::staticTriangles,
+                                                                   std::move(build.cooked))) {
+                            spatial_->SubmitSurface(entity, nullptr);
+                            installed = false;
+                        }
                     }
-                    scene::GeometryData surface = *build.surface, collision = *build.collision;
-                    if (spatial_->SubmitSurface(entity, &surface))
-                        spatial_->SubmitCollider(entity, &collision, scene::GeneratedCollisionKind::staticTriangles, std::move(build.cooked));
+                    if (!installed) ++undeliveredFieldResults_;
                 },
-                [this](const std::string& message) { ++fieldFailures_; fieldError_ = juce::String(message); });
+                [this, entity, sequence](const std::string& message) {
+                    ++fieldFailures_;
+                    fieldError_ = juce::String(message);
+                    if (const auto job = fieldJobs_.find(entity); job != fieldJobs_.end() && job->second == sequence) fieldJobs_.erase(job);
+                });
             return true;
         },
         [this](const std::string& id, std::int64_t kind, const std::string& material,
@@ -154,6 +177,11 @@ void WorldSession::BindSpatial()
             return kind == 0 ? spatial_->SubmitSurface(juce::String(id), &data)
                 : spatial_->SubmitCollider(juce::String(id), &data,
                     kind == 1 ? scene::GeneratedCollisionKind::staticTriangles : scene::GeneratedCollisionKind::dynamicConvex);
+        },
+        [this](const std::string& id, bool reconstructible) {
+            if (!runner_.IsPlaying() || !spatial_->SetReconstructible(juce::String(id), reconstructible)) return false;
+            if (reconstructible) geometryRequested_.try_emplace(juce::String(id), world_.CurrentTick());
+            return true;
         }
     });
 }
@@ -207,7 +235,7 @@ void WorldSession::UpdateSpatial(bool waitForPreparation)
         if (const auto position = PlayerAbsolute(players_.at(client.identity.playerId).entityId)) anchors.push_back(*position);
     }
     spatial_->Update(anchors, {
-        [this] { return Snapshot(); },
+        [this] { return Snapshot(scene::SceneWriteMode::persistent); },
         [this](const juce::ValueTree& document) {
             RestoreBodyMotion(document);
             TerrainRegionLoaded(document);

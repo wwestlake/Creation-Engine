@@ -98,9 +98,9 @@ void WorldSession::AssignIdentities()
     }
 }
 
-juce::ValueTree WorldSession::Snapshot() const
+juce::ValueTree WorldSession::Snapshot(scene::SceneWriteMode mode) const
 {
-    auto document = scene::EngineSceneSerializer::serializeScene(world_);
+    auto document = scene::EngineSceneSerializer::serializeScene(world_, mode);
     std::vector<std::pair<std::int64_t, juce::String>> bodies;
     {
         std::lock_guard lock(world_.RegistryMutex());
@@ -279,7 +279,8 @@ void WorldSession::Publish(bool initialOnly)
                 [](const auto& a, const auto& b) { return a.first == b.first; });
         const bool spatialChanged = spatial_ && client.spatialGeneration != spatial_->Generation();
         if (client.synchronize || client.baseline == 0 || structural || spatialChanged || tick - client.baselineTick >= keyframeEveryTicks) {
-            if (!document.isValid()) document = Snapshot();
+            if (!document.isValid()) document = Snapshot(scene::SceneWriteMode::replication);
+            if (client.synchronize || client.baseline == 0) client.sentCells.clear(); // a full synchronization
             auto visible = document.createCopy();
             const auto entities = visible.getChildWithName("Entities");
             for (int i = entities.getNumChildren() - 1; i >= 0; --i) {

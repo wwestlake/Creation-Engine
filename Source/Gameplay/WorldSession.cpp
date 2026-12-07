@@ -361,6 +361,10 @@ bool WorldSession::Stop()
     }
     transport_.Flush();
     clients_.clear();
+    frust_.cancelGameJobs();
+    fieldJobs_.clear();
+    geometryRequested_.clear();
+    held_.clear();
     runner_.Stop();
     if (spatial_) spatial_->Reset();
     terrain_.reset();
@@ -376,7 +380,7 @@ bool WorldSession::CheckpointNow()
     const auto since = [](Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); };
     AssignIdentities();
     ce::gameplay::Checkpoint checkpoint{runner_.Game().id, runner_.Scene().id, world_.CurrentTick(),
-        Snapshot(), players_, persistent_, {}};
+        Snapshot(scene::SceneWriteMode::persistent), players_, persistent_, {}};
     CheckpointTiming timing;
     timing.snapshot = since(began);
     error_.clear();
@@ -706,6 +710,52 @@ void WorldSession::Dispatch(const char* event, const juce::String& player, const
     frust_.gameplayEvent(Handle(handle), event, static_cast<std::int64_t>(world_.CurrentTick()));
 }
 
+std::set<std::int64_t> WorldSession::RequestGeometry()
+{
+    struct Missing { juce::String id; double distance; engine::DVec3 position; };
+    std::vector<Missing> missing;
+    std::vector<std::pair<std::int64_t, engine::DVec3>> characters;
+    const auto tick = world_.CurrentTick();
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        const auto& registry = world_.Registry();
+        for (const auto& input : characterInputs_) {
+            const auto entity = static_cast<entt::entity>(static_cast<std::uint32_t>(input.handle));
+            if (registry.valid(entity)) characters.emplace_back(input.handle, engine::ZoneManager::PositionOf(zones_, registry, entity));
+        }
+        const auto view = registry.view<const scene::ReconstructibleGeometry, const scene::InstanceId>();
+        for (const auto entity : view) {
+            if (view.get<const scene::ReconstructibleGeometry>(entity).ready) continue;
+            const auto position = engine::ZoneManager::PositionOf(zones_, registry, entity);
+            double nearest = std::numeric_limits<double>::max();
+            for (const auto& [handle, at] : characters) { (void)handle; nearest = std::min(nearest, engine::Length(position - at)); }
+            missing.push_back({view.get<const scene::InstanceId>(entity).value, nearest, position});
+        }
+    }
+    geometryPending_ = missing.size();
+    // Requests for entities that are no longer waiting are forgotten.
+    for (auto it = geometryRequested_.begin(); it != geometryRequested_.end();)
+        it = std::any_of(missing.begin(), missing.end(), [&](const Missing& m) { return m.id == it->first; }) ? std::next(it) : geometryRequested_.erase(it);
+    std::set<std::int64_t> held;
+    for (const auto& [handle, at] : characters)
+        for (const auto& entry : missing)
+            if (engine::Length(entry.position - at) <= policy_.geometryHoldRadius) { held.insert(handle); break; }
+    std::sort(missing.begin(), missing.end(), [](const Missing& a, const Missing& b) { return a.distance < b.distance; });
+    int budget = std::max(0, policy_.geometryRequestsPerTick);
+    for (const auto& entry : missing) {
+        if (budget == 0) break;
+        if (fieldJobs_.contains(entry.id)) continue; // its geometry is being built
+        const auto asked = geometryRequested_.find(entry.id);
+        if (asked != geometryRequested_.end() && tick - asked->second < static_cast<std::uint64_t>(std::max(1, policy_.geometryRetryTicks)))
+            continue;
+        geometryRequested_[entry.id] = tick;
+        ++geometryRequests_;
+        --budget;
+        Dispatch("on_geometry_needed", {}, entry.id, {}, entry.id);
+    }
+    return held;
+}
+
 void WorldSession::BindPlayers()
 {
     const auto slots = FindSlots(world_);
@@ -968,9 +1018,14 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
 {
     if (!runner_.IsPlaying()) return;
     const auto started = Clock::now();
+    auto phase = started;
     ApplyInputs();
+    held_ = RequestGeometry();
+    heldTicks_ += held_.size();
+    TimePhase(phaseGeometry, phase);
     runner_.Tick({[&](float dt) {
         for (const auto& input : characterInputs_) {
+            if (held_.contains(input.handle)) continue; // the ground it stands on is not rebuilt yet
             physics_.UpdateCharacter(world_, input.handle, input.x, input.z, input.jump, dt);
             if (policy_.presentCharacter) policy_.presentCharacter(input.handle, input.x, input.z, dt);
         }
@@ -1012,16 +1067,29 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         }
         return true;
     }});
+    TimePhase(phaseSimulate, phase);
     UpdateSpatial();
+    TimePhase(phaseSpatial, phase);
     if (world_.CurrentTick() - lastCheckpointTick_ >= static_cast<std::uint64_t>(store_.Settings().checkpointTicks))
         CheckpointNow();
+    TimePhase(phaseCheckpoint, phase);
     Publish();
     transport_.Flush();
+    TimePhase(phasePublish, phase);
     const auto micros = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
     ++tickCount_;
     totalTickMicros_ += micros;
     maxTickMicros_ = std::max(maxTickMicros_, micros);
+}
+
+void WorldSession::TimePhase(TickPhase phase, Clock::time_point& from)
+{
+    const auto now = Clock::now();
+    const auto micros = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now - from).count());
+    phaseMaxMicros_[phase] = std::max(phaseMaxMicros_[phase], micros);
+    phaseTotalMicros_[phase] += micros;
+    from = now;
 }
 
 bool WorldSession::Send(ConnectionId id, Lane lane, const Message& message)
@@ -1072,6 +1140,7 @@ Message WorldSession::Diagnostics() const
                 const auto absolute = engine::ZoneManager::PositionOf(zones_, registry, entity);
                 const auto* body = zones_.BodyOfZone(zone);
                 Put(row, "zone", static_cast<int>(zone));
+                Put(row, "held", held_.contains(client.character));
                 Put(row, "absolute", vector(absolute));
                 Put(row, "frameOrigin", vector(frame.origin));
                 Put(row, "frameUp", vector(frameUp));
@@ -1101,6 +1170,23 @@ Message WorldSession::Diagnostics() const
         {"queued", static_cast<int>(jobs.queued)}, {"running", static_cast<int>(jobs.running)},
         {"meanRunMicros", static_cast<juce::int64>(jobs.meanRunMicros)}, {"maxRunMicros", static_cast<juce::int64>(jobs.maxRunMicros)},
         {"fieldError", fieldError_}}));
+    Put(diagnostics, "reconstruction", Object({{"pending", static_cast<int>(geometryPending_)},
+        {"outstandingJobs", static_cast<int>(fieldJobs_.size())}, {"requests", count(geometryRequests_)},
+        {"staleResults", count(staleFieldResults_)}, {"undeliveredResults", count(undeliveredFieldResults_)},
+        {"heldCharacterTicks", count(heldTicks_)}}));
+    Put(diagnostics, "spatialSync", Object({{"synchronizations", count(spatialSyncs_)}, {"cellsSent", count(spatialCellsSent_)},
+        {"cellsKept", count(spatialCellsKept_)}}));
+    {
+        static constexpr const char* names[] = {"geometry", "simulate", "spatial", "checkpoint", "publish"};
+        auto phases = Object();
+        for (int i = 0; i < tickPhases; ++i)
+            Put(phases, names[i], Object({{"max", count(phaseMaxMicros_[i])}, {"mean", count(tickCount_ == 0 ? 0 : phaseTotalMicros_[i] / tickCount_)}}));
+        Put(diagnostics, "tickPhasesMicros", phases);
+    }
+    const auto game = frust_.jobStats();
+    Put(diagnostics, "gameJobs", Object({{"submitted", count(game.submitted)}, {"delivered", count(game.delivered)},
+        {"refused", count(game.refused)}, {"faulted", count(game.faulted)}, {"cancelled", count(game.cancelled)},
+        {"outstanding", static_cast<int>(game.outstanding)}}));
     return diagnostics;
 }
 } // namespace ce::gameplay

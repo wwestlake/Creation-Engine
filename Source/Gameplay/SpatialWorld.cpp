@@ -626,6 +626,18 @@ bool SpatialWorld::SubmitSurface(const juce::String& id, scene::GeometryData* da
     return true;
 }
 
+bool SpatialWorld::SetReconstructible(const juce::String& id, bool reconstructible)
+{
+    std::lock_guard lock(world_.RegistryMutex());
+    auto& registry = world_.Registry();
+    const auto entity = Find(id);
+    if (entity == entt::null || !registry.all_of<scene::RuntimeCreated>(entity)) return false;
+    if (!reconstructible) registry.remove<scene::ReconstructibleGeometry>(entity);
+    else if (!registry.all_of<scene::ReconstructibleGeometry>(entity))
+        registry.emplace<scene::ReconstructibleGeometry>(entity, scene::ReconstructibleGeometry{registry.all_of<scene::GeneratedCollider>(entity)});
+    return true;
+}
+
 bool SpatialWorld::SubmitCollider(const juce::String& id, scene::GeometryData* data, scene::GeneratedCollisionKind kind,
                                   physics::PhysicsWorld::CookedCollisionPtr cooked)
 {
@@ -641,6 +653,11 @@ bool SpatialWorld::SubmitCollider(const juce::String& id, scene::GeometryData* d
     if (!physics_.ReplaceGeneratedCollision(world_, Handle(entity), data ? &collider : nullptr, std::move(cooked))) {
         error_ = "Jolt rejected generated collision geometry.";
         return false;
+    }
+    {
+        // The collider is installed after the surface, so it completes the entity's geometry.
+        std::lock_guard lock(world_.RegistryMutex());
+        if (auto* rebuilt = world_.Registry().try_get<scene::ReconstructibleGeometry>(entity)) rebuilt->ready = true;
     }
     ++generation_;
     ++submissions_;

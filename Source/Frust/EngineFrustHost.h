@@ -2,7 +2,11 @@
 
 #include <cstdint>
 #include <functional>
+#include <atomic>
+#include <map>
 #include <memory>
+#include <optional>
+#include <span>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -134,8 +138,27 @@ public:
                            std::array<int, 3>, double, std::array<double, 3>, std::uint8_t, double)> fieldMesh;
         // Whole-mesh submission: validates, copies and installs the vertices and triangle indices in one call.
         std::function<bool(const std::string&, std::int64_t, const std::string&, std::vector<Vertex>&&, std::vector<std::uint32_t>&&)> submit;
+        // (entity, flag): the entity's generated geometry is rebuilt by the game from its own state instead of being saved.
+        std::function<bool(const std::string&, bool)> reconstructible;
     };
     void setSpatialBindings(SpatialBindings bindings) { spatial_ = std::move(bindings); }
+
+    // Background jobs for game pods (engine_job_submit). A job runs one function of the submitting pod, `pub fn f(job: i64)
+    // -> i64`, on a worker thread. There it can read its input (engine_job_input*), write its outputs (engine_job_output_*)
+    // and use the deterministic math functions; every other host function refuses (it has no world to act on), so a job
+    // is a pure function of its input and the pod's code. Its result is delivered on the simulation thread, in submission
+    // order, to the pod's on_job_done hook, which reads it with engine_job_done_* / engine_job_read_* or meshes it
+    // directly (engine_job_field_mesh). `submit` hands the work to the session's scheduler: `run` on a worker, then
+    // `deliver` on the simulation thread.
+    struct JobBindings {
+        std::function<bool(std::function<void()> run, std::function<void()> deliver)> submit;
+    };
+    struct JobLimits { std::size_t perModule = 32, total = 128; std::int64_t inputElements = 4096; };
+    struct JobStats { std::uint64_t submitted = 0, delivered = 0, refused = 0, faulted = 0, cancelled = 0; std::size_t outstanding = 0; };
+    void setJobBindings(JobBindings bindings, JobLimits limits = {}) { jobs_ = std::move(bindings); jobLimits_ = limits; }
+    [[nodiscard]] JobStats jobStats() const;
+    // Cancels every queued game job and waits for running ones (a session stopping).
+    void cancelGameJobs() { releaseModuleJobs({}); }
 
     // Runtime objects: creating an instance of an authored object definition (its model, material, collider, behaviors and parts).
     // Destroying uses the runtime-entity destroy binding above, which takes the parts of the object with it.
@@ -298,6 +321,9 @@ private:
     static const char* runtimeKeyedId(const char* name, std::int64_t key);
     static const char* createKeyedRuntimeEntity(const char* name, std::int64_t key, double x, double y, double z, const char* behavior);
     static bool destroyRuntimeEntity(const char* id);
+    static bool setRuntimeReconstructible(const char* id, bool reconstructible);
+    // The key of an id made by engine_runtime_entity_create_keyed ("<name>.<key>"), or -1.
+    static std::int64_t runtimeEntityKey(const char* id);
     static bool moveRuntimeEntity(const char* id, double x, double y, double z);
     static bool defineBody(std::int64_t id, double x, double y, double z, double extent, double gravity);
     static std::int64_t bodyAt(double x, double y, double z);
@@ -323,6 +349,23 @@ private:
     static bool fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
                           std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
                           std::int64_t skirtFaces, double skirtDepth);
+    bool submitFieldMesh(const char* id, const char* material, std::span<const float> field, std::span<const std::int64_t> materials,
+                         std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY,
+                         double originZ, std::int64_t skirtFaces, double skirtDepth);
+    // Background jobs (see JobBindings).
+    static std::int64_t jobSubmit(const char* function, const void* input, std::int64_t tag);
+    static std::int64_t jobId();
+    static std::int64_t jobInputCount();
+    static double jobInput(std::int64_t index);
+    static bool jobOutputFloats(const void* values);
+    static bool jobOutputInts(const void* values);
+    static std::int64_t jobDoneId();
+    static std::int64_t jobDoneTag();
+    static std::int64_t jobDoneStatus();
+    static std::int64_t jobReadFloats(void* destination, std::int64_t count);
+    static std::int64_t jobReadInts(void* destination, std::int64_t count);
+    static bool jobFieldMesh(const char* id, const char* material, std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ,
+                             double spacing, double originX, double originY, double originZ, std::int64_t skirtFaces, double skirtDepth);
     // Terrain level of detail (engine/terrain_lod.h): pure functions, exact at any absolute distance. Neighbour levels are -1
     // where nothing is loaded.
     // Authored terrain (editor only): op 0 raise, 1 lower, 2 smooth, 3 flatten, 4 paint; the brush arguments are those of
@@ -546,5 +589,28 @@ private:
     std::vector<std::string> gamePlugins_; // names, in load order
     void callPluginHook(const char* hook, std::int64_t recipient, std::int64_t tick);
     void disableFaultedModule(const std::string& key, const creation::frust::InvocationFault& fault);
+
+    struct GameJob {
+        std::int64_t id = 0, tag = 0, recipient = -1, status = 0;
+        std::string module;
+        std::int64_t (*function)(std::int64_t) = nullptr;
+        std::vector<double> input;
+        std::vector<float> floats;
+        std::vector<std::int64_t> ints;
+        std::atomic<int> phase{0}; // 0 waiting, 1 running, 2 finished
+        std::atomic<bool> cancelled{false};
+        std::optional<creation::frust::InvocationFault> fault;
+    };
+    void finishJob(const std::shared_ptr<GameJob>& job);
+    // Cancels the jobs of one module (every module for an empty key) and waits for any of them still running: the module's
+    // code must not be unloaded under a worker.
+    void releaseModuleJobs(const std::string& key);
+    void unloadModule(const std::string& key);
+    JobBindings jobs_;
+    JobLimits jobLimits_;
+    JobStats jobCounts_;
+    std::map<std::int64_t, std::shared_ptr<GameJob>> gameJobs_;
+    std::int64_t nextJobId_ = 1;
+    std::shared_ptr<GameJob> doneJob_; // the job on_job_done is reporting
 };
 } // namespace ce::frust

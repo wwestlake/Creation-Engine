@@ -5,12 +5,31 @@
 #include "Physics/PhysicsComponents.h"
 #include "Render/Scene/Material.h"
 
+#include <mutex>
 #include <optional>
+#include <unordered_map>
 
 namespace ce::scene
 {
 namespace
 {
+// Compact surface encodings for replication, by mesh. A mesh is immutable once installed, so its encoding is made once and
+// reused for every snapshot while the mesh is alive; entries for meshes that are gone are pruned as the cache grows.
+juce::ValueTree CompactSurface(const Geometry& geometry)
+{
+    struct Entry { std::weak_ptr<const GeometryData> mesh; juce::ValueTree encoded; };
+    static std::mutex mutex;
+    static std::unordered_map<const GeometryData*, Entry> cache;
+    std::lock_guard lock(mutex);
+    const auto found = cache.find(geometry.get());
+    if (found != cache.end() && !found->second.mesh.expired()) return found->second.encoded.createCopy();
+    auto encoded = WriteGeometry("GeneratedSurface", *geometry, GeometryEncoding::compact);
+    if (cache.size() >= 4096)
+        for (auto it = cache.begin(); it != cache.end();) it = it->second.mesh.expired() ? cache.erase(it) : std::next(it);
+    cache.insert_or_assign(geometry.get(), Entry{geometry, encoded});
+    return encoded.createCopy();
+}
+
 struct PreparedGeometry { Geometry surface, collider; GeneratedCollisionKind kind{}; };
 
 // Geometry is decoded before the registry is locked: it is the slow part of reading an entity.
@@ -34,6 +53,8 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
     if (prepared.surface) reg.emplace<GeneratedSurface>(entity, std::move(prepared.surface));
     if (prepared.collider) reg.emplace<GeneratedCollider>(entity, std::move(prepared.collider), prepared.kind);
     if (static_cast<bool>(entityNode.getProperty("runtimeCreated", false))) reg.emplace<RuntimeCreated>(entity);
+    if (static_cast<bool>(entityNode.getProperty("reconstructible", false)))
+        reg.emplace_or_replace<ReconstructibleGeometry>(entity, ReconstructibleGeometry{reg.all_of<GeneratedSurface>(entity) || reg.all_of<GeneratedCollider>(entity)});
 
     auto nameText = entityNode.getProperty("name").toString();
     if (nameText.isNotEmpty())
@@ -273,16 +294,20 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
 }
 } // namespace
 
-juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::entity entity)
+juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::entity entity, SceneWriteMode mode)
 {
     juce::ValueTree entityNode("Entity");
     entityNode.setProperty("id", static_cast<int64_t>(entity), nullptr);
 
     if (reg.all_of<RuntimeCreated>(entity))
         entityNode.setProperty("runtimeCreated", true, nullptr);
-    if (auto* surface = reg.try_get<GeneratedSurface>(entity); surface && surface->data)
-        entityNode.addChild(WriteGeometry("GeneratedSurface", *surface->data), -1, nullptr);
-    if (auto* collider = reg.try_get<GeneratedCollider>(entity); collider && collider->data) {
+    const bool reconstructible = reg.all_of<ReconstructibleGeometry>(entity);
+    if (reconstructible) entityNode.setProperty("reconstructible", true, nullptr);
+    const bool withGeometry = !(mode == SceneWriteMode::persistent && reconstructible);
+    if (auto* surface = reg.try_get<GeneratedSurface>(entity); withGeometry && surface && surface->data)
+        entityNode.addChild(mode == SceneWriteMode::replication ? CompactSurface(surface->data)
+                                                                 : WriteGeometry("GeneratedSurface", *surface->data), -1, nullptr);
+    if (auto* collider = reg.try_get<GeneratedCollider>(entity); withGeometry && mode != SceneWriteMode::replication && collider && collider->data) {
         auto geometry = WriteGeometry("GeneratedCollider", *collider->data);
         geometry.setProperty("kind", static_cast<int>(collider->kind), nullptr);
         entityNode.addChild(geometry, -1, nullptr);
@@ -511,7 +536,7 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
     }
     return entityNode;
 }
-juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world)
+juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world, SceneWriteMode mode)
 {
     std::lock_guard<std::mutex> lock(world.RegistryMutex());
     auto& reg = world.Registry();
@@ -526,7 +551,7 @@ juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world)
         if (!reg.valid(entity) || reg.all_of<SceneRoot>(entity)) continue;
         // Terrain chunks belong to the editor's terrain tool, which rebuilds them from its volume; they are not scene content.
         if (reg.all_of<TerrainChunk>(entity)) continue;
-        entitiesNode.addChild(writeEntity(reg, entity), -1, nullptr);
+        entitiesNode.addChild(writeEntity(reg, entity, mode), -1, nullptr);
     }
 
     root.addChild(entitiesNode, -1, nullptr);
@@ -559,7 +584,7 @@ bool EngineSceneSerializer::applyEntity(entt::registry& reg, entt::entity entity
     if (const auto* old = reg.try_get<MeshAssetReference>(entity);
         old != nullptr && (old->assetId != meshAssetId || old->versionId != entityNode.getProperty("meshAssetVersionId").toString()))
         reg.remove<MeshRenderer>(entity);
-    reg.remove<GeneratedSurface, GeneratedCollider, RuntimeCreated, Name, InstanceId, Folder, SceneFlags, Transform, MeshAssetReference,
+    reg.remove<GeneratedSurface, GeneratedCollider, RuntimeCreated, ReconstructibleGeometry, Name, InstanceId, Folder, SceneFlags, Transform, MeshAssetReference,
                engine::Tint, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
     reg.remove<physics::RigidBodyComponent, physics::ColliderComponent, physics::AttachedComponent, physics::JointComponent,
                BehaviorAttachments, ObjectState, Parent>(entity);

@@ -25,6 +25,10 @@ struct GeneratedSurface { Geometry data; };
 enum class GeneratedCollisionKind { staticTriangles, dynamicConvex };
 struct GeneratedCollider { Geometry data; GeneratedCollisionKind kind; };
 struct RuntimeCreated {};
+// Generated geometry its game can rebuild from its own durable state (engine_runtime_entity_set_reconstructible). World saves
+// and region captures leave the entity's GeneratedSurface and GeneratedCollider out; after a load, `ready` is false until
+// the game installs both again (the session asks it with on_geometry_needed).
+struct ReconstructibleGeometry { bool ready = false; };
 
 // One chunk of the editor's authored terrain (Source/Terrain). The chunk's surface and collider are ordinary GeneratedSurface and
 // GeneratedCollider; this records what produced them, for the debug views and diagnostics. It marks the entity as editor tooling

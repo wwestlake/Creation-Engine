@@ -5,10 +5,12 @@
 #include "VrProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "Scene/ObjectDefinitions.h"
+#include "Scene/SceneWriteMode.h"
 #include "engine/job_scheduler.h"
 #include "engine/math.h"
 #include "engine/terrain_volume.h"
 
+#include <array>
 #include <chrono>
 #include <deque>
 #include <map>
@@ -48,6 +50,12 @@ struct SessionPolicy {
     // it cannot exceed the transport's packet limit. Any other message stays within 2 KiB.
     ArgumentLimits arguments;
     std::size_t maximumRequestBytes = 48 * 1024;
+    // Reconstructible generated geometry (engine_runtime_entity_set_reconstructible): how many entities a tick may ask their
+    // game to rebuild (nearest players first), after how many ticks an unanswered request is asked again, and how near a
+    // player (meters) an entity still waiting for its geometry holds that player's character still.
+    int geometryRequestsPerTick = 8;
+    int geometryRetryTicks = 120;
+    double geometryHoldRadius = 32.0;
 };
 
 struct Input {
@@ -125,6 +133,9 @@ private:
         bool sentTracking{};
         Message vrResult;
         std::deque<std::string> spatialOutput;
+        // The region cells (content hash) of the last synchronization queued for this client: a later one sends only the
+        // cells that changed and tells the client to keep the rest.
+        std::map<juce::String, std::uint64_t> sentCells;
         Clock::time_point spatialDeadline{};
         std::uint64_t spatialGeneration = 0;
         // The frame this client's poses are relative to; moved (with a full resynchronization) when the player has walked far from it.
@@ -181,7 +192,11 @@ private:
     std::optional<engine::DVec3> PlayerAbsolute(const juce::String& id) const;
     [[nodiscard]] std::optional<engine::DVec3> ToAbsolute(const juce::String& id, engine::Vec3 local) const;
     void AssignIdentities();
-    juce::ValueTree Snapshot() const;
+    // persistent: for a checkpoint or a region capture. replication: what clients are sent (see scene::SceneWriteMode).
+    juce::ValueTree Snapshot(scene::SceneWriteMode mode = scene::SceneWriteMode::full) const;
+    // Asks games to rebuild reconstructible geometry that is missing (on_geometry_needed), within the policy budget, and
+    // returns the characters to hold still because such geometry near them is not installed yet.
+    std::set<std::int64_t> RequestGeometry();
     void RestoreBodyMotion(const juce::ValueTree& document);
     // Poses in the authoritative coordinates narrowed to float; `absolutes` receives each entity's exact absolute position.
     Poses CapturePoses(std::map<juce::String, engine::DVec3>* absolutes = nullptr) const;
@@ -199,6 +214,14 @@ private:
     // Declared after spatial_ so it is destroyed first: queued work is dropped before the things its results would touch.
     engine::JobScheduler jobs_;
     std::uint64_t fieldFailures_ = 0;
+    // The newest field job of each entity: a result from an older job, or for an entity with no job outstanding, is stale.
+    std::map<juce::String, std::uint64_t> fieldJobs_;
+    std::uint64_t fieldSequence_ = 0, staleFieldResults_ = 0, undeliveredFieldResults_ = 0;
+    // When each entity's rebuild was last requested, and how many requests and held character-ticks there have been.
+    std::map<juce::String, std::uint64_t> geometryRequested_;
+    std::uint64_t geometryRequests_ = 0, heldTicks_ = 0;
+    std::size_t geometryPending_ = 0;
+    std::set<std::int64_t> held_;
     std::unique_ptr<engine::TerrainVolume> terrain_;
     std::string terrainName_, terrainMaterial_;
     std::vector<std::int64_t> terrainEdits_;       // 8 words per edit: op, centre xyz (double bits), radius, strength, material, reserved
@@ -228,5 +251,11 @@ private:
     // Where the last checkpoint's time went (milliseconds): taking the world snapshot, preparing spatial regions, committing.
     struct CheckpointTiming { double snapshot = 0.0, regions = 0.0, commit = 0.0, total = 0.0, slowest = 0.0; } checkpointTiming_;
     std::uint64_t maxTickMicros_ = 0, tickCount_ = 0, totalTickMicros_ = 0;
+    std::uint64_t spatialSyncs_ = 0, spatialCellsSent_ = 0, spatialCellsKept_ = 0;
+    // Where tick time goes: inputs and geometry requests, the simulation step (physics, hooks, requests), spatial residency
+    // and job deliveries, checkpoints, and publishing to clients. Maximum and total microseconds of each.
+    enum TickPhase { phaseGeometry, phaseSimulate, phaseSpatial, phaseCheckpoint, phasePublish, tickPhases };
+    std::array<std::uint64_t, tickPhases> phaseMaxMicros_{}, phaseTotalMicros_{};
+    void TimePhase(TickPhase phase, Clock::time_point& from);
 };
 } // namespace ce::gameplay

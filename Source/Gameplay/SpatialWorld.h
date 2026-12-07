@@ -72,6 +72,8 @@ public:
     bool QueueDestroy(const juce::String& entity);
     bool Transform(const juce::String& entity, engine::DVec3 position);
     bool SubmitSurface(const juce::String& entity, scene::GeometryData* data);
+    // Marks a runtime entity's generated geometry as rebuildable by its game (scene::ReconstructibleGeometry), or not.
+    bool SetReconstructible(const juce::String& entity, bool reconstructible);
     // `cooked` (optional) is collision a worker already cooked for exactly this geometry; it saves cooking on this thread.
     bool SubmitCollider(const juce::String& entity, scene::GeometryData* data, scene::GeneratedCollisionKind kind,
                         physics::PhysicsWorld::CookedCollisionPtr cooked = {});

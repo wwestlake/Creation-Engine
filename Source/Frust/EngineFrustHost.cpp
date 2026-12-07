@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <thread>
 
 #include "node_system/core_control_flow.h"
 
@@ -52,6 +53,8 @@ public:
     std::string address, membership, newEntity, instance, playerText, definitionText, dataText, sessionText;
     std::deque<std::string> keyedIds; // every keyed id returned in this callback stays valid until it returns
     bool isDraftOwner = false;
+    std::string module; // the plugin key of the code this callback runs (empty: inherited from the enclosing callback)
+    [[nodiscard]] const std::string& Module() const { return module.empty() && previous != nullptr ? previous->Module() : module; }
     static thread_local CallbackScope* current;
 
 private:
@@ -59,6 +62,11 @@ private:
 };
 
 thread_local EngineFrustHost::CallbackScope* EngineFrustHost::CallbackScope::current = nullptr;
+namespace
+{
+// The background job this worker thread is running (engine_job_input / engine_job_output_*); null elsewhere.
+thread_local struct RunningJob { std::int64_t id; const std::vector<double>* input; std::vector<float>* floats; std::vector<std::int64_t>* ints; }* runningJob = nullptr;
+} // namespace
 
 EngineFrustHost* EngineFrustHost::callbackHost() noexcept
 {
@@ -108,6 +116,20 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_runtime_entity_create_keyed", reinterpret_cast<void*>(&EngineFrustHost::createKeyedRuntimeEntity));
     runtime.registerHostFunction("engine_runtime_keyed_id", reinterpret_cast<void*>(&EngineFrustHost::runtimeKeyedId));
     runtime.registerHostFunction("engine_runtime_entity_destroy", reinterpret_cast<void*>(&EngineFrustHost::destroyRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_entity_set_reconstructible", reinterpret_cast<void*>(&EngineFrustHost::setRuntimeReconstructible));
+    runtime.registerHostFunction("engine_runtime_entity_key", reinterpret_cast<void*>(&EngineFrustHost::runtimeEntityKey));
+    runtime.registerHostFunction("engine_job_submit", reinterpret_cast<void*>(&EngineFrustHost::jobSubmit));
+    runtime.registerHostFunction("engine_job_id", reinterpret_cast<void*>(&EngineFrustHost::jobId));
+    runtime.registerHostFunction("engine_job_input_count", reinterpret_cast<void*>(&EngineFrustHost::jobInputCount));
+    runtime.registerHostFunction("engine_job_input", reinterpret_cast<void*>(&EngineFrustHost::jobInput));
+    runtime.registerHostFunction("engine_job_output_floats", reinterpret_cast<void*>(&EngineFrustHost::jobOutputFloats));
+    runtime.registerHostFunction("engine_job_output_ints", reinterpret_cast<void*>(&EngineFrustHost::jobOutputInts));
+    runtime.registerHostFunction("engine_job_done_id", reinterpret_cast<void*>(&EngineFrustHost::jobDoneId));
+    runtime.registerHostFunction("engine_job_done_tag", reinterpret_cast<void*>(&EngineFrustHost::jobDoneTag));
+    runtime.registerHostFunction("engine_job_done_status", reinterpret_cast<void*>(&EngineFrustHost::jobDoneStatus));
+    runtime.registerHostFunction("engine_job_read_floats", reinterpret_cast<void*>(&EngineFrustHost::jobReadFloats));
+    runtime.registerHostFunction("engine_job_read_ints", reinterpret_cast<void*>(&EngineFrustHost::jobReadInts));
+    runtime.registerHostFunction("engine_job_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::jobFieldMesh));
     runtime.registerHostFunction("engine_runtime_entity_move", reinterpret_cast<void*>(&EngineFrustHost::moveRuntimeEntity));
     runtime.registerHostFunction("engine_runtime_entity_position", reinterpret_cast<void*>(&EngineFrustHost::entityPosition));
     runtime.registerHostFunction("engine_body_define", reinterpret_cast<void*>(&EngineFrustHost::defineBody));
@@ -250,6 +272,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
 EngineFrustHost::~EngineFrustHost()
 {
     const CallbackScope scope(*this);
+    releaseModuleJobs({});
     runtime.unloadAll();
 }
 
@@ -351,7 +374,8 @@ void EngineFrustHost::callPluginHook(const char* hook, std::int64_t recipient, s
         const auto key = "game-plugin:" + name;
         const auto fn = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, hook));
         if (fn == nullptr) continue;
-        const CallbackScope scope(*this, recipient);
+        CallbackScope scope(*this, recipient);
+        scope.module = key;
         if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)fn(tick); })) disableFaultedModule(key, *fault);
     }
 }
@@ -371,6 +395,7 @@ void EngineFrustHost::disableFaultedModule(const std::string& key, const creatio
 {
     moduleFaults_.push_back((key.empty() ? std::string("default") : key) + ": " + fault.message);
     juce::Logger::writeToLog("FRust module '" + juce::String(key.empty() ? "default" : key) + "' disabled after a panic: " + juce::String(fault.message));
+    releaseModuleJobs(key);
     if (key.empty()) runtime.unload();
     else runtime.unload(key);
 }
@@ -519,7 +544,7 @@ void EngineFrustHost::unloadObjectBehaviors()
     const CallbackScope scope(*this);
     for (const auto& key : runtime.loadedPluginKeys()) {
         if (key.starts_with("object-behavior:") || key.starts_with("game-plugin:"))
-            runtime.unload(key);
+            unloadModule(key);
     }
     gamePlugins_.clear();
 }
@@ -889,7 +914,8 @@ void EngineFrustHost::gameplayEvent(std::int64_t recipient, const char* name, st
         const auto key = behaviorKey(pod);
         const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, name));
         if (hook == nullptr || isBehaviorPaused(entityId)) continue;
-        const CallbackScope scope(*this, entityId);
+        CallbackScope scope(*this, entityId);
+        scope.module = key;
         if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)hook(tick); })) disableFaultedModule(key, *fault);
     }
 }
@@ -932,6 +958,29 @@ const char* EngineFrustHost::createKeyedRuntimeEntity(const char* name, std::int
     const auto id = keyedId(name, key);
     if (host == nullptr || id.empty() || behavior == nullptr || !host->spatial_.create) return "";
     return CallbackScope::current->keyedIds.emplace_back(host->spatial_.create(name, x, y, z, behavior, id)).c_str();
+}
+bool EngineFrustHost::setRuntimeReconstructible(const char* id, bool reconstructible)
+{
+    auto* host = callbackHost();
+    return host && id && host->spatial_.reconstructible && host->spatial_.reconstructible(id, reconstructible);
+}
+std::int64_t EngineFrustHost::runtimeEntityKey(const char* id)
+{
+    if (id == nullptr) return -1;
+    const std::string text(id);
+    const auto dot = text.rfind('.');
+    if (dot == std::string::npos || dot == 0 || dot + 1 >= text.size() || text.size() - dot > 21) return -1;
+    std::size_t at = dot + 1;
+    const bool negative = text[at] == '-';
+    if (negative && ++at >= text.size()) return -1;
+    std::int64_t value = 0;
+    for (; at < text.size(); ++at) {
+        const char c = text[at];
+        if (c < '0' || c > '9' || value > (INT64_MAX - (c - '0')) / 10) return -1;
+        value = value * 10 + (c - '0');
+    }
+    if (keyedId(text.substr(0, dot).c_str(), negative ? -value : value) != text) return -1;
+    return negative ? -value : value;
 }
 bool EngineFrustHost::destroyRuntimeEntity(const char* id)
 {
@@ -1033,13 +1082,20 @@ bool EngineFrustHost::fieldMesh(const char* id, const char* material, const void
                                 std::int64_t skirtFaces, double skirtDepth)
 {
     auto* host = callbackHost();
-    if (!host || !id || !material || !host->spatial_.fieldMesh) return false;
+    if (!host) return false;
     const auto samples = ReadVector<float>(field);
     const auto ids = ReadVector<std::int64_t>(materials);
-    if (!samples || !ids || (!ids->empty() && ids->size() != samples->size())) return false;
+    if (!samples || !ids) return false;
+    return host->submitFieldMesh(id, material, *samples, *ids, cellsX, cellsY, cellsZ, spacing, originX, originY, originZ, skirtFaces, skirtDepth);
+}
+bool EngineFrustHost::submitFieldMesh(const char* id, const char* material, std::span<const float> samples, std::span<const std::int64_t> ids,
+                                      std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX,
+                                      double originY, double originZ, std::int64_t skirtFaces, double skirtDepth)
+{
+    if (!id || !material || !spatial_.fieldMesh || (!ids.empty() && ids.size() != samples.size())) return false;
     std::vector<std::uint16_t> copiedIds;
-    copiedIds.reserve(ids->size());
-    for (const auto value : *ids) {
+    copiedIds.reserve(ids.size());
+    for (const auto value : ids) {
         if (value < 0 || value > 65535) return false;
         copiedIds.push_back(static_cast<std::uint16_t>(value));
     }
@@ -1047,8 +1103,159 @@ bool EngineFrustHost::fieldMesh(const char* id, const char* material, const void
     const std::array<int, 3> cells{axis(cellsX), axis(cellsY), axis(cellsZ)};
     if (cells[0] == 0 || cells[1] == 0 || cells[2] == 0) return false;
     if (skirtFaces < 0 || skirtFaces > 63 || !std::isfinite(skirtDepth) || skirtDepth < 0.0 || skirtDepth > 1.0e6) return false;
-    return host->spatial_.fieldMesh(id, material, std::vector<float>(samples->begin(), samples->end()), std::move(copiedIds), cells,
-                                    spacing, {originX, originY, originZ}, static_cast<std::uint8_t>(skirtFaces), skirtDepth);
+    return spatial_.fieldMesh(id, material, std::vector<float>(samples.begin(), samples.end()), std::move(copiedIds), cells,
+                              spacing, {originX, originY, originZ}, static_cast<std::uint8_t>(skirtFaces), skirtDepth);
+}
+
+// Background jobs ------------------------------------------------------------------------------------------------------
+std::int64_t EngineFrustHost::jobSubmit(const char* function, const void* input, std::int64_t tag)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || function == nullptr) return -1;
+    const auto& module = CallbackScope::current->Module();
+    const auto values = ReadVector<double>(input, host->jobLimits_.inputElements);
+    const auto fn = module.empty() ? nullptr : reinterpret_cast<ObjectLifecycleHook>(host->runtime.getFunction(module, function));
+    std::size_t ofModule = 0;
+    for (const auto& [id, job] : host->gameJobs_) { (void)id; if (job->module == module) ++ofModule; }
+    if (!host->jobs_.submit || fn == nullptr || !values || ofModule >= host->jobLimits_.perModule
+        || host->gameJobs_.size() >= host->jobLimits_.total) {
+        ++host->jobCounts_.refused;
+        return -1;
+    }
+    auto job = std::make_shared<GameJob>();
+    job->id = host->nextJobId_++;
+    job->tag = tag;
+    job->recipient = CallbackScope::current->entity;
+    job->module = module;
+    job->function = fn;
+    job->input.assign(values->begin(), values->end());
+    const auto run = [job] {
+        // A job cancelled before it starts never runs; one that starts finishes (FRust code cannot be interrupted), and
+        // releaseModuleJobs waits for it.
+        if (job->cancelled.load()) return;
+        job->phase.store(1);
+        if (job->cancelled.load()) { job->phase.store(2); return; }
+        RunningJob running{job->id, &job->input, &job->floats, &job->ints};
+        runningJob = &running;
+        auto* const target = job.get();
+        auto fault = creation::frust::RunGuarded(target->module, [target] { target->status = target->function(target->id); });
+        runningJob = nullptr;
+        if (fault) job->fault = std::move(*fault);
+        job->phase.store(2);
+    };
+    host->gameJobs_.emplace(job->id, job);
+    if (!host->jobs_.submit(run, [host, job] { host->finishJob(job); })) {
+        host->gameJobs_.erase(job->id);
+        ++host->jobCounts_.refused;
+        return -1;
+    }
+    ++host->jobCounts_.submitted;
+    return job->id;
+}
+void EngineFrustHost::finishJob(const std::shared_ptr<GameJob>& job)
+{
+    gameJobs_.erase(job->id);
+    if (job->cancelled.load()) return;
+    if (job->fault) {
+        ++jobCounts_.faulted;
+        disableFaultedModule(job->module, *job->fault);
+        return;
+    }
+    if (!runtime.isLoaded(job->module)) return;
+    const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(job->module, "on_job_done"));
+    ++jobCounts_.delivered;
+    if (hook == nullptr) return;
+    std::int64_t recipient = -1;
+    {
+        // The submitting entity may have been unloaded meanwhile; the hook then runs without one.
+        std::lock_guard lock(world.RegistryMutex());
+        const auto entity = static_cast<entt::entity>(static_cast<std::uint32_t>(job->recipient));
+        if (job->recipient >= 0 && world.Registry().valid(entity)) recipient = job->recipient;
+    }
+    CallbackScope scope(*this, recipient);
+    scope.module = job->module;
+    doneJob_ = job;
+    const auto tick = static_cast<std::int64_t>(world.CurrentTick());
+    const auto fault = creation::frust::RunGuarded(job->module, [&] { (void)hook(tick); });
+    doneJob_.reset();
+    if (fault) disableFaultedModule(job->module, *fault);
+}
+void EngineFrustHost::releaseModuleJobs(const std::string& key)
+{
+    for (auto it = gameJobs_.begin(); it != gameJobs_.end();) {
+        if (!key.empty() && it->second->module != key) { ++it; continue; }
+        it->second->cancelled.store(true);
+        while (it->second->phase.load() == 1) std::this_thread::yield();
+        ++jobCounts_.cancelled;
+        it = gameJobs_.erase(it);
+    }
+}
+void EngineFrustHost::unloadModule(const std::string& key)
+{
+    releaseModuleJobs(key);
+    runtime.unload(key);
+}
+EngineFrustHost::JobStats EngineFrustHost::jobStats() const
+{
+    auto stats = jobCounts_;
+    stats.outstanding = gameJobs_.size();
+    return stats;
+}
+std::int64_t EngineFrustHost::jobId() { return runningJob != nullptr ? runningJob->id : -1; }
+std::int64_t EngineFrustHost::jobInputCount() { return runningJob != nullptr ? static_cast<std::int64_t>(runningJob->input->size()) : -1; }
+double EngineFrustHost::jobInput(std::int64_t index)
+{
+    return runningJob != nullptr && index >= 0 && index < static_cast<std::int64_t>(runningJob->input->size())
+        ? (*runningJob->input)[static_cast<std::size_t>(index)] : 0.0;
+}
+bool EngineFrustHost::jobOutputFloats(const void* values)
+{
+    const auto read = runningJob != nullptr ? ReadVector<float>(values) : std::nullopt;
+    if (!read) return false;
+    runningJob->floats->assign(read->begin(), read->end());
+    return true;
+}
+bool EngineFrustHost::jobOutputInts(const void* values)
+{
+    const auto read = runningJob != nullptr ? ReadVector<std::int64_t>(values) : std::nullopt;
+    if (!read) return false;
+    runningJob->ints->assign(read->begin(), read->end());
+    return true;
+}
+std::int64_t EngineFrustHost::jobDoneId() { auto* host = callbackHost(); return host && host->doneJob_ ? host->doneJob_->id : -1; }
+std::int64_t EngineFrustHost::jobDoneTag() { auto* host = callbackHost(); return host && host->doneJob_ ? host->doneJob_->tag : 0; }
+std::int64_t EngineFrustHost::jobDoneStatus() { auto* host = callbackHost(); return host && host->doneJob_ ? host->doneJob_->status : 0; }
+std::int64_t EngineFrustHost::jobReadFloats(void* destination, std::int64_t count)
+{
+    auto* host = callbackHost();
+    if (!host || !host->doneJob_) return -1;
+    const auto& values = host->doneJob_->floats;
+    if (count == 0) return static_cast<std::int64_t>(values.size());
+    const auto target = WriteArray<float>(destination, count);
+    if (!target) return -1;
+    const auto n = std::min(target->size(), values.size());
+    std::copy_n(values.begin(), n, target->begin());
+    return static_cast<std::int64_t>(values.size());
+}
+std::int64_t EngineFrustHost::jobReadInts(void* destination, std::int64_t count)
+{
+    auto* host = callbackHost();
+    if (!host || !host->doneJob_) return -1;
+    const auto& values = host->doneJob_->ints;
+    if (count == 0) return static_cast<std::int64_t>(values.size());
+    const auto target = WriteArray<std::int64_t>(destination, count);
+    if (!target) return -1;
+    const auto n = std::min(target->size(), values.size());
+    std::copy_n(values.begin(), n, target->begin());
+    return static_cast<std::int64_t>(values.size());
+}
+bool EngineFrustHost::jobFieldMesh(const char* id, const char* material, std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ,
+                                   double spacing, double originX, double originY, double originZ, std::int64_t skirtFaces, double skirtDepth)
+{
+    auto* host = callbackHost();
+    if (!host || !host->doneJob_) return false;
+    return host->submitFieldMesh(id, material, host->doneJob_->floats, host->doneJob_->ints, cellsX, cellsY, cellsZ, spacing,
+                                 originX, originY, originZ, skirtFaces, skirtDepth);
 }
 namespace
 {
@@ -1965,7 +2172,8 @@ void EngineFrustHost::invokeObjectHook(std::int64_t entityId, const std::string&
         return;
     }
 
-    const CallbackScope scope(*this, entityId);
+    CallbackScope scope(*this, entityId);
+    scope.module = key;
     const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, hookName));
     const auto fault = hook != nullptr
         ? creation::frust::RunGuarded(key, [&] { (void)hook(tick); })

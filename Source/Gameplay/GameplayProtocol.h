@@ -35,6 +35,14 @@ struct Compatibility {
 };
 
 Message Object(std::initializer_list<std::pair<const char*, Message>> fields = {});
+// Content hash of a spatial region cell (FNV-1a, 64 bit) and its wire form (16 hex digits).
+inline std::uint64_t SpatialCellHash(const std::string& bytes)
+{
+    std::uint64_t hash = 14695981039346656037ull;
+    for (const auto c : bytes) { hash ^= static_cast<unsigned char>(c); hash *= 1099511628211ull; }
+    return hash;
+}
+inline juce::String SpatialCellHashText(std::uint64_t hash) { return juce::String::toHexString(static_cast<juce::int64>(hash)).paddedLeft('0', 16); }
 Message Get(const Message& message, const char* property);
 void Put(Message& message, const char* property, Message value);
 std::optional<Message> Decode(std::string_view wire, std::size_t limit = maximumPacketBytes);
