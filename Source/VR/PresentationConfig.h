@@ -4,6 +4,30 @@
 
 namespace ce::vr
 {
+// The tunable stick-locomotion fields: catalog attribute name, member, and the accepted range (values outside are clamped).
+struct LocomotionField { const char* name; float engine::vr::GameplaySettings::* member; float low, high; };
+inline constexpr LocomotionField kLocomotionFields[]{
+    {"moveSpeed",&engine::vr::GameplaySettings::moveSpeed,0.25f,5.5f},
+    {"moveDeadzone",&engine::vr::GameplaySettings::moveDeadzone,0.0f,0.6f},
+    {"moveCurve",&engine::vr::GameplaySettings::moveCurve,1.0f,3.0f},
+    {"accelerationTime",&engine::vr::GameplaySettings::accelerationTime,0.0f,2.0f},
+    {"decelerationTime",&engine::vr::GameplaySettings::decelerationTime,0.0f,2.0f},
+    {"turnDegrees",&engine::vr::GameplaySettings::turnDegrees,10.0f,90.0f},
+    {"snapThreshold",&engine::vr::GameplaySettings::snapThreshold,0.3f,0.95f},
+    {"snapCooldown",&engine::vr::GameplaySettings::snapCooldown,0.0f,1.0f},
+    {"turnRate",&engine::vr::GameplaySettings::turnRate,15.0f,180.0f},
+    {"turnDeadzone",&engine::vr::GameplaySettings::turnDeadzone,0.0f,0.6f},
+    {"turnCurve",&engine::vr::GameplaySettings::turnCurve,1.0f,3.0f},
+};
+inline void ReadLocomotion(const juce::ValueTree& node,engine::vr::GameplaySettings& output)
+{
+    for (const auto& field : kLocomotionFields) {
+        auto& value=output.*field.member;
+        const float candidate=node.getProperty(field.name,value);
+        if (std::isfinite(candidate)) value=std::clamp(candidate,field.low,field.high);
+    }
+}
+
 inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
 {
     using namespace engine::vr;
@@ -37,9 +61,7 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
     output.replicateTracking=boolean("replicateTracking",output.replicateTracking);
     output.pointerVisible=boolean("pointerVisible",output.pointerVisible);
     output.height=number("height",output.height,0.75f,2.3f);
-    output.speed=number("speed",output.speed,0,1);
-    output.turnDegrees=number("turnDegrees",output.turnDegrees,10,90);
-    output.turnRate=number("turnRate",output.turnRate,15,180);
+    ReadLocomotion(node,output);
     output.reach=number("reach",output.reach,0.5f,8);
     output.nearReach=number("nearReach",output.nearReach,0.15f,1);
     output.travel=number("travel",output.travel,1,12);
@@ -70,7 +92,8 @@ inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
     write("seated",s.seated); write("continuous",s.continuous); write("roomScale",s.roomScale);
     write("snap",s.snap); write("teleport",s.teleportEnabled); write("haptics",s.haptics);
     write("replicateTracking",s.replicateTracking); write("pointerVisible",s.pointerVisible);
-    write("height",s.height); write("speed",s.speed); write("turnDegrees",s.turnDegrees); write("turnRate",s.turnRate);
+    write("height",s.height);
+    for (const auto& field : kLocomotionFields) write(field.name,s.*field.member);
     write("reach",s.reach); write("nearReach",s.nearReach); write("travel",s.travel); write("interactionOffset",s.interactionOffset);
     write("select",button(s.select)); write("grab",button(s.grab)); write("teleportButton",button(s.teleport));
     write("recenter",button(s.recenter));

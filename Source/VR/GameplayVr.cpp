@@ -3,6 +3,7 @@
 #include "GameUi/GameUiSession.h"
 #include "Render/ViewportComponent.h"
 #include "PresentationConfig.h"
+#include "Character/CharacterMotion.h"
 
 namespace ce::vr
 {
@@ -143,7 +144,9 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         return {};
     }
     if (!controls_.active || ui_.surface().blocksGameplay()) return gameplay::Input{};
-    return gameplay::Input{juce::roundToInt(controls_.movement.x*1000),juce::roundToInt(controls_.movement.z*1000),false};
+    // The session scales a full-strength (1000) input to the character's run speed (Character/CharacterMotion.h).
+    const auto perMille=[](float metres){return juce::jlimit(-1000,1000,juce::roundToInt(metres/character::kRunSpeed*1000));};
+    return gameplay::Input{perMille(controls_.movement.x),perMille(controls_.movement.z),false};
 }
 
 var GameplayVr::inspect() const
@@ -203,8 +206,11 @@ var GameplayVr::command(const String& operation,const var& arguments)
     }
     if (operation=="locomotion") {
         auto options=WriteSettings(rig_.settings());
-        for (const auto* name : {"heading","continuous","roomScale","snap","teleport","speed","turnDegrees","turnRate"})
+        const auto take=[&](const char* name){
             if (const auto value=get(arguments,name); !value.isVoid()) options.setProperty(name,value,nullptr);
+        };
+        for (const auto* name : {"heading","continuous","roomScale","snap","teleport"}) take(name);
+        for (const auto& field : kLocomotionFields) take(field.name);
         rig_.setLocomotion(ReadSettings(options));
         return Report(true);
     }

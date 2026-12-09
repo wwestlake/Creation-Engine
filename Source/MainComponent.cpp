@@ -726,6 +726,10 @@ void MainComponent::configureGamePresentation()
     dialog->getComboBoxComponent("mirror")->setSelectedId(static_cast<int>(settings.mirror)+1);
     dialog->addComboBox("tracking",{"Player only","Replicate to nearby players"},"Tracking visibility");
     dialog->getComboBoxComponent("tracking")->setSelectedId(settings.replicateTracking ? 2 : 1);
+    // Stick feel. Each field shows its accepted range; values outside it are clamped when the catalog is read.
+    for (const auto& field : ce::vr::kLocomotionFields)
+        dialog->addTextEditor(field.name,juce::String(settings.*field.member,2),
+            juce::String(field.name)+" ("+juce::String(field.low,2)+" to "+juce::String(field.high,2)+")");
     dialog->addButton("Save",1,juce::KeyPress(juce::KeyPress::returnKey));
     dialog->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
     juce::Component::SafePointer<MainComponent> self(this);
@@ -738,6 +742,13 @@ void MainComponent::configureGamePresentation()
         candidate.vr.snap=choose("turn")==2;
         candidate.vr.mirror=static_cast<Mirror>(choose("mirror")-1);
         candidate.vr.replicateTracking=choose("tracking")==2;
+        juce::ValueTree locomotion("GameplayPresentation");
+        for (const auto& field : ce::vr::kLocomotionFields) {
+            const auto text=dialog->getTextEditorContents(field.name).trim();
+            if (text.containsOnly("0123456789.-") && text.containsAnyOf("0123456789"))
+                locomotion.setProperty(field.name,text.getFloatValue(),nullptr);
+        }
+        ce::vr::ReadLocomotion(locomotion,candidate.vr);
         auto games=self->games_;
         for (int i=0;i<games.size();++i) if (games[i].id==gameId) {
             games.set(i,candidate);
