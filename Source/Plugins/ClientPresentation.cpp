@@ -4,6 +4,8 @@
 #include "Steam/SteamConfig.h"
 #include "Scene/Components.h"
 
+#include <juce_events/juce_events.h>
+
 #include <algorithm>
 #include <fstream>
 #include <cmath>
@@ -187,6 +189,14 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
             auto next = std::move(sequenceEvents_.front());
             sequenceEvents_.pop_front();
             return next;
+        },
+        [this]() {
+            if (!leaveSink_) return false;
+            if (leaving_) return true;   // asked already: a plugin may keep asking every frame until the game closes
+            leaving_ = true;
+            // Never inside the plugin call: the host may tear this presentation down while it leaves.
+            juce::MessageManager::callAsync([sink = leaveSink_] { sink(); });
+            return true;
         }});
 }
 
@@ -195,6 +205,7 @@ ClientPresentation::~ClientPresentation() { Stop(); }
 bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::String& error)
 {
     Stop();
+    leaving_ = false;
     readAudio_ = source.readAudio;
     readSequence_ = source.readSequence;
     if (!source.readPlugins) return true;

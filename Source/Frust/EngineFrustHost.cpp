@@ -193,6 +193,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_physics_raycast_normal_z", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalZ));
     runtime.registerHostFunction("engine_client_app_length", reinterpret_cast<void*>(&EngineFrustHost::clientAppLength));
     runtime.registerHostFunction("engine_client_app_value", reinterpret_cast<void*>(&EngineFrustHost::clientAppValue));
+    runtime.registerHostFunction("engine_client_leave_game", reinterpret_cast<void*>(&EngineFrustHost::clientLeaveGame));
     runtime.registerHostFunction("engine_client_decor_spawn", reinterpret_cast<void*>(&EngineFrustHost::clientDecorSpawn));
     runtime.registerHostFunction("engine_client_decor_move", reinterpret_cast<void*>(&EngineFrustHost::clientDecorMove));
     runtime.registerHostFunction("engine_client_decor_destroy", reinterpret_cast<void*>(&EngineFrustHost::clientDecorDestroy));
@@ -216,6 +217,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_player_id", reinterpret_cast<void*>(&EngineFrustHost::playerId));
     runtime.registerHostFunction("engine_player_entity", reinterpret_cast<void*>(&EngineFrustHost::playerEntity));
     runtime.registerHostFunction("engine_player_online", reinterpret_cast<void*>(&EngineFrustHost::playerOnline));
+    runtime.registerHostFunction("engine_player_place", reinterpret_cast<void*>(&EngineFrustHost::playerPlace));
     runtime.registerHostFunction("engine_gameplay_scope_player", reinterpret_cast<void*>(&EngineFrustHost::scopePlayer));
     runtime.registerHostFunction("engine_entity_list", reinterpret_cast<void*>(&EngineFrustHost::entityList));
     runtime.registerHostFunction("engine_entity_set_transform", reinterpret_cast<void*>(&EngineFrustHost::entitySetTransform));
@@ -1806,6 +1808,11 @@ double EngineFrustHost::clientPlayerPosition(std::int64_t axis)
     auto* const host = callbackHost();
     return host && host->client_.playerPosition ? host->client_.playerPosition(axis) : 0.0;
 }
+bool EngineFrustHost::clientLeaveGame()
+{
+    auto* const host = callbackHost();
+    return host && host->client_.leaveGame && host->client_.leaveGame();
+}
 
 std::int64_t EngineFrustHost::objectDefinitionCount()
 {
@@ -1845,6 +1852,13 @@ bool EngineFrustHost::playerOnline(const char* player)
 {
     auto* const host = callbackHost();
     return host && player && host->players_.online && host->players_.online(player);
+}
+
+bool EngineFrustHost::playerPlace(const char* player, double x, double y, double z)
+{
+    auto* const host = callbackHost();
+    return host && player && std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && host->players_.place
+        && host->players_.place(player, x, y, z);
 }
 
 bool EngineFrustHost::scopePlayer(const char* player)

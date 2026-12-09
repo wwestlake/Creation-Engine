@@ -98,7 +98,9 @@ Attachments and joints persist and stream with their entities.
 
 Enumeration and transforms: `engine_entity_list(offset, Array<i64, N>, capacity) -> total`, `engine_entity_instance_id(entity)`,
 `engine_entity_set_transform(entity, p xyz, euler xyz, scale xyz)`, `engine_entity_transform(entity, 0..8)`,
-`engine_player_count()`, `engine_player_id(i)`, `engine_player_entity(player)`, `engine_player_online(player)`.
+`engine_player_count()`, `engine_player_id(i)`, `engine_player_entity(player)`, `engine_player_online(player)`,
+`engine_player_place(player, x, y, z) -> bool` (stands the player's body with its feet at that point when the space is clear, the
+same check a VR teleport uses; false when blocked or the player has no body).
 
 Private player state: keyed arrays are stored per player (the requester's, or another player's after
 `engine_gameplay_scope_player(player)`, which lasts for the rest of the request). A key beginning `my_` (at most 256 elements, 64

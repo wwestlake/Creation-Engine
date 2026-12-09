@@ -53,6 +53,9 @@ public:
     // Where a playing cinematic sequence puts the camera: called each frame with (position, forward, true) while a sequence has an
     // active camera, and once with active=false when it lets go. The sequence directs presentation only; the server stays authoritative.
     void SetCameraSink(std::function<void(engine::Vec3, engine::Vec3, bool)> sink) { cameraSink_ = std::move(sink); }
+    // What engine_client_leave_game does: the host closes the game for this player (its window, or the Player's world). It is
+    // called later on the message thread, never from inside the plugin. Unset: the request is refused.
+    void SetLeaveSink(std::function<void()> sink) { leaveSink_ = std::move(sink); }
     // Test and tool access: plays a sequence by name (policy 0 hold, 1 restore, 2 loop).
     bool PlaySequence(const std::string& name, std::int64_t policy);
     [[nodiscard]] juce::var Inspect() const;
@@ -76,6 +79,8 @@ private:
     std::map<std::string, std::map<std::string, double>> virtualCameras_; // target "camera:<name>" -> its properties
     std::deque<std::string> sequenceEvents_;
     std::function<void(engine::Vec3, engine::Vec3, bool)> cameraSink_;
+    std::function<void()> leaveSink_;
+    bool leaving_ = false;
     bool cameraHeld_ = false;
     double lastFrameSeconds_ = 0.0;
     std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio_;

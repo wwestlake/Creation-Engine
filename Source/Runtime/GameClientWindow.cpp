@@ -251,6 +251,11 @@ bool GameClientContent::Start(developer::Source requested)
                 const juce::Vector3D<float> eye(position.x, position.y, position.z);
                 viewport_.SetDirectedCameraPose(eye, eye + juce::Vector3D<float>(forward.x, forward.y, forward.z));
             });
+            // An in-world Exit closes the window that holds this game, as its close button would (the Player then quits).
+            presentation_.SetLeaveSink([safe = juce::Component::SafePointer<juce::Component>(this)] {
+                if (safe == nullptr) return;
+                if (auto* window = dynamic_cast<juce::DocumentWindow*>(safe->getTopLevelComponent())) window->closeButtonPressed();
+            });
             presentation_.Baseline(static_cast<std::int64_t>(world_.CurrentTick()));
         }
     }
