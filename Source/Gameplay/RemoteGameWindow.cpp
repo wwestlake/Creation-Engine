@@ -89,6 +89,7 @@ public:
             viewport_.SetEnvironment(environment);
         });
         // A playing cinematic sequence takes the camera for as long as it has one active.
+        presentation_.SetLeaveSink([] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
         presentation_.SetCameraSink([this](engine::Vec3 position, engine::Vec3 forward, bool active) {
             if (!active) return;
             const juce::Vector3D<float> eye(position.x, position.y, position.z);

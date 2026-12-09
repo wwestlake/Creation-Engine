@@ -176,6 +176,17 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
             return std::any_of(clients_.begin(), clients_.end(), [&](const auto& entry) {
                 return entry.first != 0 && entry.second.identity.playerId == juce::String(player);
             });
+        },
+        [this](const std::string& player, double x, double y, double z) {
+            const auto found = players_.find(juce::String(player));
+            if (found == players_.end() || found->second.entityId.isEmpty()) return false;
+            std::int64_t body = -1;
+            {
+                std::lock_guard lock(world_.RegistryMutex());
+                body = Handle(Find(world_.Registry(), found->second.entityId));
+            }
+            return body >= 0 && physics_.TeleportWithClearance(world_, body,
+                {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)});
         }
     });
     frust_.setKeyedBindings({

@@ -173,6 +173,7 @@ public:
         std::function<std::vector<std::string>()> list;                // every known player id
         std::function<std::int64_t(const std::string&)> entity;        // a player's body, or -1
         std::function<bool(const std::string&)> online;
+        std::function<bool(const std::string&, double, double, double)> place; // stand a player's body at these feet, if clear
     };
     void setPlayerBindings(PlayerBindings bindings) { players_ = std::move(bindings); }
     void setObjectBindings(ObjectBindings bindings) { objects_ = std::move(bindings); }
@@ -200,6 +201,8 @@ public:
         std::function<bool()> sequenceStop;
         std::function<bool()> sequencePlaying;
         std::function<std::string()> sequencePoll;                            // next event the sequence raised, or ""
+        // Asks the host to take this player out of the game (an in-world Exit). False when the host cannot.
+        std::function<bool()> leaveGame;
     };
     void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
     // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.
@@ -389,6 +392,7 @@ private:
     static bool clientDecorDestroy(std::int64_t handle);
     static std::int64_t clientDecorCount();
     static double clientPlayerPosition(std::int64_t axis);
+    static bool clientLeaveGame();
     static bool clientEnvironmentSet(const char* key, double value);
     static std::int64_t clientAudioPlay(const char* clip, double x, double y, double z);
     static bool clientAudioStop(std::int64_t handle);
@@ -517,6 +521,7 @@ private:
     static const char* playerId(std::int64_t index);
     static std::int64_t playerEntity(const char* player);
     static bool playerOnline(const char* player);
+    static bool playerPlace(const char* player, double x, double y, double z);
     // Act as this player ("" for the world) for the rest of the request: keyed and integer state then reads and writes theirs.
     static bool scopePlayer(const char* player);
     // Lists entities: writes up to `capacity` handles starting at `offset` and returns how many entities exist in all.

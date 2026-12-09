@@ -68,6 +68,8 @@ They are project files: editing, adding or deleting them changes the game withou
 | Client and shared plugins | `gameplay::ClientPresentation` | Hooks: `on_client_baseline`, `on_client_frame`. |
 | Unload | `ClientPresentation::Stop`, `EngineFrustHost::unloadObjectBehaviors` | Unloads each module through the FRust runtime (its `on_unload` runs), destroys decor, stops audio and sequences. |
 
+A client plugin may call `engine_client_leave_game() -> bool` to take its player out of the game, for an exit a game builds into its world (a portal, a door) instead of a menu. The host does it after the plugin call returns: Run Client in the editor closes the game window, the Player closes its game window as its close button would, and a remote game window quits. It returns false where the host offers no way out. The server cannot call it: an authoritative plugin publishes a value, and the client plugin that reads it decides.
+
 `ClientPresentation` is the only client plugin host. A remote client (`RemoteGameWindow`) and local play (`GameClientContent`, which
 the Player and Play in Editor use) both own one and drive it the same way: `Start` with the game's content, `Baseline` when the
 world is (re)established, `Frame` every presented frame, `Stop` when the session ends. Local play also calls `Baseline` after a
