@@ -29,13 +29,33 @@ A sequenced control message carries select, grab, release or teleport plus its b
 
 ## Application and Game UI authoring
 
-Game catalogs may contain `GameplayPresentation` with `presentation` set to `desktop`, `vr` or `both`. Older games default to desktop. The catalog supports seating, room-scale offsets, smooth or snap turn, head/controller/world movement orientation, speed, teleport and remapping of the select, grab, teleport and recenter buttons. Field names and validation bounds are in `Source/VR/PresentationConfig.h`. Runtime discovery reports errors while leaving the client window available. A game configured for both modes can continue in desktop play. A VR-only game waits for an active headset before accepting player movement.
+Game catalogs may contain `GameplayPresentation` with `presentation` set to `desktop`, `vr` or `both`. Older games default to desktop. The catalog supports seating, room-scale offsets, smooth or snap turn, head/controller/world movement orientation, stick feel, teleport and remapping of the select, grab, teleport and recenter buttons. Field names and validation bounds are in `Source/VR/PresentationConfig.h`.
+
+### Stick feel
+
+The Engine owns these settings and their defaults. A game sets its own values as attributes of its `GameplayPresentation`; **Game > Gameplay Presentation** edits them with their accepted ranges, and values outside a range are clamped when the catalog is read. Client UI FRust can change them for the local player with the `locomotion` operation below, which helps when tuning in the headset.
+
+| Attribute | Default | Range | Meaning |
+| --- | ---: | --- | --- |
+| `moveSpeed` | 1.5 | 0.25 to 5.5 | Top stick speed in metres per second. The character's run speed (5.5) is the ceiling. |
+| `moveDeadzone` | 0.2 | 0 to 0.6 | Left-stick travel ignored around centre. |
+| `moveCurve` | 1.6 | 1 to 3 | Response exponent past the deadzone. 1 is linear; higher values give finer control near centre. |
+| `accelerationTime` | 0.25 | 0 to 2 | Seconds from rest to `moveSpeed`. 0 is instant. |
+| `decelerationTime` | 0.15 | 0 to 2 | Seconds from `moveSpeed` to rest. 0 is instant. |
+| `turnDegrees` | 30 | 10 to 90 | Snap turn angle. |
+| `snapThreshold` | 0.75 | 0.3 to 0.95 | Right-stick deflection that triggers a snap. It re-arms below half this value. |
+| `snapCooldown` | 0.3 | 0 to 1 | Minimum seconds between snaps. |
+| `turnRate` | 60 | 15 to 180 | Smooth turn degrees per second at full deflection. |
+| `turnDeadzone` | 0.25 | 0 to 0.6 | Right-stick travel ignored for smooth turning. |
+| `turnCurve` | 1.5 | 1 to 3 | Smooth turn response exponent. |
+
+Earlier catalogs used `speed` as a fraction of run speed. It is no longer read. Use `moveSpeed`. Runtime discovery reports errors while leaving the client window available. A game configured for both modes can continue in desktop play. A VR-only game waits for an active headset before accepting player movement.
 
 The Interface Designer's **Canvas** settings include VR attachment, scale and pointer interaction. Use **Default** with a world canvas for fixed placement with an optional scene anchor. For **Player**, **Headset**, and either controller, the canvas origin and the two size vectors use the attachment's coordinate frame. Controller canvases use the grip pose. Screen and HUD canvases default to a floating head-relative surface. A focused text input uses the existing text events and data binding. Set its `virtualKeyboard` property to false to provide a different text-entry UI.
 
 ## FRust and Developer API
 
-Client UI FRust may declare `extern fn engine_vr_call(operation: String, args: String) -> String;` in its isolated script context. Pass an object encoded as JSON. `inspect` reports session, tracking, actions, pointer and interaction state. `recenter` requests calibration. `haptic` accepts `hand` (0 or 1), `amplitude` and `seconds`. `locomotion` changes local `heading`, `continuous`, `roomScale`, `snap`, `teleport`, `speed`, `turnDegrees` or `turnRate`. Optional `on_vr_frame` and `on_vr_interaction` callbacks execute on the client owner thread. Use the existing `engine_ui_call` with operation `vr.layout` and an `instance` plus optional `attachment`, `origin`, `across`, `down`, `scale` and `interactive`.
+Client UI FRust may declare `extern fn engine_vr_call(operation: String, args: String) -> String;` in its isolated script context. Pass an object encoded as JSON. `inspect` reports session, tracking, actions, pointer and interaction state. `recenter` requests calibration. `haptic` accepts `hand` (0 or 1), `amplitude` and `seconds`. `locomotion` changes local `heading`, `continuous`, `roomScale`, `snap`, `teleport` or any stick-feel attribute above. Optional `on_vr_frame` and `on_vr_interaction` callbacks execute on the client owner thread. Use the existing `engine_ui_call` with operation `vr.layout` and an `instance` plus optional `attachment`, `origin`, `across`, `down`, `scale` and `interactive`.
 
 Authoritative Pods read the existing `on_gameplay_request` context. The Engine resolves the target before calling the relevant Pod. Request names include `vr.select`, `vr.deselect`, `vr.grab`, `vr.release` and `vr.teleport`.
 

@@ -20,10 +20,30 @@ struct GameplaySettings {
     Mirror mirror = Mirror::left;
     Button select = Button::trigger, grab = Button::grip, teleport = Button::primary, recenter = Button::menu;
     bool seated = false, continuous = true, roomScale = true, snap = true, teleportEnabled = true, haptics = true;
-    float height = 1.7f, speed = 1.0f, turnDegrees = 35.0f, turnRate = 90.0f;
+    float height = 1.7f;
+    // Stick locomotion. A game overrides any of these in its GameplayPresentation; defaults are comfort-first.
+    // moveSpeed: top stick speed in metres per second (the character's run speed is the ceiling).
+    // moveDeadzone: left-stick travel ignored around centre (0..1). moveCurve: response exponent past the deadzone,
+    // 1 is linear, higher gives finer control near centre. accelerationTime / decelerationTime: seconds to reach full
+    // speed from rest and to stop from full speed (0 is instant).
+    float moveSpeed = 1.5f, moveDeadzone = 0.2f, moveCurve = 1.6f, accelerationTime = 0.25f, decelerationTime = 0.15f;
+    // Turning with the right stick. Snap: turnDegrees per flick once the stick passes snapThreshold; it re-arms when the
+    // stick returns below half that, and snapCooldown seconds must pass between snaps. Smooth: turnRate degrees per
+    // second at full deflection, with turnDeadzone and turnCurve shaping the stick like the movement stick.
+    float turnDegrees = 30.0f, snapThreshold = 0.75f, snapCooldown = 0.3f;
+    float turnRate = 60.0f, turnDeadzone = 0.25f, turnCurve = 1.5f;
     float reach = 5.0f, nearReach = 0.5f, travel = 8.0f, interactionOffset = 0.0f;
     bool replicateTracking = false, pointerVisible = true;
 };
+
+// Maps a stick axis magnitude (0..1) through a deadzone and a response exponent to 0..1.
+inline float StickResponse(float magnitude, float deadzone, float curve)
+{
+    const auto zone=std::clamp(deadzone,0.0f,0.95f);
+    if (!(magnitude>zone)) return 0.0f;
+    const auto linear=std::min(1.0f,(magnitude-zone)/(1.0f-zone));
+    return std::pow(linear,std::max(1.0f,curve));
+}
 
 inline constexpr float radians = std::numbers::pi_v<float> / 180.0f;
 inline constexpr std::string_view Description(Presentation p)
@@ -105,7 +125,7 @@ struct Controls {
     bool active{};
     Tracking tracking;
     Origin origin;
-    Vec3 movement;
+    Vec3 movement;  // requested horizontal stick velocity, metres per second
     std::array<bool,2> select{}, selectPressed{}, selectReleased{}, grabPressed{}, grabReleased{}, teleportPressed{};
     std::array<float,2> scroll{};
 };
@@ -121,17 +141,27 @@ public:
         settings_.heading=settings.heading;
         settings_.snap=settings.snap;
         settings_.teleportEnabled=settings.teleportEnabled;
-        settings_.speed=settings.speed;
+        settings_.moveSpeed=settings.moveSpeed;
+        settings_.moveDeadzone=settings.moveDeadzone;
+        settings_.moveCurve=settings.moveCurve;
+        settings_.accelerationTime=settings.accelerationTime;
+        settings_.decelerationTime=settings.decelerationTime;
         settings_.turnDegrees=settings.turnDegrees;
+        settings_.snapThreshold=settings.snapThreshold;
+        settings_.snapCooldown=settings.snapCooldown;
         settings_.turnRate=settings.turnRate;
+        settings_.turnDeadzone=settings.turnDeadzone;
+        settings_.turnCurve=settings.turnCurve;
     }
     [[nodiscard]] const GameplaySettings& settings() const { return settings_; }
     Controls update(const FrameState& frame, Vec3 anchor, float anchorYaw, float seconds)
     {
         Controls result;
         result.origin={anchor,anchorYaw};
+        const auto dt=std::clamp(seconds,0.0f,0.1f);
+        snapWait_=std::max(0.0f,snapWait_-dt);
         if (!frame.headTracked) {
-            previous_={}; snapHeld_=false;
+            previous_={}; snapHeld_=false; velocity_={};
             tracking_=false;
             return result;
         }
@@ -156,13 +186,15 @@ public:
         const auto turnAxis=hands[1].connected ? hands[1].thumbstick.x : 0;
         const auto oldYaw=anchorYaw+centerYaw_+turn_;
         if (settings_.snap) {
-            if (std::abs(turnAxis)>0.68f && !snapHeld_) {
+            if (std::abs(turnAxis)>settings_.snapThreshold && !snapHeld_ && snapWait_<=0.0f) {
                 turn_-=std::copysign(settings_.turnDegrees*radians,turnAxis);
                 snapHeld_=true;
+                snapWait_=settings_.snapCooldown;
             }
-            if (std::abs(turnAxis)<0.25f) snapHeld_=false;
-        } else if (std::abs(turnAxis)>0.2f) {
-            turn_-=turnAxis*settings_.turnRate*radians*std::clamp(seconds,0.0f,0.1f);
+            if (std::abs(turnAxis)<settings_.snapThreshold*0.5f) snapHeld_=false;
+        } else {
+            const auto amount=StickResponse(std::abs(turnAxis),settings_.turnDeadzone,settings_.turnCurve);
+            turn_-=std::copysign(amount,turnAxis)*settings_.turnRate*radians*dt;
         }
         turn_=std::remainder(turn_,2.0f*std::numbers::pi_v<float>);
         result.origin.yaw=anchorYaw+centerYaw_+turn_;
@@ -194,23 +226,33 @@ public:
             previous_[i]=next;
         }
         tracking_=true;
+        Vec3 target{};
         if (settings_.continuous && hands[0].connected) {
             auto stick=Vec3{hands[0].thumbstick.x,0,-hands[0].thumbstick.y};
-            const auto magnitude=Length(stick);
-            if (magnitude>0.18f) {
+            const auto amount=StickResponse(Length(stick),settings_.moveDeadzone,settings_.moveCurve);
+            if (amount>0.0f) {
                 auto basis=settings_.heading==Heading::world ? 0.0f : PlanarYaw(result.tracking.head.orientation);
                 if (settings_.heading==Heading::controller && result.tracking.aim[0])
                     basis=PlanarYaw(result.tracking.aim[0]->orientation);
-                result.movement=Rotate(Yaw(basis),Scale(Unit(stick),std::min(1.0f,(magnitude-0.18f)/0.82f)*settings_.speed));
+                target=Rotate(Yaw(basis),Scale(Unit(stick),amount*settings_.moveSpeed));
             }
         }
+        // Ease toward the stick's velocity: speeding up takes accelerationTime from rest to moveSpeed, slowing down
+        // takes decelerationTime from moveSpeed to rest. Direction changes follow the same limit.
+        const auto change=Subtract(target,velocity_);
+        const auto distance=Length(change);
+        const auto speeding=Length(target)>=Length(velocity_);
+        const auto time=speeding ? settings_.accelerationTime : settings_.decelerationTime;
+        const auto limit=time>0.0f ? std::max(settings_.moveSpeed,0.01f)/time*dt : distance;
+        velocity_=distance<=limit ? target : Add(velocity_,Scale(change,limit/distance));
+        result.movement=velocity_;
         return result;
     }
 private:
     GameplaySettings settings_;
     std::array<std::array<bool,4>,2> previous_{};
-    Vec3 pivot_{}, turnOffset_{};
-    float seatHeight_{}, centerYaw_{}, turn_{};
+    Vec3 pivot_{}, turnOffset_{}, velocity_{};
+    float seatHeight_{}, centerYaw_{}, turn_{}, snapWait_{};
     std::uint64_t spaceGeneration_{};
     bool tracking_{}, calibrated_{}, snapHeld_{}, recenter_{};
 };

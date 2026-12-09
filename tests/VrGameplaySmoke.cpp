@@ -14,6 +14,7 @@ int main()
     settings.seated=true;
     settings.height=1.52f;
     settings.select=v::Button::primary;
+    settings.accelerationTime=0;
     v::Rig rig;
     rig.configure(settings);
     v::FrameState frame;
@@ -28,7 +29,7 @@ int main()
     right.connected=true;
     auto state=rig.update(frame,{12,0,-6},0,.02f);
     if (!state.active || !near(state.tracking.head.position.y,1.52f) ||
-        !near(state.tracking.head.position.x,12) || !near(state.movement.z,-1) ||
+        !near(state.tracking.head.position.x,12) || !near(state.movement.z,-settings.moveSpeed) ||
         !state.tracking.grip[0] || !near(state.tracking.grip[0]->position.x,11.98f)) return 1;
 
     frame.head.position.x+=.2f;
@@ -37,10 +38,10 @@ int main()
     right.thumbstick.x=.9f;
     left.primaryPressed=true;
     state=rig.update(frame,{16,0,-6},0,.02f);
-    if (!near(state.origin.yaw,-35*v::radians) || !state.selectPressed[0] ||
+    if (!near(state.origin.yaw,-30*v::radians) || !state.selectPressed[0] ||
         !near(state.tracking.head.position.x,16.2f)) return 3;
     state=rig.update(frame,{16,0,-6},0,.02f);
-    if (!near(state.origin.yaw,-35*v::radians) || state.selectPressed[0]) return 4;
+    if (!near(state.origin.yaw,-30*v::radians) || state.selectPressed[0]) return 4;
     frame.headTracked=false;
     state=rig.update(frame,{16,0,-6},0,.02f);
     if (state.active || state.tracking.headValid || state.tracking.aim[0]) return 5;
@@ -54,5 +55,48 @@ int main()
     state=rig.update(frame,{16,0,-6},0,.02f);
     if (!near(state.tracking.head.position.x,16) || !near(state.origin.yaw,0)) return 7;
     if (v::ValidPose({{0,0,0},{0,0,0,0}})) return 8;
-    std::cout << "VR tracking, action mapping, snap pivot, region continuity and recovery passed\n";
+    // Stick response: deadzone, curve, acceleration and deceleration, snap threshold and cooldown, smooth-turn deadzone.
+    if (v::StickResponse(.19f,.2f,1.6f)!=0 || !near(v::StickResponse(1,.2f,1.6f),1) ||
+        !near(v::StickResponse(.6f,.2f,2),.25f)) return 9;
+    v::GameplaySettings tuned;
+    tuned.moveSpeed=2; tuned.moveDeadzone=.2f; tuned.moveCurve=1; tuned.accelerationTime=.5f; tuned.decelerationTime=.25f;
+    tuned.snapThreshold=.75f; tuned.snapCooldown=.3f; tuned.turnDegrees=45;
+    rig.configure(tuned);
+    left.thumbstick={0,.15f,0};
+    right.thumbstick={.7f,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (v::Length(state.movement)!=0 || !near(state.origin.yaw,0)) return 10;  // inside the deadzone, below the snap threshold
+    left.thumbstick={0,1,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!near(state.movement.z,-.2f)) return 11;                               // 2 m/s over 0.5 s: 0.2 m/s after 0.05 s
+    for (int i=0;i<12;++i) state=rig.update(frame,{0,0,0},0,.05f);
+    if (!near(state.movement.z,-2)) return 12;                                 // reaches and holds moveSpeed
+    left.thumbstick={0,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!near(state.movement.z,-1.6f)) return 13;                              // 2 m/s over 0.25 s: loses 0.4 m/s per 0.05 s
+    right.thumbstick={.8f,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    const auto snapped=state.origin.yaw;
+    if (!near(snapped,-45*v::radians)) return 14;
+    right.thumbstick={.2f,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    right.thumbstick={.8f,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!near(state.origin.yaw,snapped)) return 15;                            // re-armed but still cooling down
+    right.thumbstick={.2f,0,0};
+    for (int i=0;i<6;++i) state=rig.update(frame,{0,0,0},0,.05f);
+    right.thumbstick={.8f,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!near(state.origin.yaw,-90*v::radians)) return 16;
+    tuned.snap=false; tuned.turnRate=60; tuned.turnDeadzone=.25f; tuned.turnCurve=1;
+    rig.configure(tuned);
+    right.thumbstick={.2f,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    const auto still=state.origin.yaw;
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!near(state.origin.yaw,still)) return 17;                              // smooth turn ignores the deadzone
+    right.thumbstick={1,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!near(state.origin.yaw,still-3*v::radians)) return 18;                 // 60 deg/s for 0.05 s
+    std::cout << "VR tracking, action mapping, snap pivot, region continuity, recovery and stick tuning passed\n";
 }
