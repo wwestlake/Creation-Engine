@@ -2,6 +2,7 @@
 
 #include "Gameplay/WorldSession.h"
 #include "PresentationState.h"
+#include "SystemMenu.h"
 
 namespace ce { class ViewportComponent; }
 namespace ce::gameui { class Session; }
@@ -24,12 +25,27 @@ public:
     juce::var inspect() const;
     bool isSimulated() const { return simulated_; }
     bool inject(const juce::var&);
+    // The player's own control choices, kept apart from the game's defaults. load returns saved text (empty when none);
+    // save stores text, and an empty text forgets the player's choices.
+    struct Preferences {
+        std::function<juce::String()> load;
+        std::function<void(const juce::String&)> save;
+    };
+    void setPreferences(Preferences preferences) { preferences_=std::move(preferences); }
+    [[nodiscard]] bool wantsSystemMenu() const { return requested_; }
 
 private:
     juce::var command(const juce::String&,const juce::var&);
+    void systemEvent(const juce::String& handler,const gameui::Event& event);
+    void toggleSystemMenu(engine::Vec3 anchor);
+    void applyPreferences(engine::vr::GameplaySettings& settings) const;
+    void savePreferences();
     ViewportComponent& viewport_;
     gameui::Session& ui_;
     engine::vr::Rig rig_;
+    engine::vr::GameplaySettings defaults_;
+    SystemMenu menu_;
+    Preferences preferences_;
     GameplayFrame frame_;
     engine::vr::Controls controls_;
     engine::vr::FrameState fixture_;

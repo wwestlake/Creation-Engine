@@ -411,6 +411,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/GameUi/GameUiPlaneRenderer.cpp
     Source/GameUi/GameUiSession.cpp
     Source/VR/GameplayVr.cpp
+    Source/VR/SystemMenu.cpp
     Source/GameUi/GameUiDemo.cpp
     Source/GameUi/GameUiDesigner.cpp
     Source/Main.cpp

@@ -45,6 +45,9 @@ public:
     void setApplicationBridge(ApplicationBridge bridge) { applicationBridge_=std::move(bridge); }
     void notifyApplication(const char* handler) { call(handler); }
     void notifyVr(const char* handler) { call(handler); }
+    // Receives events whose handler name starts with "engine." (Engine-supplied canvases), instead of FRust.
+    using SystemHandler=std::function<void(const String&,const Event&)>;
+    void setSystemHandler(SystemHandler handler) { systemHandler_=std::move(handler); }
 private:
     bool compile(const String& name,const String& source,String& error);
     void call(const String& handler);
@@ -54,6 +57,7 @@ private:
     static const char* hostVr(const char* operation,const char* json);
     std::function<var(const String&,const var&)> vrBridge_;
     ApplicationBridge applicationBridge_;
+    SystemHandler systemHandler_;
     static const char* returnString(String value);
 
     Runtime runtime_;

@@ -28,6 +28,20 @@ inline void ReadLocomotion(const juce::ValueTree& node,engine::vr::GameplaySetti
     }
 }
 
+// Which controller moves the player, how its stick moves (turn or strafe), and which controller(s) point and select.
+inline void ReadControls(const juce::ValueTree& node,engine::vr::GameplaySettings& output)
+{
+    using namespace engine::vr;
+    const auto token=[&](const char* name){return node.getProperty(name).toString();};
+    if (token("moveHand")=="right") output.moveHand=Hand::right;
+    if (token("moveHand")=="left") output.moveHand=Hand::left;
+    if (token("moveStyle")=="turn") output.moveTurns=true;
+    if (token("moveStyle")=="strafe") output.moveTurns=false;
+    if (token("pointerHand")=="left") output.pointerHand=Hands::left;
+    if (token("pointerHand")=="right") output.pointerHand=Hands::right;
+    if (token("pointerHand")=="both") output.pointerHand=Hands::both;
+}
+
 inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
 {
     using namespace engine::vr;
@@ -69,7 +83,8 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
     output.select=button("select",output.select);
     output.grab=button("grab",output.grab);
     output.teleport=button("teleportButton",output.teleport);
-    output.recenter=button("recenter",output.recenter);
+    output.systemMenu=button("systemMenu",output.systemMenu);
+    ReadControls(node,output);
     return output;
 }
 inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
@@ -96,7 +111,10 @@ inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
     for (const auto& field : kLocomotionFields) write(field.name,s.*field.member);
     write("reach",s.reach); write("nearReach",s.nearReach); write("travel",s.travel); write("interactionOffset",s.interactionOffset);
     write("select",button(s.select)); write("grab",button(s.grab)); write("teleportButton",button(s.teleport));
-    write("recenter",button(s.recenter));
+    write("systemMenu",button(s.systemMenu));
+    write("moveHand",s.moveHand==Hand::right ? "right" : "left");
+    write("moveStyle",s.moveTurns ? "turn" : "strafe");
+    write("pointerHand",s.pointerHand==Hands::left ? "left" : s.pointerHand==Hands::right ? "right" : "both");
     return node;
 }
 }

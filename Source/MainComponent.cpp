@@ -722,6 +722,12 @@ void MainComponent::configureGamePresentation()
     dialog->getComboBoxComponent("stance")->setSelectedId(settings.seated ? 2 : 1);
     dialog->addComboBox("turn",{"Smooth turning","Snap turning"},"Turning");
     dialog->getComboBoxComponent("turn")->setSelectedId(settings.snap ? 2 : 1);
+    dialog->addComboBox("moveHand",{"Left stick","Right stick"},"Movement stick");
+    dialog->getComboBoxComponent("moveHand")->setSelectedId(settings.moveHand==Hand::right ? 2 : 1);
+    dialog->addComboBox("moveStyle",{"Sideways turns","Sideways steps"},"Movement stick sideways");
+    dialog->getComboBoxComponent("moveStyle")->setSelectedId(settings.moveTurns ? 1 : 2);
+    dialog->addComboBox("pointerHand",{"Left hand","Right hand","Both hands"},"Pointer and select");
+    dialog->getComboBoxComponent("pointerHand")->setSelectedId(static_cast<int>(settings.pointerHand)+1);
     dialog->addComboBox("mirror",{"Off","Left eye","Right eye"},"Desktop mirror");
     dialog->getComboBoxComponent("mirror")->setSelectedId(static_cast<int>(settings.mirror)+1);
     dialog->addComboBox("tracking",{"Player only","Replicate to nearby players"},"Tracking visibility");
@@ -740,6 +746,9 @@ void MainComponent::configureGamePresentation()
         candidate.vr.presentation=static_cast<Presentation>(choose("presentation")-1);
         candidate.vr.seated=choose("stance")==2;
         candidate.vr.snap=choose("turn")==2;
+        candidate.vr.moveHand=choose("moveHand")==2 ? Hand::right : Hand::left;
+        candidate.vr.moveTurns=choose("moveStyle")==1;
+        candidate.vr.pointerHand=static_cast<Hands>(choose("pointerHand")-1);
         candidate.vr.mirror=static_cast<Mirror>(choose("mirror")-1);
         candidate.vr.replicateTracking=choose("tracking")==2;
         juce::ValueTree locomotion("GameplayPresentation");

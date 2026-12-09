@@ -98,5 +98,27 @@ int main()
     right.thumbstick={1,0,0};
     state=rig.update(frame,{0,0,0},0,.05f);
     if (!near(state.origin.yaw,still-3*v::radians)) return 18;                 // 60 deg/s for 0.05 s
+    // One-stick movement on the right hand, left-hand pointer, and the system menu button.
+    v::GameplaySettings handed;
+    handed.moveHand=v::Hand::right; handed.moveTurns=true; handed.pointerHand=v::Hands::left;
+    handed.snap=false; handed.turnRate=60; handed.turnDeadzone=0; handed.turnCurve=1;
+    handed.accelerationTime=0; handed.decelerationTime=0; handed.moveCurve=1; handed.moveDeadzone=0;
+    rig.configure(handed);
+    left.thumbstick={1,0,0}; right.thumbstick={0,1,0};
+    left.selectPressed=right.selectPressed=false; left.menuPressed=false;
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!near(state.movement.z,-handed.moveSpeed) || !near(state.movement.x,0) || !near(state.origin.yaw,0)) return 19;
+    right.thumbstick={1,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!near(state.origin.yaw,-3*v::radians) || !near(v::Length(state.movement),0)) return 20;   // right X turns, no strafe
+    left.selectPressed=true; right.selectPressed=true;
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!state.selectPressed[0] || state.selectPressed[1] || !state.pointing[0] || state.pointing[1]) return 21;
+    if (state.scroll[1]!=0) return 22;                                                         // the moving stick never scrolls
+    left.menuPressed=true;
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (!state.menuPressed) return 23;
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (state.menuPressed) return 24;                                                          // one press, one toggle
     std::cout << "VR tracking, action mapping, snap pivot, region continuity, recovery and stick tuning passed\n";
 }
