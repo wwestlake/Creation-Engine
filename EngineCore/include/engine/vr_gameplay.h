@@ -14,11 +14,20 @@ enum class Heading { headset, controller, world };
 enum class Button { trigger, grip, primary, menu };
 enum class Mirror { off, left, right };
 enum class Command { select, grab, release, teleport };
+enum class Hand { left, right };
+enum class Hands { left, right, both };
 struct GameplaySettings {
     Presentation presentation = Presentation::desktop;
     Heading heading = Heading::headset;
     Mirror mirror = Mirror::left;
-    Button select = Button::trigger, grab = Button::grip, teleport = Button::primary, recenter = Button::menu;
+    Button select = Button::trigger, grab = Button::grip, teleport = Button::primary;
+    // The left controller's systemMenu button opens the Engine system menu (controls guide, settings, recenter).
+    Button systemMenu = Button::menu;
+    // Which stick moves the player. moveTurns: that stick's X axis turns and Y moves forward and back; otherwise X
+    // strafes and the other stick turns. pointerHand: which controller(s) show a pointer ray and select, grab, teleport.
+    Hand moveHand = Hand::left;
+    bool moveTurns = false;
+    Hands pointerHand = Hands::both;
     bool seated = false, continuous = true, roomScale = true, snap = true, teleportEnabled = true, haptics = true;
     float height = 1.7f;
     // Stick locomotion. A game overrides any of these in its GameplayPresentation; defaults are comfort-first.
@@ -128,7 +137,14 @@ struct Controls {
     Vec3 movement;  // requested horizontal stick velocity, metres per second
     std::array<bool,2> select{}, selectPressed{}, selectReleased{}, grabPressed{}, grabReleased{}, teleportPressed{};
     std::array<float,2> scroll{};
+    std::array<bool,2> pointing{};   // the hand shows a pointer and may select, grab and teleport
+    bool menuPressed{};              // the left controller's system menu button went down this frame
 };
+inline std::size_t Index(Hand hand) { return hand==Hand::left ? 0 : 1; }
+inline bool Points(Hands hands, std::size_t index)
+{
+    return hands==Hands::both || (hands==Hands::left)==(index==0);
+}
 
 class Rig final {
 public:
@@ -152,6 +168,9 @@ public:
         settings_.turnRate=settings.turnRate;
         settings_.turnDeadzone=settings.turnDeadzone;
         settings_.turnCurve=settings.turnCurve;
+        settings_.moveHand=settings.moveHand;
+        settings_.moveTurns=settings.moveTurns;
+        settings_.pointerHand=settings.pointerHand;
     }
     [[nodiscard]] const GameplaySettings& settings() const { return settings_; }
     Controls update(const FrameState& frame, Vec3 anchor, float anchorYaw, float seconds)
@@ -177,13 +196,9 @@ public:
             recenter_=false;
             spaceGeneration_=frame.referenceSpaceGeneration;
         }
-        if (Pressed(hands[0],settings_.recenter) && !previous_[0][3]) {
-            pivot_=head.position;
-            centerYaw_=-PlanarYaw(head.orientation)-turn_;
-            turnOffset_={};
-            seatHeight_=settings_.seated || !frame.floorOrigin ? settings_.height-head.position.y : 0.0f;
-        }
-        const auto turnAxis=hands[1].connected ? hands[1].thumbstick.x : 0;
+        const auto moveIndex=Index(settings_.moveHand);
+        const auto turnIndex=settings_.moveTurns ? moveIndex : 1-moveIndex;
+        const auto turnAxis=hands[turnIndex].connected ? hands[turnIndex].thumbstick.x : 0;
         const auto oldYaw=anchorYaw+centerYaw_+turn_;
         if (settings_.snap) {
             if (std::abs(turnAxis)>settings_.snapThreshold && !snapHeld_ && snapWait_<=0.0f) {
@@ -215,25 +230,32 @@ public:
                 result.tracking.grip[i]=ToWorld(result.origin,hand.gripTracked ? hand.gripPose : hand.pose);
             }
             const std::array next{Pressed(hand,settings_.select),Pressed(hand,settings_.grab),
-                Pressed(hand,settings_.teleport),Pressed(hand,settings_.recenter)};
-            result.select[i]=next[0];
-            result.selectPressed[i]=tracking_ && next[0] && !previous_[i][0];
+                Pressed(hand,settings_.teleport),i==0 && Pressed(hand,settings_.systemMenu)};
+            const auto points=Points(settings_.pointerHand,i);
+            result.pointing[i]=points && hand.connected;
+            result.select[i]=points && next[0];
+            result.selectPressed[i]=points && tracking_ && next[0] && !previous_[i][0];
             result.selectReleased[i]=tracking_ && !next[0] && previous_[i][0];
-            result.grabPressed[i]=tracking_ && next[1] && !previous_[i][1];
+            result.grabPressed[i]=points && tracking_ && next[1] && !previous_[i][1];
             result.grabReleased[i]=tracking_ && !next[1] && previous_[i][1];
-            result.teleportPressed[i]=tracking_ && next[2] && !previous_[i][2] && settings_.teleportEnabled;
-            result.scroll[i]=hand.connected && std::abs(hand.thumbstick.y)>0.23f ? hand.thumbstick.y : 0.0f;
+            result.teleportPressed[i]=points && tracking_ && next[2] && !previous_[i][2] && settings_.teleportEnabled;
+            // A stick that moves or turns the player does not also scroll lists.
+            const auto locomotion=i==moveIndex || i==turnIndex;
+            result.scroll[i]=!locomotion && points && hand.connected && std::abs(hand.thumbstick.y)>0.23f
+                ? hand.thumbstick.y : 0.0f;
+            if (i==0) result.menuPressed=tracking_ && next[3] && !previous_[i][3];
             previous_[i]=next;
         }
         tracking_=true;
         Vec3 target{};
-        if (settings_.continuous && hands[0].connected) {
-            auto stick=Vec3{hands[0].thumbstick.x,0,-hands[0].thumbstick.y};
+        if (settings_.continuous && hands[moveIndex].connected) {
+            const auto& axes=hands[moveIndex].thumbstick;
+            auto stick=Vec3{settings_.moveTurns ? 0.0f : axes.x,0,-axes.y};
             const auto amount=StickResponse(Length(stick),settings_.moveDeadzone,settings_.moveCurve);
             if (amount>0.0f) {
                 auto basis=settings_.heading==Heading::world ? 0.0f : PlanarYaw(result.tracking.head.orientation);
-                if (settings_.heading==Heading::controller && result.tracking.aim[0])
-                    basis=PlanarYaw(result.tracking.aim[0]->orientation);
+                if (settings_.heading==Heading::controller && result.tracking.aim[moveIndex])
+                    basis=PlanarYaw(result.tracking.aim[moveIndex]->orientation);
                 target=Rotate(Yaw(basis),Scale(Unit(stick),amount*settings_.moveSpeed));
             }
         }

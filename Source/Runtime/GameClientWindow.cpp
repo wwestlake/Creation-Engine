@@ -259,6 +259,26 @@ bool GameClientContent::Start(developer::Source requested)
     auto settings=game_.vr;
     const bool simulated=(fixture_ && vr::SimulationEnabled()) || (deployment_ && deployment_.simulated);
     if (simulated) settings.presentation=engine::vr::Presentation::both;
+    // The player's own VR control choices (system menu > Settings): beside the installed game's writable data, or in
+    // the project beside the game while running from the editor.
+    if (deployment_) {
+        const auto file=deployment_.data.getChildFile("player").getChildFile("vr-controls.xml");
+        gameplayVr_.setPreferences({[file]{return file.existsAsFile() ? file.loadFileAsString() : juce::String{};},
+            [file](const juce::String& text){
+                if (text.isEmpty()) { file.deleteFile(); return; }
+                if (file.getParentDirectory().createDirectory()) file.replaceWithText(text);
+            }});
+    } else {
+        const auto entry="engine/games/"+game_.id+"/player/vr-controls.xml";
+        gameplayVr_.setPreferences({[this,entry]{
+                juce::MemoryBlock data;
+                return projectSession_.containsEntry(entry) && projectSession_.readEntry(entry,data) ? data.toString() : juce::String{};
+            },
+            [this,entry](const juce::String& text) {
+                if (text.isEmpty()) { projectSession_.removeEntry(entry); return; }
+                projectSession_.writeEntry(entry,juce::MemoryBlock(text.toRawUTF8(),text.getNumBytesAsUTF8()));
+            }});
+    }
     gameplayVr_.start(settings,requestVr_ || simulated || settings.presentation==engine::vr::Presentation::immersive,simulated);
     auto assets=deployment_ ? std::make_shared<gameui::ProjectUi>(deployment_.package->resources,game_)
         : std::make_shared<gameui::ProjectUi>(projectSession_,game_);
@@ -274,10 +294,17 @@ bool GameClientContent::Start(developer::Source requested)
                 if (canvas.mode=="world") canvas.anchor="ui-anchor";
         }
     }
-    if (demo || assets->load(ui,uiError)) {
+    const bool loaded=demo || assets->load(ui,uiError);
+    if (!loaded) juce::Logger::writeToLog(uiError);
+    // Every VR session gets the Engine's system menu, with or without the game's own interfaces.
+    if (gameplayVr_.wantsSystemMenu()) {
+        if (!loaded) ui=gameui::Definition{};
+        vr::SystemMenu::AddTo(ui);
+    }
+    if (loaded || gameplayVr_.wantsSystemMenu()) {
         if (!gameUi_.open(std::move(ui),[assets](const auto& ref,auto& data){return assets->resolve(ref,data);},demo,uiError))
             juce::Logger::writeToLog(uiError);
-    } else juce::Logger::writeToLog(uiError);
+    }
     ShowSceneStatus();
     return true;
 }
