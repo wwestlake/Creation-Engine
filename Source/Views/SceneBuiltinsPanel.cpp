@@ -26,6 +26,8 @@ SceneBuiltinsPanel::SceneBuiltinsPanel()
             "Creates a point light: shines every way, fades to nothing at its range.");
     addTile(spotLight_, scene::BuiltInKind::spotLight,
             "Creates a spot light: shines along its forward axis in a cone. Rotate it to aim it.");
+    addTile(particleEmitter_, scene::BuiltInKind::particleEmitter,
+            "Creates a particle emitter: sparks, smoke, fire, dust or debris. Plays live in the viewport while you edit it.");
 }
 
 void SceneBuiltinsPanel::addTile(juce::TextButton& button, scene::BuiltInKind kind, const juce::String& tooltip)
@@ -62,5 +64,7 @@ void SceneBuiltinsPanel::resized()
     pointLight_.setBounds(area.removeFromTop(rowHeight));
     area.removeFromTop(4);
     spotLight_.setBounds(area.removeFromTop(rowHeight));
+    area.removeFromTop(4);
+    particleEmitter_.setBounds(area.removeFromTop(rowHeight));
 }
 } // namespace ce::views

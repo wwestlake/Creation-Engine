@@ -1,4 +1,5 @@
 #include "GameClientWindow.h"
+#include "Scene/ParticleControl.h"
 #include <creation/suite/SuiteStoragePaths.h>
 
 #if !CE_STANDALONE_RUNTIME
@@ -141,6 +142,9 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"postMs",draw.postMicros>=0 ? draw.postMicros/1000.0 : 0.0);
         developer::Put(result,"postAmbientOcclusion",draw.postAmbientOcclusion!=0);
         developer::Put(result,"postBloomLevels",draw.postBloomLevels);
+        developer::Put(result,"particles",draw.particles);
+        developer::Put(result,"particleEmitters",draw.particleEmitters);
+        developer::Put(result,"particleColliders",draw.particleColliders);
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }
@@ -270,6 +274,14 @@ bool GameClientContent::Start(developer::Source requested)
                 return false;
             }
             presentation_.SetEnvironmentSink([this](const std::string& key, double value) { viewport_.SetPresentationValue(key, value); });
+            presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
+                const auto parsed = scene::ParticleActionFromName(action);
+                if (!parsed) return;
+                std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+                const auto entity = scene::FindEntityByNameOrInstanceId(world_.Registry(), juce::String(emitter));
+                if (entity != entt::null)   // "rate" carries its value in the position slot
+                scene::ControlParticles(world_.Registry(), entity, *parsed, count, position, *parsed == scene::ParticleAction::rate ? position[0] : 0.0);
+            });
             presentation_.SetCameraSink([this](engine::Vec3 position, engine::Vec3 forward, bool active) {
                 if (!active) return;
                 const juce::Vector3D<float> eye(position.x, position.y, position.z);

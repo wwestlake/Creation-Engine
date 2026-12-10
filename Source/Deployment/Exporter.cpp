@@ -186,6 +186,21 @@ struct Discovery {
             }
             if (pack.isEmpty() && mesh.isNotEmpty() && version.isNotEmpty() && !asset(resources.find(mesh,version),error)) return false;
         }
+        if (node.hasType("ParticleEmitter")) {
+            // A particle emitter's mesh model (asset or version id) and sprite image (`asset:<id or version id>`).
+            const auto mesh=node.getProperty("mesh").toString();
+            if (mesh.isNotEmpty()) {
+                const auto* descriptor=resources.find(mesh);
+                if (!descriptor && resources.catalog) descriptor=resources.catalog->findByVersionId(mesh);
+                if (!asset(descriptor,error)) { error="Particle emitter mesh "+mesh+": "+error; return false; }
+            }
+            const auto texture=node.getProperty("texture").toString();
+            if (texture.isNotEmpty()) {
+                const auto resolved=material::ResolveTextureReference(resources,texture.toStdString());
+                if (!resolved.ok()) { error="Particle emitter texture "+texture+": "+juce::String(resolved.problem); return false; }
+                if (!asset(&*resolved.asset,error)) return false;
+            }
+        }
         if (node.hasType("Behavior")) {
             const auto name=node.getProperty("podId").toString();
             if (name.isNotEmpty()) {

@@ -131,3 +131,7 @@ Settings (not saved with the scene; a game sets them from its client plugins):
 `game.client.inspect` reports `post`, `postMs` (CPU time of the passes), `postAmbientOcclusion` and `postBloomLevels`.
 
 Not implemented yet: automatic exposure (eye adaptation), depth of field, motion blur, colour lookup tables.
+
+## Particles
+
+Particle emitters, their drawing, collision and control are described in [PARTICLES.md](PARTICLES.md).

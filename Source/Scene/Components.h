@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -155,7 +156,8 @@ enum class BuiltInKind : std::uint8_t {
     waypoint,
     audioEmitter,
     pointLight,
-    spotLight
+    spotLight,
+    particleEmitter
 };
 
 struct SceneBuiltIn {
@@ -178,6 +180,56 @@ struct LightSource {
     float outerConeDegrees = 30.0f;   // spot: nothing outside this half-angle
     bool enabled = true;
     bool castsShadows = false;
+};
+
+// A particle emitter: spawns short-lived particles from a shape around the entity and moves them under gravity, a constant
+// force and drag. Particles are drawn as camera-facing sprites (soft round by default, or a texture or flipbook), sprites
+// stretched along their velocity, flat sprites lying horizontally, or instanced meshes. Particles are presentation only:
+// they are simulated where they are drawn (the editor viewport, each game client), never on the server. Emission runs
+// along the entity's local +Y.
+struct ParticleEmitter {
+    enum class Shape { point, sphere, box, cone };
+    enum class RenderMode { billboard, stretched, horizontal, mesh };
+    enum class Blend { additive, translucent };
+
+    bool playing = true;
+    bool looping = true;
+    float duration = 2.0f;            // seconds per loop; a one-shot emitter stops emitting after it
+    bool prewarm = false;             // a looping emitter starts as if it had already run one loop
+    float rate = 30.0f;               // particles per second while emitting
+    int burst = 0;                    // particles at the start of each loop
+    int maxParticles = 500;
+    float lifetimeMin = 1.0f, lifetimeMax = 1.5f;
+    float speedMin = 1.0f, speedMax = 2.0f;
+    Shape shape = Shape::cone;
+    float radius = 0.1f;              // sphere and cone base radius
+    engine::Vec3 boxSize{ 1.0f, 1.0f, 1.0f };
+    float coneAngleDegrees = 20.0f;
+    float gravityScale = 0.0f;        // times -9.81 m/s^2 along world Y
+    engine::Vec3 force{ 0.0f, 0.0f, 0.0f };   // constant acceleration in world space (wind, buoyancy)
+    float drag = 0.0f;                // fraction of velocity lost per second
+    float sizeStart = 0.25f, sizeEnd = 0.05f;
+    engine::Vec3 colorStart{ 1.0f, 0.75f, 0.35f }, colorEnd{ 1.0f, 0.2f, 0.05f };   // linear
+    float alphaStart = 1.0f, alphaEnd = 0.0f;
+    float brightness = 2.0f;          // colour multiplier: above 1 glows through bloom
+    float spinMin = 0.0f, spinMax = 0.0f;   // degrees per second
+    Blend blend = Blend::additive;
+    RenderMode renderMode = RenderMode::billboard;
+    float stretch = 0.05f;            // stretched sprites: extra length per metre per second of speed
+    juce::String texture;             // texture asset id; empty draws a soft round sprite
+    int flipbookColumns = 1, flipbookRows = 1;   // the texture as a sheet of frames played over each particle's life
+    juce::String mesh;                // mesh asset id for RenderMode::mesh (drawn with its own material, lit and shadowed)
+    bool worldSpace = true;           // particles stay where they were emitted when the entity moves
+    bool collide = false;             // bounce on the horizontal plane at collisionHeight (world Y)
+    float collisionHeight = 0.0f;
+    float bounce = 0.4f;
+    int seed = 0;
+
+    // Runtime requests (not saved): extra particles to emit now, a restart, and one-shot copies of this emitter at world
+    // positions (x, y, z, particle count) for impacts. The viewport's snapshot takes them each update tick.
+    int pendingBurst = 0;
+    int restartSerial = 0;
+    std::vector<std::array<float, 4>> pendingSpawns;
 };
 
 struct Spawner {

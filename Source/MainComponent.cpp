@@ -1876,6 +1876,11 @@ entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::eng
             markerScale = 0.20f;
             tint.color = { 1.0f, 0.85f, 0.4f };
             break;
+        case ce::scene::BuiltInKind::particleEmitter:
+            name = "Particle Emitter";
+            markerScale = 0.15f;
+            tint.color = { 1.0f, 0.5f, 0.2f };
+            break;
     }
 
     {
@@ -1917,6 +1922,8 @@ entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::eng
             }
             registry.emplace<ce::scene::LightSource>(entity, light);
         }
+        if (kind == ce::scene::BuiltInKind::particleEmitter)
+            registry.emplace<ce::scene::ParticleEmitter>(entity);
     }
     return entity;
 }

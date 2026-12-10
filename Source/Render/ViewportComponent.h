@@ -24,6 +24,7 @@
 #include "Render/Scene/Light.h"
 #include "Render/ShadowRenderer.h"
 #include "Render/PostProcessor.h"
+#include "Render/Particles/ParticleSystem.h"
 #include "Render/Scene/Environment.h"
 #include "Render/Scene/Material.h"
 #include "Render/Scene/Mesh.h"
@@ -184,7 +185,8 @@ public:
     // CPU time of the mesh pass in microseconds (command submission, not GPU time).
     struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0, blendedDraws = 0, lights = 0, sceneLights = 0;
                        int shadowMicros = 0, shadowCasterDraws = 0, spotShadows = 0, sunShadows = 0;
-                       int postMicros = -1, postAmbientOcclusion = 0, postBloomLevels = 0; };
+                       int postMicros = -1, postAmbientOcclusion = 0, postBloomLevels = 0;
+                       int particles = 0, particleEmitters = 0, particleColliders = 0; };
     [[nodiscard]] DrawStats LastDrawStats() const noexcept
     {
         return {drawCalls_.load(std::memory_order_relaxed), instancedDraws_.load(std::memory_order_relaxed),
@@ -193,7 +195,9 @@ public:
                 sceneLights_.load(std::memory_order_relaxed), shadowMicros_.load(std::memory_order_relaxed),
                 shadowCasterDraws_.load(std::memory_order_relaxed), spotShadows_.load(std::memory_order_relaxed),
                 sunShadows_.load(std::memory_order_relaxed), postMicros_.load(std::memory_order_relaxed),
-                postAmbientOcclusion_.load(std::memory_order_relaxed), postBloomLevels_.load(std::memory_order_relaxed)};
+                postAmbientOcclusion_.load(std::memory_order_relaxed), postBloomLevels_.load(std::memory_order_relaxed),
+                particleCount_.load(std::memory_order_relaxed), particleEmitters_.load(std::memory_order_relaxed),
+                particleColliders_.load(std::memory_order_relaxed)};
     }
 
     // Rolling frame-time statistics of this view (Render/FrameTiming.h): fps, frame interval average/p99/max, render CPU.
@@ -433,6 +437,16 @@ private:
     std::set<std::pair<juce::String,juce::String>> resolvedPackagePacks_;
     const creation::assets::ProjectSession* pendingProjectSession_ = nullptr;
     const creation::suite::SuiteSettings* pendingSuiteSettings_ = nullptr;
+    // Particle emitter assets: textures by the emitter's reference, the references already tried (loaded or not, so a bad
+    // one is not retried every frame), and the project the last resolve used, so an emitter edited to name a new asset can
+    // have it loaded.
+    void resolveParticleAssets(const assets::GameResources& resources);
+    std::mutex particleAssetMutex_;
+    std::map<juce::String, std::shared_ptr<gl::Texture2D>> particleTextures_;
+    std::set<juce::String> particleAssetsTried_;
+    const creation::assets::ProjectSession* lastProjectSession_ = nullptr;
+    const creation::suite::SuiteSettings* lastSuiteSettings_ = nullptr;
+    bool particleResolveQueued_ = false;
 
     // Message-thread-only desktop interaction lifecycle. Renderer access is
     // limited to a separately copied draw description below.
@@ -478,7 +492,10 @@ private:
     ShadowRenderer::Settings shadowSettings_; // guarded by stateLock_
     PostProcessor postProcessor_;             // render thread only
     PostProcessor::Settings postSettings_;    // guarded by stateLock_
-    std::atomic<int> postMicros_{-1}, postAmbientOcclusion_{0}, postBloomLevels_{0};   // lights used by the last frame, and the scene light entities it had   // blended objects drawn in the last sorted pass
+    std::atomic<int> postMicros_{-1}, postAmbientOcclusion_{0}, postBloomLevels_{0};
+    ParticleSystem particleSystem_;                                  // render thread only
+    std::shared_ptr<const render::FrameSnapshot> particleSnapshot_;  // the snapshot the particles last took requests from
+    std::atomic<int> particleCount_{0}, particleEmitters_{0}, particleColliders_{0};   // lights used by the last frame, and the scene light entities it had   // blended objects drawn in the last sorted pass
     FrameTiming frameTiming_;
     std::shared_ptr<const std::vector<gameui::WorldPanel>> gameUiPanels_;
     gameui::PlaneRenderer gameUiRenderer_;

@@ -173,6 +173,8 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | scene.select | Control | entity, or empty to clear. |
 | scene.delete | Control | sceneId, optional gameId. Deletes a scene as the Content Browser does; a game keeps at least one scene, and an open scene closes to the entry scene. |
 | scene.undo / scene.redo | Control | Undo or redo the last transform edit. |
+| scene.particles | Control | entity, action (play, stop, burst, restart, spawn, rate), optional count, position, value. Controls a particle emitter in the editor's live preview; see docs/PARTICLES.md. Play, stop and rate change the component (saved like an edit); burst, restart and spawn do not. |
+| scene.capture | Control | Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path. |
 
 ## Game clients (editor)
 

@@ -40,6 +40,7 @@ juce::String labelFor(const entt::registry& registry, entt::entity entity)
             case scene::BuiltInKind::audioEmitter: label = "Audio: " + label; break;
             case scene::BuiltInKind::pointLight:
             case scene::BuiltInKind::spotLight: label = "Light: " + label; break;
+            case scene::BuiltInKind::particleEmitter: label = "Particles: " + label; break;
         }
     }
     return label;

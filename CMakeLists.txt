@@ -441,6 +441,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Frust/PodCompiler.cpp
     Source/Frust/EngineFrustHost.h
     Source/Frust/EngineFrustHost.cpp
+    Source/Scene/ParticleControl.cpp
     Source/Input/InputBindingTypes.h
     Source/Input/InputBindingDocumentStore.h
     Source/Input/InputBindingDocumentStore.cpp
@@ -467,6 +468,10 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Render/ShadowRenderer.cpp
     Source/Render/PostProcessor.h
     Source/Render/PostProcessor.cpp
+    Source/Render/Particles/ParticleSystem.h
+    Source/Render/Particles/ParticleSystem.cpp
+    Source/Render/Particles/ParticleCollision.h
+    Source/Render/Particles/ParticleCollision.cpp
     Source/Render/Scene/FreeCamera.h
     Source/Render/Scene/FreeCamera.cpp
     Source/Render/Scene/GridRenderer.h
@@ -703,6 +708,7 @@ target_link_libraries(CreationEngineEditor PRIVATE
 add_executable(CreationEngineFrustPluginSmoke
     tests/EngineFrustPluginSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
+    Source/Scene/ParticleControl.cpp
     Source/Input/InputActionSystem.cpp
     Source/Input/InputBindingDocumentStore.cpp
     Source/Assets/AssetPackStore.cpp
@@ -748,6 +754,7 @@ add_test(NAME creation_engine_multi_plugin_runtime_smoke COMMAND CreationEngineM
 add_executable(CreationEngineObjectBehaviorSmoke
     tests/EngineObjectBehaviorSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
+    Source/Scene/ParticleControl.cpp
     Source/Input/InputActionSystem.cpp
     Source/Input/InputBindingDocumentStore.cpp
     Source/Assets/AssetPackStore.cpp
@@ -1140,6 +1147,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Scene/GeneratedGeometry.cpp
     Source/Scene/FieldGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
+    Source/Scene/ParticleControl.cpp
     Source/Frust/PodCatalog.cpp
     Source/Frust/PodCompiler.cpp
     Source/Runtime/RuntimeWorldRunner.cpp

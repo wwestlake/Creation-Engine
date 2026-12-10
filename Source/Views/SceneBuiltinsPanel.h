@@ -32,6 +32,7 @@ private:
     juce::TextButton audioEmitter_{ "Audio Emitter" };
     juce::TextButton pointLight_{ "Point Light" };
     juce::TextButton spotLight_{ "Spot Light" };
+    juce::TextButton particleEmitter_{ "Particle Emitter" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SceneBuiltinsPanel)
 };

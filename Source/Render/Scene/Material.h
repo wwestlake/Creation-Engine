@@ -15,8 +15,22 @@ namespace ce {
 // opaque: covers it. masked: covers it where alpha reaches alphaCutoff and leaves a hole elsewhere (foliage, fences).
 // translucent: mixes with it by alpha (glass, water, smoke). additive: adds light to it (fire, glows, sparks).
 enum class BlendMode { opaque, masked, translucent, additive };
-const char* BlendModeName(BlendMode mode) noexcept;
-BlendMode BlendModeFromName(const juce::String& name) noexcept;   // unknown names are opaque
+// Inline: the scene serializer (which the dedicated server builds without the renderer) reads and writes these names.
+inline const char* BlendModeName(BlendMode mode) noexcept {
+    switch (mode) {
+        case BlendMode::masked: return "masked";
+        case BlendMode::translucent: return "translucent";
+        case BlendMode::additive: return "additive";
+        case BlendMode::opaque: break;
+    }
+    return "opaque";
+}
+inline BlendMode BlendModeFromName(const juce::String& name) noexcept {   // unknown names are opaque
+    if (name == "masked") return BlendMode::masked;
+    if (name == "translucent") return BlendMode::translucent;
+    if (name == "additive") return BlendMode::additive;
+    return BlendMode::opaque;
+}
 
 // Surface properties + shader variant selection for one drawable. Shader
 // resolution goes through ShaderComposer so "with an albedo texture" vs

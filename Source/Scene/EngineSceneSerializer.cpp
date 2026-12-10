@@ -13,6 +13,87 @@ namespace ce::scene
 {
 namespace
 {
+// The ParticleEmitter node: one table of fields serves saving and loading, so the two cannot drift apart.
+template <typename Visitor>
+void VisitParticleEmitterFields(ParticleEmitter& e, Visitor&& visit)
+{
+    visit.flag("playing", e.playing);
+    visit.flag("looping", e.looping);
+    visit.number("duration", e.duration);
+    visit.flag("prewarm", e.prewarm);
+    visit.number("rate", e.rate);
+    visit.integer("burst", e.burst);
+    visit.integer("maxParticles", e.maxParticles);
+    visit.number("lifetimeMin", e.lifetimeMin);
+    visit.number("lifetimeMax", e.lifetimeMax);
+    visit.number("speedMin", e.speedMin);
+    visit.number("speedMax", e.speedMax);
+    visit.choice("shape", e.shape, 4);
+    visit.number("radius", e.radius);
+    visit.vector("boxSize", e.boxSize);
+    visit.number("coneAngleDegrees", e.coneAngleDegrees);
+    visit.number("gravityScale", e.gravityScale);
+    visit.vector("force", e.force);
+    visit.number("drag", e.drag);
+    visit.number("sizeStart", e.sizeStart);
+    visit.number("sizeEnd", e.sizeEnd);
+    visit.vector("colorStart", e.colorStart);
+    visit.vector("colorEnd", e.colorEnd);
+    visit.number("alphaStart", e.alphaStart);
+    visit.number("alphaEnd", e.alphaEnd);
+    visit.number("brightness", e.brightness);
+    visit.number("spinMin", e.spinMin);
+    visit.number("spinMax", e.spinMax);
+    visit.choice("blend", e.blend, 2);
+    visit.choice("renderMode", e.renderMode, 4);
+    visit.number("stretch", e.stretch);
+    visit.text("texture", e.texture);
+    visit.integer("flipbookColumns", e.flipbookColumns);
+    visit.integer("flipbookRows", e.flipbookRows);
+    visit.text("mesh", e.mesh);
+    visit.flag("worldSpace", e.worldSpace);
+    visit.flag("collide", e.collide);
+    visit.number("collisionHeight", e.collisionHeight);
+    visit.number("bounce", e.bounce);
+    visit.integer("seed", e.seed);
+}
+
+struct ParticleFieldWriter {
+    juce::ValueTree& node;
+    void flag(const char* n, bool v) { node.setProperty(n, v, nullptr); }
+    void number(const char* n, float v) { node.setProperty(n, v, nullptr); }
+    void integer(const char* n, int v) { node.setProperty(n, v, nullptr); }
+    void text(const char* n, const juce::String& v) { node.setProperty(n, v, nullptr); }
+    template <typename E> void choice(const char* n, E v, int) { node.setProperty(n, static_cast<int>(v), nullptr); }
+    void vector(const char* n, const engine::Vec3& v)
+    {
+        node.setProperty(juce::String(n) + "X", v.x, nullptr);
+        node.setProperty(juce::String(n) + "Y", v.y, nullptr);
+        node.setProperty(juce::String(n) + "Z", v.z, nullptr);
+    }
+};
+
+struct ParticleFieldReader {
+    const juce::ValueTree& node;
+    void flag(const char* n, bool& v) { v = node.getProperty(n, v); }
+    void number(const juce::String& n, float& v)
+    {
+        const auto value = static_cast<double>(node.getProperty(n, v));
+        if (std::isfinite(value)) v = static_cast<float>(value);
+    }
+    void integer(const char* n, int& v) { v = static_cast<int>(node.getProperty(n, v)); }
+    void text(const char* n, juce::String& v) { v = node.getProperty(n, v).toString(); }
+    template <typename E> void choice(const char* n, E& v, int count)
+    {
+        v = static_cast<E>(juce::jlimit(0, count - 1, static_cast<int>(node.getProperty(n, static_cast<int>(v)))));
+    }
+    void vector(const char* n, engine::Vec3& v)
+    {
+        number(juce::String(n) + "X", v.x);
+        number(juce::String(n) + "Y", v.y);
+        number(juce::String(n) + "Z", v.z);
+    }
+};
 // Compact surface encodings for replication, by mesh. A mesh is immutable once installed, so its encoding is made once and
 // reused for every snapshot while the mesh is alive; entries for meshes that are gone are pruned as the cache grows.
 struct CompactEntry { std::weak_ptr<const GeometryData> mesh; juce::ValueTree encoded; };
@@ -169,6 +250,13 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         light.enabled = lightNode.getProperty("enabled", true);
         light.castsShadows = lightNode.getProperty("castsShadows", false);
         reg.emplace<LightSource>(entity, light);
+    }
+
+    if (const auto emitterNode = entityNode.getChildWithName("ParticleEmitter"); emitterNode.isValid())
+    {
+        ParticleEmitter emitter;
+        VisitParticleEmitterFields(emitter, ParticleFieldReader{ emitterNode });
+        reg.emplace<ParticleEmitter>(entity, std::move(emitter));
     }
 
     if (const auto spawnerNode = entityNode.getChildWithName("Spawner"); spawnerNode.isValid())
@@ -477,6 +565,13 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         entityNode.addChild(lightNode, -1, nullptr);
     }
 
+    if (auto* emitter = reg.try_get<ParticleEmitter>(entity))
+    {
+        juce::ValueTree emitterNode("ParticleEmitter");
+        VisitParticleEmitterFields(*emitter, ParticleFieldWriter{ emitterNode });
+        entityNode.addChild(emitterNode, -1, nullptr);
+    }
+
     if (auto* spawner = reg.try_get<Spawner>(entity))
     {
         juce::ValueTree spawnerNode("Spawner");
@@ -637,7 +732,7 @@ bool EngineSceneSerializer::applyEntity(entt::registry& reg, entt::entity entity
         old != nullptr && (old->assetId != meshAssetId || old->versionId != entityNode.getProperty("meshAssetVersionId").toString()))
         reg.remove<MeshRenderer>(entity);
     reg.remove<GeneratedSurface, GeneratedCollider, RuntimeCreated, ReconstructibleGeometry, Name, InstanceId, Folder, SceneFlags, Transform, MeshAssetReference,
-               engine::Tint, LightSource, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
+               engine::Tint, LightSource, ParticleEmitter, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
     reg.remove<physics::RigidBodyComponent, physics::ColliderComponent, physics::AttachedComponent, physics::JointComponent,
                BehaviorAttachments, ObjectState, Parent>(entity);
     ApplyContent(reg, entity, entityNode, prepared);
