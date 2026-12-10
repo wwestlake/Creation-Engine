@@ -264,6 +264,16 @@ Environment ViewportComponent::GetEnvironment() const {
     return environment_;
 }
 
+void ViewportComponent::SetPostSettings(const PostProcessor::Settings& settings) {
+    const juce::ScopedLock lock(stateLock_);
+    postSettings_ = settings;
+}
+
+PostProcessor::Settings ViewportComponent::GetPostSettings() const {
+    const juce::ScopedLock lock(stateLock_);
+    return postSettings_;
+}
+
 void ViewportComponent::SetShadowSettings(const ShadowRenderer::Settings& settings) {
     const juce::ScopedLock lock(stateLock_);
     shadowSettings_ = settings;
@@ -283,6 +293,21 @@ bool ViewportComponent::SetPresentationValue(const std::string& key, double valu
     else if (key == "overcast") environment_.overcast = static_cast<float>(value);
     else if (key == "shadows") shadowSettings_.enabled = value != 0.0;
     else if (key == "shadow_distance") shadowSettings_.sunDistance = static_cast<float>(juce::jlimit(5.0, 1000.0, value));
+    else if (key == "post") postSettings_.enabled = value != 0.0;
+    else if (key == "exposure") postSettings_.exposure = static_cast<float>(juce::jlimit(-16.0, 16.0, value));
+    else if (key == "tonemapper") postSettings_.tonemapper = value >= 0.5 ? PostProcessor::Tonemapper::aces : PostProcessor::Tonemapper::reinhard;
+    else if (key == "bloom") postSettings_.bloomIntensity = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "bloom_threshold") postSettings_.bloomThreshold = static_cast<float>(juce::jlimit(0.0, 64.0, value));
+    else if (key == "contrast") postSettings_.contrast = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "saturation") postSettings_.saturation = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "tint_r") postSettings_.tint[0] = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "tint_g") postSettings_.tint[1] = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "tint_b") postSettings_.tint[2] = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "vignette") postSettings_.vignette = static_cast<float>(juce::jlimit(0.0, 1.0, value));
+    else if (key == "fxaa") postSettings_.fxaa = value != 0.0;
+    else if (key == "ao") postSettings_.ambientOcclusion = value != 0.0;
+    else if (key == "ao_radius") postSettings_.aoRadius = static_cast<float>(juce::jlimit(0.05, 5.0, value));
+    else if (key == "ao_intensity") postSettings_.aoIntensity = static_cast<float>(juce::jlimit(0.0, 1.0, value));
     else return false;
     return true;
 }
@@ -1881,13 +1906,45 @@ void ViewportComponent::renderOpenGL() {
             measureGpu=true;
         }
     }
-    if (gridProgram_ != nullptr) {
+    // Post-processing: each eye (or the window's view) is drawn into the stack's HDR target and finished into its own
+    // framebuffer after the scene, before the overlays.
+    PostProcessor::Settings postSettings;
+    {
+        const juce::ScopedLock lock(stateLock_);
+        postSettings = postSettings_;
+    }
+    const std::array<float, 3> displayClear = environmentSnapshot.enabled
+        ? std::array<float, 3>{ look.horizon[0], look.horizon[1], look.horizon[2] } : std::array<float, 3>{ 0.05f, 0.05f, 0.07f };
+    bool postActive = false;
+    float postMilliseconds = 0.0f;
+    const auto beginPost = [&](int slot, unsigned int target, int width, int height) {
+        postActive = postProcessor_.Begin(*shaderComposer_, openGLContext_, postSettings, slot, width, height,
+                                          PostProcessor::DisplayToScene(displayClear));
+        if (!postActive) glBindFramebuffer(GL_FRAMEBUFFER, target);
+        return postActive;
+    };
+    const auto endPost = [&](unsigned int target) {
+        if (!postActive) return;
+        postProcessor_.End(target, camera_);
+        postMilliseconds += postProcessor_.LastMilliseconds();
+    };
+    const auto drawGrid = [&] {
+        if (gridProgram_ == nullptr) return;
         gridProgram_->use();
         gridProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
         gridProgram_->setUniformMat4("uProjection", camera_.ProjectionMatrix().mat, 1, GL_FALSE);
-        gridProgram_->setUniform("uColor", 0.2f, 0.24f, 0.32f);
+        const auto colour = postActive ? PostProcessor::DisplayToScene({ 0.2f, 0.24f, 0.32f }) : std::array<float, 3>{ 0.2f, 0.24f, 0.32f };
+        gridProgram_->setUniform("uColor", colour[0], colour[1], colour[2]);
         gridRenderer_.Draw();
+    };
+    const unsigned int mainTarget = vrFrameActive && vrFrame_.leftEye.renderTarget != 0
+        ? static_cast<unsigned int>(vrFrame_.leftEye.renderTarget) : static_cast<unsigned int>(openGLContext_.getFrameBufferID());
+    {
+        GLint viewport[4] = {};
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        beginPost(0, mainTarget, viewport[2], viewport[3]);
     }
+    drawGrid();
     auto drawVRWands = [&](const Camera& eyeCamera) {
         if (!vrFrameActive || vrWandVertexCount_ == 0 || gridProgram_ == nullptr) return;
         glDisable(GL_DEPTH_TEST);
@@ -2271,6 +2328,7 @@ void ViewportComponent::renderOpenGL() {
             program->setUniform(names[7].toRawUTF8(), light.shadowIndex);
         }
         shadowRenderer_.Bind(*program, shadowFrame, eyeCamera);
+        program->setUniform("uHdrOutput", postActive ? 1 : 0);
         program->setUniform("uLightCount", lightCount);
 
         // AI5/AI7: bone matrix palette was already sampled/blended/skinned
@@ -2354,6 +2412,7 @@ void ViewportComponent::renderOpenGL() {
         skyProgram_->setUniform("uSunDirection", look.sunDirection[0], look.sunDirection[1], look.sunDirection[2]);
         skyProgram_->setUniform("uSunColor", look.sunColor[0], look.sunColor[1], look.sunColor[2]);
         skyProgram_->setUniform("uSunIntensity", look.sunIntensity);
+        skyProgram_->setUniform("uHdrOutput", postActive ? 1 : 0);
         glBindVertexArray(skyVertexArray_);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindVertexArray(0);
@@ -2374,6 +2433,7 @@ void ViewportComponent::renderOpenGL() {
     }
     drawSky(camera_);
     drawMeshes(camera_, camera_.Position());
+    endPost(mainTarget);
     // Terrain inspection overlays: collision geometry over the surface, then chunk bounds and the brush cursor as lines.
     if (frameSnapshot != nullptr && frameSnapshot->terrainDebug && terrainDebugProgram_ != nullptr) {
         const auto& debug = *frameSnapshot->terrainDebug;
@@ -2429,15 +2489,12 @@ void ViewportComponent::renderOpenGL() {
                    static_cast<GLsizei>(vrFrame_.rightEye.renderHeight));
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         ConfigureVRCamera(camera_, vrFrame_.rightEye, gameplay ? rigPosition : vrRigPosition_, gameplay ? rigYaw : vrRigYaw_, gameplay ? 0.0f : vrRigPitch_);
-        if (gridProgram_ != nullptr) {
-            gridProgram_->use();
-            gridProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
-            gridProgram_->setUniformMat4("uProjection", camera_.ProjectionMatrix().mat, 1, GL_FALSE);
-            gridProgram_->setUniform("uColor", 0.2f, 0.24f, 0.32f);
-            gridRenderer_.Draw();
-        }
+        const auto rightTarget = static_cast<unsigned int>(vrFrame_.rightEye.renderTarget);
+        beginPost(1, rightTarget, static_cast<int>(vrFrame_.rightEye.renderWidth), static_cast<int>(vrFrame_.rightEye.renderHeight));
+        drawGrid();
         drawSky(camera_);
         drawMeshes(camera_, camera_.Position());
+        endPost(rightTarget);
         drawUi();
         if (!gameplay) drawVREditorCart(camera_);
         drawVRWands(camera_);
@@ -2445,6 +2502,9 @@ void ViewportComponent::renderOpenGL() {
     }
 
     if (measureGpu) { glEndQuery(GL_TIME_ELAPSED); vrGpuPending_=true; }
+    postMicros_.store(postActive ? static_cast<int>(postMilliseconds * 1000.0f) : -1, std::memory_order_relaxed);
+    postAmbientOcclusion_.store(postActive && postProcessor_.LastAmbientOcclusion() ? 1 : 0, std::memory_order_relaxed);
+    postBloomLevels_.store(postActive ? postProcessor_.LastBloomLevels() : 0, std::memory_order_relaxed);
     if (vrFrameActive && gameplay && settings.mirror!=engine::vr::Mirror::off) {
         const auto& eye=settings.mirror==engine::vr::Mirror::left ? vrFrame_.leftEye : vrFrame_.rightEye;
         const auto width=juce::roundToInt(scale*renderSurfaceHost_.getWidth());
@@ -2560,6 +2620,7 @@ void ViewportComponent::openGLContextClosing() {
     skyProgram_ = nullptr;
     if (skyVertexArray_ != 0) { glDeleteVertexArrays(1, &skyVertexArray_); skyVertexArray_ = 0; }
     shadowRenderer_.Release();
+    postProcessor_.Release();
     shaderComposer_.reset();
 }
 

@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <fstream>
+#include <map>
+#include <set>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -142,13 +144,19 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
         [this]() -> std::int64_t { return static_cast<std::int64_t>(decor_.size()); },
         [this](std::int64_t axis) -> double { return axis == 0 ? player_.x : axis == 1 ? player_.y : axis == 2 ? player_.z : 0.0; },
         [this](const std::string& key, double value) {
-            if (key != "enabled" && key != "time_of_day" && key != "fog_density" && key != "overcast" && key != "shadows"
-                && key != "shadow_distance") return false;
+            // Each key with its range; on/off keys (no range) become 0 or 1.
+            static const std::map<std::string, std::pair<double, double>> ranges{
+                { "fog_density", { 0.0, 1.0 } }, { "overcast", { 0.0, 1.0 } }, { "shadow_distance", { 5.0, 1000.0 } },
+                { "exposure", { -16.0, 16.0 } }, { "tonemapper", { 0.0, 1.0 } }, { "bloom", { 0.0, 4.0 } },
+                { "bloom_threshold", { 0.0, 64.0 } }, { "contrast", { 0.0, 4.0 } }, { "saturation", { 0.0, 4.0 } },
+                { "tint_r", { 0.0, 4.0 } }, { "tint_g", { 0.0, 4.0 } }, { "tint_b", { 0.0, 4.0 } }, { "vignette", { 0.0, 1.0 } },
+                { "ao_radius", { 0.05, 5.0 } }, { "ao_intensity", { 0.0, 1.0 } } };
+            static const std::set<std::string> switches{ "enabled", "shadows", "post", "fxaa", "ao" };
+            const auto range = ranges.find(key);
+            if (key != "time_of_day" && range == ranges.end() && switches.count(key) == 0) return false;
             if (!std::isfinite(value)) return false;
             if (key == "time_of_day") value = std::fmod(std::fmod(value, 24.0) + 24.0, 24.0);
-            else if (key == "shadow_distance") value = std::clamp(value, 5.0, 1000.0);
-            else if (key == "fog_density") value = std::clamp(value, 0.0, 1.0);
-            else if (key == "overcast") value = std::clamp(value, 0.0, 1.0);
+            else if (range != ranges.end()) value = std::clamp(value, range->second.first, range->second.second);
             else value = value != 0.0 ? 1.0 : 0.0;
             environment_[key] = value;
             if (environmentSink_) environmentSink_(key, value);

@@ -371,6 +371,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         }
         const auto environment = viewport_.GetEnvironment();
         const auto shadows = viewport_.GetShadowSettings();
+        const auto post = viewport_.GetPostSettings();
         return Object({
             {"sun", Object({{"direction", Triple(sun.direction)}, {"color", Triple(sun.color)}, {"intensity", sun.intensity}})},
             {"pointLights", lights}, {"maxPointLights", ce::kMaxPointLights},
@@ -378,6 +379,13 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                                     {"fogDensity", environment.fogDensity}, {"overcast", environment.overcast}})},
             {"shadows", Object({{"enabled", shadows.enabled}, {"sunDistance", shadows.sunDistance},
                                 {"sunResolution", shadows.sunResolution}, {"spotResolution", shadows.spotResolution}})},
+            {"post", Object({{"enabled", post.enabled}, {"exposure", post.exposure},
+                             {"tonemapper", post.tonemapper == ce::PostProcessor::Tonemapper::aces ? "aces" : "reinhard"},
+                             {"bloomIntensity", post.bloomIntensity}, {"bloomThreshold", post.bloomThreshold},
+                             {"contrast", post.contrast}, {"saturation", post.saturation},
+                             {"tint", juce::Array<juce::var>{post.tint[0], post.tint[1], post.tint[2]}},
+                             {"vignette", post.vignette}, {"fxaa", post.fxaa}, {"ambientOcclusion", post.ambientOcclusion},
+                             {"aoRadius", post.aoRadius}, {"aoIntensity", post.aoIntensity}})},
             {"camera", Object({{"position", Triple(viewport_.CameraPosition())}, {"forward", Triple(viewport_.CameraForward())}})},
             {"persisted", false}});
     }
@@ -423,6 +431,34 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             if (Has(values, "sunResolution")) shadows.sunResolution = juce::jlimit(256, 8192, static_cast<int>(Get(values, "sunResolution")));
             if (Has(values, "spotResolution")) shadows.spotResolution = juce::jlimit(256, 4096, static_cast<int>(Get(values, "spotResolution")));
             viewport_.SetShadowSettings(shadows);
+        }
+        if (Has(arguments, "post")) {
+            const auto values = Get(arguments, "post");
+            auto post = viewport_.GetPostSettings();
+            const auto number = [&](const char* name, float& field, float low, float high) {
+                if (Has(values, name)) field = juce::jlimit(low, high, static_cast<float>(static_cast<double>(Get(values, name))));
+            };
+            if (Has(values, "enabled")) post.enabled = static_cast<bool>(Get(values, "enabled"));
+            if (Has(values, "tonemapper")) {
+                const auto name = Get(values, "tonemapper").toString();
+                if (name != "reinhard" && name != "aces") Fail("invalid_input", "post.tonemapper is \"reinhard\" or \"aces\".");
+                post.tonemapper = name == "aces" ? ce::PostProcessor::Tonemapper::aces : ce::PostProcessor::Tonemapper::reinhard;
+            }
+            number("exposure", post.exposure, -16.0f, 16.0f);
+            number("bloomIntensity", post.bloomIntensity, 0.0f, 4.0f);
+            number("bloomThreshold", post.bloomThreshold, 0.0f, 64.0f);
+            number("contrast", post.contrast, 0.0f, 4.0f);
+            number("saturation", post.saturation, 0.0f, 4.0f);
+            number("vignette", post.vignette, 0.0f, 1.0f);
+            number("aoRadius", post.aoRadius, 0.05f, 5.0f);
+            number("aoIntensity", post.aoIntensity, 0.0f, 1.0f);
+            if (Has(values, "tint")) {
+                const auto tint = Vec3D(Get(values, "tint"), juce::Vector3D<float>(post.tint[0], post.tint[1], post.tint[2]));
+                post.tint = { juce::jlimit(0.0f, 4.0f, tint.x), juce::jlimit(0.0f, 4.0f, tint.y), juce::jlimit(0.0f, 4.0f, tint.z) };
+            }
+            if (Has(values, "fxaa")) post.fxaa = static_cast<bool>(Get(values, "fxaa"));
+            if (Has(values, "ambientOcclusion")) post.ambientOcclusion = static_cast<bool>(Get(values, "ambientOcclusion"));
+            viewport_.SetPostSettings(post);
         }
         lightPanel_.RefreshFromViewport();
         viewport_.MarkFrameSnapshotDirty();

@@ -137,6 +137,10 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"spotShadows",draw.spotShadows);
         developer::Put(result,"shadowCasterDraws",draw.shadowCasterDraws);
         developer::Put(result,"shadowMs",draw.shadowMicros/1000.0);
+        developer::Put(result,"post",draw.postMicros>=0);
+        developer::Put(result,"postMs",draw.postMicros>=0 ? draw.postMicros/1000.0 : 0.0);
+        developer::Put(result,"postAmbientOcclusion",draw.postAmbientOcclusion!=0);
+        developer::Put(result,"postBloomLevels",draw.postBloomLevels);
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }

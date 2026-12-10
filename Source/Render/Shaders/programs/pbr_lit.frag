@@ -56,10 +56,8 @@ void main() {
     // until real image-based lighting exists (explicitly deferred).
     color += albedo * max(0.03, uEnvironmentAmbient);
 
-    // Reinhard tonemap + gamma correction for display.
-    color = color / (color + vec3(1.0));
-    color = pow(color, vec3(1.0 / 2.2));
-    color = ApplyFog(color, vWorldPos, uCameraPos);
+    // Fog, then tone map and gamma here or in post-processing (FinishLitColour).
+    color = FinishLitColour(color, vWorldPos, uCameraPos);
 
     fragColor = vec4(color, alpha);
 }

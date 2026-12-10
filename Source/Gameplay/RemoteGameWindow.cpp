@@ -138,6 +138,8 @@ private:
             Put(snapshot, "sunShadows", draw.sunShadows);
             Put(snapshot, "spotShadows", draw.spotShadows);
             Put(snapshot, "shadowMs", draw.shadowMicros / 1000.0);
+            Put(snapshot, "post", draw.postMicros >= 0);
+            Put(snapshot, "postMs", draw.postMicros >= 0 ? draw.postMicros / 1000.0 : 0.0);
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());

@@ -96,3 +96,38 @@ Settings:
 
 `game.client.inspect` reports `sunShadows`, `spotShadows`, `shadowCasterDraws` and `shadowMs` (CPU time of the depth
 passes).
+
+## Post-processing
+
+`PostProcessor` (`Source/Render/PostProcessor.*`, shaders `programs/post*.{vert,frag}`). On by default, in the editor
+viewport, the game client and both VR eyes.
+
+Each view is drawn into a floating-point (RGBA16F) target in linear scene colour, then finished into its framebuffer
+before the overlays (editor helpers, game UI, VR wands), which still depth-test against the scene:
+
+1. **Ambient occlusion:** screen-space, from the depth buffer alone (12 hemisphere samples around a normal rebuilt from
+   depth, 4×4 depth-aware blur). Perspective views only. It darkens all light, not just ambient light, since there is no
+   separate ambient buffer in the forward renderer.
+2. **Bloom:** soft-knee threshold with firefly suppression, then up to six half-size levels (13-tap downsample) summed
+   back with a tent filter.
+3. **Exposure** (stops) and **tint** (white balance / colour filter), in linear colour.
+4. **Tone map:** Reinhard (default, the look the Engine had before post-processing) or ACES (fitted curve).
+5. **Gamma**, then **contrast**, **saturation** and **vignette**.
+6. **FXAA** anti-aliasing on the tone-mapped picture.
+
+Lit shaders end with `FinishLitColour` (`library/environment.glsl`): with post-processing they output linear colour and
+fog towards the display fog colour converted to scene colour; without it they tone map and gamma-encode themselves as
+before. With the default settings (Reinhard, exposure 0, contrast and saturation 1), a scene looks as it did before,
+plus bloom, ambient occlusion, a light vignette and anti-aliasing.
+
+Settings (not saved with the scene; a game sets them from its client plugins):
+
+- **Editor:** `scene.presentation.set` `post`: `{enabled, exposure, tonemapper ("reinhard"|"aces"), bloomIntensity,
+  bloomThreshold, contrast, saturation, tint [r,g,b], vignette, fxaa, ambientOcclusion, aoRadius, aoIntensity}`.
+- **Game client plugins:** `engine_client_env_set` keys `post`, `exposure`, `tonemapper` (0 Reinhard, 1 ACES), `bloom`,
+  `bloom_threshold`, `contrast`, `saturation`, `tint_r`, `tint_g`, `tint_b`, `vignette`, `fxaa`, `ao`, `ao_radius`,
+  `ao_intensity`.
+
+`game.client.inspect` reports `post`, `postMs` (CPU time of the passes), `postAmbientOcclusion` and `postBloomLevels`.
+
+Not implemented yet: automatic exposure (eye adaptation), depth of field, motion blur, colour lookup tables.
