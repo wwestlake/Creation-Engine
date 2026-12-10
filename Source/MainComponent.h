@@ -37,6 +37,9 @@
 #include "Views/PlaceholderPanel.h"
 #include "Views/SceneBuiltinsPanel.h"
 #include "Views/SceneGraphPanel.h"
+#include "Views/DatabasePanel.h"
+#include "Views/SteamPanel.h"
+#include "Steam/EditorSteamService.h"
 #include "Runtime/GameClientWindow.h"
 #include "Runtime/CameraDirector.h"
 #include "Runtime/PossessionService.h"
@@ -148,6 +151,10 @@ private:
     // View menu's "Lighting" entry can't just activatePanel("lighting")
     // since lightPanel_ is no longer eagerly registered at startup.
     void EnsureLightPanelOpen();
+    void EnsureDatabasePanelOpen();
+    void EnsureSteamPanelOpen();
+    std::unique_ptr<ce::views::SteamPanel> steamPanel_;
+    std::unique_ptr<ce::views::DatabasePanel> databasePanel_;
     // Same lazy-registration shape again -- an editor for a specific
     // Material asset has no reason to be open before any Material is
     // being edited (this one was missed when Input Bindings/Lighting
@@ -227,6 +234,17 @@ private:
     // codebase already is).
     void HandleAssetDropped(const juce::String& description, juce::Point<int> localPosition);
     void CreateBuiltIn(ce::scene::BuiltInKind kind);
+    // The non-interactive cores of the editor's authoring actions, shared by its UI and the Developer API's scene commands.
+    entt::entity CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::engine::Vec3 position);
+    // Root of the placed object, or null. `message` holds why it failed, or a note on success (its mesh is still loading).
+    entt::entity PlaceAsset(creation::assets::AssetKind kind, const juce::String& id, const juce::String& versionId,
+                            const juce::String& displayName, ce::engine::Vec3 position, juce::String& message);
+    bool SaveActiveScene(juce::String& error);
+    // Deletes a scene of a game, as the Content Browser's Delete does; an open scene closes to the game's entry scene.
+    bool DeleteScene(const juce::String& gameId, const juce::String& sceneId, juce::String& error);
+    bool CreateAndOpenScene(const juce::String& name, const juce::String& templateSceneId, ce::project::SceneDocumentInfo& scene,
+                            juce::String& error);
+    ce::developer::Value ExecuteSceneCommand(ce::developer::SceneAction action, const ce::developer::Value& arguments);
     // Input Combo Events plan -- re-derives frustHost_'s "input-combos"
     // node library from inputActionSystem_.Bindings().combos. Called
     // whenever the active Game's combo list changes: both game-load call
@@ -257,6 +275,17 @@ private:
     // app's whole lifetime per this class's own contract.
     creation::services::SuiteProcessRegistration suiteProcessRegistration_;
     ce::project::GameDocumentInfo activeGame_;
+    // The active game's databases: authored data in the project, edited through the Developer API and the Database panel.
+    void RefreshGameData();
+    std::shared_ptr<ce::gamedata::GameDataHost> GameDataHost() const;
+    std::shared_ptr<ce::developer::ProjectFiles> ProjectFiles() const;
+    std::shared_ptr<ce::gamedata::GameDataHost> gameData_;
+    std::shared_ptr<ce::developer::ProjectFiles> projectFiles_;   // guarded by gameDataMutex_
+    mutable std::mutex gameDataMutex_;
+    // Steam integration of the open game (panel and steam.* Developer API commands). The snapshot is what API threads see.
+    std::shared_ptr<ce::steam::EditorSteamService> SteamService();
+    std::shared_ptr<ce::steam::EditorSteamService> steamService_;
+    ce::steam::EditorSteamService::Game steamGame_;
     ce::project::SceneDocumentInfo activeScene_;
     juce::Array<ce::project::GameDocumentInfo> games_;
     bool projectDirty_ = false;

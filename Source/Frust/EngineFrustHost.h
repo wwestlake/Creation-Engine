@@ -2,6 +2,11 @@
 
 #include <cstdint>
 #include <functional>
+#include <atomic>
+#include <map>
+#include <memory>
+#include <optional>
+#include <span>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -11,7 +16,10 @@
 #include <entt/entt.hpp>
 #include <creation/frust/PanicGuard.h>
 #include <creation/frust/PluginRuntime.h>
+#include "engine/terrain_lod.h"
 #include "node_system/node_library.h"
+#include "Frust/DataBridge.h"
+#include "Frust/SteamBridge.h"
 
 namespace ce { struct Vertex; }
 
@@ -24,6 +32,7 @@ namespace ce::input
 {
 class InputActionSystem;
 }
+
 
 namespace ce::physics
 {
@@ -89,6 +98,11 @@ public:
     // AssetCatalog directly (MainComponent does), same provider-callback
     // pattern as the two providers just above, not a new convention.
     void setAssetExistsProvider(std::function<bool(const std::string&)> provider);
+    // Game-defined session starting parameters, a JSON object as text, behind engine_session_*. Supplied by whoever starts the
+    // session (start-local, a hosted or dedicated server's --session-params); the Engine does not interpret them.
+    // Returns false (and keeps no parameters) when the text is not a JSON object or exceeds 64 KiB.
+    bool setSessionParameters(const std::string& jsonObject);
+    [[nodiscard]] const std::string& sessionParameters() const noexcept { return sessionParameters_; }
     // Input Binding System plan -- backs the Domain::Input query nodes
     // (core.input.isActionActive et al.). Raw pointer, not a std::function
     // provider like the callbacks above: InputActionSystem lives for the
@@ -110,7 +124,8 @@ public:
     struct SpatialBindings {
         std::function<std::string(double, double, double)> address;
         std::function<std::string(const std::string&)> membership;
-        std::function<std::string(const std::string&, double, double, double, const std::string&)> create;
+        // (name, x, y, z, behavior, id): `id` empty lets the engine choose one; otherwise it is used as given (see keyedId).
+        std::function<std::string(const std::string&, double, double, double, const std::string&, const std::string&)> create;
         std::function<bool(const std::string&)> destroy;
         std::function<bool(const std::string&, double, double, double)> transform;
         std::function<bool(const std::string&, std::int64_t, const std::string&)> begin;
@@ -118,14 +133,32 @@ public:
         std::function<bool(std::int64_t)> index;
         std::function<bool(bool)> finish;
         std::function<bool(const std::string&, bool)> remove;
-        // Volumetric chunk: (entity, material, field samples, per-sample material ids, cells per axis, spacing, origin,
-        // skirt faces, skirt depth).
+        // Volumetric chunk: (entity, material, field samples, per-sample material ids, cells per axis, spacing, origin, seams).
         std::function<bool(const std::string&, const std::string&, std::vector<float>&&, std::vector<std::uint16_t>&&,
-                           std::array<int, 3>, double, std::array<double, 3>, std::uint8_t, double)> fieldMesh;
+                           std::array<int, 3>, double, std::array<double, 3>, const engine::LodSeams&)> fieldMesh;
         // Whole-mesh submission: validates, copies and installs the vertices and triangle indices in one call.
         std::function<bool(const std::string&, std::int64_t, const std::string&, std::vector<Vertex>&&, std::vector<std::uint32_t>&&)> submit;
+        // (entity, flag): the entity's generated geometry is rebuilt by the game from its own state instead of being saved.
+        std::function<bool(const std::string&, bool)> reconstructible;
     };
     void setSpatialBindings(SpatialBindings bindings) { spatial_ = std::move(bindings); }
+
+    // Background jobs for game pods (engine_job_submit). A job runs one function of the submitting pod, `pub fn f(job: i64)
+    // -> i64`, on a worker thread. There it can read its input (engine_job_input*), write its outputs (engine_job_output_*)
+    // and use the deterministic math functions; every other host function refuses (it has no world to act on), so a job
+    // is a pure function of its input and the pod's code. Its result is delivered on the simulation thread, in submission
+    // order, to the pod's on_job_done hook, which reads it with engine_job_done_* / engine_job_read_* or meshes it
+    // directly (engine_job_field_mesh). `submit` hands the work to the session's scheduler: `run` on a worker, then
+    // `deliver` on the simulation thread.
+    struct JobBindings {
+        std::function<bool(std::function<void()> run, std::function<void()> deliver)> submit;
+    };
+    struct JobLimits { std::size_t perModule = 32, total = 128; std::int64_t inputElements = 4096; };
+    struct JobStats { std::uint64_t submitted = 0, delivered = 0, refused = 0, faulted = 0, cancelled = 0; std::size_t outstanding = 0; };
+    void setJobBindings(JobBindings bindings, JobLimits limits = {}) { jobs_ = std::move(bindings); jobLimits_ = limits; }
+    [[nodiscard]] JobStats jobStats() const;
+    // Cancels every queued game job and waits for running ones (a session stopping).
+    void cancelGameJobs() { releaseModuleJobs({}); }
 
     // Runtime objects: creating an instance of an authored object definition (its model, material, collider, behaviors and parts).
     // Destroying uses the runtime-entity destroy binding above, which takes the parts of the object with it.
@@ -140,6 +173,7 @@ public:
         std::function<std::vector<std::string>()> list;                // every known player id
         std::function<std::int64_t(const std::string&)> entity;        // a player's body, or -1
         std::function<bool(const std::string&)> online;
+        std::function<bool(const std::string&, double, double, double)> place; // stand a player's body at these feet, if clear
     };
     void setPlayerBindings(PlayerBindings bindings) { players_ = std::move(bindings); }
     void setObjectBindings(ObjectBindings bindings) { objects_ = std::move(bindings); }
@@ -167,6 +201,8 @@ public:
         std::function<bool()> sequenceStop;
         std::function<bool()> sequencePlaying;
         std::function<std::string()> sequencePoll;                            // next event the sequence raised, or ""
+        // Asks the host to take this player out of the game (an in-world Exit). False when the host cannot.
+        std::function<bool()> leaveGame;
     };
     void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
     // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.
@@ -214,6 +250,10 @@ public:
         std::function<bool(const std::string& key)> erase;
     };
     void setKeyedBindings(KeyedBindings bindings) { keyed_ = std::move(bindings); }
+    // Game-defined databases (engine_data_*). Installed on the authority side only; without one every call fails with
+    // "unsupported" and scripts see empty results.
+    void setDataBridge(std::shared_ptr<DataBridge> bridge) { data_ = std::move(bridge); }
+    void setSteamBridge(std::shared_ptr<SteamBridge> bridge) { steam_ = std::move(bridge); }
     // The typed arguments of the request being handled (engine_gameplay_arg_*). The session validated structure and size;
     // `kind` is 0 integer, 1 number, 2 boolean, 3 text, 4 f32 array, 5 i64 array, or -1 for an index out of range.
     struct ArgumentBindings {
@@ -256,6 +296,10 @@ private:
     static std::int64_t keyedReadInts(const char* key, void* destination, std::int64_t count);
     static std::int64_t keyedLength(const char* key);
     static bool keyedErase(const char* key);
+    // engine_data_*: see Frust/DataBridge.h. Registered by registerDataFunctions().
+    void registerDataFunctions();
+    // engine_steam_*: Steamworks through steam::Runtime (Steam/SteamRuntime.h).
+    void registerSteamFunctions();
     // Request arguments. Reads outside the request, out of range, or of the wrong kind return 0 / false / "" / -1.
     static std::int64_t argumentCount();
     static std::int64_t argumentKind(std::int64_t index);
@@ -266,10 +310,23 @@ private:
     static std::int64_t argumentLength(std::int64_t index);
     static std::int64_t argumentReadFloats(std::int64_t index, void* destination, std::int64_t count);
     static std::int64_t argumentReadInts(std::int64_t index, void* destination, std::int64_t count);
+    // Session starting parameters (engine_session_*).
+    static const char* sessionParametersText();
+    static const char* sessionParameter(const char* key);
+    static bool sessionHasParameter(const char* key);
     static const char* regionAt(double x, double y, double z);
     static const char* entityRegion(const char* id);
     static const char* createRuntimeEntity(const char* name, double x, double y, double z, const char* behavior);
+    // Integer-keyed runtime entities (engine_runtime_keyed_id, engine_runtime_entity_create_keyed). The id of the entity a
+    // game addresses by (name, key) is "<name>.<key>", made by the engine, so a server can keep a table of its entities by
+    // integer (a chunk index, a slot) and find any of them again, after eviction or a restart, without building text.
+    [[nodiscard]] static std::string keyedId(const char* name, std::int64_t key);
+    static const char* runtimeKeyedId(const char* name, std::int64_t key);
+    static const char* createKeyedRuntimeEntity(const char* name, std::int64_t key, double x, double y, double z, const char* behavior);
     static bool destroyRuntimeEntity(const char* id);
+    static bool setRuntimeReconstructible(const char* id, bool reconstructible);
+    // The key of an id made by engine_runtime_entity_create_keyed ("<name>.<key>"), or -1.
+    static std::int64_t runtimeEntityKey(const char* id);
     static bool moveRuntimeEntity(const char* id, double x, double y, double z);
     static bool defineBody(std::int64_t id, double x, double y, double z, double extent, double gravity);
     static std::int64_t bodyAt(double x, double y, double z);
@@ -290,11 +347,28 @@ private:
     // Meshes a sampled scalar field on a worker and installs the surface and static collision on the entity when it finishes.
     // `field` is a Vector<f32> of (cells + 4)^3 samples, x fastest; `materials` is an optional Vector<i64> of the same length
     // holding a material id per sample (pass an empty Vector for none). See engine/scalar_field_mesher.h for the layout.
-    // `skirtFaces` (bits -x +x -y +y -z +z) and `skirtDepth` hang skirts along the faces that border a chunk of another level of
-    // detail; pass 0 and 0.0 for none. See engine/terrain_lod.h.
+    // `seams` (engine_lod_seams, engine::LodSeams::Pack) gives the spacing of each face and chunk edge where the chunk borders
+    // another level of detail, so the chunks meet watertight; pass 0 where every neighbour shares the chunk's level.
     static bool fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
                           std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
-                          std::int64_t skirtFaces, double skirtDepth);
+                          std::int64_t seams);
+    bool submitFieldMesh(const char* id, const char* material, std::span<const float> field, std::span<const std::int64_t> materials,
+                         std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY,
+                         double originZ, std::int64_t seams);
+    // Background jobs (see JobBindings).
+    static std::int64_t jobSubmit(const char* function, const void* input, std::int64_t tag);
+    static std::int64_t jobId();
+    static std::int64_t jobInputCount();
+    static double jobInput(std::int64_t index);
+    static bool jobOutputFloats(const void* values);
+    static bool jobOutputInts(const void* values);
+    static std::int64_t jobDoneId();
+    static std::int64_t jobDoneTag();
+    static std::int64_t jobDoneStatus();
+    static std::int64_t jobReadFloats(void* destination, std::int64_t count);
+    static std::int64_t jobReadInts(void* destination, std::int64_t count);
+    static bool jobFieldMesh(const char* id, const char* material, std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ,
+                             double spacing, double originX, double originY, double originZ, std::int64_t seams);
     // Terrain level of detail (engine/terrain_lod.h): pure functions, exact at any absolute distance. Neighbour levels are -1
     // where nothing is loaded.
     // Authored terrain (editor only): op 0 raise, 1 lower, 2 smooth, 3 flatten, 4 paint; the brush arguments are those of
@@ -305,10 +379,9 @@ private:
     static double terrainHeight(double x, double z);
     static bool terrainLoad(const char* name, const char* material);
     static std::int64_t lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current);
-    static std::int64_t lodSkirtFaces(std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp,
-                                      std::int64_t zm, std::int64_t zp);
-    static double lodSkirtDepth(double baseSpacing, std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym,
-                                std::int64_t yp, std::int64_t zm, std::int64_t zp);
+    // A chunk's packed seams (engine::LodSeams::Pack) from its level and a Vector<i64> of 18 neighbour levels: the six face
+    // neighbours (-x +x -y +y -z +z), then the twelve edge neighbours in engine::LodEdgeNeighbours order. -1 on bad input.
+    static std::int64_t lodSeams(std::int64_t level, const void* neighbours);
     SpatialBindings spatial_;
     ObjectBindings objects_;
     ClientBindings client_;
@@ -319,6 +392,7 @@ private:
     static bool clientDecorDestroy(std::int64_t handle);
     static std::int64_t clientDecorCount();
     static double clientPlayerPosition(std::int64_t axis);
+    static bool clientLeaveGame();
     static bool clientEnvironmentSet(const char* key, double value);
     static std::int64_t clientAudioPlay(const char* clip, double x, double y, double z);
     static bool clientAudioStop(std::int64_t handle);
@@ -336,6 +410,8 @@ private:
 
     GameplayBindings gameplay_;
     KeyedBindings keyed_;
+    std::shared_ptr<DataBridge> data_;
+    std::shared_ptr<SteamBridge> steam_;
     ArgumentBindings arguments_;
 
     static std::int64_t currentTick();
@@ -445,6 +521,7 @@ private:
     static const char* playerId(std::int64_t index);
     static std::int64_t playerEntity(const char* player);
     static bool playerOnline(const char* player);
+    static bool playerPlace(const char* player, double x, double y, double z);
     // Act as this player ("" for the world) for the rest of the request: keyed and integer state then reads and writes theirs.
     static bool scopePlayer(const char* player);
     // Lists entities: writes up to `capacity` handles starting at `offset` and returns how many entities exist in all.
@@ -497,6 +574,8 @@ private:
     std::function<std::string()> activeGameIdProvider;
     std::function<std::string()> activeSceneIdProvider;
     std::function<bool(const std::string&)> assetExistsProvider;
+    std::string sessionParameters_ = "{}";
+    std::unordered_map<std::string, std::string> sessionParameterValues_;
     input::InputActionSystem* inputActionSystem_ = nullptr;
     physics::PhysicsWorld* physicsWorld_ = nullptr;
     // See physicsRaycast()/physicsRaycastHit*() above -- the cached result
@@ -514,5 +593,28 @@ private:
     std::vector<std::string> gamePlugins_; // names, in load order
     void callPluginHook(const char* hook, std::int64_t recipient, std::int64_t tick);
     void disableFaultedModule(const std::string& key, const creation::frust::InvocationFault& fault);
+
+    struct GameJob {
+        std::int64_t id = 0, tag = 0, recipient = -1, status = 0;
+        std::string module;
+        std::int64_t (*function)(std::int64_t) = nullptr;
+        std::vector<double> input;
+        std::vector<float> floats;
+        std::vector<std::int64_t> ints;
+        std::atomic<int> phase{0}; // 0 waiting, 1 running, 2 finished
+        std::atomic<bool> cancelled{false};
+        std::optional<creation::frust::InvocationFault> fault;
+    };
+    void finishJob(const std::shared_ptr<GameJob>& job);
+    // Cancels the jobs of one module (every module for an empty key) and waits for any of them still running: the module's
+    // code must not be unloaded under a worker.
+    void releaseModuleJobs(const std::string& key);
+    void unloadModule(const std::string& key);
+    JobBindings jobs_;
+    JobLimits jobLimits_;
+    JobStats jobCounts_;
+    std::map<std::int64_t, std::shared_ptr<GameJob>> gameJobs_;
+    std::int64_t nextJobId_ = 1;
+    std::shared_ptr<GameJob> doneJob_; // the job on_job_done is reporting
 };
 } // namespace ce::frust

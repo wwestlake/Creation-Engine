@@ -31,7 +31,19 @@ namespace ce::material
 // textures it references as its dependencies, which is what lets an export include them without being told.
 
 inline constexpr const char* mediaType = "application/x-creation-engine-material-graph";
+// A material asset whose payload is the bare shared `.frgraph` text, with the asset's display name as its name. This is the form
+// Djehuti Texture publishes (Material Graph -> Save as material). Both forms use the one shared MaterialSystem node set, so the
+// Engine reads either as a material; it writes only its own form.
+inline constexpr const char* nodeGraphMediaType = "application/x-creation-node-graph";
+// A texture asset whose payload is a texture-set manifest (Djehuti Texture's Surface Map), not an image. It is registered as
+// `AssetKind::texture`, so every image picker and resolver must exclude it explicitly.
+inline constexpr const char* textureSetMediaType = "application/x-djehuti-texture-set+json";
 inline constexpr const char* assetReferencePrefix = "asset:";
+
+// A material graph asset the Engine can read: `AssetKind::material` in either the Engine form or the shared `.frgraph` form.
+[[nodiscard]] bool IsMaterialGraphAsset(const creation::assets::AssetDescriptor& descriptor);
+// A texture asset whose payload is an image a texture slot can sample. Texture sets are texture assets but not images.
+[[nodiscard]] bool IsImageTextureAsset(const creation::assets::AssetDescriptor& descriptor);
 
 [[nodiscard]] bool IsAssetReference(const std::string& text);
 [[nodiscard]] std::string MakeAssetReference(const std::string& assetIdOrVersionId);
@@ -45,6 +57,10 @@ inline constexpr const char* assetReferencePrefix = "asset:";
 [[nodiscard]] juce::MemoryBlock EncodeMaterialDocument(const juce::String& name, const node_system::Graph& graph);
 [[nodiscard]] bool DecodeMaterialDocument(const juce::MemoryBlock& bytes, juce::String& name, std::string& graphText,
                                           std::unique_ptr<node_system::Graph>& graph, std::string& error);
+// Decodes a material asset in either form (see IsMaterialGraphAsset). For the shared `.frgraph` form, `name` is the asset's
+// display name. The graph's target is set to Material.
+[[nodiscard]] bool DecodeMaterialAsset(const creation::assets::AssetDescriptor& descriptor, const juce::MemoryBlock& bytes, juce::String& name,
+                                       std::string& graphText, std::unique_ptr<node_system::Graph>& graph, std::string& error);
 
 // What a texture reference resolved to: the asset, or the reason it did not.
 struct ResolvedReference
@@ -56,8 +72,8 @@ struct ResolvedReference
     [[nodiscard]] bool ok() const noexcept { return asset.has_value() && problem.empty(); }
 };
 
-// Resolves `asset:<id or version id>` against the project's catalog. It must name an image asset (`AssetKind::texture`) whose
-// payload exists. A bare file path, a missing asset, an asset of another kind or one whose payload is missing each yield a
+// Resolves `asset:<id or version id>` against the project's catalog. It must name an image asset (`AssetKind::texture`, not a
+// texture set) whose payload exists. A bare file path, a missing asset, an asset of another kind or one whose payload is missing each yield a
 // problem that says which and what to do.
 [[nodiscard]] ResolvedReference ResolveTextureReference(const assets::GameResources& resources, const std::string& reference);
 

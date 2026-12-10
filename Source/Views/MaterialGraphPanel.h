@@ -80,6 +80,7 @@ private:
     Host host_;
     node_system::NodeId selectedNode_ = 0;
     std::vector<juce::String> savedMaterialPaths_;
+    std::vector<creation::assets::AssetDescriptor> savedMaterialAssets_;
     std::vector<juce::String> textureAssetReferences_;
     juce::ComboBox savedMaterials_;
     juce::TextButton openButton_ { "Open" };

@@ -142,7 +142,11 @@ Session::Session()
     script_.registerHostFunction("engine_ui_call",reinterpret_cast<void*>(&Session::hostCall));
     script_.registerHostFunction("engine_vr_call",reinterpret_cast<void*>(&Session::hostVr));
     script_.registerHostFunction("engine_ui_event",reinterpret_cast<void*>(&Session::hostEvent));
-    runtime_.setHandler([this](const auto& name,const auto&) { call(name); });
+    runtime_.setHandler([this](const auto& name,const auto& event) {
+        // "engine.*" handlers belong to Engine-supplied canvases (the VR system menu); FRust names cannot contain dots.
+        if (name.startsWith("engine.")) { if (systemHandler_) systemHandler_(name,event); return; }
+        call(name);
+    });
 }
 Session::~Session() { script_.unloadAll(); }
 void Session::attach(ViewportComponent& viewport,engine::World& world)
@@ -202,7 +206,8 @@ bool Session::open(Definition definition,Resources::Read provider,bool demo,Stri
         for (const auto& node : nodes)
             if (const auto* events=node.events.getDynamicObject())
                 for (const auto& event : events->getProperties())
-                    if (const auto handler=event.value.toString(); !script_.getFunction(scriptSlot,handler.toRawUTF8()))
+                    if (const auto handler=event.value.toString();
+                        !handler.startsWith("engine.") && !script_.getFunction(scriptSlot,handler.toRawUTF8()))
                         error_="Missing FRust handler "+handler;
     };
     for (const auto& iface : runtime_.definitions().interfaces) validateHandlers(iface.nodes);

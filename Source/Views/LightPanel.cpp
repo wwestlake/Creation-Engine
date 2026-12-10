@@ -103,6 +103,11 @@ LightPanel::LightPanel(ViewportComponent& viewport) : viewport_(viewport) {
     RebuildPointLightRows();
 }
 
+void LightPanel::RefreshFromViewport() {
+    sunIntensitySlider_.setValue(viewport_.GetSunLight().intensity, juce::dontSendNotification);
+    RebuildPointLightRows();
+}
+
 void LightPanel::RebuildPointLightRows() {
     pointLightRows_.clear();
 

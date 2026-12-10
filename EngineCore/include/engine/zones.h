@@ -29,6 +29,13 @@ struct WorldPosition {
     DVec3 position;
 };
 
+// The authoritative orientation in the absolute frame. Transform::eulerRotationRadians is the zone-local view of it: a zone
+// frame on a spatial body is rotated (its +Y is the body's up), so the local Euler angles alone do not say how an entity is
+// oriented in the world. Kept in step by the zone manager for every entity it has placed; persistence and replication use it.
+struct WorldRotation {
+    DQuat rotation;
+};
+
 // Published into the registry's context by the owner of a zone manager, for hosts that draw the registry: maps each zone's local
 // coordinates into the viewer's zone. `identity` entries (the viewer's own zone) need no change.
 struct RenderZoneView {
@@ -153,8 +160,10 @@ public:
         return created;
     }
 
-    // Puts an entity at an absolute position: finds or creates its zone and sets ZoneMember, Transform and WorldPosition. The
-    // entity must not already be simulated in a physics world under another zone (use Move for that).
+    // Puts an entity at an absolute position: finds or creates its zone and sets ZoneMember, Transform, WorldPosition and
+    // WorldRotation. Orientation is kept absolute: an entity not yet in a zone has absolute Euler angles (a loaded or newly
+    // created entity), one already in a zone has angles local to that zone, and either way its local angles are re-expressed
+    // in the new zone's frame. The entity must not already be simulated in a physics world under another zone (use Move).
     std::optional<std::uint32_t> Place(World& world, entt::entity entity, DVec3 absolute)
     {
         std::lock_guard lock(world.RegistryMutex());
@@ -165,9 +174,13 @@ public:
     {
         const auto zone = ZoneFor(absolute);
         if (!zone) return std::nullopt;
+        const DQuat orientation = RotationOf(*this, registry, entity);
         registry.get_or_emplace<ZoneMember>(entity).zone = *zone;
-        registry.get_or_emplace<Transform>(entity).position = zones_[*zone].frame.ToLocalPoint(absolute);
+        auto& transform = registry.get_or_emplace<Transform>(entity);
+        transform.position = zones_[*zone].frame.ToLocalPoint(absolute);
+        transform.eulerRotationRadians = EulerFromQuat(zones_[*zone].frame.rotation.Conjugate() * orientation);
         registry.get_or_emplace<WorldPosition>(entity).position = absolute;
+        registry.get_or_emplace<WorldRotation>(entity).rotation = orientation;
         return zone;
     }
 
@@ -181,6 +194,19 @@ public:
         return zones.FrameOf(member != nullptr ? member->zone : 0).ToWorldPoint(transform->position);
     }
 
+    // The absolute orientation of an entity: its zone frame's rotation applied to its local Euler angles. An entity outside any
+    // zone has absolute angles already.
+    [[nodiscard]] static DQuat RotationOf(const ZoneManager& zones, const entt::registry& registry, entt::entity entity)
+    {
+        const auto* transform = registry.try_get<Transform>(entity);
+        const DQuat local = transform != nullptr ? QuatFromEuler(transform->eulerRotationRadians) : DQuat{};
+        const auto* member = registry.try_get<ZoneMember>(entity);
+        return member != nullptr ? (zones.FrameOf(member->zone).rotation * local).Normalized() : local;
+    }
+
+    // The spatial body a zone stands on, or nullptr.
+    [[nodiscard]] const SpatialBody* BodyOfZone(std::uint32_t zone) const noexcept { return zone < zones_.size() ? zones_[zone].body : nullptr; }
+
     // One management pass, run after physics each tick: rebase zones whose anchors strayed, move entities that are now nearer
     // another zone, and bring every WorldPosition up to date. Returns the number of rebases.
     int Update(World& world)
@@ -190,23 +216,45 @@ public:
         {
             std::lock_guard lock(world.RegistryMutex());
             auto& registry = world.Registry();
+            // A zone made before the body it stands on was registered (a scene loaded, then the game defined its planet)
+            // adopts the body: it takes the body's gravity and turns to stand on its surface. Nothing else would ever
+            // associate them, and the zone would keep flat, world -Y gravity on a round world.
+            for (std::uint32_t zone = 0; zone < zones_.size(); ++zone) {
+                if (!zones_[zone].alive || zones_[zone].body != nullptr || (zone == 0 && !limits_.rebaseZoneZero)) continue;
+                const SpatialBody* body = BodyAt(zones_[zone].frame.origin);
+                if (body == nullptr) continue;
+                zones_[zone].body = body;
+                if (createdHook_) createdHook_(zone, body);
+                const Frame next = SurfaceFrame(*body, zones_[zone].frame.origin);
+                shifts.emplace_back(zone, zones_[zone].frame.MoveTo(next.origin, next.rotation));
+                ++rebases;
+            }
             for (std::uint32_t zone = 0; zone < zones_.size(); ++zone) {
                 if (!zones_[zone].alive || (zone == 0 && !limits_.rebaseZoneZero)) continue;
                 const SpatialBody* body = zones_[zone].body;
                 const double limit = RebaseFor(body);
-                // The farthest anchor beyond the limit drives the rebase.
-                entt::entity driver = entt::null;
-                double farthest = limit;
+                // An anchor beyond the limit triggers a rebase. The new origin is the centre of the zone's anchors: rebasing to
+                // the farthest one would leave another anchor beyond the limit, and with two players between the rebase
+                // distance and the split distance apart the frame would jump back and forth between them every tick.
+                bool beyond = false;
+                Vec3 sum{};
+                int anchors = 0;
                 for (const auto entity : registry.view<ZoneAnchor, Transform>()) {
                     const auto* member = registry.try_get<ZoneMember>(entity);
                     if ((member != nullptr ? member->zone : 0) != zone) continue;
                     const auto& p = registry.get<Transform>(entity).position;
                     const double distance = std::sqrt(double(p.x) * p.x + double(p.y) * p.y + double(p.z) * p.z);
-                    if (distance > farthest) { farthest = distance; driver = entity; }
+                    if (distance > limit) beyond = true;
+                    sum = {sum.x + p.x, sum.y + p.y, sum.z + p.z};
+                    ++anchors;
                 }
-                if (driver == entt::null) continue;
+                if (!beyond || anchors == 0) continue;
+                const Vec3 centre{sum.x / anchors, sum.y / anchors, sum.z / anchors};
+                // Anchors spread wider than the limit around their centre: the origin already sits between them; moving it
+                // again by a sliver each tick would only churn every body in the zone.
+                if (anchors > 1 && std::sqrt(double(centre.x) * centre.x + double(centre.y) * centre.y + double(centre.z) * centre.z) < limit * 0.25) continue;
                 Frame& frame = zones_[zone].frame;
-                const DVec3 target = frame.ToWorldPoint(registry.get<Transform>(driver).position);
+                const DVec3 target = frame.ToWorldPoint(centre);
                 Frame next = body != nullptr ? SurfaceFrame(*body, target, &frame) : Frame{target, frame.rotation};
                 shifts.emplace_back(zone, frame.MoveTo(next.origin, next.rotation));
                 ++rebases;
@@ -220,6 +268,7 @@ public:
         std::vector<bool> anchored(zones_.size(), false);
         std::vector<std::uint32_t> population(zones_.size(), 0);
         std::vector<std::pair<entt::entity, DVec3>> candidates;
+        std::vector<std::pair<std::uint32_t, DVec3>> anchorPlaces; // each player's zone and absolute position
         {
             std::lock_guard lock(world.RegistryMutex());
             auto& registry = world.Registry();
@@ -229,6 +278,7 @@ public:
                 const std::uint32_t zone = member != nullptr ? member->zone : 0;
                 anchored[zone] = true;
                 ++anchorCount[zone];
+                if (const auto* t = registry.try_get<Transform>(entity)) anchorPlaces.emplace_back(zone, FrameOf(zone).ToWorldPoint(t->position));
             }
             for (const auto entity : registry.view<WorldPosition, Transform>()) {
                 const auto* member = registry.try_get<ZoneMember>(entity);
@@ -236,6 +286,8 @@ public:
                 const auto& transform = registry.get<Transform>(entity);
                 const DVec3 absolute = FrameOf(zone).ToWorldPoint(transform.position);
                 registry.get<WorldPosition>(entity).position = absolute;
+                registry.get_or_emplace<WorldRotation>(entity).rotation =
+                    (FrameOf(zone).rotation * QuatFromEuler(transform.eulerRotationRadians)).Normalized();
                 ++population[zone];
                 const bool anchor = registry.all_of<ZoneAnchor>(entity);
                 const auto& p = transform.position;
@@ -246,21 +298,32 @@ public:
                     continue;
                 }
                 if (zone == 0 && !limits_.rebaseZoneZero) continue;
-                // Left far behind its zone origin, or sitting in a zone nobody is in and now within reach of one that has a player.
-                if (distance > RadiusFor(zones_[zone].body) * 1.5 || (!anchored[zone] && NearestAnchored(absolute, anchored).has_value()))
+                // Left far behind its zone origin and its zone's players, sitting in a zone nobody is in and now within reach of one
+                // that has a player, or away from its own zone's players and clearly nearer another player's zone (a split took that
+                // player away, and the ground under it must follow). The half-radius margin keeps an entity between two zones from
+                // switching back and forth.
+                const bool keptByPlayer = anchored[zone] && Reach(zone, absolute, anchorPlaces) <= RadiusFor(zones_[zone].body);
+                const auto nearest = NearestAnchored(absolute, anchored, anchorPlaces);
+                const bool nearerElsewhere = !keptByPlayer && nearest.has_value() && *nearest != zone &&
+                    Reach(*nearest, absolute, anchorPlaces) < distance - RadiusFor(zones_[*nearest].body) * 0.5;
+                if ((distance > RadiusFor(zones_[zone].body) * 1.5 && !keptByPlayer) || (!anchored[zone] && nearest.has_value()) || nearerElsewhere)
                     candidates.emplace_back(entity, absolute);
             }
         }
         // The move hook takes the registry lock itself, so it runs outside the lock held above.
         for (const auto& [entity, absolute] : candidates) {
             std::uint32_t from = 0;
+            bool anchor = false;
             {
                 std::lock_guard lock(world.RegistryMutex());
                 const auto* member = world.Registry().try_get<ZoneMember>(entity);
                 if (member == nullptr) continue;
                 from = member->zone;
+                anchor = world.Registry().all_of<ZoneAnchor>(entity);
             }
-            std::optional<std::uint32_t> to = NearestAnchored(absolute, anchored);
+            // A player splitting out of a shared zone is within that zone's reach by definition (it is one of its players), so
+            // its own zone is not a destination.
+            std::optional<std::uint32_t> to = NearestAnchored(absolute, anchored, anchorPlaces, anchor ? std::optional<std::uint32_t>(from) : std::nullopt);
             if (!to) to = ZoneFor(absolute);
             if (!to || *to == from) continue;
             if (*to >= population.size()) { population.resize(*to + 1, 0); anchored.resize(*to + 1, false); }
@@ -364,38 +427,51 @@ private:
         zone.frame = body != nullptr ? SurfaceFrame(*body, world) : Frame{world, DQuat{}};
         return zone;
     }
-    [[nodiscard]] std::optional<std::uint32_t> NearestAnchored(DVec3 absolute, const std::vector<bool>& anchored) const
+    // How far a point is from a zone's reach: its origin or the nearest of its players, whichever is closer. A zone's origin can
+    // sit between two players, so the ground around each player belongs to the zone however far that player is from the origin.
+    [[nodiscard]] double Reach(std::uint32_t zone, DVec3 absolute, const std::vector<std::pair<std::uint32_t, DVec3>>& anchorPlaces) const
+    {
+        double distance = Length(absolute - zones_[zone].frame.origin);
+        for (const auto& [z, place] : anchorPlaces)
+            if (z == zone) distance = std::min(distance, Length(absolute - place));
+        return distance;
+    }
+    [[nodiscard]] std::optional<std::uint32_t> NearestAnchored(DVec3 absolute, const std::vector<bool>& anchored,
+                                                              const std::vector<std::pair<std::uint32_t, DVec3>>& anchorPlaces,
+                                                              std::optional<std::uint32_t> exclude = std::nullopt) const
     {
         std::optional<std::uint32_t> best;
         double bestDistance = std::numeric_limits<double>::max();
         for (std::uint32_t i = 1; i < zones_.size() && i < anchored.size(); ++i) {
-            if (!zones_[i].alive || !anchored[i]) continue;
-            const double distance = Length(absolute - zones_[i].frame.origin);
+            if (!zones_[i].alive || !anchored[i] || (exclude && *exclude == i)) continue;
+            const double distance = Reach(i, absolute, anchorPlaces);
             if (distance <= RadiusFor(zones_[i].body) && distance < bestDistance) { best = i; bestDistance = distance; }
         }
         return best;
     }
-    // Without a physics hook an entity Transform is shifted into the new frame.
-    void DefaultShift(World& world, entt::entity entity, const FrameShift& shift)
+    // Without a physics hook an entity Transform (position and orientation) is shifted into the new frame.
+    static void ShiftTransform(Transform& transform, const FrameShift& shift)
     {
         const DQuat relative{shift.rotation[0], shift.rotation[1], shift.rotation[2], shift.rotation[3]};
-        std::lock_guard lock(world.RegistryMutex());
-        auto& p = world.Registry().get<Transform>(entity).position;
+        auto& p = transform.position;
         const DVec3 moved = relative.Rotate({double(p.x) - shift.translation.x, double(p.y) - shift.translation.y, double(p.z) - shift.translation.z});
         p = {static_cast<float>(moved.x), static_cast<float>(moved.y), static_cast<float>(moved.z)};
+        transform.eulerRotationRadians = EulerFromQuat(relative * QuatFromEuler(transform.eulerRotationRadians));
+    }
+    void DefaultShift(World& world, entt::entity entity, const FrameShift& shift)
+    {
+        std::lock_guard lock(world.RegistryMutex());
+        ShiftTransform(world.Registry().get<Transform>(entity), shift);
     }
     void ApplyShift(World& world, std::uint32_t zone, const FrameShift& shift)
     {
         if (shiftHook_) { shiftHook_(world, zone, shift); return; }
-        const DQuat relative{shift.rotation[0], shift.rotation[1], shift.rotation[2], shift.rotation[3]};
         std::lock_guard lock(world.RegistryMutex());
         auto& registry = world.Registry();
         for (const auto entity : registry.view<Transform>()) {
             const auto* member = registry.try_get<ZoneMember>(entity);
             if ((member != nullptr ? member->zone : 0) != zone) continue;
-            auto& p = registry.get<Transform>(entity).position;
-            const DVec3 moved = relative.Rotate({double(p.x) - shift.translation.x, double(p.y) - shift.translation.y, double(p.z) - shift.translation.z});
-            p = {static_cast<float>(moved.x), static_cast<float>(moved.y), static_cast<float>(moved.z)};
+            ShiftTransform(registry.get<Transform>(entity), shift);
         }
     }
 

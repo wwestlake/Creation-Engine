@@ -265,6 +265,14 @@ void EditorInteraction::updateTranslation(const engine::Vec3& controllerWorldPos
     activeGrab_->after = transform;
 }
 
+void EditorInteraction::recordTransformEdit(entt::entity entity, const scene::Transform& before, const scene::Transform& after)
+{
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    undoStack_.push_back(TransformEdit{ entity, before, after });
+    redoStack_.clear();
+    pendingTransformChange_ = entity;
+}
+
 bool EditorInteraction::undo()
 {
     std::lock_guard<std::mutex> lock(stateMutex_);

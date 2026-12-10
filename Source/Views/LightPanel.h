@@ -23,6 +23,9 @@ public:
     // MainComponent can size the column around it.
     int PreferredHeight() const;
 
+    // Re-reads the viewport's lights after something other than this panel changed them (the Developer API).
+    void RefreshFromViewport();
+
 private:
     class PointLightRow final : public juce::Component {
     public:

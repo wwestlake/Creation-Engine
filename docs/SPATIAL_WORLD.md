@@ -38,7 +38,7 @@ Native callers can submit validated geometry through the session's spatial servi
 | `engine_geometry_remove(id, collision) -> bool` | Remove one kind of descriptor |
 | `engine_geometry_submit_blended(id, kind, material, vertices, indices, blends) -> bool` | As `engine_geometry_submit`, plus `blends`: a `Vector<f32>` of 8 floats per vertex (four layer ids, then four weights summing to 1; ids 0..7). See `docs/MATERIAL_LAYERS.md` |
 | `engine_geometry_submit(id, kind, material, vertices, indices) -> bool` | Replace a whole surface or collision mesh in one call. `vertices` is a `Vector<f32>` of interleaved position (3), normal (3) and UV (2); `indices` is a `Vector<i64>` of triangle indices |
-| `engine_field_mesh(id, material, field, materials, cx, cy, cz, spacing, ox, oy, oz, skirt_faces, skirt_depth) -> bool` | Mesh a sampled scalar field on a worker and install its surface and collision; see [Scalar-field terrain](SCALAR_FIELD_TERRAIN.md) |
+| `engine_field_mesh(id, material, field, materials, cx, cy, cz, spacing, ox, oy, oz, seams) -> bool` | Mesh a sampled scalar field on a worker and install its surface and collision; see [Scalar-field terrain](SCALAR_FIELD_TERRAIN.md) |
 
 Coordinates and vertex arguments use `f64` at the FRust boundary. Index and kind arguments use `i64`. Empty strings and false returns indicate failure. A behavior name is optional. A named behavior must already be loaded in the active runtime. Geometry drafts belong to the currently executing callback and are discarded if it returns without finishing. An authoritative game may expose creation or destruction in its own gameplay request handlers. The server enforces admission, request permission, target relevance, distance and request limits before it calls these handlers.
 

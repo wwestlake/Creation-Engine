@@ -16,22 +16,27 @@ namespace ce::engine
 // Convention: a sample below `isoValue` is inside (solid) and a sample above it is outside. Normals point out of the solid.
 //
 // Chunking. A chunk meshes `cells` cells per axis. Its sample grid must hold cells + 4 samples per axis: two samples before the
-// chunk's origin and two after its far corner. The outer samples let neighbouring chunks agree exactly on the vertices along
-// shared faces (so there are no cracks) and on the normals there (so there are no shading seams). Sample (2,2,2) of the grid is
-// the chunk origin. The caller evaluates the field on the same global lattice for every chunk and the result is identical
+// chunk's origin and two after its far corner. Vertex positions use the samples from the origin to the far corner; the outer
+// samples give the normals there their gradients. Sample (2,2,2) of the grid is the chunk origin. The caller evaluates the field on the same global lattice for every chunk and the result is identical
 // whichever chunk produced it.
 //
 // Positions are returned as floats relative to the chunk origin, with the origin carried separately in double precision, so a
 // chunk far from the world origin keeps full precision.
 //
-// Level of detail. Chunks meshed at different spacings do not meet exactly: the vertices of their outermost cells sit at
-// different places, and where the coarser chunk's surface stops short of the finer one's start a gap opens. `skirtFaces` names
-// the faces (bits in the order -x, +x, -y, +y, -z, +z) that border a chunk of a different spacing. Along each, the mesher
-// carries the surface on past its open edge by `skirtDepth`, in the surface's own tangent plane and toward the neighbour (a
-// flange), so the two chunks always overlap and nothing shows through the seam. Use 1.5 times the coarser spacing. A face
-// that borders a chunk of the same spacing needs nothing and keeps the exact shared vertices. Flange triangles follow the
-// surface triangles in the index list (`surfaceIndexCount` marks where they start) and their vertices follow the surface
-// vertices (`surfaceVertexCount`), so collision cooks the surface alone.
+// Seams. A chunk's mesh depends on its own samples alone, and it still meets every neighbouring chunk without a gap, whatever
+// the neighbour's spacing. The chunk closes its surface onto its six face planes: where the surface crosses a face, the mesh
+// ends on vertices that lie in that plane and are computed from the plane's samples only (one per face square, one per segment
+// of a chunk edge). The chunk on the other side computes the same vertices from the same samples and closes its surface onto
+// them, so the two meshes share their boundary exactly: the union is watertight, and the collision shape (the same mesh) has
+// no gaps for anything to fall through.
+//
+// A face shared with a coarser chunk is meshed at the coarser spacing: `faceCoarsening[f]` is how many levels coarser (the face
+// spacing is spacing * 2^coarsening). The finer chunk constrains its samples in that plane to the coarse samples (linear along
+// coarse lines, bilinear inside coarse squares), so both chunks see the same surface crossing the plane. A chunk edge is
+// shared by four chunks and uses the coarsest of them: `lineCoarsening[l]`. Line l runs along axis l / 4 at the low (bit 0
+// clear) or high (bit 0 set) side of the first other axis and the low or high (bit 1) side of the second other axis, the other
+// axes taken in x, y, z order. TerrainLodPlanner (terrain_lod.h) fills both from the levels of the neighbouring chunks. Zero
+// everywhere (the default) is right for a chunk whose neighbours all share its spacing.
 
 inline constexpr int fieldApron = 2;
 
@@ -43,8 +48,8 @@ struct FieldChunk
     std::span<const float> values;               // (cells + 4)^3 samples, x varies fastest
     std::span<const std::uint16_t> materials;    // optional, the same layout; material id per sample (0 = undefined)
     float isoValue = 0.0f;
-    std::uint8_t skirtFaces = 0;                 // faces that border a chunk of different spacing (bit 0 = -x, 1 = +x, 2 = -y, 3 = +y, 4 = -z, 5 = +z)
-    float skirtDepth = 0.0f;                     // how far a flange reaches, in the same units as `spacing`; use 1.5 times the coarser chunk's spacing
+    std::array<std::uint8_t, 6> faceCoarsening{};   // per face (-x, +x, -y, +y, -z, +z): levels the face is coarser than the chunk
+    std::array<std::uint8_t, 12> lineCoarsening{};  // per chunk edge (see Seams above): levels it is coarser than the chunk
 };
 
 // A vertex blends up to four materials. Weights sum to 1; unused entries have id 0 and weight 0.
@@ -60,13 +65,12 @@ struct FieldMesh
     std::vector<float> positions;    // 3 per vertex, relative to origin
     std::vector<float> normals;      // 3 per vertex
     std::vector<FieldMaterialBlend> materials; // one per vertex; empty when the chunk had no material samples
-    std::vector<std::uint32_t> indices;        // triangles, counter-clockwise seen from outside the solid, then skirt triangles (both windings)
-    std::size_t surfaceIndexCount = 0;         // indices that belong to the surface itself; the rest are skirts
-    std::size_t surfaceVertexCount = 0;        // vertices the surface uses; skirt vertices follow
+    std::vector<std::uint32_t> indices;        // triangles, counter-clockwise seen from outside the solid
     [[nodiscard]] std::size_t VertexCount() const noexcept { return positions.size() / 3; }
 };
 
-// Returns false and sets `error` for an invalid chunk (sizes, sample counts). An empty mesh is a valid result.
+// Returns false and sets `error` for an invalid chunk (sizes, sample counts, a coarsening the chunk's cells cannot hold). An empty
+// mesh is a valid result.
 [[nodiscard]] bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& error);
 
 // Number of samples a chunk's grid needs per axis.

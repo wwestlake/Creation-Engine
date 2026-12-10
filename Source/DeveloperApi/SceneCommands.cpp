@@ -1,0 +1,108 @@
+#include "SceneCommands.h"
+
+namespace ce::developer
+{
+namespace
+{
+Value Kind(const char* type) { return Object({{"type", type}}); }
+Value Str(int maxLength = 256) { return Object({{"type", "string"}, {"minLength", 1}, {"maxLength", maxLength}}); }
+Value AnyStr() { return Object({{"type", "string"}, {"maxLength", 256}}); }
+Value Vector3() { return Object({{"type", "array"}, {"items", Kind("number")}, {"minItems", 3}, {"maxItems", 3}}); }
+Value Free() { return Object({{"type", "object"}, {"properties", Object()}, {"required", Array()}, {"additionalProperties", true}}); }
+Value Any() { return Kind("any"); }
+Value Pick(std::initializer_list<Value> values) { return Object({{"enum", Array(values)}}); }
+
+Value Fields(std::initializer_list<std::pair<const char*, Value>> fields, std::initializer_list<Value> required)
+{
+    return Object({{"type", "object"}, {"properties", Object(fields)}, {"required", Array(required)}, {"additionalProperties", false}});
+}
+} // namespace
+
+void SceneCommands::SetProvider(SceneOperations operations)
+{
+    std::lock_guard lock(mutex_);
+    operations_ = std::move(operations);
+}
+
+bool SceneCommands::Available() const
+{
+    std::lock_guard lock(mutex_);
+    return static_cast<bool>(operations_);
+}
+
+Value SceneCommands::Execute(SceneAction action, const Value& arguments)
+{
+    SceneOperations operations;
+    {
+        std::lock_guard lock(mutex_);
+        operations = operations_;
+    }
+    if (!operations) Reject("unsupported", "Scene authoring is available in the editor only.", 404);
+    return operations(action, arguments);
+}
+
+Value SceneCommands::Parameters(SceneAction action)
+{
+    const auto placement = [](std::initializer_list<std::pair<const char*, Value>> extra, std::initializer_list<Value> required) {
+        auto schema = Fields(extra, required);
+        auto properties = Get(schema, "properties");
+        Put(properties, "name", Str());
+        Put(properties, "parent", AnyStr());
+        Put(properties, "position", Vector3());
+        Put(properties, "rotationDegrees", Vector3());
+        Put(properties, "scale", Vector3());
+        return schema;
+    };
+    switch (action) {
+        case SceneAction::open: return Fields({{"sceneId", Str()}, {"gameId", Str()}}, {"sceneId"});
+        case SceneAction::remove: return Fields({{"sceneId", Str()}, {"gameId", Str()}}, {"sceneId"});
+        case SceneAction::create: return Fields({{"name", Str(128)}, {"template", Str()}}, {"name"});
+        case SceneAction::assets: return Fields({{"kind", Pick({"render", "objectDefinition"})}, {"search", AnyStr()}}, {});
+        case SceneAction::entities: return Fields({{"name", AnyStr()}, {"under", Str()}}, {});
+        case SceneAction::entityGet:
+        case SceneAction::entityDuplicate:
+        case SceneAction::entityRemove: return Fields({{"entity", Str()}}, {"entity"});
+        case SceneAction::select: return Fields({{"entity", AnyStr()}}, {"entity"});
+        case SceneAction::entityCreate:
+            return placement({{"kind", Pick({"empty", "folder", "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter"})}},
+                             {"kind"});
+        case SceneAction::entityInstantiate: return placement({{"asset", Str()}, {"version", Str()}}, {"asset"});
+        case SceneAction::entitySet:
+            return Fields({{"entity", Str()}, {"attributes", Free()}, {"components", Free()}, {"parent", Any()},
+                           {"position", Vector3()}, {"rotationDegrees", Vector3()}, {"scale", Vector3()}}, {"entity"});
+        case SceneAction::materialAssign: return Fields({{"meshAsset", Str()}, {"material", Str()}}, {"meshAsset", "material"});
+        case SceneAction::presentationSet:
+            return Fields({{"sun", Free()}, {"pointLights", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 16}})},
+                           {"environment", Free()}}, {});
+        default: return Fields({}, {});
+    }
+}
+
+const char* SceneCommands::Describe(SceneAction action)
+{
+    switch (action) {
+        case SceneAction::list: return "The project's games and the open game's scenes, with which scene is open.";
+        case SceneAction::open: return "Opens a scene (of the open game, or of gameId), saving the current one first, as choosing it in the editor does.";
+        case SceneAction::create: return "Creates a scene in the open game from a scene template (default DefaultScene) and opens it.";
+        case SceneAction::save: return "Saves the open scene to the project, as Save in the editor does.";
+        case SceneAction::assets: return "Placeable project assets: render assets (models) and object definitions.";
+        case SceneAction::entities: return "Summaries of the open scene's entities; name filters by substring, under lists one entity's subtree.";
+        case SceneAction::entityGet: return "One entity in full: attributes and components as the scene save writes them.";
+        case SceneAction::entityCreate: return "Creates an entity: an empty one, a folder, or one of the editor's built-ins (Player Start, Spawner, markers).";
+        case SceneAction::entityInstantiate: return "Places a render asset or object definition through its object definition, as dropping it in the viewport does.";
+        case SceneAction::entityDuplicate: return "Duplicates an entity and its descendants beside it, with fresh instance ids.";
+        case SceneAction::entityRemove: return "Removes an entity and its descendants.";
+        case SceneAction::entitySet: return "Edits an entity: attributes, components (object merges, null removes), parent (ref or null) and transform (undoable).";
+        case SceneAction::components: return "Every persisted component and attribute with defaults and enumerations: what entity.set accepts.";
+        case SceneAction::materials: return "The materials the editor has installed and the project's material library diagnostics.";
+        case SceneAction::materialAssign: return "Points a mesh asset's material slot at a named material, as the Material Graph panel's Assign does.";
+        case SceneAction::presentationGet: return "The editor's presentation state: sun, point lights, outdoor environment and the editor camera.";
+        case SceneAction::presentationSet: return "Sets the editor's sun, point lights and outdoor environment, as the Light panel does.";
+        case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
+        case SceneAction::undo: return "Undoes the last transform edit, as Undo in the editor does.";
+        case SceneAction::redo: return "Redoes the last undone transform edit.";
+        case SceneAction::remove: return "Deletes a scene (of the open game, or of gameId), as Delete in the Content Browser does; a game keeps at least one scene.";
+    }
+    return "";
+}
+} // namespace ce::developer

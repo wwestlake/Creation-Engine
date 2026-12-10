@@ -222,6 +222,11 @@ ViewportComponent::ViewportComponent(engine::World& world, interaction::EditorIn
     setWantsKeyboardFocus(true);
     openGLContext_.setOpenGLVersionRequired(juce::OpenGLContext::openGL4_1);
     openGLContext_.setRenderer(this);
+    // The viewport draws everything itself (scene, Game UI rasters); neither it nor its surface host paints JUCE
+    // components into the GL frame. With component painting on, JUCE's single shared render thread takes the message
+    // lock before each frame of every context, and the message thread's blocking RunOnGLThread for another context
+    // (a game client's asset resolve) then deadlocks against it. Found 2026-12-09: Game > Run in VR hung the editor.
+    openGLContext_.setComponentPaintingEnabled(false);
     openGLContext_.attachTo(renderSurfaceHost_);
     openGLContext_.setContinuousRepainting(true);
 }
@@ -422,10 +427,14 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         if (packageResources_) {
             if (const auto* descriptor=packageResources_.find(group.id,group.versionId)) {
                 const auto prefix=descriptor->logicalPath.upToLastOccurrenceOf("/",true,false);
-                const auto folder=packageCache_.getChildFile("models").getChildFile(group.versionId);
-                if (deployment::Token(group.versionId) && deployment::Materialize(packageResources_,prefix,folder,error))
+                // Version ids are "asset:<id>@<n>", which is not a file name: the cache folder is named by its hash.
+                const auto folderName=deployment::Hash({group.versionId.toRawUTF8(),group.versionId.getNumBytesAsUTF8()}).substring(0,16);
+                const auto folder=packageCache_.getChildFile("models").getChildFile(folderName);
+                if (group.versionId.isEmpty()) error="Packaged model "+group.id+" has no version.";
+                else if (deployment::Materialize(packageResources_,prefix,folder,error))
                     loaded=assets::ProjectContentAssetStore::decodeRenderable(
                         folder.getChildFile(descriptor->logicalPath.substring(prefix.length())),model,error);
+                if (!loaded && error.isEmpty()) error="Could not decode packaged model "+descriptor->logicalPath+".";
             } else error="Packaged model is unavailable.";
         } else loaded=assets::ProjectContentAssetStore::loadRenderable(session,settings,group.id,group.versionId,model,lease,error);
         if (!loaded)
@@ -1345,11 +1354,15 @@ void ViewportComponent::PublishFrameSnapshot() {
             asset = assetCatalog_.Find(plainAssetKey);
         }
         if (asset.mesh != nullptr && asset.material != nullptr) {
+            // A part that names a material draws with it once that material is installed, else with its asset's own.
+            auto material = asset.material;
+            if (reference.materialName.isNotEmpty())
+                if (auto named = assetCatalog_.FindMaterial(reference.materialName)) material = std::move(named);
             if (auto* existing = world_.Registry().try_get<scene::MeshRenderer>(entity)) {
                 if (!meshAlreadyResolved) existing->mesh = asset.mesh;
-                existing->material = asset.material;
+                existing->material = material;
             } else {
-                world_.Registry().emplace<scene::MeshRenderer>(entity, scene::MeshRenderer{ asset.mesh, asset.material });
+                world_.Registry().emplace<scene::MeshRenderer>(entity, scene::MeshRenderer{ asset.mesh, material });
             }
 
             if (reference.nodeIndex >= 0) {
@@ -1396,9 +1409,20 @@ void ViewportComponent::PublishFrameSnapshot() {
         snapshot->renderables.push_back(std::move(renderable));
     }
 
+    const auto self = selfEntity_.load();
+    const auto underSelf = [&](entt::entity entity) {
+        if (self < 0) return false;
+        for (int depth = 0; depth < 32 && entity != entt::null && world_.Registry().valid(entity); ++depth) {
+            if (static_cast<std::int64_t>(entt::to_integral(entity)) == self) return true;
+            const auto* parent = world_.Registry().try_get<const scene::Parent>(entity);
+            entity = parent != nullptr ? parent->value : entt::null;
+        }
+        return false;
+    };
     auto drawView = world_.Registry().view<const scene::Transform, const scene::MeshRenderer>();
     for (auto entity : drawView) {
         if (world_.Registry().all_of<scene::GeneratedSurface>(entity)) continue;
+        if (underSelf(entity)) continue;
         const auto& renderer = drawView.get<const scene::MeshRenderer>(entity);
         if (!renderer.mesh || !renderer.material) {
             continue;

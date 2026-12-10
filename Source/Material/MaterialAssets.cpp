@@ -45,6 +45,11 @@ ResolvedReference Resolve(const creation::assets::AssetCatalog* catalog, const E
             + " asset, not a texture.";
         return result;
     }
+    if (!IsImageTextureAsset(*descriptor)) {
+        result.problem = "Asset \"" + descriptor->displayName.toStdString() + "\" (" + reference + ") is a texture set, not an image. Reference one of "
+            "its images (base colour, normal, roughness ...) instead.";
+        return result;
+    }
     if (!exists(descriptor->logicalPath)) {
         result.problem = "The texture asset \"" + descriptor->displayName.toStdString() + "\" is listed in the catalog but its image (" + descriptor->logicalPath.toStdString()
             + ") is missing from the project.";
@@ -69,6 +74,17 @@ Exists ExistsIn(const assets::GameResources& resources)
 
 juce::String ProblemPrefix(const juce::String& name) { return "Material \"" + name + "\": "; }
 } // namespace
+
+bool IsMaterialGraphAsset(const creation::assets::AssetDescriptor& descriptor)
+{
+    return descriptor.kind == creation::assets::AssetKind::material
+        && (descriptor.mediaType == mediaType || descriptor.mediaType == nodeGraphMediaType);
+}
+
+bool IsImageTextureAsset(const creation::assets::AssetDescriptor& descriptor)
+{
+    return descriptor.kind == creation::assets::AssetKind::texture && descriptor.mediaType != textureSetMediaType;
+}
 
 bool IsAssetReference(const std::string& text) { return text.rfind(assetReferencePrefix, 0) == 0; }
 std::string MakeAssetReference(const std::string& assetIdOrVersionId) { return std::string(assetReferencePrefix) + assetIdOrVersionId; }
@@ -116,6 +132,27 @@ bool DecodeMaterialDocument(const juce::MemoryBlock& bytes, juce::String& name, 
     std::string graphError;
     graph = node_system::DeserializeGraph(graphText, graphError);
     if (graph == nullptr) { error = "The material graph could not be read: " + graphError; return false; }
+    return true;
+}
+
+bool DecodeMaterialAsset(const creation::assets::AssetDescriptor& descriptor, const juce::MemoryBlock& bytes, juce::String& name,
+                         std::string& graphText, std::unique_ptr<node_system::Graph>& graph, std::string& error)
+{
+    if (descriptor.kind != creation::assets::AssetKind::material) { error = "The asset is not a material."; return false; }
+    if (descriptor.mediaType == mediaType) {
+        if (!DecodeMaterialDocument(bytes, name, graphText, graph, error)) return false;
+    } else if (descriptor.mediaType == nodeGraphMediaType) {
+        graphText = bytes.toString().toStdString();
+        if (graphText.empty()) { error = "The material asset holds no graph."; return false; }
+        std::string graphError;
+        graph = node_system::DeserializeGraph(graphText, graphError);
+        if (graph == nullptr) { error = "The material graph could not be read: " + graphError; return false; }
+        name = descriptor.displayName;
+    } else {
+        error = "The material asset has an unknown media type (" + descriptor.mediaType.toStdString() + ").";
+        return false;
+    }
+    graph->SetTarget(node_system::GraphTarget::Material);
     return true;
 }
 
@@ -218,7 +255,7 @@ MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources)
     const auto exists = ExistsIn(resources);
     std::set<juce::String> seenPaths;
     for (const auto& descriptor : resources.catalog->query({creation::assets::AssetKind::material})) {
-        if (descriptor.mediaType != mediaType || !seenPaths.insert(descriptor.logicalPath).second) continue;
+        if (!IsMaterialGraphAsset(descriptor) || !seenPaths.insert(descriptor.logicalPath).second) continue;
         LoadedMaterial material;
         material.asset = descriptor;
         material.name = descriptor.displayName;
@@ -230,7 +267,7 @@ MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources)
         }
         juce::String storedName;
         std::string error;
-        if (!DecodeMaterialDocument(bytes, storedName, material.graphText, material.graph, error)) {
+        if (!DecodeMaterialAsset(descriptor, bytes, storedName, material.graphText, material.graph, error)) {
             material.problems.push_back(error);
             library.materials.push_back(std::move(material));
             continue;

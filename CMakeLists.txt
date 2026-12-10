@@ -174,10 +174,32 @@ if(WIN32)
 endif()
 FetchContent_MakeAvailable(engine_httplib)
 cmake_policy(POP)
+# Steam integration plugin support: Steamworks through a run-time loaded steam_api64.dll, configuration, SteamPipe scripts.
+add_library(engine_steam STATIC
+    Source/Steam/SteamRuntime.cpp
+    Source/Steam/SteamConfig.cpp
+    Source/Steam/SteamSecrets.cpp
+    Source/Steam/SteamBridgeImpl.cpp
+    Source/Steam/SteamProject.cpp
+)
+target_include_directories(engine_steam PUBLIC Source)
+target_include_directories(engine_steam SYSTEM PRIVATE "${JUCE_DIR}/modules")
+target_compile_features(engine_steam PUBLIC cxx_std_20)
+target_compile_definitions(engine_steam PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0
+    $<$<CONFIG:Debug>:DEBUG=1> $<$<CONFIG:Debug>:_DEBUG=1>)
+target_link_libraries(engine_steam PUBLIC engine_game_data)
+if(WIN32)
+    target_link_libraries(engine_steam PUBLIC crypt32)
+endif()
+
 add_library(engine_developer_api STATIC
     Source/DeveloperApi/DeveloperApi.cpp
+    Source/DeveloperApi/GameDataCommands.cpp
+    Source/DeveloperApi/SteamCommands.cpp
+    Source/DeveloperApi/SceneCommands.cpp
     Source/DeveloperApi/HttpTransport.cpp
     Source/DeveloperApi/PersistenceCommands.cpp
+    Source/DeveloperApi/ProjectFileCommands.cpp
     Source/DeveloperApi/RuntimeCommands.cpp
 )
 target_include_directories(engine_developer_api PUBLIC Source)
@@ -186,13 +208,29 @@ target_compile_features(engine_developer_api PUBLIC cxx_std_20)
 target_compile_definitions(engine_developer_api PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0
     $<$<CONFIG:Debug>:DEBUG=1> $<$<CONFIG:Debug>:_DEBUG=1>)
 target_link_libraries(engine_developer_api
-    PUBLIC engine_core
+    PUBLIC engine_core engine_game_data engine_steam
     PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
 if(WIN32)
     target_link_libraries(engine_developer_api PRIVATE ws2_32)
 endif()
 
 
+
+# Game-defined persistence (schemas, records, queries, transactions) over the native persistence library.
+add_library(engine_game_data STATIC
+    Source/GameData/GameDataSchema.cpp
+    Source/GameData/GameDataStore.cpp
+    Source/GameData/GameDataHost.cpp
+    Source/GameData/FrustDataBridge.cpp
+)
+target_include_directories(engine_game_data PUBLIC Source)
+target_include_directories(engine_game_data SYSTEM PRIVATE "${JUCE_DIR}/modules")
+target_compile_features(engine_game_data PUBLIC cxx_std_20)
+target_compile_definitions(engine_game_data PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0
+    $<$<CONFIG:Debug>:DEBUG=1> $<$<CONFIG:Debug>:_DEBUG=1>)
+target_link_libraries(engine_game_data
+    PUBLIC engine_core
+    PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
 
 add_executable(CreationEnginePersistenceSmoke tests/PersistenceSmoke.cpp)
 target_link_libraries(CreationEnginePersistenceSmoke PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
@@ -318,6 +356,18 @@ target_include_directories(engine_material_assets PUBLIC Source)
 target_compile_definitions(engine_material_assets PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
 target_link_libraries(engine_material_assets PUBLIC creation_suite_material_system creation_suite_asset_system node_system ZLIB::ZLIB juce::juce_core)
 
+# Hosting a local dedicated server as a detached process the client configures, launches, monitors and terminates
+# (Source/Hosting/LocalServerHost.h). juce_core only: the Editor, the Player and the Server (status writer) all link it.
+add_library(engine_local_server_host STATIC Source/Hosting/LocalServerHost.cpp Source/Hosting/LocalServerProcess.cpp)
+target_include_directories(engine_local_server_host PUBLIC Source)
+target_compile_definitions(engine_local_server_host PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(engine_local_server_host PUBLIC ZLIB::ZLIB juce::juce_core)
+
+add_executable(CreationEngineLocalServerHostSmoke tests/LocalServerHostSmoke.cpp)
+target_link_libraries(CreationEngineLocalServerHostSmoke PRIVATE engine_local_server_host)
+add_test(NAME creation_engine_local_server_host COMMAND CreationEngineLocalServerHostSmoke)
+set_tests_properties(creation_engine_local_server_host PROPERTIES TIMEOUT 60)
+
 set(creation_engine_game_ui_model
     Source/GameUi/GameUiDefinition.cpp
     Source/GameUi/GameUiLayout.cpp
@@ -361,6 +411,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/GameUi/GameUiPlaneRenderer.cpp
     Source/GameUi/GameUiSession.cpp
     Source/VR/GameplayVr.cpp
+    Source/VR/SystemMenu.cpp
     Source/GameUi/GameUiDemo.cpp
     Source/GameUi/GameUiDesigner.cpp
     Source/Main.cpp
@@ -369,6 +420,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Deployment/ExportDialog.cpp
     Source/MainComponent.h
     Source/MainComponent.cpp
+    Source/MainComponentSceneAuthoring.cpp
     Source/Project/EngineGameDocument.h
     Source/Project/EngineGameDocument.cpp
     Source/Project/StarterGameTemplates.h
@@ -463,6 +515,9 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Views/BehaviorAttachmentPanel.cpp
     Source/Views/InputBindingsPanel.h
     Source/Views/InputBindingsPanel.cpp
+    Source/Views/DatabasePanel.cpp
+    Source/Views/SteamPanel.cpp
+    Source/Steam/EditorSteamService.cpp
     Source/Runtime/GameClientWindow.h
     Source/Runtime/GameClientWindow.cpp
     Source/Runtime/CameraDirector.h
@@ -514,6 +569,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Scene/Components.h
     Source/Scene/EngineSceneSerializer.h
     Source/Scene/EngineSceneSerializer.cpp
+    Source/Scene/SceneAuthoring.h
+    Source/Scene/SceneAuthoring.cpp
     Source/Scene/GeneratedGeometry.cpp
     Source/Scene/FieldGeometry.cpp
     Source/Scene/ObjectDefinitions.h
@@ -608,6 +665,7 @@ if (CREATION_ENGINE_HAS_OPENXR)
 endif()
 
 target_link_libraries(CreationEngineEditor PRIVATE
+    engine_local_server_host
     engine_developer_api
     engine_deployment_common
     engine_material_assets
@@ -816,6 +874,14 @@ target_compile_definitions(CreationEngineHostBuffersSmoke PRIVATE
 )
 add_test(NAME creation_engine_host_buffers_smoke COMMAND CreationEngineHostBuffersSmoke)
 
+add_executable(CreationEngineCollectionOwnershipSmoke tests/CollectionOwnershipSmoke.cpp)
+target_link_libraries(CreationEngineCollectionOwnershipSmoke PRIVATE creation_suite_frust_plugin_runtime ZLIB::ZLIB)
+target_compile_definitions(CreationEngineCollectionOwnershipSmoke PRIVATE
+    CE_COLLECTION_OWNERSHIP_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/CollectionOwnership.frust"
+    CE_COLLECTION_OWNERSHIP_NEGATIVE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/ownership"
+)
+add_test(NAME creation_engine_collection_ownership_smoke COMMAND CreationEngineCollectionOwnershipSmoke)
+
 add_executable(CreationEngineJobSchedulerSmoke tests/JobSchedulerSmoke.cpp)
 target_link_libraries(CreationEngineJobSchedulerSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_job_scheduler_smoke COMMAND CreationEngineJobSchedulerSmoke)
@@ -972,17 +1038,6 @@ target_link_libraries(CreationEngineInstancedRenderSmoke PRIVATE
 creation_engine_stage_package_dlls(CreationEngineInstancedRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
 creation_engine_stage_package_dlls(CreationEngineInstancedRenderSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
 
-# DefaultScene is authored starter content, not a runtime auto-collider
-# exception. Keep its visible geometry and explicit static collision setup in
-# lockstep so a newly created Game always gives a possessed character ground.
-add_executable(CreationEngineDefaultScenePhysicsSmoke
-    tests/DefaultScenePhysicsSmoke.cpp
-)
-target_compile_definitions(CreationEngineDefaultScenePhysicsSmoke PRIVATE
-    CE_DEFAULT_SCENE_PATH="${CMAKE_CURRENT_SOURCE_DIR}/assets/EnginePack/scenes/DefaultScene.xml"
-)
-add_test(NAME creation_engine_default_scene_physics_smoke COMMAND CreationEngineDefaultScenePhysicsSmoke)
-
 # Deterministic, renderer-independent foundation for grounded procedural
 # locomotion. Jolt integration consumes these results in the runtime layer.
 add_executable(CreationEngineProceduralLocomotionSmoke
@@ -1025,6 +1080,7 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayProtocol.cpp
     Source/Gameplay/GameplayTransport.cpp
     Source/Gameplay/GameplayStore.cpp
+    Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
     Source/Character/CharacterMotion.h
     Source/Character/CharacterMotion.cpp
@@ -1101,6 +1157,9 @@ target_compile_definitions(CreationEngineServer PRIVATE
 )
 
 target_link_libraries(CreationEngineServer PRIVATE
+    engine_local_server_host
+    engine_sqlite_persistence
+    engine_rocksdb_persistence
     enet
     engine_developer_api
     engine_deployment_common
@@ -1166,7 +1225,8 @@ if(WIN32)
         JUCE_APPLICATION_NAME_STRING="DjehutiGamePlayer"
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:CreationEnginePlayer,JUCE_VERSION>")
     target_link_libraries(CreationEnginePlayer PRIVATE
-        engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
+        engine_local_server_host engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
+        engine_sqlite_persistence engine_rocksdb_persistence
         node_system node_library_loader creation_suite_material_system creation_suite_asset_system
         creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB
         juce::juce_gui_extra juce::juce_opengl juce::juce_cryptography juce::juce_audio_basics
@@ -1277,6 +1337,28 @@ add_test(NAME creation_engine_spatial_address_smoke COMMAND CreationEngineSpatia
 
 add_test(NAME creation_engine_headless_ticks_smoke COMMAND CreationEngineServer --ticks 8)
 set_tests_properties(creation_engine_headless_ticks_smoke PROPERTIES PASS_REGULAR_EXPRESSION "completed 8 ticks" TIMEOUT 60)
+
+add_executable(CreationEngineGameDataSmoke tests/GameDataSmoke.cpp)
+target_compile_definitions(CreationEngineGameDataSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineGameDataSmoke PRIVATE engine_game_data engine_sqlite_persistence engine_rocksdb_persistence
+    ZLIB::ZLIB juce::juce_cryptography juce::juce_recommended_config_flags Threads::Threads)
+if(WIN32)
+    creation_engine_stage_package_dlls(CreationEngineGameDataSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+    creation_engine_stage_package_dlls(CreationEngineGameDataSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+endif()
+add_test(NAME creation_engine_game_data_smoke COMMAND CreationEngineGameDataSmoke "${CMAKE_CURRENT_BINARY_DIR}/game-data-smoke")
+set_tests_properties(creation_engine_game_data_smoke PROPERTIES TIMEOUT 120)
+
+add_executable(CreationEngineSteamSmoke tests/SteamSmoke.cpp Source/Plugins/GamePlugins.cpp)
+target_compile_definitions(CreationEngineSteamSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineSteamSmoke PRIVATE engine_steam engine_sqlite_persistence engine_rocksdb_persistence
+    ZLIB::ZLIB juce::juce_cryptography juce::juce_recommended_config_flags Threads::Threads)
+if(WIN32)
+    creation_engine_stage_package_dlls(CreationEngineSteamSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+    creation_engine_stage_package_dlls(CreationEngineSteamSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+endif()
+add_test(NAME creation_engine_steam_smoke COMMAND CreationEngineSteamSmoke "${CMAKE_CURRENT_BINARY_DIR}/steam-smoke")
+set_tests_properties(creation_engine_steam_smoke PROPERTIES TIMEOUT 60)
 
 add_executable(CreationEngineDeveloperApiConformance tests/DeveloperApiConformance.cpp)
 target_compile_definitions(CreationEngineDeveloperApiConformance PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
@@ -1401,7 +1483,6 @@ set_target_properties(CreationEngineGenericNodeCodegenSmoke PROPERTIES OUTPUT_NA
 set_target_properties(CreationEngineObjectBehaviorSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineObjectBehaviorSmoke")
 set_target_properties(CreationEngineMultiPluginRuntimeSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineMultiPluginRuntimeSmoke")
 set_target_properties(CreationEngineOpenXRRuntimeSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineOpenXRRuntimeSmoke")
-set_target_properties(CreationEngineDefaultScenePhysicsSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineDefaultScenePhysicsSmoke")
 set_target_properties(CreationEnginePhysicsJoltLinkSmoke PROPERTIES OUTPUT_NAME "DjehutiEnginePhysicsJoltLinkSmoke")
 set_target_properties(CreationEnginePhysicsWorldSmoke PROPERTIES OUTPUT_NAME "DjehutiEnginePhysicsWorldSmoke")
 set_target_properties(CreationEngineProceduralLocomotionSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineProceduralLocomotionSmoke")

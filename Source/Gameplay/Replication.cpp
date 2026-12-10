@@ -98,9 +98,9 @@ void WorldSession::AssignIdentities()
     }
 }
 
-juce::ValueTree WorldSession::Snapshot() const
+juce::ValueTree WorldSession::Snapshot(scene::SceneWriteMode mode) const
 {
-    auto document = scene::EngineSceneSerializer::serializeScene(world_);
+    auto document = scene::EngineSceneSerializer::serializeScene(world_, mode);
     std::vector<std::pair<std::int64_t, juce::String>> bodies;
     {
         std::lock_guard lock(world_.RegistryMutex());
@@ -175,7 +175,8 @@ bool DecodeOrigin(const Message& message, engine::DVec3& origin)
 Poses WorldSession::CapturePoses(std::map<juce::String, engine::DVec3>* absolutes) const
 {
     Poses result;
-    std::vector<std::pair<std::int64_t, juce::String>> motion;
+    struct Moving { std::int64_t entity; juce::String id; engine::DQuat frame; };
+    std::vector<Moving> motion;
     {
         std::lock_guard lock(world_.RegistryMutex());
         const auto& registry = world_.Registry();
@@ -185,17 +186,23 @@ Poses WorldSession::CapturePoses(std::map<juce::String, engine::DVec3>* absolute
             const auto* flags = registry.try_get<scene::SceneFlags>(entity);
             if (flags != nullptr && flags->editorOnly) continue;
             const auto& id = view.get<const scene::InstanceId>(entity).value;
-            const auto& transform = view.get<const engine::Transform>(entity);
             const auto absolute = engine::ZoneManager::PositionOf(zones_, registry, entity);
             if (absolutes != nullptr) absolutes->emplace(id, absolute);
-            result.emplace(id, Pose{{static_cast<float>(absolute.x), static_cast<float>(absolute.y), static_cast<float>(absolute.z)}, transform.eulerRotationRadians, {}});
-            if (registry.all_of<physics::RigidBodyComponent>(entity))
-                motion.emplace_back(static_cast<std::int64_t>(entt::to_integral(entity)), id);
+            // Poses travel in the absolute frame (the client's frame is a translation of it): orientation and velocity are
+            // re-expressed from the entity's zone frame, which may be rotated on a spatial body.
+            const auto orientation = engine::ZoneManager::RotationOf(zones_, registry, entity);
+            result.emplace(id, Pose{{static_cast<float>(absolute.x), static_cast<float>(absolute.y), static_cast<float>(absolute.z)},
+                                    engine::EulerFromQuat(orientation), {}});
+            if (registry.all_of<physics::RigidBodyComponent>(entity)) {
+                const auto* member = registry.try_get<engine::ZoneMember>(entity);
+                motion.push_back({static_cast<std::int64_t>(entt::to_integral(entity)), id, zones_.FrameOf(member != nullptr ? member->zone : 0).rotation});
+            }
         }
     }
-    for (const auto& [entity, id] : motion) {
+    for (const auto& [entity, id, frame] : motion) {
         const auto body = physics_.CaptureBodyMotion(world_, entity);
-        result.at(id).velocity = {body.linearX, body.linearY, body.linearZ};
+        const auto velocity = frame.Rotate({body.linearX, body.linearY, body.linearZ});
+        result.at(id).velocity = {static_cast<float>(velocity.x), static_cast<float>(velocity.y), static_cast<float>(velocity.z)};
     }
     return result;
 }
@@ -225,6 +232,12 @@ void WorldSession::Publish(bool initialOnly)
     std::map<juce::String, engine::DVec3> absolutes;
     const auto all = CapturePoses(&absolutes);
     const auto membership = spatial_ ? spatial_->ResidentMembership() : std::map<juce::String, Region>{};
+    if (cellWires_.size() > 64) {
+        // Cells of regions that are no longer resident are forgotten; they are built again if the region returns.
+        std::set<juce::String> live{"common"};
+        for (const auto& [entity, region] : membership) { (void)entity; live.insert(RegionName(region)); }
+        for (auto it = cellWires_.begin(); it != cellWires_.end();) it = live.contains(it->first) ? std::next(it) : cellWires_.erase(it);
+    }
     juce::ValueTree document;
     const auto wireTick = Message(static_cast<juce::int64>(tick));
     const auto sharedApplication=PublishedApplication();
@@ -272,7 +285,13 @@ void WorldSession::Publish(bool initialOnly)
                 [](const auto& a, const auto& b) { return a.first == b.first; });
         const bool spatialChanged = spatial_ && client.spatialGeneration != spatial_->Generation();
         if (client.synchronize || client.baseline == 0 || structural || spatialChanged || tick - client.baselineTick >= keyframeEveryTicks) {
-            if (!document.isValid()) document = Snapshot();
+            const auto syncBegan = Clock::now();
+            if (!document.isValid()) {
+                document = Snapshot(scene::SceneWriteMode::replication);
+                snapshotMaxMicros_ = std::max(snapshotMaxMicros_, static_cast<std::uint64_t>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - syncBegan).count()));
+            }
+            if (client.synchronize || client.baseline == 0) client.sentCells.clear(); // a full synchronization
             auto visible = document.createCopy();
             const auto entities = visible.getChildWithName("Entities");
             for (int i = entities.getNumChildren() - 1; i >= 0; --i) {
@@ -300,6 +319,8 @@ void WorldSession::Publish(bool initialOnly)
                 Deny(id, client, "synchronization_failed");
                 continue;
             }
+            baselineMaxMicros_ = std::max(baselineMaxMicros_, static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - syncBegan).count()));
             client.baseline = baseline;
             client.baselineTick = tick;
             client.baselinePoses = std::move(relevant);

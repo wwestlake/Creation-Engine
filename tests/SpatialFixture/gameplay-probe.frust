@@ -13,7 +13,7 @@ extern fn engine_geometry_begin(id: String, kind: i64, material: String) -> bool
 extern fn engine_geometry_vertex(x: f64, y: f64, z: f64, nx: f64, ny: f64, nz: f64, u: f64, v: f64) -> bool;
 extern fn engine_geometry_index(index: i64) -> bool;
 extern fn engine_geometry_finish(commit: bool) -> bool;
-extern fn engine_field_mesh(id: String, material: String, field: Vector<f32>, materials: Vector<i64>, cx: i64, cy: i64, cz: i64, spacing: f64, ox: f64, oy: f64, oz: f64, skirt_faces: i64, skirt_depth: f64) -> bool;
+extern fn engine_field_mesh(id: String, material: String, field: Vector<f32>, materials: Vector<i64>, cx: i64, cy: i64, cz: i64, spacing: f64, ox: f64, oy: f64, oz: f64, seams: i64) -> bool;
 extern fn engine_geometry_submit(id: String, kind: i64, material: String, vertices: Vector<f32>, indices: Vector<i64>) -> bool;
 extern fn engine_physics_set_linear_velocity(entity: i64, x: f64, y: f64, z: f64) -> i64;
 extern fn engine_gameplay_read_int(key: String) -> i64;
@@ -171,7 +171,7 @@ fn dig_terrain(creator: i64) -> i64 = {
             engine_gameplay_write_floats("field", next);
             let terrain = pod_get_variable_string(creator, "spatial", "entity");
             let ids: Vector<i64> = Vector::new();
-            engine_field_mesh(terrain, "", next, ids, 8, 8, 8, 1.0, -7.9, 0.5, 0.1, 0, 0.0);
+            engine_field_mesh(terrain, "", next, ids, 8, 8, 8, 1.0, -7.9, 0.5, 0.1, 0);
             1
         } else { 2 }
     }
@@ -214,7 +214,7 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
                         pod_set_variable_string(creator, "spatial", "entity", terrain);
                         let ids: Vector<i64> = Vector::new();
                         engine_gameplay_write_floats("field", sphere_field());
-                        engine_field_mesh(terrain, "", sphere_field(), ids, 8, 8, 8, 1.0, -7.9, 0.5, 0.1, 0, 0.0);
+                        engine_field_mesh(terrain, "", sphere_field(), ids, 8, 8, 8, 1.0, -7.9, 0.5, 0.1, 0);
                         tick
                       }
                     } else {

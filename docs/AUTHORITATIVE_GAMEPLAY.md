@@ -98,10 +98,16 @@ Attachments and joints persist and stream with their entities.
 
 Enumeration and transforms: `engine_entity_list(offset, Array<i64, N>, capacity) -> total`, `engine_entity_instance_id(entity)`,
 `engine_entity_set_transform(entity, p xyz, euler xyz, scale xyz)`, `engine_entity_transform(entity, 0..8)`,
-`engine_player_count()`, `engine_player_id(i)`, `engine_player_entity(player)`, `engine_player_online(player)`.
+`engine_player_count()`, `engine_player_id(i)`, `engine_player_entity(player)`, `engine_player_online(player)`,
+`engine_player_place(player, x, y, z) -> bool` (stands the player's body with its feet at that point when the space is clear, the
+same check a VR teleport uses; false when blocked or the player has no body).
 
 Private player state: keyed arrays are stored per player (the requester's, or another player's after
 `engine_gameplay_scope_player(player)`, which lasts for the rest of the request). A key beginning `my_` (at most 256 elements, 64
 fields in all) is replicated to that player alone and never to anyone else; other keys stay on the server. The client UI reads
 arrays as `published.<key>.<index>` and `published.<key>.length`. UI nodes with `dragPayload` can be dropped on nodes with
 `dropTarget`; the target's `drop` handler receives `{source, payload}`.
+
+## Game-defined data
+
+Games declare authored and runtime databases in the project; runtime collections are committed inside the world checkpoint and recovered on restart. Scripts reach them through the `engine_data_*` FRust functions. A fixture server needs `--store` for its data directory. See [GAME_DATA.md](GAME_DATA.md).

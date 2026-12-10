@@ -2,12 +2,17 @@
 
 #include "RuntimeCommands.h"
 #include "engine/persistence.h"
+#include "GameData/GameDataHost.h"
+#include "Steam/SteamService.h"
+#include "SceneCommands.h"
 
 #include <chrono>
+#include <functional>
 #include <memory>
 
 namespace ce::developer
 {
+struct ProjectFiles;
 enum class Access : unsigned char { read, control };
 
 struct Limits {
@@ -74,6 +79,14 @@ public:
     Response Submit(Access access, const std::string& command, const Value& body);
     Response Job(Access access, const std::string& id, bool cancel);
     const Limits& GetLimits() const noexcept;
+    // The game project's databases (authored and runtime), resolved on demand. Null result: none open.
+    void SetGameData(std::function<std::shared_ptr<gamedata::GameDataHost>()> provider);
+    // The open game's code files (plugins, audio, cinematics), resolved on demand. Null result: no game project open.
+    void SetProjectFiles(std::function<std::shared_ptr<ProjectFiles>()> provider);
+    // The Steam integration of the open game (editor only). Null result: none.
+    void SetSteam(std::function<std::shared_ptr<steam::Service>()> provider);
+    // The editor's scene authoring operations, run on the thread that calls PumpOwner. Unset: no scene commands.
+    void SetSceneAuthoring(SceneOperations operations);
 
 private:
     struct Impl;

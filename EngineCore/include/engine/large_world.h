@@ -65,6 +65,24 @@ inline DQuat DQuat::FromTo(DVec3 from, DVec3 to) noexcept
     return DQuat{1.0 + d, c.x, c.y, c.z}.Normalized();
 }
 
+// Transform::eulerRotationRadians as a quaternion and back, in the physics convention (Jolt's Quat::sEulerAngles): rotate about
+// X, then Y, then Z, so q = qz * qy * qx. Double precision, so an orientation can be carried through zone frames without drift.
+[[nodiscard]] inline DQuat QuatFromEuler(Vec3 euler) noexcept
+{
+    const double hx = 0.5 * euler.x, hy = 0.5 * euler.y, hz = 0.5 * euler.z;
+    const double cx = std::cos(hx), sx = std::sin(hx), cy = std::cos(hy), sy = std::sin(hy), cz = std::cos(hz), sz = std::sin(hz);
+    return DQuat{cz * cy * cx + sz * sy * sx, cz * cy * sx - sz * sy * cx, cz * sy * cx + sz * cy * sx, sz * cy * cx - cz * sy * sx};
+}
+[[nodiscard]] inline Vec3 EulerFromQuat(DQuat q) noexcept
+{
+    q = q.Normalized();
+    const double x = std::atan2(2.0 * (q.w * q.x + q.y * q.z), 1.0 - 2.0 * (q.x * q.x + q.y * q.y));
+    const double s = 2.0 * (q.w * q.y - q.z * q.x);
+    const double y = std::abs(s) >= 1.0 ? std::copysign(1.5707963267948966, s) : std::asin(s);
+    const double z = std::atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z));
+    return {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)};
+}
+
 // What a frame change does to a point in the OLD local space: newLocal = rotation * (oldLocal - translation).
 struct FrameShift {
     Vec3 translation{};   // the new origin, expressed in the old local space

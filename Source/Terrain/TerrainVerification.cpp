@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
+#include <vector>
 
 namespace ce::terrain
 {
@@ -100,7 +102,7 @@ juce::var TerrainVerification::Recount() const
     }
     auto* object = new juce::DynamicObject();
     object->setProperty("entities", static_cast<juce::int64>(entities));
-    object->setProperty("surfaceAndFlangeTriangles", static_cast<juce::int64>(surfaceTriangles));
+    object->setProperty("surfaceTriangles", static_cast<juce::int64>(surfaceTriangles));
     object->setProperty("colliderTriangles", static_cast<juce::int64>(colliderTriangles));
     object->setProperty("entitiesWithoutSurface", static_cast<juce::int64>(missing));
     return juce::var(object);
@@ -172,31 +174,62 @@ void TerrainVerification::BuildSteps()
               "chunks " + juce::String(chunks) + ", meshed " + juce::String(meshed) + ", empty " + juce::String(static_cast<int>(c["empty"])));
         Check(static_cast<int>(recount["entities"]) == meshed && static_cast<int>(recount["entitiesWithoutSurface"]) == 0, "one entity with a surface per meshed chunk, counted from the world",
               "entities " + recount["entities"].toString() + ", meshed " + juce::String(meshed));
-        Check(static_cast<juce::int64>(recount["surfaceAndFlangeTriangles"]) == static_cast<juce::int64>(c["surfaceTriangles"]) + static_cast<juce::int64>(c["flangeTriangles"]),
-              "the surface triangles the panel reports match the world's", recount["surfaceAndFlangeTriangles"].toString() + " vs " + juce::String(static_cast<juce::int64>(c["surfaceTriangles"]) + static_cast<juce::int64>(c["flangeTriangles"])));
+        Check(static_cast<juce::int64>(recount["surfaceTriangles"]) == static_cast<juce::int64>(c["surfaceTriangles"]),
+              "the surface triangles the panel reports match the world's", recount["surfaceTriangles"].toString() + " vs " + c["surfaceTriangles"].toString());
         Check(static_cast<juce::int64>(recount["colliderTriangles"]) == static_cast<juce::int64>(c["collisionTriangles"]), "the collision triangles the panel reports match the world's",
               recount["colliderTriangles"].toString() + " vs " + c["collisionTriangles"].toString());
-        Check(static_cast<juce::int64>(c["collisionTriangles"]) == static_cast<juce::int64>(c["surfaceTriangles"]), "collision is the surface alone: its triangle count equals the surface's, flanges excluded");
+        Check(static_cast<juce::int64>(c["collisionTriangles"]) == static_cast<juce::int64>(c["surfaceTriangles"]), "collision is the visible surface: its triangle count equals the surface's");
         int levelsUsed = 0;
         if (const auto* perLevel = c["chunksPerLevel"].getArray()) for (const auto& n : *perLevel) if (static_cast<int>(n) > 0) ++levelsUsed;
         Check(levelsUsed >= 2, "the camera's distance gives chunks different levels of detail", juce::String(levelsUsed) + " levels in use");
-        Check(static_cast<juce::int64>(c["flangeTriangles"]) > 0, "chunks of different levels carry seam flanges");
         facts_->setProperty("levelsInUse", levelsUsed);
 
-        // Seams: wherever a chunk's neighbour is at another level, that face carries a flange.
-        int seamPairs = 0, missingFlange = 0;
+        // Seams: the chunks' meshes, welded by world position, leave no open edge inside the volume, across chunks of different
+        // levels too. An edge used by one triangle only is a crack, unless it lies on the volume's outer boundary.
+        int seamPairs = 0;
         const int offsets[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+        std::map<std::array<std::int64_t, 3>, std::uint32_t> welded;
+        std::map<std::pair<std::uint32_t, std::uint32_t>, int> edgeUses;
+        std::vector<std::array<double, 3>> points;
+        const auto* volume = c_.editor.Volume();
+        const auto& layout = volume->GetLayout();
+        const double extent[3] = {layout.chunks[0] * layout.chunkCells * static_cast<double>(layout.spacing),
+                                  layout.chunks[1] * layout.chunkCells * static_cast<double>(layout.spacing),
+                                  layout.chunks[2] * layout.chunkCells * static_cast<double>(layout.spacing)};
         for (int z = 0; z < 6; ++z) for (int y = 0; y < 2; ++y) for (int x = 0; x < 6; ++x) {
             const auto self = c_.editor.ChunkAt({x, y, z});
             if (!self) continue;
             for (int face = 0; face < 6; ++face) {
                 const auto other = c_.editor.ChunkAt({x + offsets[face][0], y + offsets[face][1], z + offsets[face][2]});
-                if (!other || other->level == self->level) continue;
-                ++seamPairs;
-                if ((self->skirtFaces & (1 << face)) == 0) ++missingFlange;
+                if (other && other->level != self->level) ++seamPairs;
             }
+            const auto origin = volume->ChunkOrigin({x, y, z});
+            std::vector<std::uint32_t> ids;
+            for (const auto& v : self->surface->vertices) {
+                const std::array<double, 3> p{origin.x + v.position[0], origin.y + v.position[1], origin.z + v.position[2]};
+                const std::array<std::int64_t, 3> key{std::llround(p[0] * 1000.0), std::llround(p[1] * 1000.0), std::llround(p[2] * 1000.0)};
+                const auto [it, added] = welded.try_emplace(key, static_cast<std::uint32_t>(points.size()));
+                if (added) points.push_back(p);
+                ids.push_back(it->second);
+            }
+            const auto& indices = self->surface->indices;
+            for (std::size_t i = 0; i + 2 < indices.size(); i += 3)
+                for (int e = 0; e < 3; ++e) {
+                    const auto a = ids[indices[i + e]], b = ids[indices[i + (e + 1) % 3]];
+                    ++edgeUses[{std::min(a, b), std::max(a, b)}];
+                }
         }
-        Check(seamPairs > 0 && missingFlange == 0, "every face that borders another level carries a flange", juce::String(seamPairs) + " seam faces, " + juce::String(missingFlange) + " without");
+        const auto onBoundary = [&](const std::array<double, 3>& p) {
+            const double local[3] = {p[0] - layout.origin.x, p[1] - layout.origin.y, p[2] - layout.origin.z};
+            for (int axis = 0; axis < 3; ++axis)
+                if (std::fabs(local[axis]) < 1.0e-3 || std::fabs(local[axis] - extent[axis]) < 1.0e-3) return true;
+            return false;
+        };
+        int cracks = 0;
+        for (const auto& [edge, uses] : edgeUses)
+            if (uses == 1 && !(onBoundary(points[edge.first]) && onBoundary(points[edge.second]))) ++cracks;
+        Check(seamPairs > 0 && cracks == 0, "chunks of different levels meet watertight: no open edge inside the terrain",
+              juce::String(seamPairs) + " seam faces, " + juce::String(cracks) + " open edges");
 
         // Materials: every vertex's blend is a valid weighting of layers 0..7.
         int badBlend = 0;

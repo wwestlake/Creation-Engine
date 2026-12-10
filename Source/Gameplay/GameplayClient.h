@@ -85,7 +85,11 @@ private:
         Message origin;
         std::map<juce::String, std::string> cells;
         Clock::time_point deadline;
+        std::set<juce::String> kept; // cells taken from the last synchronization
     };
+    // The region cells of the last completed synchronization: the server names those a newer one keeps unchanged.
+    std::map<juce::String, std::string> cells_;
+    int lastKeptCells_ = 0;
     std::optional<Assembly> spatialAssembly_;
     int lastSpatialParts_ = 0;
 };

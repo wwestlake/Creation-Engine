@@ -262,13 +262,14 @@ int main()
         for (const auto& [name, volume] : volumes)
             for (const auto& c : volume->AllChunks())
                 for (int level = 0; level < 4; ++level)
-                    for (const std::uint8_t faces : {static_cast<std::uint8_t>(0), static_cast<std::uint8_t>(0x3F)}) {
+                    for (const std::uint8_t faces : {static_cast<std::uint8_t>(0), static_cast<std::uint8_t>(1)}) { // seams: none, or all one level coarser
                         std::vector<float> values;
                         std::vector<std::uint16_t> materials;
                         FieldChunk chunk;
                         if (!volume->ExtractChunk(c, level, values, materials, chunk)) continue;
-                        chunk.skirtFaces = faces;
-                        chunk.skirtDepth = faces ? 1.5f * chunk.spacing * 2.0f : 0.0f;
+                        if (faces && (chunk.cells[0] % 2 || chunk.cells[1] % 2 || chunk.cells[2] % 2)) continue;
+                        chunk.faceCoarsening.fill(faces);
+                        chunk.lineCoarsening.fill(faces);
                         FieldMesh mesh;
                         std::string meshError;
                         if (!MeshScalarField(chunk, mesh, meshError)) { ++invalid; continue; }
@@ -285,7 +286,7 @@ int main()
                             if (firstReported++ < 4) std::printf("  invalid geometry: %s chunk (%d,%d,%d) level %d faces 0x%02X: %zu vertices, %zu indices\n", name, c.x, c.y, c.z, level, faces, mesh.VertexCount(), mesh.indices.size());
                         }
                     }
-        std::printf("%d chunk meshes (3 volumes x chunks x 4 levels x with and without flanges): %d invalid, %d over the geometry limits (positions %d, normals %d, blends %d, indices %d, size mismatches %d)\n", meshes, invalid, tooBig, badPosition, badNormal, badBlend, badIndex, sizeMismatch);
+        std::printf("%d chunk meshes (3 volumes x chunks x 4 levels x with and without coarser seams): %d invalid, %d over the geometry limits (positions %d, normals %d, blends %d, indices %d, size mismatches %d)\n", meshes, invalid, tooBig, badPosition, badNormal, badBlend, badIndex, sizeMismatch);
         expect(meshes > 0 && invalid == 0, "every chunk meshes to finite, in-range geometry at every level, with flanges");
     }
 
