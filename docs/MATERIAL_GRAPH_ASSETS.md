@@ -27,6 +27,13 @@ The material asset records its textures as its `dependencies`. The exporter foll
 
 Problems never stop a world. They are logged and reported in diagnostics: `materials` in `runtime.inspect` (the runner: `materials`, `usable`, `failed`, `problems`) and `installedMaterials` in a client's report (the viewport, including texture decode failures).
 
+## On a placed part
+
+A part drawn from a mesh asset (an entity with `meshAssetId`) may name a material with its `materialName` attribute. Once a material
+of that name is installed, the part draws with it instead of its asset's own material; until then, or if the name is unknown, it draws
+with the asset's. The attribute is saved with the scene, so the editor, the Player and every client draw the same thing. Other parts
+of the same asset are unaffected. A compiled material graph owns the surface colour, so a `Tint` does not apply to a part drawn with one.
+
 ## From FRust
 
 A generated surface names its material (`engine_field_mesh`, `engine_geometry_submit_blended`); the name resolves to the installed material asset of that name.

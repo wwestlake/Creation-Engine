@@ -49,6 +49,19 @@ The Engine owns these settings and their defaults. A game sets its own values as
 | `turnDeadzone` | 0.25 | 0 to 0.6 | Turn-stick travel ignored for smooth turning. |
 | `turnCurve` | 1.5 | 1 to 3 | Smooth turn response exponent. |
 
+### Desktop play
+
+| Attribute | Default | Values | Meaning |
+| --- | --- | --- | --- |
+| `desktopCamera` | `first` | `first`, `follow` | Desktop play looks out of the player's eyes (their own body is not drawn) or follows behind them. The CameraMode action cycles modes. |
+| `lookSensitivity` | 0.15 | 0.02 to 1 | Degrees of turn per mouse count. Click the game view to look with the mouse; Escape or switching apps releases it. |
+
+WASD moves relative to where the camera looks.
+
+### Heading
+
+The headset faces the way the player character faced when the session starts, on **Recenter view** and after a scene change. After that only snap or smooth turning changes the view's heading. It does not follow the character's facing every frame: the character turns to face where it walks, and with head-relative movement that feedback spun the player whenever the head was turned (the 2026-12-09 headset test).
+
 ### Hands and the system menu
 
 | Attribute | Default | Values | Meaning |

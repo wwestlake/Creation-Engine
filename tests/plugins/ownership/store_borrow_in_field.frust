@@ -1,0 +1,14 @@
+manifest "{\"name\":\"ownership_negative\",\"version\":\"0.1.0\",\"description\":\"Rejected ownership program\",\"entryPoints\":[],\"intendedApplications\":[\"creation-engine\"],\"requiredHostFunctions\":[]}";
+
+fn make(n: i64) -> Vector<i64> = {
+    let mut v: Vector<i64> = Vector::new();
+    v.push(n);
+    v
+}
+
+struct Holder { data: Vector<i64> }
+fn g(v: Vector<i64>) -> i64 = {
+    let h: Holder = own Holder { data: v };
+    0
+}
+pub fn f() -> i64 = 0

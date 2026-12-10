@@ -9,7 +9,8 @@ inline constexpr int maxStepTicks = 120;
 
 enum class Phase { stopped, running, paused };
 enum class Source { authored, fixture };
-enum class RuntimeAction { inspect, start, pause, step, resume, stop, uiInspect, uiInput, vrInspect, vrInput };
+enum class RuntimeAction { inspect, start, pause, step, resume, stop, uiInspect, uiInput, vrInspect, vrInput,
+    clientOpen, clientClose, clientInspect, clientInput, clientCapture };
 
 struct RuntimeOperations {
     std::function<Phase()> phase;
@@ -25,6 +26,14 @@ struct RuntimeOperations {
     std::function<bool(const Value&)> injectUi;
     std::function<Value()> inspectVr;
     std::function<bool(const Value&)> injectVr;
+    // Editor only: the game client windows (Game > Run, Game > Run in VR), driven without the operator's mouse or keyboard.
+    // open starts one ({vr}); close ends all of them; the rest act on the newest. input holds desktop actions and adds mouse
+    // look ({actions:{name:perMille}, lookX, lookY}); capture writes the next drawn frame to a PNG and returns its path.
+    std::function<Value(const Value&)> openClient;
+    std::function<bool()> closeClients;
+    std::function<Value()> inspectClient;
+    std::function<bool(const Value&)> injectClient;
+    std::function<Value()> captureClient;
 };
 
 // Owned by the host's Engine thread. The editor transport buttons and the
@@ -39,6 +48,8 @@ public:
     [[nodiscard]] bool SupportsVr() const { return static_cast<bool>(operations_.inspectVr); }
     Value InspectVr() const;
     bool InjectVr(const Value& command) const;
+    [[nodiscard]] bool SupportsClients() const { return static_cast<bool>(operations_.openClient); }
+    Value Client(RuntimeAction action, const Value& arguments) const;
 
 private:
     Value Inspect() const;

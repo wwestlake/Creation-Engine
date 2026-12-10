@@ -874,6 +874,14 @@ target_compile_definitions(CreationEngineHostBuffersSmoke PRIVATE
 )
 add_test(NAME creation_engine_host_buffers_smoke COMMAND CreationEngineHostBuffersSmoke)
 
+add_executable(CreationEngineCollectionOwnershipSmoke tests/CollectionOwnershipSmoke.cpp)
+target_link_libraries(CreationEngineCollectionOwnershipSmoke PRIVATE creation_suite_frust_plugin_runtime ZLIB::ZLIB)
+target_compile_definitions(CreationEngineCollectionOwnershipSmoke PRIVATE
+    CE_COLLECTION_OWNERSHIP_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/CollectionOwnership.frust"
+    CE_COLLECTION_OWNERSHIP_NEGATIVE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/ownership"
+)
+add_test(NAME creation_engine_collection_ownership_smoke COMMAND CreationEngineCollectionOwnershipSmoke)
+
 add_executable(CreationEngineJobSchedulerSmoke tests/JobSchedulerSmoke.cpp)
 target_link_libraries(CreationEngineJobSchedulerSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_job_scheduler_smoke COMMAND CreationEngineJobSchedulerSmoke)

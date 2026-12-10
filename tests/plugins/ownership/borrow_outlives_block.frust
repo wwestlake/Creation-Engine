@@ -1,0 +1,16 @@
+manifest "{\"name\":\"ownership_negative\",\"version\":\"0.1.0\",\"description\":\"Rejected ownership program\",\"entryPoints\":[],\"intendedApplications\":[\"creation-engine\"],\"requiredHostFunctions\":[]}";
+
+fn make(n: i64) -> Vector<i64> = {
+    let mut v: Vector<i64> = Vector::new();
+    v.push(n);
+    v
+}
+
+pub fn f() -> i64 = {
+    let r: Vector<i64> = {
+        let w = make(2);
+        let x = { w };
+        x
+    };
+    r.len()
+}

@@ -21,6 +21,8 @@ public:
     GameplayVr(ViewportComponent&,gameui::Session&);
     void start(engine::vr::GameplaySettings,bool requested,bool simulated);
     void stop();
+    // Re-reads the player's facing and position on the next frame (after a scene change or a server-placed spawn).
+    void recenter() { rig_.recenter(); }
     std::optional<gameplay::Input> update(engine::Vec3 anchor,float yaw,const Hooks& hooks={});
     juce::var inspect() const;
     bool isSimulated() const { return simulated_; }
