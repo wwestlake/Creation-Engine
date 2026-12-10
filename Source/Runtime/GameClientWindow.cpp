@@ -145,6 +145,7 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"particles",draw.particles);
         developer::Put(result,"particleEmitters",draw.particleEmitters);
         developer::Put(result,"particleColliders",draw.particleColliders);
+        developer::Put(result,"decals",draw.decals);
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }

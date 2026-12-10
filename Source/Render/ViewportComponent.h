@@ -25,6 +25,7 @@
 #include "Render/ShadowRenderer.h"
 #include "Render/PostProcessor.h"
 #include "Render/Particles/ParticleSystem.h"
+#include "Render/Decals/DecalRenderer.h"
 #include "Render/Scene/Environment.h"
 #include "Render/Scene/Material.h"
 #include "Render/Scene/Mesh.h"
@@ -186,7 +187,7 @@ public:
     struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0, blendedDraws = 0, lights = 0, sceneLights = 0;
                        int shadowMicros = 0, shadowCasterDraws = 0, spotShadows = 0, sunShadows = 0;
                        int postMicros = -1, postAmbientOcclusion = 0, postBloomLevels = 0;
-                       int particles = 0, particleEmitters = 0, particleColliders = 0; };
+                       int particles = 0, particleEmitters = 0, particleColliders = 0, decals = 0; };
     [[nodiscard]] DrawStats LastDrawStats() const noexcept
     {
         return {drawCalls_.load(std::memory_order_relaxed), instancedDraws_.load(std::memory_order_relaxed),
@@ -197,7 +198,7 @@ public:
                 sunShadows_.load(std::memory_order_relaxed), postMicros_.load(std::memory_order_relaxed),
                 postAmbientOcclusion_.load(std::memory_order_relaxed), postBloomLevels_.load(std::memory_order_relaxed),
                 particleCount_.load(std::memory_order_relaxed), particleEmitters_.load(std::memory_order_relaxed),
-                particleColliders_.load(std::memory_order_relaxed)};
+                particleColliders_.load(std::memory_order_relaxed), decalsDrawn_.load(std::memory_order_relaxed)};
     }
 
     // Rolling frame-time statistics of this view (Render/FrameTiming.h): fps, frame interval average/p99/max, render CPU.
@@ -493,6 +494,8 @@ private:
     PostProcessor postProcessor_;             // render thread only
     PostProcessor::Settings postSettings_;    // guarded by stateLock_
     std::atomic<int> postMicros_{-1}, postAmbientOcclusion_{0}, postBloomLevels_{0};
+    DecalRenderer decalRenderer_;                                    // render thread only
+    std::atomic<int> decalsDrawn_{0};
     ParticleSystem particleSystem_;                                  // render thread only
     std::shared_ptr<const render::FrameSnapshot> particleSnapshot_;  // the snapshot the particles last took requests from
     std::atomic<int> particleCount_{0}, particleEmitters_{0}, particleColliders_{0};   // lights used by the last frame, and the scene light entities it had   // blended objects drawn in the last sorted pass

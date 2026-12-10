@@ -135,3 +135,7 @@ Not implemented yet: automatic exposure (eye adaptation), depth of field, motion
 ## Particles
 
 Particle emitters, their drawing, collision and control are described in [PARTICLES.md](PARTICLES.md).
+
+## Decals
+
+Projected decals (stains, scorch marks, signs, markings) and how they are drawn are described in [DECALS.md](DECALS.md).

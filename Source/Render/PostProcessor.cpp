@@ -46,7 +46,7 @@ std::array<float, 3> PostProcessor::DisplayToScene(std::array<float, 3> display)
 void PostProcessor::FreeTarget(Target& target)
 {
     if (target.framebuffer != 0) glDeleteFramebuffers(1, &target.framebuffer);
-    for (auto* texture : { &target.colour, &target.depth, &target.ao, &target.aoBlurred, &target.ldr })
+    for (auto* texture : { &target.colour, &target.depth, &target.depthCopy, &target.ao, &target.aoBlurred, &target.ldr })
         if (*texture != 0) glDeleteTextures(1, texture);
     for (auto& texture : target.bloom)
         if (texture != 0) glDeleteTextures(1, &texture);
@@ -120,6 +120,37 @@ bool PostProcessor::Begin(ShaderComposer& composer, const juce::OpenGLContext& c
     glDepthMask(GL_TRUE);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     return true;
+}
+
+PostProcessor::Settings PostProcessor::Neutral()
+{
+    Settings s;
+    s.enabled = true;
+    s.bloomIntensity = 0.0f;
+    s.vignette = 0.0f;
+    s.fxaa = false;
+    s.ambientOcclusion = false;
+    return s;
+}
+
+unsigned int PostProcessor::CopyDepth()
+{
+    if (activeSlot_ < 0) return 0;
+    auto& target = targets_[static_cast<std::size_t>(activeSlot_)];
+    if (target.depthCopy == 0)
+        target.depthCopy = MakeTexture(GL_DEPTH_COMPONENT24, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, target.width, target.height, GL_NEAREST);
+    if (copyFramebuffer_ == 0) {
+        glGenFramebuffers(1, &copyFramebuffer_);
+        glBindFramebuffer(GL_FRAMEBUFFER, copyFramebuffer_);
+        glDrawBuffer(GL_NONE);
+        glReadBuffer(GL_NONE);
+    }
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copyFramebuffer_);
+    glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, target.depthCopy, 0);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, target.framebuffer);
+    glBlitFramebuffer(0, 0, target.width, target.height, 0, 0, target.width, target.height, GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
+    return target.depthCopy;
 }
 
 void PostProcessor::DrawToTexture(unsigned int texture, int width, int height)
@@ -276,6 +307,8 @@ void PostProcessor::Release()
 {
     for (auto& target : targets_) FreeTarget(target);
     if (passFramebuffer_ != 0) glDeleteFramebuffers(1, &passFramebuffer_);
+    if (copyFramebuffer_ != 0) glDeleteFramebuffers(1, &copyFramebuffer_);
+    copyFramebuffer_ = 0;
     if (emptyVertexArray_ != 0) glDeleteVertexArrays(1, &emptyVertexArray_);
     passFramebuffer_ = emptyVertexArray_ = 0;
     programs_ = {};   // owned by the shader composer

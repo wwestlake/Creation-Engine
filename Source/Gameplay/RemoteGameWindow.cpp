@@ -152,6 +152,7 @@ private:
             Put(snapshot, "particles", draw.particles);
             Put(snapshot, "particleEmitters", draw.particleEmitters);
             Put(snapshot, "particleColliders", draw.particleColliders);
+            Put(snapshot, "decals", draw.decals);
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());

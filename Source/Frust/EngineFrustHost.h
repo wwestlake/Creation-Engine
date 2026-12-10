@@ -473,6 +473,9 @@ private:
     static std::int64_t clientParticlesBurst(std::int64_t entityId, std::int64_t count);
     static std::int64_t clientParticlesRestart(std::int64_t entityId);
     static std::int64_t clientParticlesRate(std::int64_t entityId, double rate);
+    // Decals (scene::Decal) on this client: opacity 0..1 (fade a mark in or out) and the flipbook frame.
+    static std::int64_t clientDecalOpacity(std::int64_t entityId, double opacity);
+    static std::int64_t clientDecalFrame(std::int64_t entityId, std::int64_t frame);
     static std::int64_t clientParticlesSpawn(std::int64_t entityId, double x, double y, double z, std::int64_t count);
     static std::int64_t requestSceneTransition(const char* sceneReference);
     static const char* activeGameId();

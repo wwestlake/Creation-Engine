@@ -86,3 +86,5 @@ One implementation (`scene::ControlParticles`, `Source/Scene/ParticleControl.*`)
 - Lit sprites (sprites are emissive).
 - Curves beyond start-to-end interpolation (multi-key size, colour or speed curves).
 - GPU simulation (CPU; 10,000 per emitter, 64 one-shot copies at once).
+- Textured sprites are wired (texture resolution, export) but not yet checked in a running client: the test project has no
+  image asset and the Developer API cannot import one. To be verified in the asset pipeline step.

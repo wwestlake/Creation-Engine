@@ -58,6 +58,26 @@ void VisitParticleEmitterFields(ParticleEmitter& e, Visitor&& visit)
     visit.integer("seed", e.seed);
 }
 
+// The Decal node, the same way.
+template <typename Visitor>
+void VisitDecalFields(Decal& d, Visitor&& visit)
+{
+    visit.text("texture", d.texture);
+    visit.vector("size", d.size);
+    visit.vector("color", d.color);
+    visit.number("opacity", d.opacity);
+    visit.number("roughness", d.roughness);
+    visit.number("brightness", d.brightness);
+    visit.number("angleFadeDegrees", d.angleFadeDegrees);
+    visit.number("edgeFade", d.edgeFade);
+    visit.flag("round", d.round);
+    visit.integer("flipbookColumns", d.flipbookColumns);
+    visit.integer("flipbookRows", d.flipbookRows);
+    visit.integer("frame", d.frame);
+    visit.integer("sortOrder", d.sortOrder);
+    visit.choice("blend", d.blend, 3);
+}
+
 struct ParticleFieldWriter {
     juce::ValueTree& node;
     void flag(const char* n, bool v) { node.setProperty(n, v, nullptr); }
@@ -257,6 +277,12 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         ParticleEmitter emitter;
         VisitParticleEmitterFields(emitter, ParticleFieldReader{ emitterNode });
         reg.emplace<ParticleEmitter>(entity, std::move(emitter));
+    }
+    if (const auto decalNode = entityNode.getChildWithName("Decal"); decalNode.isValid())
+    {
+        Decal decal;
+        VisitDecalFields(decal, ParticleFieldReader{ decalNode });
+        reg.emplace<Decal>(entity, std::move(decal));
     }
 
     if (const auto spawnerNode = entityNode.getChildWithName("Spawner"); spawnerNode.isValid())
@@ -572,6 +598,13 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         entityNode.addChild(emitterNode, -1, nullptr);
     }
 
+    if (auto* decal = reg.try_get<Decal>(entity))
+    {
+        juce::ValueTree decalNode("Decal");
+        VisitDecalFields(*decal, ParticleFieldWriter{ decalNode });
+        entityNode.addChild(decalNode, -1, nullptr);
+    }
+
     if (auto* spawner = reg.try_get<Spawner>(entity))
     {
         juce::ValueTree spawnerNode("Spawner");
@@ -732,7 +765,7 @@ bool EngineSceneSerializer::applyEntity(entt::registry& reg, entt::entity entity
         old != nullptr && (old->assetId != meshAssetId || old->versionId != entityNode.getProperty("meshAssetVersionId").toString()))
         reg.remove<MeshRenderer>(entity);
     reg.remove<GeneratedSurface, GeneratedCollider, RuntimeCreated, ReconstructibleGeometry, Name, InstanceId, Folder, SceneFlags, Transform, MeshAssetReference,
-               engine::Tint, LightSource, ParticleEmitter, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
+               engine::Tint, LightSource, ParticleEmitter, Decal, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
     reg.remove<physics::RigidBodyComponent, physics::ColliderComponent, physics::AttachedComponent, physics::JointComponent,
                BehaviorAttachments, ObjectState, Parent>(entity);
     ApplyContent(reg, entity, entityNode, prepared);

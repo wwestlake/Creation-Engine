@@ -167,6 +167,8 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_client_particles_burst", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesBurst));
     runtime.registerHostFunction("engine_client_particles_restart", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesRestart));
     runtime.registerHostFunction("engine_client_particles_rate", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesRate));
+    runtime.registerHostFunction("engine_client_decal_opacity", reinterpret_cast<void*>(&EngineFrustHost::clientDecalOpacity));
+    runtime.registerHostFunction("engine_client_decal_frame", reinterpret_cast<void*>(&EngineFrustHost::clientDecalFrame));
     runtime.registerHostFunction("engine_client_particles_spawn", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesSpawn));
     runtime.registerHostFunction("engine_request_scene_transition", reinterpret_cast<void*>(&EngineFrustHost::requestSceneTransition));
     runtime.registerHostFunction("engine_active_game_id", reinterpret_cast<void*>(&EngineFrustHost::activeGameId));
@@ -2277,6 +2279,32 @@ std::int64_t EngineFrustHost::clientParticlesBurst(std::int64_t entityId, std::i
 std::int64_t EngineFrustHost::clientParticlesRestart(std::int64_t entityId)
 {
     return controlParticles(entityId, static_cast<int>(scene::ParticleAction::restart), 0, {}, 0.0);
+}
+
+std::int64_t EngineFrustHost::clientDecalOpacity(std::int64_t entityId, double opacity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || !std::isfinite(opacity)) return 0;
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    const auto entity = static_cast<entt::entity>(entityId);
+    auto* decal = registry.valid(entity) ? registry.try_get<scene::Decal>(entity) : nullptr;
+    if (decal == nullptr) return 0;
+    decal->opacity = static_cast<float>(std::clamp(opacity, 0.0, 1.0));
+    return 1;
+}
+
+std::int64_t EngineFrustHost::clientDecalFrame(std::int64_t entityId, std::int64_t frame)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || frame < 0) return 0;
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    const auto entity = static_cast<entt::entity>(entityId);
+    auto* decal = registry.valid(entity) ? registry.try_get<scene::Decal>(entity) : nullptr;
+    if (decal == nullptr) return 0;
+    decal->frame = static_cast<int>(std::min<std::int64_t>(frame, 1 << 20));
+    return 1;
 }
 
 std::int64_t EngineFrustHost::clientParticlesRate(std::int64_t entityId, double rate)

@@ -28,6 +28,8 @@ SceneBuiltinsPanel::SceneBuiltinsPanel()
             "Creates a spot light: shines along its forward axis in a cone. Rotate it to aim it.");
     addTile(particleEmitter_, scene::BuiltInKind::particleEmitter,
             "Creates a particle emitter: sparks, smoke, fire, dust or debris. Plays live in the viewport while you edit it.");
+    addTile(decal_, scene::BuiltInKind::decal,
+            "Creates a decal: an image projected down its -Y onto the surfaces in its box (stains, scorch marks, signs, markings).");
 }
 
 void SceneBuiltinsPanel::addTile(juce::TextButton& button, scene::BuiltInKind kind, const juce::String& tooltip)
@@ -66,5 +68,7 @@ void SceneBuiltinsPanel::resized()
     spotLight_.setBounds(area.removeFromTop(rowHeight));
     area.removeFromTop(4);
     particleEmitter_.setBounds(area.removeFromTop(rowHeight));
+    area.removeFromTop(4);
+    decal_.setBounds(area.removeFromTop(rowHeight));
 }
 } // namespace ce::views

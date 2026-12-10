@@ -270,7 +270,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                 {"cameraMarker", ce::scene::BuiltInKind::cameraMarker}, {"triggerVolume", ce::scene::BuiltInKind::triggerVolume},
                 {"waypoint", ce::scene::BuiltInKind::waypoint}, {"audioEmitter", ce::scene::BuiltInKind::audioEmitter},
                 {"pointLight", ce::scene::BuiltInKind::pointLight}, {"spotLight", ce::scene::BuiltInKind::spotLight},
-                {"particleEmitter", ce::scene::BuiltInKind::particleEmitter} };
+                {"particleEmitter", ce::scene::BuiltInKind::particleEmitter}, {"decal", ce::scene::BuiltInKind::decal} };
             for (const auto& [token, builtIn] : kinds)
                 if (kind == token) entity = CreateBuiltInAt(builtIn, position);
             if (entity == entt::null) Fail("invalid_input", "Unknown entity kind \"" + kind + "\".");

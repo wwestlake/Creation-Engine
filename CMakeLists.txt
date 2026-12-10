@@ -472,6 +472,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Render/Particles/ParticleSystem.cpp
     Source/Render/Particles/ParticleCollision.h
     Source/Render/Particles/ParticleCollision.cpp
+    Source/Render/Decals/DecalRenderer.h
+    Source/Render/Decals/DecalRenderer.cpp
     Source/Render/Scene/FreeCamera.h
     Source/Render/Scene/FreeCamera.cpp
     Source/Render/Scene/GridRenderer.h

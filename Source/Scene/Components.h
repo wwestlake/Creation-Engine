@@ -157,7 +157,8 @@ enum class BuiltInKind : std::uint8_t {
     audioEmitter,
     pointLight,
     spotLight,
-    particleEmitter
+    particleEmitter,
+    decal
 };
 
 struct SceneBuiltIn {
@@ -216,11 +217,11 @@ struct ParticleEmitter {
     Blend blend = Blend::additive;
     RenderMode renderMode = RenderMode::billboard;
     float stretch = 0.05f;            // stretched sprites: extra length per metre per second of speed
-    juce::String texture;             // texture asset id; empty draws a soft round sprite
+    juce::String texture;             // image asset (asset:<id or version id>); empty draws a soft round sprite
     int flipbookColumns = 1, flipbookRows = 1;   // the texture as a sheet of frames played over each particle's life
-    juce::String mesh;                // mesh asset id for RenderMode::mesh (drawn with its own material, lit and shadowed)
+    juce::String mesh;                // render asset id or version id for RenderMode::mesh (its own material, lit and shadowed)
     bool worldSpace = true;           // particles stay where they were emitted when the entity moves
-    bool collide = false;             // bounce on the horizontal plane at collisionHeight (world Y)
+    bool collide = false;             // world-space particles bounce off collision geometry and the plane at collisionHeight
     float collisionHeight = 0.0f;
     float bounce = 0.4f;
     int seed = 0;
@@ -230,6 +231,27 @@ struct ParticleEmitter {
     int pendingBurst = 0;
     int restartSerial = 0;
     std::vector<std::array<float, 4>> pendingSpawns;
+};
+
+// A decal: an image projected onto whatever surfaces lie inside the entity's box, along its local -Y (so the entity's +Y
+// is the surface's outward normal, as a stamp held above it). The box is `size` metres: X wide, Z long, Y deep. Lit decals
+// are lit like a material (sun, lights, shadows, ambient); Multiply darkens what is under it (dirt, scorch, damage) and so
+// keeps that surface's own lighting; Additive adds light (glows, markings). Surfaces turned away from the decal's +Y by more
+// than angleFadeDegrees are left alone, so a floor decal does not smear down a wall beside it.
+struct Decal {
+    enum class Blend { lit, multiply, additive };
+    juce::String texture;             // image asset (asset:<id or version id>); empty is the colour, square or round
+    engine::Vec3 size{ 1.0f, 0.5f, 1.0f };
+    engine::Vec3 color{ 1.0f, 1.0f, 1.0f };   // linear, multiplies the texture
+    float opacity = 1.0f;
+    float roughness = 0.7f;           // lit decals
+    float brightness = 1.0f;          // additive decals: above 1 glows through bloom
+    float angleFadeDegrees = 70.0f;
+    float edgeFade = 0.2f;            // share of the depth (each end) over which the decal fades out
+    bool round = false;               // without a texture: a soft disc rather than a square
+    int flipbookColumns = 1, flipbookRows = 1, frame = 0;   // one frame of a sheet (FRust can step it)
+    int sortOrder = 0;                // overlapping decals draw low to high
+    Blend blend = Blend::lit;
 };
 
 struct Spawner {

@@ -603,6 +603,8 @@ void ViewportComponent::resolveParticleAssets(const assets::GameResources& resou
         const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
         for (auto [entity, emitter] : world_.Registry().view<const scene::ParticleEmitter>().each())
             if (emitter.texture.isNotEmpty()) references.insert(emitter.texture);
+        for (auto [entity, decal] : world_.Registry().view<const scene::Decal>().each())
+            if (decal.texture.isNotEmpty()) references.insert(decal.texture);
     }
     for (const auto& reference : references) {
         {
@@ -1761,6 +1763,33 @@ void ViewportComponent::PublishFrameSnapshot() {
         }
         snapshot->emitters.push_back(std::move(emitter));
     }
+    // Decals: the box is the entity's world transform with the decal's size on its axes.
+    for (auto [entity, transform, source] : world_.Registry().view<const scene::Transform, const scene::Decal>().each()) {
+        (void)transform;
+        if (const auto* sceneFlags = world_.Registry().try_get<const scene::SceneFlags>(entity))
+            if (!sceneFlags->visible) continue;
+        render::DecalSnapshot decal;
+        decal.settings = source;
+        decal.worldTransform = scene::WorldModelMatrix(world_.Registry(), entity);
+        const float size[3] = { std::max(0.001f, source.size.x), std::max(0.001f, source.size.y), std::max(0.001f, source.size.z) };
+        for (int column = 0; column < 3; ++column)
+            for (int row = 0; row < 3; ++row) decal.worldTransform.mat[column * 4 + row] *= size[column];
+        if (source.texture.isNotEmpty()) {
+            const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+            if (const auto found = particleTextures_.find(source.texture); found != particleTextures_.end()) decal.texture = found->second.get();
+            else if (!particleAssetsTried_.contains("texture:" + source.texture) && !particleResolveQueued_
+                     && (packageResources_ || (lastProjectSession_ && lastSuiteSettings_))) {
+                particleResolveQueued_ = true;
+                juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
+                    if (safe == nullptr) return;
+                    safe->particleResolveQueued_ = false;
+                    if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                    else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssets(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
+                });
+            }
+        }
+        snapshot->decals.push_back(std::move(decal));
+    }
     // The collision geometry particles bounce off, only while an emitter collides: the same colliders physics uses.
     if (std::any_of(snapshot->emitters.begin(), snapshot->emitters.end(), [](const auto& e) { return e.settings.collide && e.settings.worldSpace; })) {
         for (auto [entity, collider] : world_.Registry().view<const physics::ColliderComponent>().each()) {
@@ -2050,6 +2079,13 @@ void ViewportComponent::renderOpenGL() {
         const juce::ScopedLock lock(stateLock_);
         postSettings = postSettings_;
     }
+    // Decals read the scene's depth, which only the post-processing target keeps: with post-processing off, a frame with
+    // decals still goes through the stack, set to change nothing.
+    if (!postSettings.enabled) {
+        std::lock_guard<std::mutex> lock(snapshotMutex_);
+        if (currentSnapshot_ && !currentSnapshot_->decals.empty()) postSettings = PostProcessor::Neutral();
+    }
+    int decalsDrawn = 0;
     const std::array<float, 3> displayClear = environmentSnapshot.enabled
         ? std::array<float, 3>{ look.horizon[0], look.horizon[1], look.horizon[2] } : std::array<float, 3>{ 0.05f, 0.05f, 0.07f };
     bool postActive = false;
@@ -2391,6 +2427,32 @@ void ViewportComponent::renderOpenGL() {
     int drawCalls = 0, instancedDraws = 0, drawnObjects = 0;
     // One draw of a renderable, alone or instanced over `matrices` (16 floats each): shared by the opaque and blended passes
     // and by mesh particles.
+    // The lighting, shadow, fog and output uniforms every lit shader takes: the mesh pass and decals.
+    const auto applyLighting = [&](juce::OpenGLShaderProgram& program) {
+        program.setUniform("uFogColor", look.fogColor[0], look.fogColor[1], look.fogColor[2]);
+        program.setUniform("uFogDensity", fogDensity);
+        program.setUniform("uEnvironmentAmbient", environmentAmbient);
+        program.setUniform("uSunLight.direction", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y,
+                           sunLightSnapshot.direction.z);
+        program.setUniform("uSunLight.color", sunLightSnapshot.color.x, sunLightSnapshot.color.y, sunLightSnapshot.color.z);
+        program.setUniform("uSunLight.intensity", sunLightSnapshot.intensity);
+        const int lightCount = static_cast<int>(frameLights.size());
+        for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+            const auto& light = frameLights[static_cast<std::size_t>(lightIndex)];
+            const auto& names = LightUniformNames(lightIndex);
+            program.setUniform(names[0].toRawUTF8(), light.position.x, light.position.y, light.position.z);
+            program.setUniform(names[1].toRawUTF8(), light.direction.x, light.direction.y, light.direction.z);
+            program.setUniform(names[2].toRawUTF8(), light.color.x, light.color.y, light.color.z);
+            program.setUniform(names[3].toRawUTF8(), light.intensity);
+            program.setUniform(names[4].toRawUTF8(), light.range);
+            program.setUniform(names[5].toRawUTF8(), light.cosInner);
+            program.setUniform(names[6].toRawUTF8(), light.cosOuter);
+            program.setUniform(names[7].toRawUTF8(), light.shadowIndex);
+        }
+        shadowRenderer_.Bind(program, shadowFrame, eyeCamera);
+        program.setUniform("uHdrOutput", postActive ? 1 : 0);
+        program.setUniform("uLightCount", lightCount);
+    };
     const auto drawRenderable = [&](const render::RenderableEntity& renderable, bool instanced, const float* matrices, std::size_t count) {
         auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
         if (!mesh || !renderable.material) return;
@@ -2473,31 +2535,7 @@ void ViewportComponent::renderOpenGL() {
             ++materialTextureUnit;
         }
 
-        program->setUniform("uFogColor", look.fogColor[0], look.fogColor[1], look.fogColor[2]);
-        program->setUniform("uFogDensity", fogDensity);
-        program->setUniform("uEnvironmentAmbient", environmentAmbient);
-        program->setUniform("uSunLight.direction", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y,
-                             sunLightSnapshot.direction.z);
-        program->setUniform("uSunLight.color", sunLightSnapshot.color.x, sunLightSnapshot.color.y,
-                             sunLightSnapshot.color.z);
-        program->setUniform("uSunLight.intensity", sunLightSnapshot.intensity);
-
-        const int lightCount = static_cast<int>(frameLights.size());
-        for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
-            const auto& light = frameLights[static_cast<std::size_t>(lightIndex)];
-            const auto& names = LightUniformNames(lightIndex);
-            program->setUniform(names[0].toRawUTF8(), light.position.x, light.position.y, light.position.z);
-            program->setUniform(names[1].toRawUTF8(), light.direction.x, light.direction.y, light.direction.z);
-            program->setUniform(names[2].toRawUTF8(), light.color.x, light.color.y, light.color.z);
-            program->setUniform(names[3].toRawUTF8(), light.intensity);
-            program->setUniform(names[4].toRawUTF8(), light.range);
-            program->setUniform(names[5].toRawUTF8(), light.cosInner);
-            program->setUniform(names[6].toRawUTF8(), light.cosOuter);
-            program->setUniform(names[7].toRawUTF8(), light.shadowIndex);
-        }
-        shadowRenderer_.Bind(*program, shadowFrame, eyeCamera);
-        program->setUniform("uHdrOutput", postActive ? 1 : 0);
-        program->setUniform("uLightCount", lightCount);
+        applyLighting(*program);
 
         // AI5/AI7: bone matrix palette was already sampled/blended/skinned
         // this update tick by PublishFrameSnapshot() -- just upload it.
@@ -2539,6 +2577,14 @@ void ViewportComponent::renderOpenGL() {
     // Mesh particles: lit and shadowed like any instanced object.
     for (std::size_t i = 0; i < particleMeshes.size(); ++i)
         drawRenderable(particleMeshRenderables[i], true, particleMeshes[i].matrices.data(), particleMeshes[i].count);
+    // Decals, on the opaque surfaces (they read a copy of the depth so far), before anything blended.
+    if (postActive && !frameSnapshot->decals.empty()) {
+        GLint viewportBox[4] = {};
+        glGetIntegerv(GL_VIEWPORT, viewportBox);
+        const auto sceneDepth = postProcessor_.CopyDepth();
+        decalsDrawn += decalRenderer_.Draw(*shaderComposer_, openGLContext_, frameSnapshot->decals,
+                                           DecalRenderer::DrawContext{ eyeCamera, eyePosition, sceneDepth, viewportBox[2], viewportBox[3], applyLighting });
+    }
     // Then translucent and additive surfaces, farthest first, tested against the opaque depth but not writing it, so nearer
     // glass never hides farther glass. A blended object is never instanced (see the batch grouping), so each sorts on its own.
     if (!blended.empty()) {
@@ -2685,6 +2731,7 @@ void ViewportComponent::renderOpenGL() {
     postMicros_.store(postActive ? static_cast<int>(postMilliseconds * 1000.0f) : -1, std::memory_order_relaxed);
     postAmbientOcclusion_.store(postActive && postProcessor_.LastAmbientOcclusion() ? 1 : 0, std::memory_order_relaxed);
     postBloomLevels_.store(postActive ? postProcessor_.LastBloomLevels() : 0, std::memory_order_relaxed);
+    decalsDrawn_.store(decalsDrawn, std::memory_order_relaxed);
     if (vrFrameActive && gameplay && settings.mirror!=engine::vr::Mirror::off) {
         const auto& eye=settings.mirror==engine::vr::Mirror::left ? vrFrame_.leftEye : vrFrame_.rightEye;
         const auto width=juce::roundToInt(scale*renderSurfaceHost_.getWidth());
@@ -2802,6 +2849,7 @@ void ViewportComponent::openGLContextClosing() {
     shadowRenderer_.Release();
     postProcessor_.Release();
     particleSystem_.Release();
+    decalRenderer_.Release();
     particleSnapshot_.reset();
     shaderComposer_.reset();
 }

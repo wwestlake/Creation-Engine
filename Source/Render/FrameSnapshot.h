@@ -88,8 +88,16 @@ struct ParticleColliderSnapshot {
     std::shared_ptr<const scene::GeometryData> geometry;   // triangles
 };
 
+// A decal as the render thread needs it: its box (world transform with the decal's size applied) and settings.
+struct DecalSnapshot {
+    juce::Matrix3D<float> worldTransform;
+    scene::Decal settings;
+    const gl::Texture2D* texture = nullptr;   // held by the viewport's effect textures
+};
+
 struct FrameSnapshot {
     std::vector<RenderableEntity> renderables;
+    std::vector<DecalSnapshot> decals;
     std::vector<ParticleEmitterSnapshot> emitters;
     std::vector<ParticleColliderSnapshot> particleColliders;
     std::vector<LocalLight> lights;   // the scene's enabled light entities, in world space
