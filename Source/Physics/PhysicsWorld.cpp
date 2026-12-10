@@ -204,10 +204,35 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
         return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
     }
 
-    void OnContactAdded(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold&,
+    void OnContactAdded(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold,
                         JPH::ContactSettings&) override
     {
         QueueEvent(CollisionEvent::Kind::Begin, body1.GetID(), body2.GetID());
+        if (body1.IsSensor() || body2.IsSensor() || manifold.mRelativeContactPointsOn1.empty()) return;
+        // Bodies are locked for us here: reading their state is allowed.
+        const JPH::RVec3 point = manifold.GetWorldSpaceContactPointOn1(0);
+        const JPH::Vec3 normal = manifold.mWorldSpaceNormal;   // from body 1 towards body 2
+        const JPH::Vec3 relative = body1.GetPointVelocity(point) - body2.GetPointVelocity(point);
+        const float speed = relative.Dot(normal);   // positive while body 1 moves into body 2
+        const auto inverseMass = [](const JPH::Body& b) {
+            return b.IsDynamic() && b.GetMotionPropertiesUnchecked() != nullptr ? b.GetMotionPropertiesUnchecked()->GetInverseMass() : 0.0f;
+        };
+        const float inverse = inverseMass(body1) + inverseMass(body2);
+        ImpactEvent impact;
+        impact.pointX = static_cast<float>(point.GetX());
+        impact.pointY = static_cast<float>(point.GetY());
+        impact.pointZ = static_cast<float>(point.GetZ());
+        impact.normalX = -normal.GetX();
+        impact.normalY = -normal.GetY();
+        impact.normalZ = -normal.GetZ();
+        impact.speed = std::max(0.0f, speed);
+        impact.impulse = inverse > 0.0f ? impact.speed / inverse : 0.0f;
+        std::lock_guard<std::mutex> lock(eventMutex);
+        const auto entity1 = bodyToEntity.find(body1.GetID());
+        const auto entity2 = bodyToEntity.find(body2.GetID());
+        impact.entityA = entity1 != bodyToEntity.end() ? static_cast<std::int64_t>(entt::to_integral(entity1->second)) : -1;
+        impact.entityB = entity2 != bodyToEntity.end() ? static_cast<std::int64_t>(entt::to_integral(entity2->second)) : -1;
+        if (pendingImpacts.size() < 1024) pendingImpacts.push_back(impact);
     }
 
     void OnContactPersisted(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold&,
@@ -458,6 +483,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
     std::unordered_map<JPH::BodyID, entt::entity> bodyToEntity;
     std::mutex eventMutex;
     std::vector<CollisionEvent> pendingEvents;
+    std::vector<ImpactEvent> pendingImpacts;
 
     // Possessable Designer Character plan, Phase 1 -- deliberately separate
     // from bodyToEntity/RigidBodyComponent above: a character is not a
@@ -804,6 +830,14 @@ void PhysicsWorld::InterpolateTransforms(ce::engine::World& world, float alpha) 
         transform.eulerRotationRadians.y = renderState.previousRotY + (renderState.currentRotY - renderState.previousRotY) * alpha;
         transform.eulerRotationRadians.z = renderState.previousRotZ + (renderState.currentRotZ - renderState.previousRotZ) * alpha;
     }
+}
+
+std::vector<ImpactEvent> PhysicsWorld::DrainImpactEvents()
+{
+    std::lock_guard<std::mutex> lock(impl_->eventMutex);
+    std::vector<ImpactEvent> drained;
+    drained.swap(impl_->pendingImpacts);
+    return drained;
 }
 
 std::vector<CollisionEvent> PhysicsWorld::DrainCollisionEvents()

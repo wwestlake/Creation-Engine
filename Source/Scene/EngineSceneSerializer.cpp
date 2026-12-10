@@ -76,6 +76,22 @@ void VisitDecalFields(Decal& d, Visitor&& visit)
     visit.integer("frame", d.frame);
     visit.integer("sortOrder", d.sortOrder);
     visit.choice("blend", d.blend, 3);
+    visit.number("lifetime", d.lifetime);
+}
+
+template <typename Visitor>
+void VisitImpactResponseFields(ImpactResponse& r, Visitor&& visit)
+{
+    visit.text("material", r.material);
+    visit.number("minSpeed", r.minSpeed);
+    visit.text("effect", r.effect);
+    visit.integer("effectCount", r.effectCount);
+    visit.text("decal", r.decal);
+    visit.number("decalSize", r.decalSize);
+    visit.text("sound", r.sound);
+    visit.number("volume", r.volume);
+    visit.number("hapticAmplitude", r.hapticAmplitude);
+    visit.number("hapticSeconds", r.hapticSeconds);
 }
 
 struct ParticleFieldWriter {
@@ -284,6 +300,12 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         VisitDecalFields(decal, ParticleFieldReader{ decalNode });
         reg.emplace<Decal>(entity, std::move(decal));
     }
+    if (const auto responseNode = entityNode.getChildWithName("ImpactResponse"); responseNode.isValid())
+    {
+        ImpactResponse response;
+        VisitImpactResponseFields(response, ParticleFieldReader{ responseNode });
+        reg.emplace<ImpactResponse>(entity, std::move(response));
+    }
 
     if (const auto spawnerNode = entityNode.getChildWithName("Spawner"); spawnerNode.isValid())
     {
@@ -330,6 +352,7 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         collider.halfHeight = static_cast<float>(colliderNode.getProperty("halfHeight", 0.5));
         collider.collisionLayer = static_cast<std::uint16_t>(static_cast<int>(colliderNode.getProperty("collisionLayer", 0)));
         collider.isSensor = static_cast<bool>(colliderNode.getProperty("isSensor", false));
+        collider.material = colliderNode.getProperty("material", "").toString().toStdString();
         reg.emplace<physics::ColliderComponent>(entity, collider);
     }
 
@@ -605,6 +628,13 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         entityNode.addChild(decalNode, -1, nullptr);
     }
 
+    if (auto* response = reg.try_get<ImpactResponse>(entity))
+    {
+        juce::ValueTree responseNode("ImpactResponse");
+        VisitImpactResponseFields(*response, ParticleFieldWriter{ responseNode });
+        entityNode.addChild(responseNode, -1, nullptr);
+    }
+
     if (auto* spawner = reg.try_get<Spawner>(entity))
     {
         juce::ValueTree spawnerNode("Spawner");
@@ -645,6 +675,7 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         colliderNode.setProperty("halfHeight", collider->halfHeight, nullptr);
         colliderNode.setProperty("collisionLayer", static_cast<int>(collider->collisionLayer), nullptr);
         colliderNode.setProperty("isSensor", collider->isSensor, nullptr);
+        colliderNode.setProperty("material", juce::String(collider->material), nullptr);
         entityNode.addChild(colliderNode, -1, nullptr);
     }
 
@@ -765,7 +796,7 @@ bool EngineSceneSerializer::applyEntity(entt::registry& reg, entt::entity entity
         old != nullptr && (old->assetId != meshAssetId || old->versionId != entityNode.getProperty("meshAssetVersionId").toString()))
         reg.remove<MeshRenderer>(entity);
     reg.remove<GeneratedSurface, GeneratedCollider, RuntimeCreated, ReconstructibleGeometry, Name, InstanceId, Folder, SceneFlags, Transform, MeshAssetReference,
-               engine::Tint, LightSource, ParticleEmitter, Decal, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
+               engine::Tint, LightSource, ParticleEmitter, Decal, ImpactResponse, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
     reg.remove<physics::RigidBodyComponent, physics::ColliderComponent, physics::AttachedComponent, physics::JointComponent,
                BehaviorAttachments, ObjectState, Parent>(entity);
     ApplyContent(reg, entity, entityNode, prepared);

@@ -49,7 +49,7 @@ bool IsServerCapability(const std::string& name)
 {
     if (IsSharedCapability(name)) return false;
     for (const char* prefix : {"engine_gameplay_", "engine_runtime_entity_", "engine_body_", "engine_geometry_", "engine_terrain_",
-                               "engine_physics_", "engine_joint_", "engine_player_", "engine_spatial_", "engine_steam_server_", "pod_"})
+                               "engine_physics_", "engine_joint_", "engine_player_", "engine_spatial_", "engine_steam_server_", "engine_contact_", "pod_"})
         if (StartsWith(name, prefix)) return true;
     static const std::set<std::string> names{
         "engine_object_spawn", "engine_entity_attach", "engine_entity_detach", "engine_entity_set_transform", "engine_field_mesh",

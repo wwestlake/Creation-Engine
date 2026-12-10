@@ -4,6 +4,7 @@
 
 #include <array>
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <map>
@@ -218,6 +219,13 @@ public:
     void InjectGameplayVR(engine::vr::FrameState);
     vr::GameplayFrame GameplayVRFrame() const;
     bool QueueGameplayHaptic(int hand,float amplitude,float seconds);
+    // Impact marks (engine.decal): a copy of the scene decal `decal` (name or instance id) at `point`, its +Y along `normal`,
+    // its size times `size`, for `lifetime` seconds (fading over the last one; 0 = until replaced). Kept here, not in the
+    // world, so a resynchronised world keeps them; the oldest go past 256. False when the template is not in this world.
+    bool AddImpactMark(std::int64_t id, const juce::String& decal, const std::array<float, 3>& point, const std::array<float, 3>& normal,
+                       float size, float lifetime);
+    void ClearImpactMarks();
+    [[nodiscard]] int ImpactMarkCount() const;
 
     // Possessable Designer Character plan, Phase 4 -- thin pass-throughs to
     // freeCamera_'s new possessed mode (see FreeCamera.h). SetPossessedFeetPosition
@@ -495,6 +503,9 @@ private:
     PostProcessor::Settings postSettings_;    // guarded by stateLock_
     std::atomic<int> postMicros_{-1}, postAmbientOcclusion_{0}, postBloomLevels_{0};
     DecalRenderer decalRenderer_;                                    // render thread only
+    struct ImpactMark { std::int64_t id = 0; scene::Decal settings; juce::Matrix3D<float> world; double born = 0.0; float lifetime = 0.0f; };
+    mutable std::mutex impactMarkMutex_;
+    std::deque<ImpactMark> impactMarks_;
     std::atomic<int> decalsDrawn_{0};
     ParticleSystem particleSystem_;                                  // render thread only
     std::shared_ptr<const render::FrameSnapshot> particleSnapshot_;  // the snapshot the particles last took requests from

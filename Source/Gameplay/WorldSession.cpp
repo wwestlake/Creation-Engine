@@ -505,9 +505,11 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
         }
         const auto identity = policy_.authenticate(std::exchange(client.challenge, {}), store_.Settings().worldId, *claim, *proof);
         if (!identity || !Identifier(identity->playerId)) { Deny(id, client, "invalid_identity"); return; }
-        if (!Admit(client, *identity)) { Deny(id, client, "admission_rejected"); return; }
-        Send(id, Lane::control, Object({{"type", "welcome"}, {"version", protocolVersion},
-            {"player", client.identity.playerId}, {"world", store_.Settings().worldId}}));
+        const auto welcome = [&] {
+            Send(id, Lane::control, Object({{"type", "welcome"}, {"version", protocolVersion},
+                {"player", client.identity.playerId}, {"world", store_.Settings().worldId}}));
+        };
+        if (!Admit(client, *identity, welcome)) { Deny(id, client, "admission_rejected"); return; }
         return;
     }
 
@@ -570,7 +572,7 @@ void WorldSession::Deny(ConnectionId id, Client& client, const char* reason)
     transport_.Disconnect(id);
 }
 
-bool WorldSession::Admit(Client& client, Identity identity)
+bool WorldSession::Admit(Client& client, Identity identity, const std::function<void()>& admitted)
 {
     int active = 0;
     for (const auto& [id, other] : clients_) {
@@ -602,6 +604,7 @@ bool WorldSession::Admit(Client& client, Identity identity)
     client.lastInput = Clock::now();
     CreateController(client);
     UpdateSpatial();
+    if (admitted) admitted();
     Dispatch("on_player_joined", client.identity.playerId, players_.at(client.identity.playerId).entityId);
     return true;
 }

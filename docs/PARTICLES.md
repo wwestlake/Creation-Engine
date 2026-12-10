@@ -19,7 +19,7 @@ Emission runs along the entity's local +Y, so rotate the entity to aim it. Setti
 | Motion | `lifetimeMin/Max`, `speedMin/Max`, `gravityScale` (× 9.81 m/s² down), `force` (constant acceleration, world: wind, buoyancy), `drag`, `spinMin/Max` (°/s) |
 | Collision | `collide` (world-space particles bounce off the scene's collision geometry and a horizontal plane), `collisionHeight` (world Y of that plane), `bounce` |
 | Look over life | `sizeStart/End`, `colorStart/End` (linear), `alphaStart/End`, `brightness` (above 1 glows through bloom) |
-| Drawing | `renderMode` Billboard / Stretched / Horizontal / Mesh, `blend` Additive / Translucent, `stretch`, `texture` (an image asset, `asset:<id or version id>` as a material's Texture Sample takes it; empty is a soft round sprite), `flipbookColumns/Rows` (the texture as frames over each particle's life), `mesh` (a render asset's id or version id, for Mesh mode) |
+| Drawing | `renderMode` Billboard / Stretched / Horizontal / Mesh, `blend` Additive / Translucent, `stretch`, `texture` (an image asset, `asset:<id or version id>` as a material's Texture Sample takes it; empty is a soft round sprite; A catalog id already begins with `asset:` (`asset:f4a7...`), so the reference is written `asset:asset:f4a7...`, which is the form Djehuti Texture returns when it renders an image. Checked in a running client (2026-12-10) with an image rendered by Djehuti Texture into the game project.), `flipbookColumns/Rows` (the texture as frames over each particle's life), `mesh` (a render asset's id or version id, for Mesh mode) |
 | Space | `worldSpace` (particles stay where they were emitted when the entity moves; off: they move with it) |
 
 An emitter's mesh and texture are loaded with the scene's other assets. They are also loaded when an edit names a new
@@ -86,5 +86,3 @@ One implementation (`scene::ControlParticles`, `Source/Scene/ParticleControl.*`)
 - Lit sprites (sprites are emissive).
 - Curves beyond start-to-end interpolation (multi-key size, colour or speed curves).
 - GPU simulation (CPU; 10,000 per emitter, 64 one-shot copies at once).
-- Textured sprites are wired (texture resolution, export) but not yet checked in a running client: the test project has no
-  image asset and the Developer API cannot import one. To be verified in the asset pipeline step.

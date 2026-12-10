@@ -35,6 +35,19 @@ struct CollisionEvent
     std::int64_t entityB = -1;
 };
 
+// A new contact between two bodies (the first touch of a pair), with what the hook needs to respond to it: where, the
+// surface normal (pointing from B towards A, i.e. out of B), how fast they met along that normal, and the impulse that
+// stopped them (approach speed times the pair's reduced mass; static bodies count as infinitely heavy).
+struct ImpactEvent
+{
+    std::int64_t entityA = -1;
+    std::int64_t entityB = -1;
+    float pointX = 0.0f, pointY = 0.0f, pointZ = 0.0f;
+    float normalX = 0.0f, normalY = 1.0f, normalZ = 0.0f;
+    float speed = 0.0f;
+    float impulse = 0.0f;
+};
+
 // Runtime facts read after CharacterVirtual has resolved its movement. They
 // deliberately describe what Jolt produced, not the player input that asked
 // for it, so animation and Pods can make the same grounded/airborne decision.
@@ -135,6 +148,8 @@ public:
     // EngineFrustHost::tick(), same cadence as its existing fired-input-
     // combo drain.
     std::vector<CollisionEvent> DrainCollisionEvents();
+    // The new contacts since the last drain (rigid bodies only; a character controller's touches carry no impact data).
+    std::vector<ImpactEvent> DrainImpactEvents();
 
     // A single, cached raycast query -- RaycastQuery's multiple Schematic
     // output pins (hit/entity/normal/distance) all read this same cached

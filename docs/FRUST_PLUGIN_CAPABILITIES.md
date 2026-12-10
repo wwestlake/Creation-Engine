@@ -24,6 +24,10 @@ capabilities registered by `EngineFrustHost`.
 | `engine_active_scene_id` | `() -> String` | Returns the active Scene ID. |
 | `engine_request_scene_transition` | `(scene_reference: String) -> i64` | Queues a transition to a Scene in the active Game. The reference can be the Scene ID or its authored name. |
 
+| `engine_contact_*` | see IMPACT_FEEDBACK.md | Server: the contact an `on_impact(tick)` plugin hook or an `on_collision_enter` behaviour hook is answering (other entity, point, normal, speed, impulse, both materials). |
+| `engine_gameplay_haptic` | `(player: String, hand: i64, amplitude: f64, seconds: f64) -> bool` | Server: a controller pulse for one player (hand 0, 1, or -1 for both). Client plugins use `engine_client_haptic(hand, amplitude, seconds)`. |
+| `engine_gameplay_decal_spawn` | `(decal: String, x, y, z, nx, ny, nz, size: f64) -> i64` | Server: an impact mark from a scene decal, seen by every player and by later joiners (DECALS.md). `engine_gameplay_decal_clear()` removes them all. |
+
 Scene references are direct FRust strings. There are no hashes, numeric tokens,
 or encoded identifiers in this API.
 

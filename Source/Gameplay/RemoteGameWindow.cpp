@@ -82,6 +82,12 @@ public:
             }
         }
         presentation_.SetEnvironmentSink([this](const std::string& key, double value) { viewport_.SetPresentationValue(key, value); });
+        presentation_.SetMarkSink([this](std::int64_t id, const std::string& decal, const std::array<float, 3>& point,
+                                         const std::array<float, 3>& normal, float size, float lifetime) {
+            viewport_.AddImpactMark(id, juce::String(decal), point, normal, size, lifetime);
+        });
+        presentation_.SetMarkClearSink([this] { viewport_.ClearImpactMarks(); });
+        presentation_.SetHapticSink([this](int hand, float amplitude, float seconds) { return viewport_.QueueGameplayHaptic(hand, amplitude, seconds); });
         presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
             const auto parsed = scene::ParticleActionFromName(action);
             if (!parsed) return;
@@ -153,6 +159,7 @@ private:
             Put(snapshot, "particleEmitters", draw.particleEmitters);
             Put(snapshot, "particleColliders", draw.particleColliders);
             Put(snapshot, "decals", draw.decals);
+            Put(snapshot, "impactMarks", viewport_.ImpactMarkCount());
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());

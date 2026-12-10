@@ -42,6 +42,7 @@ juce::String labelFor(const entt::registry& registry, entt::entity entity)
             case scene::BuiltInKind::spotLight: label = "Light: " + label; break;
             case scene::BuiltInKind::particleEmitter: label = "Particles: " + label; break;
             case scene::BuiltInKind::decal: label = "Decal: " + label; break;
+            case scene::BuiltInKind::impactResponse: label = "Impact: " + label; break;
         }
     }
     return label;

@@ -64,7 +64,7 @@ Value SceneCommands::Parameters(SceneAction action)
         case SceneAction::entityRemove: return Fields({{"entity", Str()}}, {"entity"});
         case SceneAction::select: return Fields({{"entity", AnyStr()}}, {"entity"});
         case SceneAction::entityCreate:
-            return placement({{"kind", Pick({"empty", "folder", "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight", "particleEmitter", "decal"})}},
+            return placement({{"kind", Pick({"empty", "folder", "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight", "particleEmitter", "decal", "impactResponse"})}},
                              {"kind"});
         case SceneAction::entityInstantiate: return placement({{"asset", Str()}, {"version", Str()}}, {"asset"});
         case SceneAction::entitySet:

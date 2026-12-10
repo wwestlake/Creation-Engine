@@ -13,7 +13,7 @@ multiplies the box.
 
 | Field | Meaning |
 | --- | --- |
-| `texture` | Image asset (`asset:<id>` or a version id). Empty draws the colour: a square, or a soft disc with `round`. |
+| `texture` | Image asset (`asset:<id>` or a version id). Empty draws the colour: a square, or a soft disc with `round`. A catalog id already begins with `asset:` (`asset:f4a7...`), so the reference is written `asset:asset:f4a7...`, which is the form Djehuti Texture returns when it renders an image. Checked in a running client (2026-12-10) with an image rendered by Djehuti Texture into the game project. |
 | `size` | Box size in metres (X, Y depth, Z). |
 | `color` | Linear colour; multiplies the texture. |
 | `opacity` | 0 to 1. |
@@ -25,6 +25,7 @@ multiplies the box.
 | `round` | Without a texture: a soft disc. |
 | `flipbookColumns`, `flipbookRows`, `frame` | The texture as a sheet of frames; `frame` picks one (cracks that grow, a sign that changes). |
 | `sortOrder` | Overlapping decals draw low to high; equal ones far to near. |
+| `lifetime` | Seconds an impact mark made from this decal lasts (fading over its last second); 0 keeps it until the mark limit replaces it. The authored decal itself is not affected. |
 
 ## Drawing
 
@@ -53,11 +54,26 @@ client:
 | `engine_client_decal_opacity(entity, opacity)` | Opacity 0..1 (fade a mark in or out). Returns 1 when the entity has a decal. |
 | `engine_client_decal_frame(entity, frame)` | Flipbook frame. Returns 1 when the entity has a decal. |
 
+## Impact marks (runtime decals placed by the server)
+
+A mark is a copy of an authored decal (its template) placed at a world point with its +Y along a surface normal, turned
+about that normal by an angle taken from the mark's id so repeated marks do not line up. The server places them for
+impacts (an `ImpactResponse` with a `decal`, see IMPACT_FEEDBACK.md) and for game code:
+
+| Function (server) | Effect |
+| --- | --- |
+| `engine_gameplay_decal_spawn(decal, x, y, z, nx, ny, nz, size)` | Places a mark of the decal named `decal` (name or instance id) at the point, facing the normal, its size times `size`. Returns the mark id, or 0. |
+| `engine_gameplay_decal_clear()` | Removes every mark. |
+
+The server keeps the live marks (at most 128; the oldest goes first, and expired ones are dropped) and sends each to
+every player (`engine.decal`). A player who joins later is sent the live ones as one `engine.decal.batch` per template,
+with the time each has left. Clients keep marks outside the replicated world (at most 256), so the client's scene
+refresh at each replication keyframe does not remove them. The marks are drawn with the decals; `game.client.inspect`
+reports `impactMarks`. Leaving a level clears them.
+
+Marks are presentation: they are not saved with the scene and are not part of the replicated world state.
+
 ## Not implemented yet
 
-- Textured decals are wired (texture resolution shared with particles, exported with the game) but not yet checked
-  in a running client: the test project has no image asset and the Developer API cannot import one. To be verified in
-  the asset pipeline step.
 - Normal-mapped decals (the decal's own surface detail); decals change colour and lighting, not the surface normal.
-- Server-placed decals at runtime (impact marks spawned by gameplay code): decals are authored entities only.
 - A per-surface "receives decals" switch: every opaque surface inside the box takes the decal, moving objects included.
