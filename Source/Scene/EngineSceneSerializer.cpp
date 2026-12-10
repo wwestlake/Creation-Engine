@@ -113,6 +113,7 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
             meshPackVersion,
             static_cast<int>(entityNode.getProperty("meshNodeIndex", -1)),
             entityNode.getProperty("meshNodeName").toString() });
+        reg.get<MeshAssetReference>(entity).materialName = entityNode.getProperty("materialName").toString();
     }
 
     if (const auto tintNode = entityNode.getChildWithName("Tint"); tintNode.isValid())
@@ -402,6 +403,7 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         entityNode.setProperty("meshPackVersion", meshAsset->packVersion, nullptr);
         entityNode.setProperty("meshNodeIndex", meshAsset->nodeIndex, nullptr);
         entityNode.setProperty("meshNodeName", meshAsset->nodeName, nullptr);
+        if (meshAsset->materialName.isNotEmpty()) entityNode.setProperty("materialName", meshAsset->materialName, nullptr);
     }
 
     if (auto* tint = reg.try_get<engine::Tint>(entity))

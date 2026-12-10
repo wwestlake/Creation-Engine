@@ -325,7 +325,7 @@ juce::var Catalog()
     object->setProperty("notes", juce::Array<juce::var>{
         "Enumerations are written as the index of the value in its list.",
         "Transform rotations are radians (rotX, rotY, rotZ, Euler); positions are metres, local to the parent.",
-        "Material applies to an entity without a mesh asset; an entity with meshAssetId draws its asset's shared material.",
+        "Material applies to an entity without a mesh asset; an entity with meshAssetId draws its asset's shared material, or the installed material graph named by its materialName attribute.",
         "Behaviors items are { type: \"Behavior\", podId }, Joints items are { type: \"Joint\", ... }; ObjectState and CharacterInstance take any further named values.",
         "Generated geometry (GeneratedSurface, GeneratedCollider) is produced by tools and is read-only here." });
     return json;

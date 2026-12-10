@@ -196,8 +196,9 @@ public:
     void EnterPossessedMode() { freeCamera_.EnterPossessedMode(); }
     void ExitPossessedMode() { freeCamera_.ExitPossessedMode(); }
     void SetPossessedFeetPosition(juce::Vector3D<float> feetPosition) { freeCamera_.SetPossessedFeetPosition(feetPosition); }
-    void SetDirectedCameraPose(juce::Vector3D<float> position, juce::Vector3D<float> target) { freeCamera_.SetDirectedPose(position, target); }
+    void SetDirectedCameraPose(juce::Vector3D<float> position, juce::Vector3D<float> target, bool orient = true) { freeCamera_.SetDirectedPose(position, target, orient); }
     void ClearDirectedCameraPose() { freeCamera_.ClearDirectedPose(); }
+    void SetGameLook(bool enabled, float degreesPerCount = 0.15f) { freeCamera_.SetGameLook(enabled, degreesPerCount); }
 
     // The free camera's current look direction (Target() - Position(), unit
     // length), snapshotted under stateLock_ the same way SpawnPosition()
@@ -212,6 +213,9 @@ public:
     // both rendering and picking while true, hidden rather than
     // destroyed/despawned. VR Editor Cart plan Phase 2.
     void SetPlaying(bool playing) { isPlaying_ = playing; MarkFrameSnapshotDirty(); }
+    // The entity whose eyes the camera is (a first-person or VR player): it and everything parented under it are not
+    // drawn, so the player does not see the inside of their own head. -1 draws everything.
+    void SetSelfEntity(std::int64_t entity) { selfEntity_ = entity; MarkFrameSnapshotDirty(); }
 
     // Catalog access for SC5's "+ Add" menu (HierarchyPanel) to list/look
     // up placeable assets, and for Source/Import's importers to register
@@ -422,6 +426,7 @@ private:
 
     Camera camera_;
     FreeCamera freeCamera_;
+    std::atomic<std::int64_t> selfEntity_{ -1 };
     GridRenderer gridRenderer_;
     juce::OpenGLShaderProgram* gridProgram_ = nullptr;
     juce::OpenGLShaderProgram* skyProgram_ = nullptr;

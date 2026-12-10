@@ -80,6 +80,9 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
     output.nearReach=number("nearReach",output.nearReach,0.15f,1);
     output.travel=number("travel",output.travel,1,12);
     output.interactionOffset=number("interactionOffset",output.interactionOffset,-0.25f,0.25f);
+    if (token("desktopCamera")=="follow") output.desktopFirstPerson=false;
+    if (token("desktopCamera")=="first") output.desktopFirstPerson=true;
+    output.lookSensitivity=number("lookSensitivity",output.lookSensitivity,0.02f,1.0f);
     output.select=button("select",output.select);
     output.grab=button("grab",output.grab);
     output.teleport=button("teleportButton",output.teleport);
@@ -115,6 +118,8 @@ inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
     write("moveHand",s.moveHand==Hand::right ? "right" : "left");
     write("moveStyle",s.moveTurns ? "turn" : "strafe");
     write("pointerHand",s.pointerHand==Hands::left ? "left" : s.pointerHand==Hands::right ? "right" : "both");
+    write("desktopCamera",s.desktopFirstPerson ? "first" : "follow");
+    write("lookSensitivity",s.lookSensitivity);
     return node;
 }
 }

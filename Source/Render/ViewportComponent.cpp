@@ -1345,11 +1345,15 @@ void ViewportComponent::PublishFrameSnapshot() {
             asset = assetCatalog_.Find(plainAssetKey);
         }
         if (asset.mesh != nullptr && asset.material != nullptr) {
+            // A part that names a material draws with it once that material is installed, else with its asset's own.
+            auto material = asset.material;
+            if (reference.materialName.isNotEmpty())
+                if (auto named = assetCatalog_.FindMaterial(reference.materialName)) material = std::move(named);
             if (auto* existing = world_.Registry().try_get<scene::MeshRenderer>(entity)) {
                 if (!meshAlreadyResolved) existing->mesh = asset.mesh;
-                existing->material = asset.material;
+                existing->material = material;
             } else {
-                world_.Registry().emplace<scene::MeshRenderer>(entity, scene::MeshRenderer{ asset.mesh, asset.material });
+                world_.Registry().emplace<scene::MeshRenderer>(entity, scene::MeshRenderer{ asset.mesh, material });
             }
 
             if (reference.nodeIndex >= 0) {
@@ -1396,9 +1400,20 @@ void ViewportComponent::PublishFrameSnapshot() {
         snapshot->renderables.push_back(std::move(renderable));
     }
 
+    const auto self = selfEntity_.load();
+    const auto underSelf = [&](entt::entity entity) {
+        if (self < 0) return false;
+        for (int depth = 0; depth < 32 && entity != entt::null && world_.Registry().valid(entity); ++depth) {
+            if (static_cast<std::int64_t>(entt::to_integral(entity)) == self) return true;
+            const auto* parent = world_.Registry().try_get<const scene::Parent>(entity);
+            entity = parent != nullptr ? parent->value : entt::null;
+        }
+        return false;
+    };
     auto drawView = world_.Registry().view<const scene::Transform, const scene::MeshRenderer>();
     for (auto entity : drawView) {
         if (world_.Registry().all_of<scene::GeneratedSurface>(entity)) continue;
+        if (underSelf(entity)) continue;
         const auto& renderer = drawView.get<const scene::MeshRenderer>(entity);
         if (!renderer.mesh || !renderer.material) {
             continue;

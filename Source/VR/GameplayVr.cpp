@@ -262,6 +262,7 @@ var GameplayVr::inspect() const
         actions.add(a);
     }
     put(out,"actions",actions);
+    put(out,"controls",WriteSettings(rig_.settings()).toXmlString());   // the settings in effect, after player choices
     put(out,"ui",ui_.surface().inspect());
     return out;
 }

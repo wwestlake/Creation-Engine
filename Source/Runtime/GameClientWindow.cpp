@@ -262,7 +262,10 @@ bool GameClientContent::Start(developer::Source requested)
     phase_ = developer::Phase::running;
     viewport_.SetPlaying(true);
     auto settings=game_.vr;
-    const bool simulated=(fixture_ && vr::SimulationEnabled()) || (deployment_ && deployment_.simulated);
+    // A developer run of the editor (DJEHUTI_DEV_VR_FIXTURE=1) simulates the headset for the fixture and for the authored
+    // game alike, so the VR input path (rig, session, physics) can be driven and measured without a headset.
+    const bool simulated=(!deployment_ && requestVr_ && vr::SimulationEnabled()) || (fixture_ && vr::SimulationEnabled())
+        || (deployment_ && deployment_.simulated);
     if (simulated) settings.presentation=engine::vr::Presentation::both;
     // The player's own VR control choices (system menu > Settings): beside the installed game's writable data, or in
     // the project beside the game while running from the editor.
@@ -320,6 +323,8 @@ bool GameClientContent::Stop()
     cameraDirector_.detach();
     cameraTarget_ = -1;
     viewport_.ClearDirectedCameraPose();
+    viewport_.SetGameLook(false);
+    viewport_.SetSelfEntity(-1);
     viewport_.ExitPossessedMode();
     viewport_.SetPlaying(false);
     if (authority_ && !fixture_) {
@@ -498,9 +503,16 @@ void GameClientContent::updatePlayerCamera()
     if (subject < 0) return;
     if (subject != cameraTarget_) {
         cameraTarget_ = subject;
-        cameraDirector_.setMode(CameraMode::follow);
+        // Desktop play: first person with mouse look by default (the game's desktopCamera setting chooses follow).
+        cameraDirector_.setMode(game_.vr.desktopFirstPerson ? CameraMode::firstPerson : CameraMode::follow);
         cameraDirector_.attach(subject);
         viewport_.EnterPossessedMode();
+        viewport_.SetGameLook(true, game_.vr.lookSensitivity);
+    }
+    {
+        // First person and VR look out of the player's own eyes: their own body is not drawn.
+        const bool eyes = cameraDirector_.mode() == CameraMode::firstPerson || viewport_.GameplayVRFrame().state == engine::vr::SessionState::running;
+        viewport_.SetSelfEntity(eyes ? subject : -1);
     }
     if (inputActionSystem_.WasActionPressed("CameraMode")) cameraDirector_.cycleMode();
 
@@ -513,7 +525,7 @@ void GameClientContent::updatePlayerCamera()
     }
     juce::Vector3D<float> position, target;
     if (cameraDirector_.update(world_, physicsWorld_, viewport_.CameraForward(), position, target))
-        viewport_.SetDirectedCameraPose(position, target);
+        viewport_.SetDirectedCameraPose(position, target, cameraDirector_.mode() != CameraMode::firstPerson);
 }
 
 GameClientWindow::GameClientWindow(int clientNumber, juce::ValueTree sceneState,

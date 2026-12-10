@@ -43,6 +43,10 @@ struct GameplaySettings {
     float turnRate = 60.0f, turnDeadzone = 0.25f, turnCurve = 1.5f;
     float reach = 5.0f, nearReach = 0.5f, travel = 8.0f, interactionOffset = 0.0f;
     bool replicateTracking = false, pointerVisible = true;
+    // Desktop play. desktopFirstPerson: the camera is the player's eyes (otherwise a follow camera behind them).
+    // lookSensitivity: degrees of turn per mouse count while the mouse looks (click the game to look, Escape releases).
+    bool desktopFirstPerson = true;
+    float lookSensitivity = 0.15f;
 };
 
 // Maps a stick axis magnitude (0..1) through a deadzone and a response exponent to 0..1.

@@ -57,8 +57,13 @@ public:
     // CameraDirector supplies an explicit pose for follow/top-down/drone
     // views. The render thread consumes the newest pose atomically at the
     // start of Update(), keeping all modes on this one camera object.
-    void SetDirectedPose(juce::Vector3D<float> position, juce::Vector3D<float> target);
+    // orient false: only the position is directed and the camera keeps its own look (first person, where the mouse
+    // or headset owns where the eyes point; re-deriving it from a target every tick would discard the mouse's turn).
+    void SetDirectedPose(juce::Vector3D<float> position, juce::Vector3D<float> target, bool orient = true);
     void ClearDirectedPose() { hasDirectedPose_.store(false, std::memory_order_release); }
+    // Game look (desktop play): a left click in the view locks the mouse to looking, with no button held, until Escape
+    // or the app loses the foreground. degreesPerCount is the turn per raw mouse count.
+    void SetGameLook(bool enabled, float degreesPerCount);
 
     juce::Vector3D<float> Position() const { return position_; }
     juce::Vector3D<float> Target() const { return position_ + Forward(); }
@@ -87,7 +92,10 @@ private:
     std::mutex possessedPositionMutex_;
     juce::Vector3D<float> possessedFeetPosition_{};
     static constexpr float kPossessedEyeHeight = 1.6f;
+    std::atomic<bool> gameLook_{ false };
+    std::atomic<float> gameLookRadians_{ 0.0026f };
     std::atomic<bool> hasDirectedPose_{ false };
+    bool directedOrient_ = true;
     std::mutex directedPoseMutex_;
     juce::Vector3D<float> directedPosition_{};
     juce::Vector3D<float> directedTarget_{ 0.0f, 0.0f, -1.0f };
