@@ -106,6 +106,14 @@ public:
     // Caller must hold world.RegistryMutex() (the zone manager's created hook does).
     void SetZoneGravity(ce::engine::World& world, std::uint32_t zone, float metersPerSecondSquared);
     [[nodiscard]] float ZoneGravity(std::uint32_t zone) const;
+    // Which way is up at a point of a zone, in the zone's local frame: on a spatial body, away from its centre at that point,
+    // so gravity is radial for every character and dynamic body, not one direction for the whole zone (a zone on a small body
+    // spans a large arc of it). Returns false where up is the zone's +Y. Called on the simulation thread; must not take the
+    // registry lock. Unset: +Y everywhere.
+    using UpField = std::function<bool(std::uint32_t zone, ce::engine::Vec3 local, ce::engine::Vec3& up)>;
+    void SetUpField(UpField field);
+    // Up (unit, zone-local) at a point, and the gravity there: -up times the zone's gravity strength.
+    [[nodiscard]] ce::engine::Vec3 UpAt(std::uint32_t zone, ce::engine::Vec3 local) const;
     // Applies a frame change to everything in a zone in one step: transforms, interpolation buffers, bodies (with
     // velocities) and characters. Absolute positions do not change; only the zone's local coordinates do.
     // Moves an entity's body into another zone: layer, gravity and position (its Transform is already in the new frame).

@@ -89,6 +89,7 @@ public:
             viewport_.SetEnvironment(environment);
         });
         // A playing cinematic sequence takes the camera for as long as it has one active.
+        presentation_.SetLeaveSink([] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
         presentation_.SetCameraSink([this](engine::Vec3 position, engine::Vec3 forward, bool active) {
             if (!active) return;
             const juce::Vector3D<float> eye(position.x, position.y, position.z);
@@ -219,6 +220,7 @@ private:
             const auto look = viewport_.CameraForward();
             presentation_.Listener({head.x, head.y, head.z}, {look.x, look.y, look.z});
         }
+        presentation_.Events(client_.TakeEvents());
         if (own != poses.end()) presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), own->second.position);
         else presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), {});
         std::optional<Input> immersive;

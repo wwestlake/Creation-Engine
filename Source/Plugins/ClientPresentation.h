@@ -14,6 +14,7 @@
 #include "Audio/RuntimeMixer.h"
 #include "Cinematics/Sequence.h"
 #include "Frust/EngineFrustHost.h"
+#include "Gameplay/GameplayProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "Scene/ObjectDefinitions.h"
 
@@ -32,12 +33,18 @@ public:
     // Loads the client and shared plugins. A game with none is valid and leaves this inactive. On failure, `error` says why.
     bool Start(const runtime::RuntimeGameSource& source, juce::String& error);
     void Stop();
+    // Where the Steam status (Runtime::StatusJson) is written whenever its state changes while the steam plugin runs. Empty:
+    // DJEHUTI_STEAM_STATUS, else nowhere. Set before Start.
+    void SetSteamStatusFile(std::string path) { steamStatusFile_ = std::move(path); }
     [[nodiscard]] bool Active() const noexcept { return active_; }
 
     // The world was replaced by a fresh baseline: forget local decor (it went with the old world) and tell the plugins.
     void Baseline(std::int64_t tick);
     // Once per presented frame, with the replicated application values and this player's own position (client frame).
     void Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition);
+    // Transient events the server sent this player, oldest first: each runs every plugin's on_client_event(sequence) hook,
+    // which reads the event with engine_client_event_name and engine_client_event_arg_*. Call before Frame.
+    void Events(std::vector<TransientEvent> events);
 
     // Where the outdoors settings a plugin makes go (the viewport that draws them). Keys: enabled (0/1), time_of_day (hours),
     // fog_density, overcast. The last value of each is also kept here for diagnostics.
@@ -50,6 +57,9 @@ public:
     // Where a playing cinematic sequence puts the camera: called each frame with (position, forward, true) while a sequence has an
     // active camera, and once with active=false when it lets go. The sequence directs presentation only; the server stays authoritative.
     void SetCameraSink(std::function<void(engine::Vec3, engine::Vec3, bool)> sink) { cameraSink_ = std::move(sink); }
+    // What engine_client_leave_game does: the host closes the game for this player (its window, or the Player's world). It is
+    // called later on the message thread, never from inside the plugin. Unset: the request is refused.
+    void SetLeaveSink(std::function<void()> sink) { leaveSink_ = std::move(sink); }
     // Test and tool access: plays a sequence by name (policy 0 hold, 1 restore, 2 loop).
     bool PlaySequence(const std::string& name, std::int64_t policy);
     [[nodiscard]] juce::var Inspect() const;
@@ -57,6 +67,8 @@ public:
 private:
     engine::World& world_;
     frust::EngineFrustHost host_;
+    std::string steamStatusFile_, steamStatusPath_, steamLastState_;
+    bool steamActive_ = false;
     scene::ObjectDefinitionCatalog definitions_;
     std::unordered_map<std::int64_t, entt::entity> decor_;
     std::int64_t nextHandle_ = 1;
@@ -71,11 +83,18 @@ private:
     std::map<std::string, std::map<std::string, double>> virtualCameras_; // target "camera:<name>" -> its properties
     std::deque<std::string> sequenceEvents_;
     std::function<void(engine::Vec3, engine::Vec3, bool)> cameraSink_;
+    std::function<void()> leaveSink_;
+    bool leaving_ = false;
     bool cameraHeld_ = false;
     double lastFrameSeconds_ = 0.0;
     std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio_;
     std::function<void(const std::string&, double)> environmentSink_;
     bool active_ = false;
+    const TransientEvent* currentEvent_ = nullptr;
+    std::uint64_t eventsHandled_ = 0;
+    std::string lastEventName_;
+    std::int64_t lastEventSequence_ = 0;
+    juce::var lastEventArguments_;
     static constexpr std::size_t decorLimit = 4096;
 };
 } // namespace ce::gameplay

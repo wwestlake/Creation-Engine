@@ -38,26 +38,14 @@ FieldGeometry BuildFieldGeometry(const engine::FieldChunk& chunk, const std::str
             }
         }
     }
-    // Flanges hide level-of-detail seams for the eye; they are not ground, so collision is cooked from the surface alone.
-    GeometryData surfaceOnly;
-    const bool hasFlanges = mesh.surfaceIndexCount < mesh.indices.size();
-    if (hasFlanges) {
-        surfaceOnly.material = data.material;
-        surfaceOnly.vertices.assign(data.vertices.begin(), data.vertices.begin() + static_cast<std::ptrdiff_t>(mesh.surfaceVertexCount));
-        surfaceOnly.indices.assign(mesh.indices.begin(), mesh.indices.begin() + static_cast<std::ptrdiff_t>(mesh.surfaceIndexCount));
-    }
+    // Level-of-detail seams are closed in the mesh itself, so the visible surface is the ground: collision is the same mesh.
     result.vertices = data.vertices.size();
-    result.surfaceTriangles = mesh.surfaceIndexCount / 3;
-    result.flangeTriangles = (mesh.indices.size() - mesh.surfaceIndexCount) / 3;
+    result.surfaceTriangles = mesh.indices.size() / 3;
     data.indices = std::move(mesh.indices);
     juce::String validation;
     auto validated = ValidateGeometry(std::move(data), validation);
     if (!validated) throw std::runtime_error(validation.toStdString());
-    Geometry collisionGeometry = validated;
-    if (hasFlanges) {
-        collisionGeometry = ValidateGeometry(std::move(surfaceOnly), validation);
-        if (!collisionGeometry) throw std::runtime_error(validation.toStdString());
-    }
+    const Geometry collisionGeometry = validated;
     result.meshMicros = Micros(meshStart);
     const auto cookStart = std::chrono::steady_clock::now();
     result.empty = false;

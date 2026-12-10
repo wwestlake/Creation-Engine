@@ -3,6 +3,7 @@
 #include "GameUi/GameUiSession.h"
 #include "Render/ViewportComponent.h"
 #include "PresentationConfig.h"
+#include "Character/CharacterMotion.h"
 
 namespace ce::vr
 {
@@ -53,12 +54,83 @@ bool SimulationEnabled()
 GameplayVr::GameplayVr(ViewportComponent& viewport,Session& ui) : viewport_(viewport),ui_(ui)
 {
     ui_.setVrBridge([this](const auto& operation,const auto& arguments){return command(operation,arguments);});
+    ui_.setSystemHandler([this](const auto& handler,const auto& event){systemEvent(handler,event);});
+}
+
+void GameplayVr::applyPreferences(v::GameplaySettings& settings) const
+{
+    if (!preferences_.load) return;
+    const auto saved=juce::ValueTree::fromXml(preferences_.load());
+    if (!saved.isValid()) return;
+    ReadLocomotion(saved,settings);
+    ReadControls(saved,settings);
+    if (saved.hasProperty("snap")) settings.snap=static_cast<bool>(saved.getProperty("snap"));
+}
+
+void GameplayVr::savePreferences()
+{
+    if (!preferences_.save) return;
+    juce::ValueTree saved("VrControls");
+    const auto all=WriteSettings(rig_.settings());
+    for (const auto* name : {"moveHand","moveStyle","pointerHand","snap"}) saved.setProperty(name,all.getProperty(name),nullptr);
+    for (const auto& field : kLocomotionFields) saved.setProperty(field.name,all.getProperty(field.name),nullptr);
+    preferences_.save(saved.toXmlString());
+}
+
+void GameplayVr::toggleSystemMenu(engine::Vec3 anchor)
+{
+    auto& runtime=ui_.runtime();
+    if (!menu_.isOpen(runtime) && controls_.tracking.headValid) {
+        // Place the menu a metre in front of where the player looks, in the player's frame so it stays put in the room.
+        const auto yaw=controls_.origin.yaw;
+        const auto head=v::Rotate(v::Yaw(-yaw),v::Subtract(controls_.tracking.head.position,anchor));
+        const auto facing=v::PlanarYaw(controls_.tracking.head.orientation)-yaw;
+        const auto forward=v::Rotate(v::Yaw(facing),{0,0,-1});
+        const auto across=v::Rotate(v::Yaw(facing),{1.0f,0,0});
+        const engine::Vec3 down{0,-0.711f,0};
+        const auto centre=v::Add(v::Add(head,v::Scale(forward,1.0f)),{0,-0.12f,0});
+        const auto origin=v::Subtract(centre,v::Add(v::Scale(across,0.5f),v::Scale(down,0.5f)));
+        menu_.toggle(runtime,rig_.settings());
+        // A game canvas attached to a hand or the head keeps its own placement.
+        if (auto* item=runtime.find(SystemMenu::instance); item && item->interface().vrAttachment=="player") {
+            auto layout=object();
+            put(layout,"attachment","player");
+            put(layout,"origin",Vector(origin));
+            put(layout,"across",Vector(across));
+            put(layout,"down",Vector(down));
+            item->configureVr(layout);
+        }
+    } else menu_.toggle(runtime,rig_.settings());
+    ui_.update();
+}
+
+void GameplayVr::systemEvent(const String& handler,const gameui::Event& event)
+{
+    if (!handler.startsWith(SystemMenu::handlerPrefix)) return;
+    auto settings=rig_.settings();
+    switch (menu_.handle(ui_.runtime(),handler,event,settings)) {
+        case SystemMenu::Action::none: break;
+        case SystemMenu::Action::recenter: rig_.recenter(); break;
+        case SystemMenu::Action::restore:
+            settings=defaults_;
+            rig_.setLocomotion(settings);
+            if (preferences_.save) preferences_.save({});
+            menu_.refresh(ui_.runtime(),rig_.settings());
+            break;
+        case SystemMenu::Action::changed:
+            rig_.setLocomotion(settings);
+            savePreferences();
+            menu_.refresh(ui_.runtime(),rig_.settings());
+            break;
+    }
 }
 
 void GameplayVr::start(v::GameplaySettings settings,bool requested,bool simulated)
 {
     requested_=requested && settings.presentation!=v::Presentation::desktop;
     simulated_=requested_ && simulated && SimulationEnabled();
+    defaults_=settings;
+    if (requested_) applyPreferences(settings);
     rig_.configure(settings);
     lastUpdate_={};
     viewport_.ConfigureGameplayVR(requested_,simulated_,settings);
@@ -93,6 +165,7 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
     controls_=rig_.update(frame_.tracking,anchor,yaw,std::clamp(period,0.001f,0.1f));
     ui_.surface().immersive(controls_.tracking,{anchor,controls_.origin.yaw},display_ && controls_.active);
     pointers_={};
+    if (controls_.menuPressed && display_) toggleSystemMenu(anchor);
     auto relative=controls_.tracking;
     if (relative.headValid) relative.head=v::Relative(relative.head,anchor);
     for (std::size_t i=0;i<2;++i) {
@@ -107,8 +180,9 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
     if (hooks.tracking) hooks.tracking(relative);
     for (int hand=0;hand<2;++hand) {
         const auto i=static_cast<std::size_t>(hand);
-        if (!controls_.tracking.aim[i]) {
+        if (!controls_.tracking.aim[i] || !controls_.pointing[i]) {
             ui_.surface().ray(hand,Pointer::cancel,{});
+            if (hooks.request && controls_.grabReleased[i]) hooks.request(v::Command::release,hand,relative);
             continue;
         }
         const auto aim=*controls_.tracking.aim[i];
@@ -118,7 +192,7 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         ui_.surface().ray(hand,Pointer::move,ray);
         const bool userInterface=controls_.selectPressed[i] && ui_.surface().ray(hand,Pointer::down,ray);
         if (controls_.selectReleased[i]) ui_.surface().ray(hand,Pointer::up,ray);
-        if (hand==1 && controls_.scroll[i]!=0)
+        if (controls_.scroll[i]!=0)
             ui_.surface().ray(hand,Pointer::wheel,ray,controls_.scroll[i]*0.22);
         if (!hooks.request) continue;
         if (controls_.grabReleased[i]) hooks.request(v::Command::release,hand,relative);
@@ -143,7 +217,9 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         return {};
     }
     if (!controls_.active || ui_.surface().blocksGameplay()) return gameplay::Input{};
-    return gameplay::Input{juce::roundToInt(controls_.movement.x*1000),juce::roundToInt(controls_.movement.z*1000),false};
+    // The session scales a full-strength (1000) input to the character's run speed (Character/CharacterMotion.h).
+    const auto perMille=[](float metres){return juce::jlimit(-1000,1000,juce::roundToInt(metres/character::kRunSpeed*1000));};
+    return gameplay::Input{perMille(controls_.movement.x),perMille(controls_.movement.z),false};
 }
 
 var GameplayVr::inspect() const
@@ -186,6 +262,7 @@ var GameplayVr::inspect() const
         actions.add(a);
     }
     put(out,"actions",actions);
+    put(out,"controls",WriteSettings(rig_.settings()).toXmlString());   // the settings in effect, after player choices
     put(out,"ui",ui_.surface().inspect());
     return out;
 }
@@ -203,8 +280,12 @@ var GameplayVr::command(const String& operation,const var& arguments)
     }
     if (operation=="locomotion") {
         auto options=WriteSettings(rig_.settings());
-        for (const auto* name : {"heading","continuous","roomScale","snap","teleport","speed","turnDegrees","turnRate"})
+        const auto take=[&](const char* name){
             if (const auto value=get(arguments,name); !value.isVoid()) options.setProperty(name,value,nullptr);
+        };
+        for (const auto* name : {"heading","continuous","roomScale","snap","teleport","moveHand","moveStyle","pointerHand"})
+            take(name);
+        for (const auto& field : kLocomotionFields) take(field.name);
         rig_.setLocomotion(ReadSettings(options));
         return Report(true);
     }

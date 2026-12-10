@@ -131,6 +131,64 @@ Field identifiers use base64. Substitute a declared field for every comparison o
 
 Statistics report evaluated candidates, provider pages, returned records, elapsed nanoseconds and whether the candidate budget caused a yield. When the result has a cursor, send it with the original arguments even if records is empty. The configured queryCandidates, queryPredicateNodes and queryPredicateDepth limits appear in discovery. Executing a portable query can be cancelled while running. The job settles at the next safe provider boundary. Index maintenance is available through the native application interface. [Native portable query reference](PORTABLE_PERSISTENCE_QUERIES.md)
 
+## Game data
+
+A running host with a game exposes the game's own databases (see [GAME_DATA.md](GAME_DATA.md)). Reads need the read token; every mutation needs the control token. Servers started from a package or fixture treat authored data as read-only.
+
+| Command | Permission | Purpose |
+| --- | --- | --- |
+| gamedata.databases | Read | Named databases, scope, version, revision and whether saved to the project. |
+| gamedata.schema.get / create / update | Read / Control / Control | Inspect, install, or migrate a schema (update copies records into the new version). |
+| gamedata.record.get / put / erase | Read / Control / Control | Record CRUD, validated against the schema. |
+| gamedata.query / count / referrers / indexes / changes | Read | Indexed queries with cursors, counts, reverse references, index status, change journal. |
+| gamedata.transaction.begin / commit / rollback | Control | Multi-write transactions; pass the token to record.put/erase. |
+| gamedata.import / export / save | Control / Read / Control | Bulk dataset exchange; flush authored data to the project. |
+
+Set `DJEHUTI_DEV_LIMITS` (JSON with `requestBytes` and `responseBytes`) to raise the payload caps for bulk import/export.
+
+## Scene authoring
+
+The editor exposes its own scene authoring (capability `scene_authoring`). The commands run on the editor's message thread through the code its menus, viewport drops, panels and Save use, and the entity layer shared with the panels (`Source/Scene/SceneAuthoring.h`). An entity is read and written in the form a scene save writes, so what can be authored is exactly what is saved and nothing else is a second construction path. Edits change the open scene as a hand edit does; `scene.save` writes it to the project (VFS). Mutations are refused while the runtime is running or paused, because stopping restores the scene from before Play.
+
+An entity is named by its instance id, or `#<id>` for one without. Its JSON form is `{ entity, parent, attributes: { name, instanceId, visible, locked, editorOnly, builtInKind, meshAssetId, ... }, components: { Transform: { posX, ..., rotX (radians), ..., scaleX, ... }, Tint, Material, RigidBody, Collider, Spawner, CharacterInstance, Attached, Joints, Behaviors, ObjectState } }`. A component with child nodes lists them in `items`, each with its `type`. `scene.components` returns every attribute and component with defaults and enumerations.
+
+| Command | Permission | Arguments and result |
+| --- | --- | --- |
+| scene.list | Read | The project's games and the open game's scenes; which is open. |
+| scene.open | Control | sceneId, optional gameId. Saves the open scene, then opens the chosen one. |
+| scene.create | Control | name, optional template (scene template id, default DefaultScene). Saves the open scene, creates and opens the new one. |
+| scene.save | Control | Saves the open scene and commits the project. |
+| scene.assets | Read | Optional kind (render, objectDefinition) and search. Placeable assets with ids and versions. |
+| scene.entities | Read | Optional name (substring) and under (an entity: its subtree). Entity summaries. |
+| scene.entity.get | Read | entity. The entity in full. |
+| scene.entity.create | Control | kind (empty, folder, spawner, playerStart, cameraMarker, triggerVolume, waypoint, audioEmitter), optional name, parent, position, rotationDegrees, scale. |
+| scene.entity.instantiate | Control | asset (render asset id or object definition id), optional version and the placement fields. Places it through its object definition, as a viewport drop does. |
+| scene.entity.duplicate | Control | entity. Copies it and its descendants with fresh instance and spawn ids; joints and attachments inside the copy follow it. |
+| scene.entity.remove | Control | entity. Removes it and its descendants, as Delete does. |
+| scene.entity.set | Control | entity and any of attributes (null removes one), components (an object merges, null removes), parent (a reference, or null for the root), position, rotationDegrees, scale. Transform changes go on the editor's undo stack. A locked entity must be unlocked in the same call. |
+| scene.components | Read | The component and attribute catalog. |
+| scene.materials | Read | Installed materials and the project's material library diagnostics. |
+| scene.material.assign | Control | meshAsset, material. Points the mesh asset's material slot at the material, as the Material Graph panel does. Returns persisted false: the editor keeps this assignment for the session only. |
+| scene.presentation.get / set | Read / Control | sun (direction, color, intensity), pointLights (up to 4: position, color, intensity), environment (enabled, timeOfDay, fogDensity, overcast); get adds the editor camera. Presentation belongs to the viewport, not the scene: persisted false. |
+| scene.select | Control | entity, or empty to clear. |
+| scene.delete | Control | sceneId, optional gameId. Deletes a scene as the Content Browser does; a game keeps at least one scene, and an open scene closes to the entry scene. |
+| scene.undo / scene.redo | Control | Undo or redo the last transform edit. |
+
+## Game clients (editor)
+
+The editor's game client windows (**Game > Run**, **Game > Run in VR**) can be opened, driven and observed without the
+operator's mouse or keyboard, so a change can be checked in the running game while someone else uses the desktop.
+
+| Command | Access | Arguments | Result |
+| --- | --- | --- | --- |
+| `game.client.open` | control | `vr` (boolean) | Opens a client for the editor's open game and scene, as the Game menu does. The game's catalog is read again from the project first. |
+| `game.client.close` | control | | Closes every game client. |
+| `game.client.inspect` | read | | The newest client's diagnostics plus `phase`, `camera` (`position`, `forward`, `mode`) and `player` (`handle`, `position`, `yaw`). |
+| `game.client.input` | control | `actions` (`{name: perMille}`), `lookX`, `lookY` | Holds the named input actions until the next call that sends `actions` (`{}` releases all); adds mouse-look counts. Works without the window having the keyboard. |
+| `game.client.capture` | control | | Writes the next drawn frame of the newest client to `logs/captures/*.png` beside the executable and returns its `path` (the file appears when the frame is drawn). |
+
+With `DJEHUTI_DEV_VR_FIXTURE=1`, **Run in VR** uses the simulated headset for the authored game too, and `vr.input` drives it.
+
 ## CLI and MCP
 
 Both tools use Python 3.9 or later and the standard library. Set DJEHUTI_DEV_URL and inject one credential as DJEHUTI_DEV_TOKEN in the tool process. The client connects directly to literal IPv4 loopback.

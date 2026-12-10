@@ -1,13 +1,16 @@
 #include <JuceHeader.h>
 #include <atomic>
+#include <filesystem>
 #include <memory>
 #include "ClientLaunch.h"
 #include "Audio/AudioPreviewPlayer.h"
 #include "DeveloperApi/DeveloperApi.h"
 #include "Gameplay/RemoteGameWindow.h"
 #include "GameUi/GameUiSession.h"
+#include "Hosting/LocalServerHost.h"
 #include "Render/ViewportComponent.h"
 #include "Runtime/GameClientWindow.h"
+#include "Runtime/GameDataRuntime.h"
 
 namespace ce::deployment
 {
@@ -69,6 +72,12 @@ public:
         return true;
     }
 
+    ~PlayerWindow() override
+    {
+        // The running session holds a pointer to the application store; end it before the store closes.
+        clearContentComponent();
+    }
+
     void closeButtonPressed() override
     {
         if (auto* local=dynamic_cast<runtime::GameClientContent*>(getContentComponent()); local && !local->CommitAndStop()) {
@@ -113,6 +122,8 @@ private:
                 return response;
             }
             if (name=="audio.stop") { audio_.Stop(); Put(response,"ok",true); return response; }
+            if (name=="server.launch" || name=="server.status" || name=="server.stop") return HostServer(name,argument);
+            if (name.startsWith("data.")) return ApplicationData(name,argument);
             if (name=="audio.play") { Put(response,"ok",PlayAudio(ReadString(argument,"resource"))); return response; }
             const bool supported=name=="start-local" || name=="connect" || name=="menu" || name=="quit";
             Put(response,"ok",supported);
@@ -121,13 +132,146 @@ private:
             juce::MessageManager::callAsync([owner,name,argument] {
                 if (!owner) return;
                 if (name=="start-local") owner->EnterLocal(ReadString(argument,"world",owner->launch_.world),
-                                                            static_cast<bool>(Get(argument,"vr")));
+                                                            static_cast<bool>(Get(argument,"vr")),Get(argument,"parameters"));
                 else if (name=="connect") owner->EnterRemote(argument);
                 else if (name=="menu") owner->ShowMenu();
                 else owner->closeButtonPressed();
             });
             return response;
         };
+    }
+
+    // Hosting a local dedicated server (Hosting/LocalServerHost.h): the game's own UI calls app.server.launch, app.server.status
+    // and app.server.stop, then app.connect to 127.0.0.1 on the reported port. The server is a separate, detached process that
+    // keeps running when this client exits; a later client adopts it through the same run directory.
+    //   server.launch {world, port, maxPlayers, provider, bind, trustedNetwork, credentials, arguments:[...]}
+    //   server.status {world}  -> {ok, state, port, pid, tick, error}
+    //   server.stop   {world, force}
+    // The server distribution comes from --server-package or, for a combined export, the "server" distribution beside this
+    // one. Run directories live under the game's writable data directory, never in the installation.
+    juce::var HostServer(const String& name,const juce::var& argument)
+    {
+        auto response=Object();
+        const auto world=ReadString(argument,"world",launch_.world);
+        String error;
+        const auto respond=[&](bool ok,const hosting::LocalServerStatus& status) {
+            Put(response,"ok",ok);
+            if (auto* fields=status.ToVar().getDynamicObject())
+                for (const auto& property : fields->getProperties()) response.getDynamicObject()->setProperty(property.name,property.value);
+            if (!ok && error.isNotEmpty()) Put(response,"error",error);
+            return response;
+        };
+        if (world.isEmpty() || !world.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") || world.length()>64) {
+            error="Choose a world to host.";
+            return respond(false,{});
+        }
+        hosting::LocalServerHost host(launch_.data.getChildFile("hosted-servers").getChildFile(world));
+        if (name=="server.status") return respond(true,host.Status());
+        if (name=="server.stop") {
+            const bool ok=static_cast<bool>(Get(argument,"force")) ? host.Terminate(error) : host.Stop(15000,error);
+            return respond(ok,host.Status());
+        }
+        hosting::LocalServerConfig config;
+        auto distribution=Option(arguments_,"--server-package");
+        config.package=distribution.isNotEmpty() ? juce::File::getCurrentWorkingDirectory().getChildFile(distribution)
+                                                 : launch_.package->directory.getSiblingFile("server");
+        String packageError;
+        const auto serverPackage=Package::Open(config.package,packageError);
+        if (!serverPackage || serverPackage->role!="server" || serverPackage->profile.applicationId!=launch_.package->profile.applicationId) {
+            error="This game has no server distribution to host with."+(packageError.isEmpty() ? String() : " "+packageError);
+            return respond(false,{});
+        }
+        config.executable=config.package.getChildFile(hosting::ServerExecutableName());
+        config.world=world;
+        config.port=static_cast<int>(Get(argument,"port"));
+        config.maxPlayers=static_cast<int>(Get(argument,"maxPlayers"));
+        config.provider=ReadString(argument,"provider");
+        config.bind=ReadString(argument,"bind","127.0.0.1");
+        config.trustedNetwork=static_cast<bool>(Get(argument,"trustedNetwork"));
+        config.dataDirectory=launch_.data.getChildFile("hosted-worlds");
+        if (const auto credentials=ReadString(argument,"credentials"); credentials.isNotEmpty())
+            config.credentials=launch_.data.getChildFile(credentials);
+        const auto extra=Get(argument,"arguments");
+        if (const auto* values=extra.getArray())
+            for (const auto& value : *values) config.extraArguments.add(value.toString());
+        config.sessionParameters=Get(argument,"parameters");
+        if (!host.Launch(config,error)) return respond(false,host.Status());
+        hosting::LocalServerStatus status;
+        const auto wait=static_cast<int>(Get(argument,"waitMs"));
+        if (wait>0 && !host.WaitUntilRunning(juce::jmin(wait,60000),status,error)) return respond(false,status);
+        return respond(true,host.Status());
+    }
+
+    // The game's data for this installation (GameData/GameDataHost.h), opened once on first use, before any world: authored
+    // databases from the package, and the application-scope databases (player profiles, cross-save rosters, settings) under
+    // <data directory>/gamedata/application. Every world of this run attaches its runtime databases to the same host, so
+    // gameplay FRust (engine_data_*) and the menu UI (app.data.*) see the same records.
+    std::shared_ptr<gamedata::GameDataHost> GameData()
+    {
+        if (gameData_ || gameDataFailed_) return gameData_;
+        juce::String error;
+        auto opened=runtime::OpenGameData(std::make_shared<runtime::ResourcesGameDataVfs>(launch_.package->resources),
+            launch_.package->profile.applicationId,launch_.package->game,launch_.data.getChildFile("gamedata").getFullPathName(),
+            launch_.package->profile.provider,false,error);
+        if (opened) gameData_=opened.host;
+        else juce::Logger::writeToLog(error);
+        gameDataFailed_=gameData_==nullptr;
+        return gameData_;
+    }
+
+    // The menu UI's access to application-scope (or any open) game databases; records are {id, version, fields}.
+    //   data.get   {database, collection, id}                    -> {ok, exists, record}
+    //   data.put   {database, collection, id, fields, version?}  -> {ok, version}   (version given: must match)
+    //   data.erase {database, collection, id, version?}          -> {ok}
+    //   data.list  {database, collection, limit?, cursor?}       -> {ok, records:[...], cursor}
+    juce::var ApplicationData(const String& name,const juce::var& argument)
+    {
+        auto response=Object();
+        const auto fail=[&](const std::string& message) { Put(response,"ok",false); Put(response,"error",String(message)); return response; };
+        const auto host=GameData();
+        if (!host) return fail("Game data is not available.");
+        const auto store=host->Store(ReadString(argument,"database").toStdString());
+        if (!store) return fail("No open database \""+ReadString(argument,"database").toStdString()+"\".");
+        const auto collection=ReadString(argument,"collection").toStdString(), id=ReadString(argument,"id").toStdString();
+        const auto versionArgument=Get(argument,"version");
+        const auto expected=versionArgument.isVoid()||versionArgument.isUndefined() ? std::uint64_t{0}
+                                                                                     : static_cast<std::uint64_t>(static_cast<juce::int64>(versionArgument));
+        if (name=="data.get") {
+            juce::var record;
+            const auto got=store->Get(collection,id,record);
+            if (!got && got.code!="not_found") return fail(got.message);
+            Put(response,"ok",true); Put(response,"exists",static_cast<bool>(got));
+            if (got) Put(response,"record",record);
+            return response;
+        }
+        if (name=="data.put") {
+            const auto written=store->Put(collection,id,Get(argument,"fields"),gamedata::WriteMode::upsert,{},expected);
+            if (!written) return fail(written.message);
+            juce::var record;
+            store->Get(collection,id,record);
+            Put(response,"ok",true); Put(response,"version",record.getProperty("version",0));
+            return response;
+        }
+        if (name=="data.erase") {
+            const auto erased=store->Erase(collection,id,expected);
+            if (!erased && erased.code!="not_found") return fail(erased.message);
+            Put(response,"ok",true);
+            return response;
+        }
+        if (name=="data.list") {
+            gamedata::QuerySpec spec;
+            spec.collection=collection;
+            spec.primaryOnly=true;
+            spec.allowScan=true;
+            const auto limit=Get(argument,"limit");
+            spec.limit=limit.isVoid() ? 100 : juce::jlimit(1,1000,static_cast<int>(limit));
+            spec.cursor=ReadString(argument,"cursor").toStdString();
+            gamedata::QueryResult result;
+            if (const auto queried=store->Query(spec,result); !queried) return fail(queried.message);
+            Put(response,"ok",true); Put(response,"records",result.records); Put(response,"cursor",String(result.cursor));
+            return response;
+        }
+        return fail("Unknown application data call.");
     }
 
     bool PlayAudio(const String& resource)
@@ -193,13 +337,22 @@ private:
         StartApi(menuCommands_,false);
     }
 
-    void EnterLocal(const String& name,bool useVr)
+    void EnterLocal(const String& name,bool useVr,const juce::var& parameters={})
     {
         if (!Token(name,64)) { Status("Choose a valid world name."); return; }
+        // Game-defined starting parameters (app.start-local {parameters:{...}}), handed to the session's FRust untouched.
+        String parameterText="{}";
+        if (!parameters.isVoid() && !parameters.isUndefined()) {
+            if (parameters.getDynamicObject()==nullptr) { Status("Session parameters must be a JSON object."); return; }
+            parameterText=juce::JSON::toString(parameters,true);
+            if (parameterText.getNumBytesAsUTF8()>64*1024) { Status("Session parameters are larger than 64 KiB."); return; }
+        }
         if (!Leave()) return;
         state_="loading";
         auto launch=launch_;
         launch.world=name;
+        launch.sessionParameters=parameterText.toStdString();
+        launch.gameData=GameData();
         const auto began=juce::Time::getMillisecondCounterHiRes();
         auto content=std::make_unique<runtime::GameClientContent>(1,juce::ValueTree{},launch.package->game,*launch.package->entry(),
             creation::assets::ProjectSession{},creation::suite::SuiteSettings{},false,useVr,launch);
@@ -336,6 +489,8 @@ private:
     }
 
     ClientLaunch launch_;
+    std::shared_ptr<gamedata::GameDataHost> gameData_;
+    bool gameDataFailed_{};
     juce::ArgumentList arguments_;
     gameui::ProjectUi uiResources_;
     gameui::Session* menu_{};

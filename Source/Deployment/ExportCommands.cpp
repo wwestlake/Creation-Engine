@@ -328,7 +328,7 @@ bool VerifyMaterialAssets(juce::var& result,String& error)
 
         const auto materialCount=[](const creation::assets::ProjectSession& s) {
             int count=0;
-            for (const auto& d : s.getManifest().assetCatalog.query({creation::assets::AssetKind::material})) if (d.mediaType==material::mediaType) ++count;
+            for (const auto& d : s.getManifest().assetCatalog.query({creation::assets::AssetKind::material})) if (material::IsMaterialGraphAsset(d)) ++count;
             return count;
         };
         const auto before=materialCount(project);
@@ -425,16 +425,60 @@ bool InstallExportDemo(creation::assets::ProjectSession& session,project::GameDo
     return SaveProfiles(session,game,DemoProfiles(game),error) && session.commit(error);
 }
 
+// Read-only: loads the selected project's material library exactly as the editor, Player and Server do, and reports each
+// material, whether it is usable and what its texture references resolve to. Used to check assets other apps published.
+static bool DescribeMaterials(const juce::ArgumentList& args,juce::var& result,String& error)
+{
+    const auto id=Option(args,"--project");
+    if (id.isEmpty()) { error="Select a Suite project with --project."; return false; }
+    creation::suite::SuiteSettingsStore store;
+    const auto settings=store.load(error);
+    creation::assets::ProjectSession session;
+    if (error.isNotEmpty() || !creation::assets::ProjectSession::open(settings,id,session,error)) return false;
+    const auto resources=assets::ProjectResources(session);
+    const auto library=material::LoadMaterialLibrary(resources);
+    result=library.Describe();
+    juce::Array<juce::var> list;
+    for (const auto& m : library.materials) {
+        auto* entry=new juce::DynamicObject();
+        entry->setProperty("name",m.name);
+        entry->setProperty("asset",m.asset.id);
+        entry->setProperty("path",m.asset.logicalPath);
+        entry->setProperty("usable",m.usable());
+        juce::Array<juce::var> refs;
+        for (const auto& r : m.references) {
+            auto* ref=new juce::DynamicObject();
+            ref->setProperty("reference",juce::String(r.reference));
+            ref->setProperty("ok",r.ok());
+            if (r.asset) ref->setProperty("asset",r.asset->id);
+            if (!r.problem.empty()) ref->setProperty("problem",juce::String(r.problem));
+            if (r.ok()) {
+                juce::MemoryBlock bytes;
+                std::string readError;
+                const bool read=material::ReadTexture(resources,r,bytes,readError);
+                ref->setProperty("decodes",read && juce::ImageFileFormat::loadFrom(bytes.getData(),bytes.getSize()).isValid());
+            }
+            refs.add(juce::var(ref));
+        }
+        entry->setProperty("references",refs);
+        list.add(juce::var(entry));
+    }
+    result.getDynamicObject()->setProperty("list",list);
+    return true;
+}
+
 bool IsExportCommand(const juce::ArgumentList& args)
 {
-    return args.containsOption("--export-game") || args.containsOption("--verify-standalone-export") || args.containsOption("--verify-material-assets");
+    return args.containsOption("--export-game") || args.containsOption("--verify-standalone-export") || args.containsOption("--verify-material-assets") || args.containsOption("--describe-materials");
 }
 int RunExportCommand(const juce::ArgumentList& args)
 {
     juce::var result;
     String error;
     bool ok=false;
-    if (args.containsOption("--verify-material-assets")) {
+    if (args.containsOption("--describe-materials")) {
+        ok=DescribeMaterials(args,result,error);
+    } else if (args.containsOption("--verify-material-assets")) {
         if (juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_EXPORT_FIXTURE",{})=="1") ok=VerifyMaterialAssets(result,error);
         else error="The material verification fixture is disabled.";
     } else if (args.containsOption("--verify-standalone-export")) {

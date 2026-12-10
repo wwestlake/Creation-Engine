@@ -1,10 +1,16 @@
 #include "ClientPresentation.h"
 
+#include "Steam/SteamBridgeImpl.h"
+#include "Steam/SteamConfig.h"
 #include "Scene/Components.h"
 
+#include <juce_events/juce_events.h>
+
 #include <algorithm>
+#include <fstream>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 
 namespace ce::gameplay
 {
@@ -184,6 +190,54 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
             auto next = std::move(sequenceEvents_.front());
             sequenceEvents_.pop_front();
             return next;
+        },
+        [this]() {
+            if (!leaveSink_) return false;
+            if (leaving_) return true;   // asked already: a plugin may keep asking every frame until the game closes
+            leaving_ = true;
+            // Never inside the plugin call: the host may tear this presentation down while it leaves.
+            juce::MessageManager::callAsync([sink = leaveSink_] { sink(); });
+            return true;
+        }});
+    // The event an on_client_event hook is handling: its name, and its values through the request-argument accessors
+    // (engine_client_event_arg_*). Outside a hook there is no current event and every read is empty.
+    host_.setClientEventName([this] { return currentEvent_ ? currentEvent_->name : std::string{}; });
+    const auto argument = [this](std::int64_t index) -> const Argument* {
+        if (currentEvent_ == nullptr || index < 0 || index >= static_cast<std::int64_t>(currentEvent_->arguments.size())) return nullptr;
+        return &currentEvent_->arguments[static_cast<std::size_t>(index)];
+    };
+    host_.setArgumentBindings({
+        [this]() -> std::int64_t { return currentEvent_ ? static_cast<std::int64_t>(currentEvent_->arguments.size()) : 0; },
+        [argument](auto index) -> std::int64_t { const auto* a = argument(index); return a ? static_cast<std::int64_t>(a->kind) : -1; },
+        [argument](auto index) -> std::int64_t { const auto* a = argument(index); return a && a->kind == Argument::Kind::integer ? a->integer : 0; },
+        [argument](auto index) -> double {
+            const auto* a = argument(index);
+            if (a == nullptr) return 0.0;
+            return a->kind == Argument::Kind::number ? a->number : a->kind == Argument::Kind::integer ? static_cast<double>(a->integer) : 0.0;
+        },
+        [argument](auto index) { const auto* a = argument(index); return a && a->kind == Argument::Kind::boolean && a->boolean; },
+        [argument](auto index) { const auto* a = argument(index); return a && a->kind == Argument::Kind::text ? a->text : std::string{}; },
+        [argument](auto index) -> std::int64_t {
+            const auto* a = argument(index);
+            if (a == nullptr) return -1;
+            switch (a->kind) {
+            case Argument::Kind::text: return static_cast<std::int64_t>(a->text.size());
+            case Argument::Kind::floats: return static_cast<std::int64_t>(a->floats.size());
+            case Argument::Kind::integers: return static_cast<std::int64_t>(a->integers.size());
+            default: return -1;
+            }
+        },
+        [argument](auto index, auto kind, std::uint8_t* out, auto capacity) -> std::int64_t {
+            const auto* a = argument(index);
+            if (a == nullptr || capacity < 0) return -1;
+            const auto copy = [&](const auto& values) -> std::int64_t {
+                const auto count = std::min<std::int64_t>(capacity, static_cast<std::int64_t>(values.size()));
+                if (out != nullptr && count > 0) std::memcpy(out, values.data(), static_cast<std::size_t>(count) * sizeof(values[0]));
+                return static_cast<std::int64_t>(values.size());
+            };
+            if (kind == 4 && a->kind == Argument::Kind::floats) return copy(a->floats);
+            if (kind == 5 && a->kind == Argument::Kind::integers) return copy(a->integers);
+            return -1;
         }});
 }
 
@@ -192,6 +246,7 @@ ClientPresentation::~ClientPresentation() { Stop(); }
 bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::String& error)
 {
     Stop();
+    leaving_ = false;
     readAudio_ = source.readAudio;
     readSequence_ = source.readSequence;
     if (!source.readPlugins) return true;
@@ -202,6 +257,21 @@ bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::S
     if (source.readObjectDefinitions && !source.readObjectDefinitions(definitions_, error)) return false;
     std::string message;
     if (!host_.isLoaded() && !host_.loadBundled(message)) { error = juce::String(message); return false; }
+    // A client plugin named steam runs Steamworks for this player; give its scripts the bridge and the packaged configuration.
+    if (std::any_of(order.begin(), order.end(), [](const auto* plugin) { return plugin->name == "steam"; })) {
+        steam::Config steamConfig;
+        std::string steamError;
+        if (steam::LoadRuntimeConfig([&source](const std::string& path, std::string& text) { return source.readModule && source.readModule(path, text); },
+                                     "", steamConfig, steamError)) {
+            auto settings = steamConfig.RuntimeSettings();
+            if (const auto sdk = juce::SystemStats::getEnvironmentVariable("DJEHUTI_STEAM_SDK", {}); sdk.isNotEmpty()) settings.sdkPath = sdk.toStdString();
+            steam::Runtime::Instance().Configure(settings);
+        }
+        host_.setSteamBridge(steam::MakeSteamBridge());
+        steamActive_ = true;
+        steamLastState_.clear();
+        steamStatusPath_ = steamStatusFile_.empty() ? juce::SystemStats::getEnvironmentVariable("DJEHUTI_STEAM_STATUS", {}).toStdString() : steamStatusFile_;
+    }
     for (const auto* plugin : order) {
         const auto readSibling = [&source](const std::string& name, std::string& text) {
             return source.readModule && source.readModule("plugins/" + name, text);
@@ -219,6 +289,7 @@ bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::S
 
 void ClientPresentation::Stop()
 {
+    steamActive_ = false;
     if (!decor_.empty()) {
         std::lock_guard lock(world_.RegistryMutex());
         for (const auto& [handle, entity] : decor_) {
@@ -248,12 +319,31 @@ void ClientPresentation::Baseline(std::int64_t tick)
     mixer_.Release();
 }
 
+void ClientPresentation::Events(std::vector<TransientEvent> events)
+{
+    if (!active_) return;
+    for (auto& event : events) {
+        currentEvent_ = &event;
+        host_.pluginEvent("on_client_event", event.sequence);
+        currentEvent_ = nullptr;
+        ++eventsHandled_;
+        lastEventName_ = event.name;
+        lastEventSequence_ = event.sequence;
+        lastEventArguments_ = EncodeArguments(event.arguments);
+    }
+}
+
 void ClientPresentation::Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition)
 {
     if (!active_) return;
     application_ = application;
     player_ = playerPosition;
     host_.pluginEvent("on_client_frame", tick);
+    if (steamActive_ && steam::Runtime::Instance().State() != steamLastState_) {
+        // The steam plugin owns the lifecycle (init, pump, shutdown); the host only reports the state it reaches.
+        steamLastState_ = steam::Runtime::Instance().State();
+        if (!steamStatusPath_.empty()) std::ofstream(steamStatusPath_, std::ios::binary | std::ios::trunc) << steam::Runtime::Instance().StatusJson();
+    }
     mixer_.Release();
     const auto now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
     const auto elapsed = lastFrameSeconds_ > 0.0 ? std::clamp(now - lastFrameSeconds_, 0.0, 0.25) : 0.0;
@@ -308,6 +398,14 @@ juce::var ClientPresentation::Inspect() const
     object->setProperty("decor", static_cast<int>(decor_.size()));
     object->setProperty("faults", static_cast<int>(host_.moduleFaults().size()));
     object->setProperty("voices", static_cast<int>(mixer_.VoiceCount()));
+    {
+        auto* events = new juce::DynamicObject();
+        events->setProperty("handled", static_cast<juce::int64>(eventsHandled_));
+        events->setProperty("lastName", juce::String(lastEventName_));
+        events->setProperty("lastSequence", static_cast<juce::int64>(lastEventSequence_));
+        events->setProperty("lastArguments", lastEventArguments_);
+        object->setProperty("events", juce::var(events));
+    }
     {
         auto* seq = new juce::DynamicObject();
         seq->setProperty("playing", sequence_ && sequence_->Playing());

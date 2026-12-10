@@ -334,7 +334,47 @@ ImportResult GltfAssetImporter::Import(const juce::File& sourceFile, ImportConte
     if (!LoadGltf(sourceFile, model) || model.primitives.empty()) {
         return ImportResult::Failed("Failed to parse " + sourceFile.getFileName() + " (see log for details).");
     }
+    return ImportLoaded(assets::SourceFile::fromDisk(sourceFile), model, context);
+}
 
+ImportResult GltfAssetImporter::Reimport(const juce::File& sourceFile,
+                                         const creation::assets::AssetDescriptor& existingAsset,
+                                         ImportContext& context) {
+    if (context.catalog == nullptr || context.viewport == nullptr || context.projectSession == nullptr) {
+        return ImportResult::Failed("glTF reimport needs an open game, asset catalog, and viewport.");
+    }
+
+    LoadedModel model;
+    if (!LoadGltf(sourceFile, model) || model.primitives.empty()) {
+        return ImportResult::Failed("Failed to parse " + sourceFile.getFileName() + " (see log for details).");
+    }
+    return ReimportLoaded(assets::SourceFile::fromDisk(sourceFile), model, existingAsset, context);
+}
+
+ImportResult GltfAssetImporter::ImportFromProject(const juce::String& logicalPath, ImportContext& context) {
+    if (context.catalog == nullptr || context.viewport == nullptr || context.world == nullptr || context.projectSession == nullptr) {
+        return ImportResult::Failed("glTF import needs an open game, world, asset catalog, and viewport.");
+    }
+
+    const auto source = assets::SourceFile::fromProject(*context.projectSession, logicalPath);
+    LoadedModel model;
+    if (!LoadGltfFromReader(source.fileName, source.read, model) || model.primitives.empty()) {
+        return ImportResult::Failed("Failed to parse " + source.fileName + " (see log for details).");
+    }
+
+    // A re-export carries the id of the asset it came from, so it updates that asset as a new
+    // version instead of importing a duplicate.
+    const auto* existing = model.djehutiAssetId.isNotEmpty()
+                               ? context.projectSession->getManifest().assetCatalog.findById(model.djehutiAssetId)
+                               : nullptr;
+    if (existing != nullptr) {
+        const auto existingAsset = *existing;
+        return ReimportLoaded(source, model, existingAsset, context);
+    }
+    return ImportLoaded(source, model, context);
+}
+
+ImportResult GltfAssetImporter::ImportLoaded(const assets::SourceFile& source, LoadedModel& model, ImportContext& context) {
     juce::String animationNote;
     if (!model.animations.empty()) {
         ApplyAnimationImportOptions(model, context.animationOptions, animationNote);
@@ -345,21 +385,21 @@ ImportResult GltfAssetImporter::Import(const juce::File& sourceFile, ImportConte
 
     creation::assets::AssetDescriptor sourceDescriptor;
     juce::String persistenceError;
-    if (! assets::ProjectContentAssetStore::importSource(*context.projectSession, context.gameAssetRoot, sourceFile,
+    if (! assets::ProjectContentAssetStore::importSource(*context.projectSession, context.gameAssetRoot, source, model.externalFiles,
                                                           creation::assets::AssetKind::render, "Model", tags,
                                                           sourceDescriptor, persistenceError,
                                                           context.pendingDisplayName, context.pendingDescription))
         return ImportResult::Failed("Could not store glTF source in project content: " + persistenceError);
 
     const juce::String assetName =
-        context.pendingDisplayName.isNotEmpty() ? context.pendingDisplayName : sourceFile.getFileNameWithoutExtension();
+        context.pendingDisplayName.isNotEmpty() ? context.pendingDisplayName : source.baseName();
 
     bool added = false;
     context.viewport->RunOnGLThread(
         [&] { added = context.catalog->AddFromModel(assetName, model); }, /*blockUntilFinished=*/true);
 
     if (!added) {
-        return ImportResult::Failed("Failed to build GPU resources for " + sourceFile.getFileName() + ".");
+        return ImportResult::Failed("Failed to build GPU resources for " + source.fileName + ".");
     }
     if (! context.catalog->SetSourceIdentity(assetName, sourceDescriptor.id, sourceDescriptor.versionId) ||
         ! context.catalog->AddAlias(sourceDescriptor.id, assetName))
@@ -418,18 +458,9 @@ ImportResult GltfAssetImporter::Import(const juce::File& sourceFile, ImportConte
     return result;
 }
 
-ImportResult GltfAssetImporter::Reimport(const juce::File& sourceFile,
-                                         const creation::assets::AssetDescriptor& existingAsset,
-                                         ImportContext& context) {
-    if (context.catalog == nullptr || context.viewport == nullptr || context.projectSession == nullptr) {
-        return ImportResult::Failed("glTF reimport needs an open game, asset catalog, and viewport.");
-    }
-
-    LoadedModel model;
-    if (!LoadGltf(sourceFile, model) || model.primitives.empty()) {
-        return ImportResult::Failed("Failed to parse " + sourceFile.getFileName() + " (see log for details).");
-    }
-
+ImportResult GltfAssetImporter::ReimportLoaded(const assets::SourceFile& source, LoadedModel& model,
+                                               const creation::assets::AssetDescriptor& existingAsset,
+                                               ImportContext& context) {
     juce::String animationNote;
     if (!model.animations.empty()) {
         ApplyAnimationImportOptions(model, context.animationOptions, animationNote);
@@ -438,9 +469,16 @@ ImportResult GltfAssetImporter::Reimport(const juce::File& sourceFile,
     creation::assets::ProjectAssetService::ImportOptions overrides; // left blank -- createNewVersion falls back to existingAsset's own fields.
     creation::assets::AssetDescriptor newDescriptor;
     juce::String persistenceError;
-    if (! creation::assets::ProjectAssetService::createNewVersion(*context.projectSession, existingAsset, sourceFile,
-                                                                   overrides, newDescriptor, persistenceError))
+    juce::MemoryBlock sourceData;
+    if (!source.read({}, sourceData))
+        return ImportResult::Failed("Could not read " + source.origin + ".");
+    if (! creation::assets::ProjectAssetService::createNewVersion(*context.projectSession, existingAsset, sourceData,
+                                                                   source.origin, source.modifiedAt, overrides,
+                                                                   newDescriptor, persistenceError))
         return ImportResult::Failed("Could not save the new version: " + persistenceError);
+    if (! assets::ProjectContentAssetStore::storeBundleFiles(*context.projectSession, newDescriptor.logicalPath, source,
+                                                              model.externalFiles, persistenceError))
+        return ImportResult::Failed("Could not save the new version's files: " + persistenceError);
     if (! context.projectSession->commit(persistenceError))
         return ImportResult::Failed("New version saved, but the project manifest could not be committed: " + persistenceError);
 
@@ -448,7 +486,7 @@ ImportResult GltfAssetImporter::Reimport(const juce::File& sourceFile,
     context.viewport->RunOnGLThread(
         [&] { added = context.catalog->AddFromModel(existingAsset.displayName, model); }, /*blockUntilFinished=*/true);
     if (!added) {
-        return ImportResult::Failed("Failed to rebuild GPU resources for " + sourceFile.getFileName() + ".");
+        return ImportResult::Failed("Failed to rebuild GPU resources for " + source.fileName + ".");
     }
     if (! context.catalog->SetSourceIdentity(existingAsset.displayName, newDescriptor.id, newDescriptor.versionId) ||
         ! context.catalog->AddAlias(newDescriptor.id, existingAsset.displayName))
@@ -478,6 +516,7 @@ ImportResult GltfAssetImporter::Reimport(const juce::File& sourceFile,
     }
 
     auto result = ImportResult::Ok(existingAsset.displayName + " updated to a new version." + animationNote + objectDefinitionNote);
+    result.createdAssetId = newDescriptor.id;
     result.sceneParts = std::move(sceneParts);
     return result;
 }

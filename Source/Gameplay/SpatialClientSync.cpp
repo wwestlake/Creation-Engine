@@ -16,14 +16,34 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
     if (!base) return false;
     if (*base <= baseline_) return true;
     if (type == "spatial_begin") {
-        if (!ExactFields(message, {"type", "base", "tick", "scene", "entity", "origin", "count"})) return false;
+        if (!ExactFields(message, {"type", "base", "tick", "scene", "entity", "origin", "count", "keep"})) return false;
         const auto tick = Integer(Get(message, "tick"), 0, wireIntegerLimit);
         const auto count = Integer(Get(message, "count"), 0, maximumSpatialSyncParts);
         const auto scene = Text(Get(message, "scene"), 128, true), entity = Text(Get(message, "entity"), 128, true);
         engine::DVec3 origin;
-        if (!tick || !count || !scene || !entity || !DecodeOrigin(Get(message, "origin"), origin)) return false;
-        spatialAssembly_ = Assembly{*base, *tick, static_cast<int>(*count), 0, 0, *scene, *entity, Get(message, "origin"), {},
-                                    Clock::now() + std::chrono::seconds(spatialSyncSeconds(static_cast<int>(*count)))};
+        const auto* keep = Get(message, "keep").getArray();
+        if (!tick || !count || !scene || !entity || !DecodeOrigin(Get(message, "origin"), origin) || keep == nullptr
+            || keep->size() > maximumSpatialSyncParts) return false;
+        // Cells the server says are unchanged come from the last completed synchronization, checked against their hash. One this
+        // client does not have (its last synchronization was dropped) asks for a full synchronization instead.
+        std::map<juce::String, std::string> kept;
+        for (const auto& entry : *keep) {
+            const auto* pair = entry.getArray();
+            if (pair == nullptr || pair->size() != 2) return false;
+            const auto region = Text(pair->getReference(0), 54), hash = Text(pair->getReference(1), 16);
+            if (!region || !hash || (*region != "common" && !ParseRegion(*region))) return false;
+            const auto have = cells_.find(*region);
+            if (have == cells_.end() || SpatialCellHashText(SpatialCellHash(have->second)) != *hash) {
+                spatialAssembly_.reset();
+                cells_.clear();
+                RequestSynchronization();
+                return true;
+            }
+            kept.emplace(*region, have->second);
+        }
+        spatialAssembly_ = Assembly{*base, *tick, static_cast<int>(*count), 0, 0, *scene, *entity, Get(message, "origin"), std::move(kept),
+                                    Clock::now() + std::chrono::seconds(spatialSyncSeconds(static_cast<int>(*count))), {}};
+        for (const auto& [region, bytes] : spatialAssembly_->cells) { (void)bytes; spatialAssembly_->kept.insert(region); }
         connectDeadline_ = spatialAssembly_->deadline;
         return true;
     }
@@ -36,8 +56,8 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
         if (!ExactFields(message, {"type", "base", "index", "region", "data"})) return false;
         const auto index = Integer(Get(message, "index"), assembly.next, assembly.next);
         const auto region = Text(Get(message, "region"), 54), data = Text(Get(message, "data"), 16200);
-        if (!index || !region || !data || assembly.next >= assembly.count
-            || (*region != "common" && !ParseRegion(*region))) return false;
+        if (!index || !region || !data || assembly.next >= assembly.count || assembly.kept.contains(*region)
+            || (*region != "common" && *region != "poses" && !ParseRegion(*region))) return false;
         juce::MemoryOutputStream bytes;
         if (!juce::Base64::convertFromBase64(bytes, *data) || bytes.getDataSize() == 0
             || assembly.bytes + bytes.getDataSize() > maximumSpatialSyncBytes) return false;
@@ -49,20 +69,26 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
 
     if (type != "spatial_end" || !ExactFields(message, {"type", "base", "application"})
         || assembly.next != assembly.count) return false;
+    // Poses travel as their own part sequence, labelled "poses", in every synchronization.
+    Poses poses;
+    {
+        const auto found = assembly.cells.find("poses");
+        if (found == assembly.cells.end()) return false;
+        const auto record = Decode(found->second, maximumSpatialSyncBytes);
+        if (!record || !ExactFields(*record, {"poses"}) || !DecodePoses(Get(*record, "poses"), poses)) return false;
+        assembly.cells.erase(found);
+    }
     juce::ValueTree root("CreationEngineScene");
     juce::ValueTree entities("Entities");
-    Poses poses;
     std::set<juce::String> identities;
     std::set<juce::int64> ordinals;
 
     for (const auto& [region, bytes] : assembly.cells) {
         (void)region;
         const auto cell = Decode(bytes, maximumSpatialSyncBytes);
-        if (!cell || !ExactFields(*cell, {"document", "poses"})) return false;
+        if (!cell || !ExactFields(*cell, {"document"})) return false;
         const auto xml = Text(Get(*cell, "document"), static_cast<int>(maximumSpatialSyncBytes));
-        Poses records;
-        if (!xml || !DecodePoses(Get(*cell, "poses"), records) || xml->containsIgnoreCase("<!DOCTYPE")
-            || xml->containsIgnoreCase("<!ENTITY")) return false;
+        if (!xml || xml->containsIgnoreCase("<!DOCTYPE") || xml->containsIgnoreCase("<!ENTITY")) return false;
         const auto document = juce::ValueTree::fromXml(*xml);
         if (!document.hasType("CreationEngineScene")) return false;
         for (const auto entity : document.getChildWithName("Entities")) {
@@ -72,11 +98,11 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
                 || !ordinals.insert(ordinal).second || entities.getNumChildren() >= maximumSpatialEntities) return false;
             entities.appendChild(entity.createCopy(), nullptr);
         }
-        for (auto& [id, pose] : records)
-            if (!poses.emplace(id, std::move(pose)).second || poses.size() > maximumEntities) return false;
     }
     root.appendChild(entities, nullptr);
     lastSpatialParts_ = assembly.count;
+    lastKeptCells_ = static_cast<int>(assembly.kept.size());
+    cells_ = assembly.cells;
     const auto result = Synchronize(Object({{"type", "keyframe"},
         {"base", Message(static_cast<juce::int64>(assembly.base))},
         {"tick", Message(static_cast<juce::int64>(assembly.tick))}, {"scene", assembly.scene},

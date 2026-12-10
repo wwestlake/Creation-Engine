@@ -302,7 +302,77 @@ int main()
         planetPhysics.DetachFromWorld();
     }
 
+    // Absolute orientation (P1). Euler angles in the physics convention, a zone that adopts a body registered after it, and
+    // orientation kept absolute through placement, adoption and a rotating rebase.
+    {
+        const auto same = [](DQuat a, DQuat b) {
+            const double d = std::fabs(a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z);
+            return d > 1.0 - 1e-9;
+        };
+        const Vec3 e{0.3f, -1.1f, 0.7f};
+        const DQuat q = QuatFromEuler(e);
+        const JPH::Quat jolt = JPH::Quat::sEulerAngles(JPH::Vec3(e.x, e.y, e.z));
+        expect(std::fabs(std::fabs(q.w * jolt.GetW() + q.x * jolt.GetX() + q.y * jolt.GetY() + q.z * jolt.GetZ()) - 1.0) < 1e-6,
+               "QuatFromEuler matches Jolt's sEulerAngles");
+        const Vec3 back = EulerFromQuat(q);
+        expect(std::fabs(back.x - e.x) < 1e-5f && std::fabs(back.y - e.y) < 1e-5f && std::fabs(back.z - e.z) < 1e-5f, "Euler round trip");
+
+        World orientWorld;
+        auto& orient = orientWorld.Registry();
+        ZoneManager orientZones;
+        std::uint32_t createdZone = 99;
+        double createdGravity = 0.0;
+        orientZones.SetCreatedHook([&](std::uint32_t zone, const SpatialBody* body) { createdZone = zone; createdGravity = body != nullptr ? body->surfaceGravity : -1.0; });
+        // The zone is made first, where the side of the planet will be (its up there is +X), before the body exists.
+        const auto first = orient.create();
+        orient.emplace<Transform>(first).eulerRotationRadians = e;
+        const auto zone = orientZones.Place(orientWorld, first, {1.0e6 + 1002.0, 0.0, 0.0});
+        expect(zone.has_value() && *zone != 0 && orientZones.BodyOfZone(*zone) == nullptr, "a zone made before any body has none");
+        expect(same(ZoneManager::RotationOf(orientZones, orient, first), q), "placement keeps an unzoned entity's angles as its absolute orientation");
+        orientZones.AddBody({9, {1.0e6, 0.0, 0.0}, {}, 1000.0, 4.5});
+        orientZones.Update(orientWorld);
+        const auto* adopted = orientZones.BodyOfZone(*zone);
+        expect(adopted != nullptr && adopted->id == 9, "the zone adopts the body registered after it");
+        expect(createdZone == *zone && createdGravity == 4.5, "adoption runs the created hook (the zone takes the body's gravity)");
+        const auto up = orientZones.FrameOf(*zone).ToWorldDirection({0, 1, 0});
+        expect(Length(up - DVec3{1.0, 0.0, 0.0}) < 1e-6, "the adopted zone stands on the body: local up is the body's up");
+        expect(same(ZoneManager::RotationOf(orientZones, orient, first), q), "adoption keeps the absolute orientation");
+        expect(same(orient.get<WorldRotation>(first).rotation, q), "WorldRotation is kept in step");
+        const auto& local = orient.get<Transform>(first).eulerRotationRadians;
+        expect(std::fabs(local.x - e.x) + std::fabs(local.y - e.y) + std::fabs(local.z - e.z) > 0.1f, "the local angles are re-expressed in the rotated frame");
+
+        const Vec3 f{-0.4f, 1.2f, 0.1f};
+        const auto second = orient.create();
+        orient.emplace<Transform>(second).eulerRotationRadians = f;
+        const auto secondZone = orientZones.Place(orientWorld, second, {1.0e6 + 1003.0, 5.0, 0.0});
+        expect(secondZone == zone, "a nearby entity joins the adopted zone");
+        expect(same(ZoneManager::RotationOf(orientZones, orient, second), QuatFromEuler(f)), "an entity placed into a rotated zone keeps its absolute orientation");
+
+        const DQuat turn = DQuat::FromTo({0.0, 1.0, 0.0}, Normalize(DVec3{1.0, 0.2, 0.3}));
+        orientZones.Rebase(orientWorld, *zone, {1.0e6 + 1001.0, 1.0, 2.0}, turn);
+        orientZones.Update(orientWorld);
+        expect(same(ZoneManager::RotationOf(orientZones, orient, first), q) && same(ZoneManager::RotationOf(orientZones, orient, second), QuatFromEuler(f)),
+               "a rotating rebase keeps every entity's absolute orientation");
+        expect(Length(orient.get<WorldPosition>(second).position - DVec3{1.0e6 + 1003.0, 5.0, 0.0}) < 1e-3, "and its absolute position");
+
+        // Two players in one zone, farther apart than the rebase distance but not far enough to split: the frame settles
+        // between them instead of jumping from one to the other every tick.
+        const auto a = orient.create();
+        const auto b = orient.create();
+        orientZones.Place(orientWorld, a, {1.0e6 + 1001.0, 1.0, 2.0});
+        orientZones.Place(orientWorld, b, {1.0e6 + 991.0, 90.0, 2.0});
+        orient.emplace<ZoneAnchor>(a);
+        orient.emplace<ZoneAnchor>(b);
+        expect(orient.get<ZoneMember>(a).zone == orient.get<ZoneMember>(b).zone, "two nearby players share a zone");
+        orientZones.Update(orientWorld);
+        const DVec3 settled = orientZones.FrameOf(orient.get<ZoneMember>(a).zone).origin;
+        int churn = 0;
+        for (int i = 0; i < 10; ++i) churn += orientZones.Update(orientWorld);
+        expect(churn == 0 && Length(orientZones.FrameOf(orient.get<ZoneMember>(a).zone).origin - settled) < 1e-9,
+               "a zone with two players 90 m apart does not rebase back and forth");
+    }
+
     physics.DetachFromWorld();
-    if (failures == 0) std::printf("Zone manager: separate zones for separated players, continuous rebase, reassignment and body-sized rebase verified.\n");
+    if (failures == 0) std::printf("Zone manager: separate zones for separated players, continuous rebase, reassignment, body-sized rebase, body adoption and absolute orientation verified.\n");
     return failures == 0 ? 0 : 1;
 }

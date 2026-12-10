@@ -10,6 +10,7 @@
 #include <creation/services/SuiteVfsServiceClient.h>
 
 #include "Import/AssetImporter.h"
+#include "Import/Importers/GltfAssetImporter.h"
 #include "Render/Import/GltfLoader.h"
 #include "Render/ViewportComponent.h"
 #include "Scene/ObjectDefinitions.h"
@@ -30,9 +31,9 @@ std::optional<int> DiscoverVfsHttpPort() {
 // that decision is made, deliberately not delegated to ImporterRegistry's
 // generic extension match, since a future importer format registered there
 // for some OTHER reason should not silently become droppable here too.
-bool IsAcceptedImportExtension(const juce::File& file) {
-    const auto ext = file.getFileExtension().toLowerCase();
-    return ext == ".gltf" || ext == ".glb";
+bool IsAcceptedImportExtension(const juce::String& path) {
+    const auto ext = path.fromLastOccurrenceOf(".", false, false).toLowerCase();
+    return path.containsChar('.') && (ext == "gltf" || ext == "glb");
 }
 
 } // namespace
@@ -113,63 +114,27 @@ void DjehutiImportWatcher::handleAsyncUpdate() {
 
 void DjehutiImportWatcher::ProcessImportFile(const juce::String& logicalPath) {
     if (projectSession_ == nullptr) return;
-    const auto originalName = juce::File(logicalPath).getFileName();
+    const auto originalName = logicalPath.fromLastOccurrenceOf("/", false, false);
 
-    juce::MemoryBlock data;
-    if (!projectSession_->readEntry(logicalPath, data)) {
-        WriteResult(originalName, false, "Could not read the dropped file back from the project VFS.");
-        return;
-    }
-
-    const auto tempFile = juce::File::createTempFile(juce::File(logicalPath).getFileExtension());
-    if (!tempFile.replaceWithData(data.getData(), data.getSize())) {
-        WriteResult(originalName, false, "Could not stage the dropped file to a temp location.");
-        return;
-    }
-
-    if (!IsAcceptedImportExtension(tempFile)) {
+    // The drop is read straight from the project VFS: nothing is staged on the OS file system.
+    if (!IsAcceptedImportExtension(logicalPath)) {
         WriteResult(originalName, false, "Unsupported format -- only glTF/GLB are accepted.");
-        tempFile.deleteFile();
         return;
     }
-    import::AssetImporter* importer = registry_.FindFor(tempFile);
+    auto* importer = dynamic_cast<import::GltfAssetImporter*>(registry_.FindForExtension(originalName.fromLastOccurrenceOf(".", false, false)));
     if (importer == nullptr) {
         WriteResult(originalName, false, "No registered importer for this file.");
-        tempFile.deleteFile();
         return;
     }
 
-    // Peek the stable id out of the glTF's own extras, separate from the
-    // real load the importer itself performs below -- a small, deliberate
-    // double-parse rather than threading a glTF-specific field through the
-    // generic AssetImporter/ImportResult interface every future importer
-    // would then also carry.
-    LoadedModel peekedModel;
-    juce::String djehutiAssetId;
-    if (LoadGltf(tempFile, peekedModel)) djehutiAssetId = peekedModel.djehutiAssetId;
+    import::ImportContext context;
+    context.world = world_;
+    context.catalog = &viewport_->Catalog();
+    context.viewport = viewport_;
+    context.projectSession = projectSession_;
+    context.objectDefinitions = objectDefinitions_;
+    const auto result = importer->ImportFromProject(logicalPath, context);
 
-    const creation::assets::AssetDescriptor* existing =
-        djehutiAssetId.isNotEmpty() ? projectSession_->getManifest().assetCatalog.findById(djehutiAssetId) : nullptr;
-
-    import::ImportResult result;
-    if (existing != nullptr) {
-        import::ImportContext context; // Matches ContentBrowserPanel::RunReimport's own pattern -- no `world`, Reimport() never places a scene entity.
-        context.catalog = &viewport_->Catalog();
-        context.viewport = viewport_;
-        context.projectSession = projectSession_;
-        context.objectDefinitions = objectDefinitions_;
-        result = importer->Reimport(tempFile, *existing, context);
-    } else {
-        import::ImportContext context; // Matches MainComponent::PlaceStarterContent's pattern -- `world` included, so the new asset actually gets placed.
-        context.world = world_;
-        context.catalog = &viewport_->Catalog();
-        context.viewport = viewport_;
-        context.projectSession = projectSession_;
-        context.objectDefinitions = objectDefinitions_;
-        result = importer->Import(tempFile, context);
-    }
-
-    tempFile.deleteFile();
     WriteResult(originalName, result.success, result.success ? result.createdAssetId : result.message);
     if (onLogLine) onLogLine("Djehuti Bridge: " + logicalPath + " -> " + result.message);
 }

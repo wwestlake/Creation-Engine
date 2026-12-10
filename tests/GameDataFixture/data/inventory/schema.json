@@ -1,0 +1,12 @@
+{
+  "format": 1, "name": "inventory", "scope": "runtime", "version": 1,
+  "collections": {
+    "items": {
+      "fields": {
+        "owner": {"type": "string", "required": true},
+        "count": {"type": "int", "required": true, "min": 0}
+      },
+      "indexes": {"by_owner": {"fields": ["owner"]}}
+    }
+  }
+}

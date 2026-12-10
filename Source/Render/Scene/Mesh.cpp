@@ -24,6 +24,8 @@ void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>
     vertexArray_.SetAttribute(4, 4, sizeof(Vertex), offsetof(Vertex, boneWeights));
     vertexArray_.SetAttribute(5, 4, sizeof(Vertex), offsetof(Vertex, materialIds));
     vertexArray_.SetAttribute(6, 4, sizeof(Vertex), offsetof(Vertex, materialWeights));
+    // Locations 7-10 are the per-instance model matrix (instanced draws only).
+    vertexArray_.SetAttribute(11, 4, sizeof(Vertex), offsetof(Vertex, color));
     gl::VertexArray::Unbind();
 
     indexCount_ = static_cast<GLsizei>(indices.size());

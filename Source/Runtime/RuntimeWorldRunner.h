@@ -36,7 +36,9 @@ struct RuntimeGameSource
     // The game's plugins (Plugins/GamePlugins.h), discovered and validated; a server runtime loads the server and shared ones.
     // Optional: a game with none has none.
     std::function<bool(plugins::Catalog&, juce::String&)> readPlugins;
-    // The raw bytes of a game sound (under the game's code root, audio/<name>), for the runtime mixer. Optional.
+    // The raw bytes of a game sound, for the runtime mixer. Optional. `asset:<id or version id>` names a registered audio asset
+    // (AssetKind::audio) in the game's catalog, by stable identity, whichever app published it; any other name is a file under
+    // the game's code root, audio/<name>.
     std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio;
     // A cinematic sequence document (cinematics/<name>.sequence.json under the code root), as JSON text. Optional.
     std::function<bool(const std::string&, std::string&)> readSequence;

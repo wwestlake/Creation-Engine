@@ -1,0 +1,33 @@
+manifest "{\"name\":\"gameplay-probe\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
+
+extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
+extern fn engine_gameplay_player_id() -> String;
+extern fn engine_data_tx_begin(db: String) -> i64;
+extern fn engine_data_tx_commit(db: String, tx: i64) -> bool;
+extern fn engine_data_get(db: String, collection: String, id: String, tx: i64) -> i64;
+extern fn engine_data_int(record: i64, field: String) -> i64;
+extern fn engine_data_new() -> i64;
+extern fn engine_data_set_text(record: i64, field: String, value: String) -> bool;
+extern fn engine_data_set_int(record: i64, field: String, value: i64) -> bool;
+extern fn engine_data_put(db: String, collection: String, id: String, record: i64, mode: i64, tx: i64) -> bool;
+extern fn engine_data_status() -> String;
+
+fn current_count(tx: i64) -> i64 = {
+    let held = engine_data_get("inventory", "items", "coin", tx);
+    if (held > 0) { engine_data_int(held, "count") } else { 0 }
+}
+
+// Each request adds the authored reward for a coin to the player's runtime inventory, in one transaction.
+pub fn on_gameplay_request(tick: i64) -> i64 = {
+    let reward = engine_data_get("catalog", "rewards", "coin", 0);
+    let amount = if (reward > 0) { engine_data_int(reward, "amount") } else { 0 };
+    let tx = engine_data_tx_begin("inventory");
+    let total = current_count(tx) + amount;
+    let record = engine_data_new();
+    engine_data_set_text(record, "owner", engine_gameplay_player_id());
+    engine_data_set_int(record, "count", total);
+    let stored = engine_data_put("inventory", "items", "coin", record, 2, tx);
+    let committed = engine_data_tx_commit("inventory", tx);
+    engine_gameplay_publish_int("coins", if (committed) { total } else { 0 - 1 });
+    tick
+}

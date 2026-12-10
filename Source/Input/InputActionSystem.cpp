@@ -124,6 +124,7 @@ void InputActionSystem::PollOncePerFrame(bool acceptLocalInput)
     if (!acceptLocalInput) {
         previousRawKeysDown_.clear();
         recentKeyDownEvents_.clear();
+        ApplyInjected();
         return;
     }
 
@@ -194,6 +195,16 @@ void InputActionSystem::PollOncePerFrame(bool acceptLocalInput)
             }
         }
         if (matched) break;
+    }
+    ApplyInjected();
+}
+
+void InputActionSystem::ApplyInjected()
+{
+    for (const auto& [name, value] : injected_) {
+        auto& state = current_[name];
+        state.valuePerMille = juce::jmax(state.valuePerMille, juce::jlimit(0, 1000, value));
+        state.active = state.active || state.valuePerMille > 0;
     }
 }
 

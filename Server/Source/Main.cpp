@@ -1,4 +1,6 @@
 #include <JuceHeader.h>
+#include "Steam/SteamBridgeImpl.h"
+#include "Steam/SteamConfig.h"
 
 #include <algorithm>
 #include <cmath>
@@ -13,6 +15,11 @@
 #include "Gameplay/WorldSession.h"
 #include "GameplayProcess.h"
 #include "Deployment/ClientLaunch.h"
+#include "Runtime/GameDataRuntime.h"
+#include "Hosting/LocalServerHost.h"
+
+#include <cstdio>
+#include <filesystem>
 
 #include <creation/assets/ProjectWorkspaceService.h>
 #include <creation/suite/SuiteSettings.h>
@@ -80,12 +87,63 @@ bool OpenAuthoredGame(const ServerConfig& config, ce::runtime::RuntimeGameSource
     return true;
 }
 
+// The game's resources and game document, read-only, for game data. Opens the project a second time (cheap, read-only).
+bool OpenProjectResources(const ServerConfig& config, ce::assets::GameResources& resources,
+                          ce::project::GameDocumentInfo& game, juce::String& storeRoot, juce::String& error)
+{
+    creation::suite::SuiteSettingsStore settingsStore;
+    const auto settings = settingsStore.load(error);
+    creation::assets::ProjectSession session;
+    if (!creation::assets::ProjectWorkspaceService::openProject(settings, config.projectId, session, error)) return false;
+    juce::Array<ce::project::GameDocumentInfo> games;
+    if (!ce::project::EngineGameDocumentStore::loadGames(session, games, error)) return false;
+    const auto* found = config.gameId.isEmpty() ? (games.isEmpty() ? nullptr : &games.getReference(0)) : FindDocument(games, config.gameId);
+    if (found == nullptr) { error = "The requested Engine game was not found."; return false; }
+    game = *found;
+    resources = ce::assets::ProjectResources(std::move(session));
+    storeRoot = creation::suite::getCacheDirectory(settings).getChildFile("EngineData")
+                    .getChildFile(config.projectId).getChildFile(game.id).getFullPathName();
+    return true;
+}
+
+// --status-file (Source/Hosting/LocalServerHost.h): a host that launched this server reads its state, port and heartbeat from
+// here. Any exit that did not publish a final state is reported as failed, with the details in the log.
+struct HostedStatus {
+    ce::hosting::ServerStatusWriter writer;
+    juce::String world;
+    int port = 0;
+    bool finished = false;
+    void Publish(ce::hosting::ServerState state, std::int64_t tick, const juce::String& error = {})
+    {
+        writer.Publish(state, port, world, tick, error);
+        finished = state == ce::hosting::ServerState::stopped || state == ce::hosting::ServerState::failed;
+    }
+    ~HostedStatus()
+    {
+        if (!finished) writer.Publish(ce::hosting::ServerState::failed, port, world, 0, "The server exited with an error. See its log.");
+    }
+};
+
 } // namespace
 
 int main(int argc, char* argv[]) {
     juce::ScopedJuceInitialiser_GUI juceInit; // pulls in message loop/timer plumbing engine_core relies on.
 
     const juce::ArgumentList args(argc, argv);
+    // --log-file: a detached, hosted server has no console. Send standard output and error to the host's log.
+    if (const auto logPath = GameplayOption(args, "--log-file"); logPath.isNotEmpty()) {
+        const auto log = juce::File::getCurrentWorkingDirectory().getChildFile(logPath);
+        log.getParentDirectory().createDirectory();
+        if (std::freopen(log.getFullPathName().toRawUTF8(), "a", stdout) == nullptr
+            || std::freopen(log.getFullPathName().toRawUTF8(), "a", stderr) == nullptr)
+            return 2;
+        std::setvbuf(stdout, nullptr, _IOLBF, 4096);
+    }
+    const auto statusPath = GameplayOption(args, "--status-file");
+    HostedStatus hosted{ce::hosting::ServerStatusWriter(statusPath.isEmpty() ? juce::File{}
+        : juce::File::getCurrentWorkingDirectory().getChildFile(statusPath))};
+    hosted.world = GameplayOption(args, "--world");
+    hosted.Publish(ce::hosting::ServerState::starting, 0);
     namespace deploy=ce::deployment;
     const auto explicitPackage=GameplayOption(args,"--package");
     const auto beside=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
@@ -136,10 +194,21 @@ int main(int argc, char* argv[]) {
     ce::physics::PhysicsWorld physics;
     physics.AttachToWorld(world);
     ce::frust::EngineFrustHost frustHost(world, true);
+    // --session-params <file>: game-defined starting parameters (a JSON object), read by FRust through engine_session_*.
+    if (const auto parametersPath = GameplayOption(args, "--session-params"); parametersPath.isNotEmpty()) {
+        const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(parametersPath);
+        if (!file.existsAsFile() || file.getSize() > 64 * 1024 || !frustHost.setSessionParameters(file.loadFileAsString().toStdString())) {
+            std::cerr << "[server] --session-params must name a JSON object file of at most 64 KiB." << std::endl;
+            return 2;
+        }
+    }
+    // Application-scope game data (player profiles, cross-save rosters) is opened with the game's other databases below, under
+    // the game data store root's application/ folder, independent of the worlds this server runs (GameData/GameDataHost.h).
     const float stepDt = config.dt >= 0.0f ? config.dt : static_cast<float>(1.0 / config.tickRateHz);
     ce::runtime::RuntimeWorldRunner worldRuntime(world, physics, frustHost, stepDt);
 
     juce::String loadError;
+    ce::runtime::GameDataRuntime gameData;
     std::unique_ptr<ce::gameplay::GameplayStore> store;
     std::unique_ptr<ce::gameplay::WorldSession> authority;
     if (worldId.isNotEmpty()) {
@@ -157,6 +226,65 @@ int main(int argc, char* argv[]) {
             storePath=directory.getFullPathName();
         }
         ce::gameplay::StoreSettings storage{worldId,provider,storePath,interval.isEmpty() ? 30 : interval.getIntValue()};
+        {
+            // Game-defined databases: authored ones from the project or package, runtime ones in this world's checkpoint.
+            ce::assets::GameResources resources;
+            ce::project::GameDocumentInfo game;
+            juce::String projectId, gameStore;
+            if (package) {
+                resources=package->resources;
+                game=package->game;
+                projectId=package->profile.applicationId;
+                gameStore=dataDirectory.getChildFile("gamedata").getFullPathName();
+            } else if (fixturePath.isNotEmpty() && storePath.isNotEmpty() && juce::File::getCurrentWorkingDirectory().getChildFile(fixturePath).getChildFile("data").isDirectory()) {
+                // A development fixture's game data: <fixture>/data/<database>/{schema,data}.json stand for the game's project files.
+                const auto root=juce::File::getCurrentWorkingDirectory().getChildFile(fixturePath);
+                game.id="gameplay-fixture";
+                projectId="gameplay-fixture";
+                const auto prefix=game.assetRoot();
+                const auto local=[root,prefix](const juce::String& path) {
+                    return path.startsWith(prefix) ? root.getChildFile(path.substring(prefix.length())) : juce::File{};
+                };
+                resources.read=[local](const juce::String& path,juce::MemoryBlock& data) {
+                    const auto file=local(path);
+                    return file!=juce::File{} && file.existsAsFile() && file.loadFileAsData(data);
+                };
+                resources.entries=[root,prefix] {
+                    juce::StringArray names;
+                    for (const auto& file : root.getChildFile("data").findChildFiles(juce::File::findFiles,true))
+                        names.add(prefix+file.getRelativePathFrom(root).replaceCharacter('\\','/'));
+                    return names;
+                };
+                gameStore=juce::File::getCurrentWorkingDirectory().getChildFile(storePath).getChildFile("gamedata").getFullPathName();
+            } else if (config.projectId.isNotEmpty()) {
+                projectId=config.projectId;
+                if (!OpenProjectResources(config,resources,game,gameStore,loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+            }
+            if (resources) {
+                gameData=ce::runtime::OpenGameData(std::make_shared<ce::runtime::ResourcesGameDataVfs>(resources),projectId,game,
+                                                   gameStore,provider,false,loadError);
+                if (!gameData) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+                storage.gameData=gameData.runtime;
+                frustHost.setDataBridge(gameData.bridge);
+            }
+            if (resources) {
+                // A game that enables the Steam plugin gets the dedicated-server Steam interface (ticket validation); the plugin starts it.
+                ce::steam::Config steamConfig;
+                std::string steamError;
+                const auto resourcesCopy=resources;
+                if (ce::steam::LoadRuntimeConfig([resourcesCopy](const std::string& path,std::string& text) {
+                        juce::MemoryBlock block;
+                        if (!resourcesCopy.read(juce::String::fromUTF8(path.c_str()),block)) return false;
+                        text.assign(static_cast<const char*>(block.getData()),block.getSize());
+                        return true;
+                    },game.codeRoot().toStdString(),steamConfig,steamError)) {
+                    auto settings=steamConfig.RuntimeSettings();
+                    if (const auto sdk=juce::SystemStats::getEnvironmentVariable("DJEHUTI_STEAM_SDK",{}); sdk.isNotEmpty()) settings.sdkPath=sdk.toStdString();
+                    ce::steam::Runtime::Instance().Configure(settings);
+                    frustHost.setSteamBridge(ce::steam::MakeSteamBridge());
+                }
+            }
+        }
         store = std::make_unique<ce::gameplay::GameplayStore>(std::move(storage));
         if (!store->Open(loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
         ce::gameplay::SessionPolicy policy;
@@ -246,12 +374,37 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    if (local) return RunLocalGameplayProbe(*authority, args, config.ticks);
+    if (local) { hosted.finished = true; return RunLocalGameplayProbe(*authority, args, config.ticks); }
     if (remote) std::cout << "Gameplay UDP port " << authority->Port() << std::endl;
+    hosted.world = worldId;
+    if (remote) hosted.port = authority->Port();
+    hosted.Publish(ce::hosting::ServerState::running, world.CurrentTick());
+    // The final state a host sees: stopping while the world checkpoints, then stopped or failed.
+    const auto finish = [&](bool stopped) {
+        hosted.Publish(stopped ? ce::hosting::ServerState::stopped : ce::hosting::ServerState::failed, world.CurrentTick(),
+                       stopped ? juce::String{} : (loadError.isNotEmpty() ? loadError : juce::String("The world could not be stopped cleanly.")));
+        return stopped ? 0 : 2;
+    };
+    const auto stopHosted = [&] {
+        hosted.Publish(ce::hosting::ServerState::stopping, world.CurrentTick());
+        // How long the stop took and where (the final checkpoint's phases), so shutdown cost can be seen from the console.
+        const auto began = juce::Time::getMillisecondCounterHiRes();
+        const bool stopped = stop();
+        std::cout << "[server] stop took " << juce::roundToInt(juce::Time::getMillisecondCounterHiRes() - began) << " ms";
+        if (authority) {
+            const auto timing = authority->Diagnostics().getProperty("checkpointMillis", {});
+            std::cout << "; last checkpoint " << juce::roundToInt(static_cast<double>(timing.getProperty("total", 0.0))) << " ms (snapshot "
+                      << juce::roundToInt(static_cast<double>(timing.getProperty("snapshot", 0.0))) << ", regions "
+                      << juce::roundToInt(static_cast<double>(timing.getProperty("regions", 0.0))) << ", commit "
+                      << juce::roundToInt(static_cast<double>(timing.getProperty("commit", 0.0))) << ")";
+        }
+        std::cout << std::endl;
+        return finish(stopped);
+    };
     if (config.ticks >= 0) {
         for (int i = 0; i < config.ticks; ++i) { if (authority) authority->Pump(); tick(); }
         std::cout << "[server] completed " << world.CurrentTick() << " ticks" << std::endl;
-        return stop() ? 0 : 2;
+        return stopHosted();
     }
 
     if (developerSettings.enabled) {
@@ -285,15 +438,17 @@ int main(int argc, char* argv[]) {
         try {
             auto mount = store ? store->InspectableMount() : MakeTestMount(developerSettings);
             DeveloperApi api(std::move(developerSettings), "server", JUCE_APPLICATION_VERSION_STRING, runtime, std::move(mount));
+            if (gameData) api.SetGameData([host = gameData.host] { return host; });
             const auto port = api.Start();
             std::cout << "Developer API http://127.0.0.1:" << port << std::endl;
             while (!stopping()) {
                 api.PumpOwner();
                 if (authority) authority->Pump();
                 if (phase == Phase::running) tick();
+                hosted.writer.Heartbeat(hosted.port, hosted.world, world.CurrentTick());
                 juce::Thread::sleep(tickIntervalMs);
             }
-            return stop() ? 0 : 2;
+            return stopHosted();
         } catch (const Failure& failure) {
             std::cerr << "[server] " << failure.message << std::endl;
             return 2;
@@ -312,7 +467,8 @@ int main(int argc, char* argv[]) {
             const auto uptimeSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;
             std::cout << "[server] tick=" << world.CurrentTick() << " uptime=" << uptimeSeconds << "s" << std::endl;
         }
+        hosted.writer.Heartbeat(hosted.port, hosted.world, world.CurrentTick());
         juce::Thread::sleep(tickIntervalMs);
     }
-    return stop() ? 0 : 2;
+    return stopHosted();
 }

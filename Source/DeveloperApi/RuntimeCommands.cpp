@@ -23,6 +23,19 @@ bool RuntimeCommands::InjectVr(const Value& command) const
     if (!operations_.injectVr) Reject("unsupported","This runtime has no simulated VR input.",409);
     return operations_.injectVr(command);
 }
+Value RuntimeCommands::Client(RuntimeAction action, const Value& arguments) const
+{
+    if (!operations_.openClient) Reject("unsupported","This runtime has no game client windows.",409);
+    switch (action) {
+    case RuntimeAction::clientOpen: return operations_.openClient(arguments);
+    case RuntimeAction::clientClose: return Object({{"closed",operations_.closeClients()}});
+    case RuntimeAction::clientInspect: return operations_.inspectClient();
+    case RuntimeAction::clientInput: return Object({{"handled",operations_.injectClient(arguments)}});
+    case RuntimeAction::clientCapture: return operations_.captureClient();
+    default: Reject("unsupported","Not a game client command.",400);
+    }
+    return {};
+}
 
 Value RuntimeCommands::Inspect() const
 {

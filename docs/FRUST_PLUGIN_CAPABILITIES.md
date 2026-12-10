@@ -17,8 +17,7 @@ capabilities registered by `EngineFrustHost`.
 | `engine_terrain_raycast` | `(ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, max_distance: f64) -> f64` | Distance along the direction to the authored terrain, or -1. |
 | `engine_terrain_height` | `(x: f64, z: f64) -> f64` | Surface height of the authored terrain above (x, z), or -1e30. |
 | `engine_lod_level` | `(distance: f64, base_distance: f64, levels: i64, hysteresis: f64, current: i64) -> i64` | The terrain level of detail (0 = finest) for a chunk `distance` metres from the viewer; `current` (or -1) is kept inside the hysteresis band. Pure, exact at any absolute distance. See [INSTANCING_AND_LOD.md](INSTANCING_AND_LOD.md). |
-| `engine_lod_skirt_faces` | `(level: i64, xm: i64, xp: i64, ym: i64, yp: i64, zm: i64, zp: i64) -> i64` | The `skirt_faces` mask for a chunk at `level` given its six neighbours' levels (-1 where nothing is loaded): the faces that border a different level. |
-| `engine_lod_skirt_depth` | `(base_spacing: f64, level: i64, xm: i64, xp: i64, ym: i64, yp: i64, zm: i64, zp: i64) -> f64` | The `skirt_depth` for the same chunk: 1.5 times the coarsest differing neighbour's spacing. |
+| `engine_lod_seams` | `(level: i64, neighbours: Vector<i64>) -> i64` | The packed `seams` for a chunk at `level`, from 18 neighbour levels (-1 where nothing is loaded): the six face neighbours (-x +x -y +y -z +z), then the twelve edge neighbours (edge e runs along axis e / 4, at the low or high side of the first other axis (bit 0) and of the second (bit 1)). -1 on bad input. Pass it to `engine_field_mesh` / `engine_job_field_mesh` so chunks of different levels meet watertight.
 | `engine_body_define` | `(id: i64, x: f64, y: f64, z: f64, extent: f64, gravity: f64) -> bool` | Defines a spatial body (a planet or moon) by centre, radius and surface gravity in m/s². Zones on it take its gravity. Define bodies before content that stands on them. |
 | `engine_body_at` | `(x: f64, y: f64, z: f64) -> i64` | Returns the id of the body whose influence contains the absolute position, or `-1`. |
 | `engine_active_game_id` | `() -> String` | Returns the active Game ID. |
@@ -56,3 +55,33 @@ finding a transform-bearing entity and moving it as simulation events arrive.
 
 The capability layer is intentionally incremental. A plugin gains only the
 Engine functions it names in its manifest and the host has elected to supply.
+
+## Game plugins: one host for local and remote play
+
+A game's plugins are `<code root>plugins/<name>.plugin.json` plus a `.frust` module (see `Source/Plugins/GamePlugins.{h,cpp}`).
+They are project files: editing, adding or deleting them changes the game without rebuilding the Engine.
+
+| Concern | Where | Notes |
+| --- | --- | --- |
+| Discovery, manifest, capability validation | `plugins::Catalog::Discover` | Every `extern fn` must be a declared capability, and each capability must be allowed on the plugin's side (server, client or shared). Loading refuses a plugin that breaks this, naming it. |
+| Server and shared plugins | `RuntimeWorldRunner::LoadPlugins` on the authority's `EngineFrustHost` | Hooks: `on_tick` and the gameplay events (`on_world_started`, `on_player_joined`, ...). |
+| Client and shared plugins | `gameplay::ClientPresentation` | Hooks: `on_client_baseline`, `on_client_frame`. |
+| Unload | `ClientPresentation::Stop`, `EngineFrustHost::unloadObjectBehaviors` | Unloads each module through the FRust runtime (its `on_unload` runs), destroys decor, stops audio and sequences. |
+
+A client plugin may call `engine_client_leave_game() -> bool` to take its player out of the game, for an exit a game builds into its world (a portal, a door) instead of a menu. The host does it after the plugin call returns: Run Client in the editor closes the game window, the Player closes its game window as its close button would, and a remote game window quits. It returns false where the host offers no way out. The server cannot call it: an authoritative plugin publishes a value, and the client plugin that reads it decides.
+
+`ClientPresentation` is the only client plugin host. A remote client (`RemoteGameWindow`) and local play (`GameClientContent`, which
+the Player and Play in Editor use) both own one and drive it the same way: `Start` with the game's content, `Baseline` when the
+world is (re)established, `Frame` every presented frame, `Stop` when the session ends. Local play also calls `Baseline` after a
+scene transition, as a remote client does after a resynchronisation. Its state appears in `runtime.inspect` under `presentation`
+(remote: the client snapshot; local: `local.presentation`): `active`, `plugins`, `decor`, `faults`, `voices`, `sequence`, `environment`.
+
+Local play previously ran no client plugins; that was an Engine deficiency, not something a game could work around.
+
+Known limitations: local play's client decor lives in the same world as the local authority (no instance id, so it is not selectable
+or persisted); the fixture-only local mode (no authority) does not run client plugins; the plugin discovery smoke test
+(`CreationEngineGamePluginsSmoke`) currently fails to link (zlib symbols missing from its link line), independent of this change.
+
+## Managing a game's plugin files from the Developer API
+
+`project.code.list`, `project.code.read`, `project.code.write` and `project.code.remove` (editor, with a game open) work on the open game's code files (`plugins/`, `audio/`, `cinematics/`), with paths relative to the code root. Writes and removals go to the project in the VFS and take effect the next time the game starts, so a plugin can be added, changed or removed with no Engine rebuild.

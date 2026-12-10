@@ -14,6 +14,8 @@ uniform mat4 uModel;
 // supplies the attribute (locations 7 to 10) only for a draw that sets this.
 uniform int uInstanced;
 layout(location = 7) in mat4 aInstanceModel;
+// Per-vertex colour (linear RGBA, white when the mesh has none): multiplies the base colour and opacity.
+layout(location = 11) in vec4 aColor;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat3 uNormalMatrix;
@@ -23,6 +25,7 @@ uniform float uTime;
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUV;
+out vec4 vColor;
 
 // Tells the compiled material text it is running in the vertex stage, where screen-space derivatives do not exist.
 #define CE_VERTEX_STAGE
@@ -84,5 +87,6 @@ void main() {
     vWorldPos = worldPos.xyz;
     vNormal = worldNormal;
     vUV = aUV;
+    vColor = aColor;
     gl_Position = uProjection * uView * worldPos;
 }

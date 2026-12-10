@@ -100,6 +100,11 @@ public:
     // every attached Pod (Input Combo Events plan).
     [[nodiscard]] const juce::StringArray& FiredCombos() const { return firedCombos_; }
 
+    // Developer automation (Developer API game.client.input): actions held as if their bindings were down, value in
+    // per mille, merged into every poll until replaced. They apply whether or not the window has the keyboard, so a
+    // running game can be driven and measured without the operator's own mouse or keyboard. Empty map: none held.
+    void SetInjectedActions(std::unordered_map<juce::String, int> perMille) { injected_ = std::move(perMille); }
+
     // Direct read/write access for InputBindingsPanel, which edits the
     // live set in place; Save persists it via InputBindingDocumentStore,
     // a reload (LoadForGame) discards unsaved edits.
@@ -127,5 +132,7 @@ private:
     std::vector<RawKeyEvent> recentKeyDownEvents_;
     std::unordered_map<int, bool> previousRawKeysDown_;
     juce::StringArray firedCombos_;
+    std::unordered_map<juce::String, int> injected_;
+    void ApplyInjected();
 };
 } // namespace ce::input

@@ -4,6 +4,7 @@
 #include "Physics/PhysicsComponents.h"
 #include "Physics/PhysicsWorld.h"
 #include "Scene/Components.h"
+#include "Scene/EngineSceneSerializer.h"
 
 #include <algorithm>
 #include <cmath>
@@ -108,6 +109,14 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         zones_.SetMoveHook([this](engine::World& w, entt::entity e, std::uint32_t from, std::uint32_t to, const engine::FrameShift& shift) {
             return physics_.MoveEntityToZone(w, e, from, to, shift);
         });
+        // Radial gravity: up at any point of a zone that stands on a spatial body is away from the body's centre there.
+        physics_.SetUpField([this](std::uint32_t zone, engine::Vec3 local, engine::Vec3& up) {
+            const auto* body = zones_.BodyOfZone(zone);
+            if (body == nullptr) return false;
+            const auto& frame = zones_.FrameOf(zone);
+            up = frame.ToLocalDirection(body->UpAt(frame.ToWorldPoint(local)));
+            return true;
+        });
     }
     frust_.setZoneBindings({
         [this](std::int64_t id, double x, double y, double z, double extent, double gravity) {
@@ -167,6 +176,17 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
             return std::any_of(clients_.begin(), clients_.end(), [&](const auto& entry) {
                 return entry.first != 0 && entry.second.identity.playerId == juce::String(player);
             });
+        },
+        [this](const std::string& player, double x, double y, double z) {
+            const auto found = players_.find(juce::String(player));
+            if (found == players_.end() || found->second.entityId.isEmpty()) return false;
+            std::int64_t body = -1;
+            {
+                std::lock_guard lock(world_.RegistryMutex());
+                body = Handle(Find(world_.Registry(), found->second.entityId));
+            }
+            return body >= 0 && physics_.TeleportWithClearance(world_, body,
+                {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)});
         }
     });
     frust_.setKeyedBindings({
@@ -213,6 +233,7 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         spatial_ = std::make_unique<SpatialWorld>(world_, physics_, zones_, store_, policy_.spatial);
     BindSpatial();
     BindTerrain();
+    BindEvents();
 }
 
 WorldSession::~WorldSession()
@@ -223,6 +244,7 @@ WorldSession::~WorldSession()
     frust_.setArgumentBindings({});
     frust_.setSpatialBindings({});
     frust_.setTerrainBindings({});
+    frust_.setEventBindings({});
 }
 
 const Argument* WorldSession::CurrentArgument(std::int64_t index) const
@@ -353,6 +375,12 @@ bool WorldSession::Stop()
     }
     transport_.Flush();
     clients_.clear();
+    frust_.cancelGameJobs();
+    fieldJobs_.clear();
+    geometryRequested_.clear();
+    held_.clear();
+    cellWires_.clear();
+    scene::EngineSceneSerializer::releaseReplicationEncodings();
     runner_.Stop();
     if (spatial_) spatial_->Reset();
     terrain_.reset();
@@ -364,13 +392,24 @@ bool WorldSession::Stop()
 bool WorldSession::CheckpointNow()
 {
     if (!runner_.IsPlaying()) return false;
+    const auto began = Clock::now();
+    const auto since = [](Clock::time_point from) { return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); };
     AssignIdentities();
     ce::gameplay::Checkpoint checkpoint{runner_.Game().id, runner_.Scene().id, world_.CurrentTick(),
-        Snapshot(), players_, persistent_, {}};
+        Snapshot(scene::SceneWriteMode::persistent), players_, persistent_, {}};
+    CheckpointTiming timing;
+    timing.snapshot = since(began);
     error_.clear();
     TakeKeyedForCheckpoint(checkpoint);
+    const auto regionsBegan = Clock::now();
     if (spatial_ && !spatial_->PrepareCheckpoint(checkpoint.state, checkpoint.regions, error_)) return false;
+    timing.regions = since(regionsBegan);
+    const auto commitBegan = Clock::now();
     if (!store_.Commit(checkpoint, error_)) return false;
+    timing.commit = since(commitBegan);
+    timing.total = since(began);
+    timing.slowest = std::max(checkpointTiming_.slowest, timing.total);
+    checkpointTiming_ = timing;
     for (const auto& [key, array] : checkpoint.keyed) dirtyKeyed_.erase(key);
     for (const auto& key : checkpoint.erased) erasedKeyed_.erase(key);
     if (spatial_) spatial_->CheckpointCommitted(checkpoint.regions);
@@ -687,6 +726,52 @@ void WorldSession::Dispatch(const char* event, const juce::String& player, const
     frust_.gameplayEvent(Handle(handle), event, static_cast<std::int64_t>(world_.CurrentTick()));
 }
 
+std::set<std::int64_t> WorldSession::RequestGeometry()
+{
+    struct Missing { juce::String id; double distance; engine::DVec3 position; };
+    std::vector<Missing> missing;
+    std::vector<std::pair<std::int64_t, engine::DVec3>> characters;
+    const auto tick = world_.CurrentTick();
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        const auto& registry = world_.Registry();
+        for (const auto& input : characterInputs_) {
+            const auto entity = static_cast<entt::entity>(static_cast<std::uint32_t>(input.handle));
+            if (registry.valid(entity)) characters.emplace_back(input.handle, engine::ZoneManager::PositionOf(zones_, registry, entity));
+        }
+        const auto view = registry.view<const scene::ReconstructibleGeometry, const scene::InstanceId>();
+        for (const auto entity : view) {
+            if (view.get<const scene::ReconstructibleGeometry>(entity).ready) continue;
+            const auto position = engine::ZoneManager::PositionOf(zones_, registry, entity);
+            double nearest = std::numeric_limits<double>::max();
+            for (const auto& [handle, at] : characters) { (void)handle; nearest = std::min(nearest, engine::Length(position - at)); }
+            missing.push_back({view.get<const scene::InstanceId>(entity).value, nearest, position});
+        }
+    }
+    geometryPending_ = missing.size();
+    // Requests for entities that are no longer waiting are forgotten.
+    for (auto it = geometryRequested_.begin(); it != geometryRequested_.end();)
+        it = std::any_of(missing.begin(), missing.end(), [&](const Missing& m) { return m.id == it->first; }) ? std::next(it) : geometryRequested_.erase(it);
+    std::set<std::int64_t> held;
+    for (const auto& [handle, at] : characters)
+        for (const auto& entry : missing)
+            if (engine::Length(entry.position - at) <= policy_.geometryHoldRadius) { held.insert(handle); break; }
+    std::sort(missing.begin(), missing.end(), [](const Missing& a, const Missing& b) { return a.distance < b.distance; });
+    int budget = std::max(0, policy_.geometryRequestsPerTick);
+    for (const auto& entry : missing) {
+        if (budget == 0) break;
+        if (fieldJobs_.contains(entry.id)) continue; // its geometry is being built
+        const auto asked = geometryRequested_.find(entry.id);
+        if (asked != geometryRequested_.end() && tick - asked->second < static_cast<std::uint64_t>(std::max(1, policy_.geometryRetryTicks)))
+            continue;
+        geometryRequested_[entry.id] = tick;
+        ++geometryRequests_;
+        --budget;
+        Dispatch("on_geometry_needed", {}, entry.id, {}, entry.id);
+    }
+    return held;
+}
+
 void WorldSession::BindPlayers()
 {
     const auto slots = FindSlots(world_);
@@ -949,9 +1034,14 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
 {
     if (!runner_.IsPlaying()) return;
     const auto started = Clock::now();
+    auto phase = started;
     ApplyInputs();
+    held_ = RequestGeometry();
+    heldTicks_ += held_.size();
+    TimePhase(phaseGeometry, phase);
     runner_.Tick({[&](float dt) {
         for (const auto& input : characterInputs_) {
+            if (held_.contains(input.handle)) continue; // the ground it stands on is not rebuilt yet
             physics_.UpdateCharacter(world_, input.handle, input.x, input.z, input.jump, dt);
             if (policy_.presentCharacter) policy_.presentCharacter(input.handle, input.x, input.z, dt);
         }
@@ -993,16 +1083,29 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         }
         return true;
     }});
+    TimePhase(phaseSimulate, phase);
     UpdateSpatial();
+    TimePhase(phaseSpatial, phase);
     if (world_.CurrentTick() - lastCheckpointTick_ >= static_cast<std::uint64_t>(store_.Settings().checkpointTicks))
         CheckpointNow();
+    TimePhase(phaseCheckpoint, phase);
     Publish();
     transport_.Flush();
+    TimePhase(phasePublish, phase);
     const auto micros = static_cast<std::uint64_t>(
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
     ++tickCount_;
     totalTickMicros_ += micros;
     maxTickMicros_ = std::max(maxTickMicros_, micros);
+}
+
+void WorldSession::TimePhase(TickPhase phase, Clock::time_point& from)
+{
+    const auto now = Clock::now();
+    const auto micros = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(now - from).count());
+    phaseMaxMicros_[phase] = std::max(phaseMaxMicros_[phase], micros);
+    phaseTotalMicros_[phase] += micros;
+    from = now;
 }
 
 bool WorldSession::Send(ConnectionId id, Lane lane, const Message& message)
@@ -1028,15 +1131,53 @@ Message WorldSession::Diagnostics() const
     const auto count = [](std::uint64_t value) { return juce::String(static_cast<juce::uint64>(value)); };
     const auto transport = transport_.GetMetrics();
     juce::Array<Message> clients;
+    const auto vector = [](engine::DVec3 v) { return Message(juce::Array<juce::var>{v.x, v.y, v.z}); };
     for (const auto& [id, client] : clients_) {
         const auto player = players_.find(client.identity.playerId);
-        clients.add(Object({{"connection", count(id)}, {"player", client.identity.playerId},
+        auto row = Object({{"connection", count(id)}, {"player", client.identity.playerId},
             {"entity", player == players_.end() ? juce::String{} : player->second.entityId},
-            {"state", client.closeRequested ? "closing" : client.identity.playerId.isEmpty() ? "admission" : "active"}}));
+            {"state", client.closeRequested ? "closing" : client.identity.playerId.isEmpty() ? "admission" : "active"}});
+        // The zone the player's entity is simulated in: its frame (origin, up) and the gravity acting on the player. On a
+        // spatial body gravity should point at the body's centre; `alignment` is the dot product of the player's effective up
+        // and the body's up at the player (1 when they agree), `frameAlignment` the same for the zone frame's up.
+        if (player != players_.end() && player->second.entityId.isNotEmpty()) {
+            std::lock_guard lock(world_.RegistryMutex());
+            const auto& registry = world_.Registry();
+            const auto entity = Find(registry, player->second.entityId);
+            if (entity != entt::null) {
+                const auto* member = registry.try_get<engine::ZoneMember>(entity);
+                const std::uint32_t zone = member != nullptr ? member->zone : 0;
+                const auto& frame = zones_.FrameOf(zone);
+                const auto frameUp = frame.rotation.Rotate({0.0, 1.0, 0.0});
+                const auto* transform = registry.try_get<engine::Transform>(entity);
+                const auto localUp = physics_.UpAt(zone, transform != nullptr ? transform->position : engine::Vec3{});
+                const auto up = engine::Normalize(frame.ToWorldDirection(localUp));
+                const auto gravity = static_cast<double>(physics_.ZoneGravity(zone));
+                const auto absolute = engine::ZoneManager::PositionOf(zones_, registry, entity);
+                const auto* body = zones_.BodyOfZone(zone);
+                Put(row, "zone", static_cast<int>(zone));
+                Put(row, "held", held_.contains(client.character));
+                Put(row, "cells", Object({{"held", static_cast<int>(client.sentCells.size())},
+                    {"lastSent", static_cast<int>(client.lastCellsSent)}, {"lastKept", static_cast<int>(client.lastCellsKept)}}));
+                Put(row, "absolute", vector(absolute));
+                Put(row, "frameOrigin", vector(frame.origin));
+                Put(row, "frameUp", vector(frameUp));
+                Put(row, "gravity", vector(up * -gravity));
+                Put(row, "body", body != nullptr ? juce::var(static_cast<juce::int64>(body->id)) : juce::var(-1));
+                if (body != nullptr) {
+                    Put(row, "alignment", engine::Dot(up, body->UpAt(absolute)));
+                    Put(row, "frameAlignment", engine::Dot(frameUp, body->UpAt(absolute)));
+                }
+            }
+        }
+        clients.add(row);
     }
     auto diagnostics = Object({{"worldId", store_.Settings().worldId}, {"port", Port()}, {"clients", Message(std::move(clients))},
         {"provider", store_.Settings().provider}, {"revision", count(store_.Revision())}, {"checkpoints", count(checkpoints_)},
+        {"checkpointMillis", Object({{"snapshot", checkpointTiming_.snapshot}, {"regions", checkpointTiming_.regions},
+                                     {"commit", checkpointTiming_.commit}, {"total", checkpointTiming_.total}, {"slowest", checkpointTiming_.slowest}})},
         {"rejected", count(rejected_)}, {"syncFailures", count(syncFailures_)}, {"error", error_},
+        {"eventsSent", count(eventsSent_)}, {"eventsRefused", count(eventsRefused_)}, {"eventsDropped", count(eventsDropped_)},
         {"sentPackets", count(transport.sentPackets)}, {"receivedPackets", count(transport.receivedPackets)},
         {"sentBytes", count(transport.sentBytes)}, {"receivedBytes", count(transport.receivedBytes)},
         {"droppedPackets", count(transport.droppedPackets)}, {"cappedPumps", count(transport.cappedPumps)},
@@ -1048,6 +1189,24 @@ Message WorldSession::Diagnostics() const
         {"queued", static_cast<int>(jobs.queued)}, {"running", static_cast<int>(jobs.running)},
         {"meanRunMicros", static_cast<juce::int64>(jobs.meanRunMicros)}, {"maxRunMicros", static_cast<juce::int64>(jobs.maxRunMicros)},
         {"fieldError", fieldError_}}));
+    Put(diagnostics, "reconstruction", Object({{"pending", static_cast<int>(geometryPending_)},
+        {"outstandingJobs", static_cast<int>(fieldJobs_.size())}, {"requests", count(geometryRequests_)},
+        {"staleResults", count(staleFieldResults_)}, {"undeliveredResults", count(undeliveredFieldResults_)},
+        {"heldCharacterTicks", count(heldTicks_)}}));
+    Put(diagnostics, "spatialSync", Object({{"synchronizations", count(spatialSyncs_)}, {"cellsSent", count(spatialCellsSent_)},
+        {"cellsKept", count(spatialCellsKept_)}, {"snapshotMaxMicros", count(snapshotMaxMicros_)},
+        {"synchronizationMaxMicros", count(baselineMaxMicros_)}}));
+    {
+        static constexpr const char* names[] = {"geometry", "simulate", "spatial", "checkpoint", "publish"};
+        auto phases = Object();
+        for (int i = 0; i < tickPhases; ++i)
+            Put(phases, names[i], Object({{"max", count(phaseMaxMicros_[i])}, {"mean", count(tickCount_ == 0 ? 0 : phaseTotalMicros_[i] / tickCount_)}}));
+        Put(diagnostics, "tickPhasesMicros", phases);
+    }
+    const auto game = frust_.jobStats();
+    Put(diagnostics, "gameJobs", Object({{"submitted", count(game.submitted)}, {"delivered", count(game.delivered)},
+        {"refused", count(game.refused)}, {"faulted", count(game.faulted)}, {"cancelled", count(game.cancelled)},
+        {"outstanding", static_cast<int>(game.outstanding)}}));
     return diagnostics;
 }
 } // namespace ce::gameplay

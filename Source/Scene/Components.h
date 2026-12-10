@@ -117,6 +117,10 @@ struct MeshAssetReference {
     // compatibleLatest is separate, not-yet-scoped follow-up work, not
     // silently claimed done by this field's existence alone.
     creation::assets::AssetReferenceMode referenceMode = creation::assets::AssetReferenceMode::exact;
+
+    // A named material (a material graph asset installed by name) this part draws with instead of its asset's own;
+    // empty draws the asset's material. Saved with the scene, so the editor, the Player and every client agree.
+    juce::String materialName;
 };
 
 // Identity and authored behavior remain on the entity rather than inside a

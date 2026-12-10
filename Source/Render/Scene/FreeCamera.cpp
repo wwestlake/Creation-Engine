@@ -5,7 +5,8 @@
 namespace ce {
 
 FreeCamera::FreeCamera(juce::Component& viewport) : viewport_(viewport) {
-    viewport_.addMouseListener(this, false);
+    // Nested too: in a game the Game UI surface lies over the view, and a click on it must still start game look.
+    viewport_.addMouseListener(this, true);
 }
 
 FreeCamera::~FreeCamera() {
@@ -23,6 +24,12 @@ juce::Vector3D<float> FreeCamera::FlatForward() const {
 // JUCE-side: entry only. Nothing here reads mouse position or touches
 // the cursor -- Update() takes over entirely once isLooking_ flips true.
 void FreeCamera::mouseDown(const juce::MouseEvent& event) {
+    if (gameLook_.load(std::memory_order_relaxed) && event.mods.isLeftButtonDown() && !rawMouse_.isCapturing()) {
+        viewport_.grabKeyboardFocus();
+        if (rawMouse_.beginCapture(viewport_)) isLooking_.store(true, std::memory_order_relaxed);
+        return;
+    }
+    if (event.eventComponent != &viewport_) return;   // editor fly look starts only on the view itself
     viewport_.grabKeyboardFocus();
     if (!event.mods.isRightButtonDown()) return;
     if (!rawMouse_.beginCapture(viewport_)) return;
@@ -30,6 +37,7 @@ void FreeCamera::mouseDown(const juce::MouseEvent& event) {
 }
 
 void FreeCamera::mouseUp(const juce::MouseEvent& event) {
+    if (gameLook_.load(std::memory_order_relaxed)) return;
     if (!event.mods.isRightButtonDown()) {
         isLooking_.store(false, std::memory_order_relaxed);
         rawMouse_.endCapture();
@@ -39,7 +47,14 @@ void FreeCamera::mouseUp(const juce::MouseEvent& event) {
 void FreeCamera::Update(float deltaSeconds) {
     const bool flaggedLooking = isLooking_.load(std::memory_order_relaxed);
 
-    if (flaggedLooking && !juce::ModifierKeys::getCurrentModifiersRealtime().isRightButtonDown()) {
+    const bool gameLook = gameLook_.load(std::memory_order_relaxed);
+    if (flaggedLooking && gameLook) {
+        // Game look holds until Escape or until another app takes the foreground.
+        if (!juce::Process::isForegroundProcess() || juce::KeyPress::isKeyCurrentlyDown(juce::KeyPress::escapeKey)) {
+            isLooking_.store(false, std::memory_order_relaxed);
+            rawMouse_.endCapture();
+        }
+    } else if (flaggedLooking && !juce::ModifierKeys::getCurrentModifiersRealtime().isRightButtonDown()) {
         // A release outside the viewport can bypass JUCE's mouseUp. Raw
         // capture is ended asynchronously on the message thread.
         isLooking_.store(false, std::memory_order_relaxed);
@@ -47,16 +62,23 @@ void FreeCamera::Update(float deltaSeconds) {
     }
 
     const bool isLooking = isLooking_.load(std::memory_order_relaxed);
+    const float sensitivity = gameLook ? gameLookRadians_.load(std::memory_order_relaxed) : 0.005f;
     if (isLooking) {
         const auto delta = rawMouse_.consumeDeltas();
-        constexpr float sensitivity = 0.005f;
         yaw_ += delta.x * sensitivity;
         pitch_ = juce::jlimit(-1.5f, 1.5f, pitch_ - delta.y * sensitivity);
+    }
+    {
+        const float injectedX = injectedLookX_.exchange(0.0f, std::memory_order_relaxed);
+        const float injectedY = injectedLookY_.exchange(0.0f, std::memory_order_relaxed);
+        yaw_ += injectedX * sensitivity;
+        pitch_ = juce::jlimit(-1.5f, 1.5f, pitch_ - injectedY * sensitivity);
     }
 
     if (hasDirectedPose_.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(directedPoseMutex_);
         position_ = directedPosition_;
+        if (!directedOrient_) return;
         const auto direction = (directedTarget_ - directedPosition_).normalised();
         yaw_ = std::atan2(direction.x, -direction.z);
         pitch_ = std::asin(juce::jlimit(-1.0f, 1.0f, direction.y));
@@ -137,13 +159,25 @@ void FreeCamera::Update(float deltaSeconds) {
     }
 }
 
+void FreeCamera::SetGameLook(bool enabled, float degreesPerCount) {
+    gameLookRadians_.store(degreesPerCount * 3.14159265f / 180.0f, std::memory_order_relaxed);
+    gameLook_.store(enabled, std::memory_order_relaxed);
+    if (!enabled && isLooking_.exchange(false, std::memory_order_relaxed)) rawMouse_.endCapture();
+}
+
+void FreeCamera::InjectLook(float countsX, float countsY) {
+    injectedLookX_.fetch_add(countsX, std::memory_order_relaxed);
+    injectedLookY_.fetch_add(countsY, std::memory_order_relaxed);
+}
+
 void FreeCamera::SetPossessedFeetPosition(juce::Vector3D<float> feetPosition) {
     std::lock_guard<std::mutex> lock(possessedPositionMutex_);
     possessedFeetPosition_ = feetPosition;
 }
 
-void FreeCamera::SetDirectedPose(juce::Vector3D<float> position, juce::Vector3D<float> target) {
+void FreeCamera::SetDirectedPose(juce::Vector3D<float> position, juce::Vector3D<float> target, bool orient) {
     std::lock_guard<std::mutex> lock(directedPoseMutex_);
+    directedOrient_ = orient;
     directedPosition_ = position;
     directedTarget_ = target;
     hasDirectedPose_.store(true, std::memory_order_release);

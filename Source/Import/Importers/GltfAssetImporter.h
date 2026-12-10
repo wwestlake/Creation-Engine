@@ -1,6 +1,9 @@
 #pragma once
 
+#include "Assets/ProjectContentAssetStore.h"
 #include "Import/AssetImporter.h"
+
+namespace ce { struct LoadedModel; }
 
 namespace ce::import {
 
@@ -19,6 +22,17 @@ public:
     ImportResult Import(const juce::File& sourceFile, ImportContext& context) override;
     ImportResult Reimport(const juce::File& sourceFile, const creation::assets::AssetDescriptor& existingAsset,
                            ImportContext& context) override;
+
+    // Imports a glTF/GLB already in the project VFS (a Djehuti Bridge drop under Imports/), reading
+    // it and the files it names straight from the project with nothing staged on disk. A file whose
+    // asset.extras carries the id of an asset already in the project updates that asset as a new
+    // version instead.
+    ImportResult ImportFromProject(const juce::String& logicalPath, ImportContext& context);
+
+private:
+    ImportResult ImportLoaded(const assets::SourceFile& source, LoadedModel& model, ImportContext& context);
+    ImportResult ReimportLoaded(const assets::SourceFile& source, LoadedModel& model,
+                                const creation::assets::AssetDescriptor& existingAsset, ImportContext& context);
 };
 
 } // namespace ce::import

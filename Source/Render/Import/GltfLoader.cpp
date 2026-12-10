@@ -490,6 +490,12 @@ void ExtractModel(const cgltf_data& data, LoadedModel& outModel, std::vector<Mat
             const cgltf_accessor* uvAccessor = FindAttributeAccessor(primitive, cgltf_attribute_type_texcoord);
             const cgltf_accessor* jointsAccessor = FindAttributeAccessor(primitive, cgltf_attribute_type_joints);
             const cgltf_accessor* weightsAccessor = FindAttributeAccessor(primitive, cgltf_attribute_type_weights);
+            // COLOR_0: float, or normalized unsigned byte/short (read_float converts those), VEC3 or VEC4; linear RGBA.
+            const cgltf_accessor* colorAccessor = nullptr;
+            for (cgltf_size i = 0; i < primitive.attributes_count; ++i)
+                if (primitive.attributes[i].type == cgltf_attribute_type_color && primitive.attributes[i].index == 0)
+                    colorAccessor = primitive.attributes[i].data;
+            const cgltf_size colorComponents = colorAccessor == nullptr ? 0 : cgltf_num_components(colorAccessor->type);
 
             LoadedPrimitive loaded;
             loaded.vertices.resize(positionAccessor->count);
@@ -541,6 +547,13 @@ void ExtractModel(const cgltf_data& data, LoadedModel& outModel, std::vector<Mat
                     vertex.boneWeights[1] = weights[1];
                     vertex.boneWeights[2] = weights[2];
                     vertex.boneWeights[3] = weights[3];
+                }
+
+                if (colorComponents == 3 || colorComponents == 4) {
+                    float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                    cgltf_accessor_read_float(colorAccessor, v, color, colorComponents);
+                    for (int c = 0; c < 4; ++c)
+                        vertex.color[c] = std::isfinite(color[c]) ? juce::jlimit(0.0f, 1.0f, color[c]) : 1.0f;
                 }
             }
 
@@ -616,6 +629,45 @@ void VfsFileRelease(const cgltf_memory_options* memoryOptions, const cgltf_file_
     memoryFree(memoryOptions->user_data, data);
 }
 
+juce::String DecodeUri(const juce::String& uri) {
+    std::string text = uri.toStdString();
+    text.resize(cgltf_decode_uri(text.data()));
+    return juce::String::fromUTF8(text.c_str());
+}
+
+// Every external (non data:) URI the file names, decoded: what a source bundle must carry.
+void CollectExternalFiles(const cgltf_data& data, juce::StringArray& outFiles) {
+    const auto add = [&outFiles](const char* uri) {
+        if (uri == nullptr) return;
+        const juce::String text{ juce::CharPointer_UTF8(uri) };
+        if (text.isEmpty() || text.startsWith("data:")) return;
+        outFiles.addIfNotAlreadyThere(DecodeUri(text));
+    };
+    for (cgltf_size i = 0; i < data.buffers_count; ++i) add(data.buffers[i].uri);
+    for (cgltf_size i = 0; i < data.images_count; ++i) add(data.images[i].uri);
+}
+
+cgltf_result ReaderFileRead(const cgltf_memory_options* memoryOptions, const cgltf_file_options* fileOptions,
+                            const char* path, cgltf_size* size, void** data) {
+    const auto* read = static_cast<const GltfFileReader*>(fileOptions->user_data);
+
+    juce::MemoryBlock block;
+    if (read == nullptr || !(*read)(juce::String(juce::CharPointer_UTF8(path)), block)) {
+        return cgltf_result_file_not_found;
+    }
+
+    void* (*memoryAlloc)(void*, cgltf_size) =
+        memoryOptions->alloc_func ? memoryOptions->alloc_func : &cgltf_default_alloc;
+    void* buffer = memoryAlloc(memoryOptions->user_data, block.getSize());
+    if (buffer == nullptr) {
+        return cgltf_result_out_of_memory;
+    }
+    std::memcpy(buffer, block.getData(), block.getSize());
+    if (size != nullptr) *size = block.getSize();
+    if (data != nullptr) *data = buffer;
+    return cgltf_result_success;
+}
+
 } // namespace
 
 namespace {
@@ -660,6 +712,7 @@ bool LoadGltf(const juce::File& gltfFile, LoadedModel& outModel) {
 
     std::vector<MaterialTextureUris> textureUris;
     ExtractModel(*data, outModel, textureUris);
+    CollectExternalFiles(*data, outModel.externalFiles);
 
     const juce::File baseDir = gltfFile.getParentDirectory();
     for (std::size_t i = 0; i < outModel.materials.size(); ++i) {
@@ -719,6 +772,7 @@ bool LoadGltfFromVfs(creation::assets::VirtualFileSystem& vfs, const juce::Strin
 
     std::vector<MaterialTextureUris> textureUris;
     ExtractModel(*data, outModel, textureUris);
+    CollectExternalFiles(*data, outModel.externalFiles);
 
     // upToLastOccurrenceOf returns the whole input unchanged when the
     // substring isn't found, not empty — wrong for a flat entry name
@@ -739,6 +793,67 @@ bool LoadGltfFromVfs(creation::assets::VirtualFileSystem& vfs, const juce::Strin
     }
 
     ce::diagnostics::EngineLog::Info("GLTF", "VFS loaded " + virtualGltfPath + ": " +
+                                                  juce::String(static_cast<int>(outModel.primitives.size())) +
+                                                  " primitive(s), " +
+                                                  juce::String(static_cast<int>(outModel.materials.size())) +
+                                                  " material(s), " + juce::String(CountMeshBearingNodes(outModel)) +
+                                                  " mesh-bearing node(s) of " +
+                                                  juce::String(static_cast<int>(outModel.nodes.size())) + " total.");
+
+    cgltf_free(data);
+    return true;
+}
+
+bool LoadGltfFromReader(const juce::String& entryName, const GltfFileReader& read, LoadedModel& outModel) {
+    juce::MemoryBlock gltfBytes;
+    if (!read || !read({}, gltfBytes)) {
+        ce::diagnostics::EngineLog::Error("GLTF", "Could not read " + entryName);
+        return false;
+    }
+
+    cgltf_options options{};
+    options.file.read = &ReaderFileRead;
+    options.file.release = &VfsFileRelease;
+    options.file.user_data = const_cast<GltfFileReader*>(&read);
+
+    cgltf_data* data = nullptr;
+    cgltf_result result = cgltf_parse(&options, gltfBytes.getData(), gltfBytes.getSize(), &data);
+    if (result != cgltf_result_success) {
+        ce::diagnostics::EngineLog::Error("GLTF", "Parse failed (" + juce::String(static_cast<int>(result)) + "): " + entryName);
+        return false;
+    }
+
+    // An empty base path makes cgltf hand each buffer's decoded URI to the reader as is.
+    result = cgltf_load_buffers(&options, data, "");
+    if (result != cgltf_result_success) {
+        ce::diagnostics::EngineLog::Error("GLTF", "Failed to load buffers (" + juce::String(static_cast<int>(result)) +
+                                                       ") for " + entryName);
+        cgltf_free(data);
+        return false;
+    }
+
+    std::vector<MaterialTextureUris> textureUris;
+    ExtractModel(*data, outModel, textureUris);
+    CollectExternalFiles(*data, outModel.externalFiles);
+
+    const auto readTexture = [&read, &entryName](const juce::String& uri, juce::MemoryBlock& bytes, juce::String& debugName) {
+        if (uri.isEmpty()) return;
+        const auto path = DecodeUri(uri);
+        if (read(path, bytes)) {
+            debugName = path;
+            return;
+        }
+        ce::diagnostics::EngineLog::Warning("GLTF", entryName + " names texture " + path + ", which could not be read.");
+    };
+    for (std::size_t i = 0; i < outModel.materials.size(); ++i) {
+        auto& material = outModel.materials[i];
+        readTexture(textureUris[i].baseColor, material.baseColorTextureBytes, material.baseColorTextureDebugName);
+        readTexture(textureUris[i].metallicRoughness, material.metallicRoughnessTextureBytes,
+                    material.metallicRoughnessTextureDebugName);
+        readTexture(textureUris[i].normal, material.normalTextureBytes, material.normalTextureDebugName);
+    }
+
+    ce::diagnostics::EngineLog::Info("GLTF", "Loaded " + entryName + ": " +
                                                   juce::String(static_cast<int>(outModel.primitives.size())) +
                                                   " primitive(s), " +
                                                   juce::String(static_cast<int>(outModel.materials.size())) +

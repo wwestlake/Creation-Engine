@@ -86,7 +86,7 @@ class EngineGameDocumentStore final
 public:
     static juce::MemoryBlock encodeGame(const GameDocumentInfo&);
     static bool decodeGame(const juce::MemoryBlock&,GameDocumentInfo&,juce::String&);
-    static bool decodeScene(const juce::MemoryBlock&,const SceneDocumentInfo&,juce::ValueTree&,juce::String&,bool* upgradedLegacy=nullptr);
+    static bool decodeScene(const juce::MemoryBlock&,const SceneDocumentInfo&,juce::ValueTree&,juce::String&);
     static constexpr const char* catalogPath = "engine/games.xml";
 
     static bool loadGames(creation::assets::ProjectSession& session,
@@ -144,7 +144,7 @@ public:
                           juce::String& errorMessage);
     static bool readSceneState(const creation::assets::ProjectSession& session,
                                const GameDocumentInfo& game, const SceneDocumentInfo& scene,
-                               juce::ValueTree& state, juce::String& errorMessage, bool* upgradedLegacy = nullptr);
+                               juce::ValueTree& state, juce::String& errorMessage);
     static bool restoreSceneState(ce::engine::World& world, const SceneDocumentInfo& scene,
                                   const juce::ValueTree& state);
     static bool loadScene(creation::assets::ProjectSession& session,
