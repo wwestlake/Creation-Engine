@@ -370,11 +370,14 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             lights.add(Object({{"position", Triple(light.position)}, {"color", Triple(light.color)}, {"intensity", light.intensity}}));
         }
         const auto environment = viewport_.GetEnvironment();
+        const auto shadows = viewport_.GetShadowSettings();
         return Object({
             {"sun", Object({{"direction", Triple(sun.direction)}, {"color", Triple(sun.color)}, {"intensity", sun.intensity}})},
             {"pointLights", lights}, {"maxPointLights", ce::kMaxPointLights},
             {"environment", Object({{"enabled", environment.enabled}, {"timeOfDay", environment.timeOfDay},
                                     {"fogDensity", environment.fogDensity}, {"overcast", environment.overcast}})},
+            {"shadows", Object({{"enabled", shadows.enabled}, {"sunDistance", shadows.sunDistance},
+                                {"sunResolution", shadows.sunResolution}, {"spotResolution", shadows.spotResolution}})},
             {"camera", Object({{"position", Triple(viewport_.CameraPosition())}, {"forward", Triple(viewport_.CameraForward())}})},
             {"persisted", false}});
     }
@@ -411,6 +414,15 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             if (Has(values, "fogDensity")) environment.fogDensity = static_cast<float>(static_cast<double>(Get(values, "fogDensity")));
             if (Has(values, "overcast")) environment.overcast = static_cast<float>(static_cast<double>(Get(values, "overcast")));
             viewport_.SetEnvironment(environment);
+        }
+        if (Has(arguments, "shadows")) {
+            const auto values = Get(arguments, "shadows");
+            auto shadows = viewport_.GetShadowSettings();
+            if (Has(values, "enabled")) shadows.enabled = static_cast<bool>(Get(values, "enabled"));
+            if (Has(values, "sunDistance")) shadows.sunDistance = juce::jlimit(5.0f, 1000.0f, static_cast<float>(static_cast<double>(Get(values, "sunDistance"))));
+            if (Has(values, "sunResolution")) shadows.sunResolution = juce::jlimit(256, 8192, static_cast<int>(Get(values, "sunResolution")));
+            if (Has(values, "spotResolution")) shadows.spotResolution = juce::jlimit(256, 4096, static_cast<int>(Get(values, "spotResolution")));
+            viewport_.SetShadowSettings(shadows);
         }
         lightPanel_.RefreshFromViewport();
         viewport_.MarkFrameSnapshotDirty();

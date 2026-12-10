@@ -1,6 +1,7 @@
 #version 410 core
 #include "library/lighting.glsl"
 #include "library/environment.glsl"
+#include "library/shadows.glsl"
 #include "library/texture_sampling.glsl"
 
 
@@ -44,11 +45,11 @@ void main() {
 
     vec3 color = vec3(0.0);
     albedo *= vColor.rgb;
-    color += AccumulateDirectionalLight(uSunLight, N, V, albedo, uMetallic, uRoughness);
+    color += AccumulateDirectionalLight(uSunLight, N, V, albedo, uMetallic, uRoughness) * SunShadow(vWorldPos, N, uCameraPos);
 
     int activeLights = min(uLightCount, CE_MAX_LOCAL_LIGHTS);
     for (int i = 0; i < activeLights; ++i) {
-        color += AccumulateLocalLight(uLights[i], vWorldPos, N, V, albedo, uMetallic, uRoughness);
+        color += AccumulateLocalLight(uLights[i], vWorldPos, N, V, albedo, uMetallic, uRoughness) * SpotShadow(uLights[i].shadowIndex, vWorldPos, N);
     }
 
     // Small constant ambient term so unlit-facing areas aren't pure black

@@ -142,9 +142,11 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
         [this]() -> std::int64_t { return static_cast<std::int64_t>(decor_.size()); },
         [this](std::int64_t axis) -> double { return axis == 0 ? player_.x : axis == 1 ? player_.y : axis == 2 ? player_.z : 0.0; },
         [this](const std::string& key, double value) {
-            if (key != "enabled" && key != "time_of_day" && key != "fog_density" && key != "overcast") return false;
+            if (key != "enabled" && key != "time_of_day" && key != "fog_density" && key != "overcast" && key != "shadows"
+                && key != "shadow_distance") return false;
             if (!std::isfinite(value)) return false;
             if (key == "time_of_day") value = std::fmod(std::fmod(value, 24.0) + 24.0, 24.0);
+            else if (key == "shadow_distance") value = std::clamp(value, 5.0, 1000.0);
             else if (key == "fog_density") value = std::clamp(value, 0.0, 1.0);
             else if (key == "overcast") value = std::clamp(value, 0.0, 1.0);
             else value = value != 0.0 ? 1.0 : 0.0;

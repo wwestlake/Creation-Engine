@@ -217,12 +217,12 @@ void ConfigureVRCamera(ce::Camera& camera, const ce::engine::vr::View& eye,
 namespace ce {
 namespace {
 // Uniform names of uLights[i]'s fields, built once.
-const std::array<juce::String, 7>& LightUniformNames(int index) {
+const std::array<juce::String, 8>& LightUniformNames(int index) {
     static const auto names = [] {
-        std::array<std::array<juce::String, 7>, kMaxLocalLights> all;
-        static const char* fields[] = { "position", "direction", "color", "intensity", "range", "cosInner", "cosOuter" };
+        std::array<std::array<juce::String, 8>, kMaxLocalLights> all;
+        static const char* fields[] = { "position", "direction", "color", "intensity", "range", "cosInner", "cosOuter", "shadowIndex" };
         for (int i = 0; i < kMaxLocalLights; ++i)
-            for (int f = 0; f < 7; ++f) all[static_cast<std::size_t>(i)][static_cast<std::size_t>(f)] = "uLights[" + juce::String(i) + "]." + fields[f];
+            for (int f = 0; f < 8; ++f) all[static_cast<std::size_t>(i)][static_cast<std::size_t>(f)] = "uLights[" + juce::String(i) + "]." + fields[f];
         return all;
     }();
     return names[static_cast<std::size_t>(index)];
@@ -262,6 +262,29 @@ void ViewportComponent::SetEnvironment(const Environment& environment) {
 Environment ViewportComponent::GetEnvironment() const {
     const juce::ScopedLock lock(stateLock_);
     return environment_;
+}
+
+void ViewportComponent::SetShadowSettings(const ShadowRenderer::Settings& settings) {
+    const juce::ScopedLock lock(stateLock_);
+    shadowSettings_ = settings;
+}
+
+ShadowRenderer::Settings ViewportComponent::GetShadowSettings() const {
+    const juce::ScopedLock lock(stateLock_);
+    return shadowSettings_;
+}
+
+bool ViewportComponent::SetPresentationValue(const std::string& key, double value) {
+    if (!std::isfinite(value)) return false;
+    const juce::ScopedLock lock(stateLock_);
+    if (key == "enabled") environment_.enabled = value != 0.0;
+    else if (key == "time_of_day") environment_.timeOfDay = static_cast<float>(value);
+    else if (key == "fog_density") environment_.fogDensity = static_cast<float>(value);
+    else if (key == "overcast") environment_.overcast = static_cast<float>(value);
+    else if (key == "shadows") shadowSettings_.enabled = value != 0.0;
+    else if (key == "shadow_distance") shadowSettings_.sunDistance = static_cast<float>(juce::jlimit(5.0, 1000.0, value));
+    else return false;
+    return true;
 }
 
 DirectionalLight ViewportComponent::GetSunLight() const {
@@ -2097,6 +2120,45 @@ void ViewportComponent::renderOpenGL() {
         sceneLights_.store(frameSnapshot != nullptr ? static_cast<int>(frameSnapshot->lights.size()) : 0, std::memory_order_relaxed);
     }
 
+    // Shadow casters: every opaque or masked object, drawn as depth from a light. Masked ones cut their holes in the shadow.
+    ShadowRenderer::Frame shadowFrame;
+    const auto drawCasters = [&](const ShadowRenderer::DepthPass& pass) {
+        int draws = 0;
+        if (frameSnapshot == nullptr) return draws;
+        for (std::size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
+            const auto& batch = batches[batchIndex];
+            const auto& renderable = frameSnapshot->renderables[batch.members.front()];
+            if (!renderable.material || renderable.overlay || IsBlendedDraw(renderable)) continue;
+            auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
+            if (mesh == nullptr) continue;
+            const auto& material = *renderable.material;
+            const bool masked = material.blendMode == BlendMode::masked;
+            const bool textured = masked && material.albedoTexture != nullptr && material.albedoTexture->IsValid();
+            const bool skinned = material.isSkinned && !renderable.boneMatrices.empty();
+            auto* program = pass.program(skinned, textured);
+            if (program == nullptr) return draws;
+            program->use();
+            program->setUniformMat4("uLightViewProjection", pass.viewProjection.data(), 1, GL_FALSE);
+            program->setUniformMat4("uModel", renderable.worldTransform.mat, 1, GL_FALSE);
+            program->setUniform("uInstanced", batch.instanced ? 1 : 0);
+            program->setUniform("uAlphaCutoff", masked ? juce::jlimit(0.0f, 1.0f, material.alphaCutoff) : -1.0f);
+            if (textured) {
+                material.albedoTexture->Bind(0);
+                program->setUniform("uAlbedoTexture", 0);
+            }
+            if (skinned) {
+                const int boneCount = juce::jmin(static_cast<int>(renderable.boneMatrices.size()), kMaxBones);
+                for (int b = 0; b < boneCount; ++b)
+                    program->setUniformMat4(("uBoneMatrices[" + juce::String(b) + "]").toRawUTF8(),
+                                            renderable.boneMatrices[static_cast<std::size_t>(b)].mat, 1, GL_FALSE);
+            }
+            if (batch.instanced) mesh->DrawInstanced(batchMatrices[batchIndex].data(), batch.members.size());
+            else mesh->Draw();
+            ++draws;
+        }
+        return draws;
+    };
+
     auto drawMeshes = [&](const Camera& eyeCamera, const juce::Vector3D<float>& eyePosition) {
     if (frameSnapshot == nullptr) return; // Nothing published yet (first frame at startup).
     const auto passStart = std::chrono::steady_clock::now();
@@ -2206,7 +2268,9 @@ void ViewportComponent::renderOpenGL() {
             program->setUniform(names[4].toRawUTF8(), light.range);
             program->setUniform(names[5].toRawUTF8(), light.cosInner);
             program->setUniform(names[6].toRawUTF8(), light.cosOuter);
+            program->setUniform(names[7].toRawUTF8(), light.shadowIndex);
         }
+        shadowRenderer_.Bind(*program, shadowFrame, eyeCamera);
         program->setUniform("uLightCount", lightCount);
 
         // AI5/AI7: bone matrix palette was already sampled/blended/skinned
@@ -2295,6 +2359,19 @@ void ViewportComponent::renderOpenGL() {
         glBindVertexArray(0);
         glEnable(GL_DEPTH_TEST);
     };
+    {
+        ShadowRenderer::Settings shadowSettings;
+        {
+            const juce::ScopedLock lock(stateLock_);
+            shadowSettings = shadowSettings_;
+        }
+        shadowFrame = shadowRenderer_.Render(*shaderComposer_, openGLContext_, shadowSettings, camera_, sunLightSnapshot.direction,
+                                             sunLightSnapshot.intensity, frameLights, drawCasters);
+        shadowMicros_.store(static_cast<int>(shadowFrame.milliseconds * 1000.0f), std::memory_order_relaxed);
+        shadowCasterDraws_.store(shadowFrame.casterDraws, std::memory_order_relaxed);
+        spotShadows_.store(shadowFrame.spotCount, std::memory_order_relaxed);
+        sunShadows_.store(shadowFrame.sun ? 1 : 0, std::memory_order_relaxed);
+    }
     drawSky(camera_);
     drawMeshes(camera_, camera_.Position());
     // Terrain inspection overlays: collision geometry over the surface, then chunk bounds and the brush cursor as lines.
@@ -2482,6 +2559,7 @@ void ViewportComponent::openGLContextClosing() {
     terrainDebugProgram_ = nullptr;
     skyProgram_ = nullptr;
     if (skyVertexArray_ != 0) { glDeleteVertexArrays(1, &skyVertexArray_); skyVertexArray_ = 0; }
+    shadowRenderer_.Release();
     shaderComposer_.reset();
 }
 

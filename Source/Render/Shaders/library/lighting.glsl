@@ -27,6 +27,7 @@ struct LocalLight {
     float range;
     float cosInner;
     float cosOuter;
+    int shadowIndex;   // its spot shadow map, or -1
 };
 
 vec3 AccumulateDirectionalLight(DirectionalLight light, vec3 N, vec3 V, vec3 albedo, float metallic,

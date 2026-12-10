@@ -1,6 +1,7 @@
 #version 410 core
 #include "library/lighting.glsl"
 #include "library/environment.glsl"
+#include "library/shadows.glsl"
 
 
 in vec3 vWorldPos;
@@ -64,11 +65,11 @@ void main() {
     }
 
     vec3 color = vec3(0.0);
-    color += AccumulateDirectionalLight(uSunLight, N, V, albedo, metallic, roughness);
+    color += AccumulateDirectionalLight(uSunLight, N, V, albedo, metallic, roughness) * SunShadow(vWorldPos, N, uCameraPos);
 
     int activeLights = min(uLightCount, CE_MAX_LOCAL_LIGHTS);
     for (int i = 0; i < activeLights; ++i) {
-        color += AccumulateLocalLight(uLights[i], vWorldPos, N, V, albedo, metallic, roughness);
+        color += AccumulateLocalLight(uLights[i], vWorldPos, N, V, albedo, metallic, roughness) * SpotShadow(uLights[i].shadowIndex, vWorldPos, N);
     }
 
     // Small constant ambient term so unlit-facing areas aren't pure black

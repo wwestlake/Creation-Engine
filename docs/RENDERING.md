@@ -50,7 +50,7 @@ a point or a spot.
 | range | Metres. Light fades smoothly to exactly nothing at this distance, so a light's reach is bounded. 0: plain inverse-square, unbounded. |
 | innerConeDegrees, outerConeDegrees | Spot only: full brightness inside the inner half-angle, nothing outside the outer one |
 | enabled | Off when false |
-| castsShadows | Reserved for spot shadows (next) |
+| castsShadows | Spot lights: casts shadows (see Shadows below) |
 
 Create them from the Scene built-ins panel (**Point Light**, **Spot Light**; a new spot points straight down; rotate the
 entity to aim it), through the Developer API (`scene.entity.create` with kind `pointLight` / `spotLight`, then
@@ -69,3 +69,30 @@ bring near the camera (intensity over squared distance, nothing once more than t
 - `engine_client_light_color(entity: i64, r: f64, g: f64, b: f64) -> i64`
 
 Each returns 0 when the entity has no `Light` component.
+
+## Shadows
+
+`ShadowRenderer` (`Source/Render/ShadowRenderer.*`, shaders `programs/shadow_depth.*`, `library/shadows.glsl`).
+
+- **Sun:** three cascaded shadow maps (2048² each by default) covering the view out to the shadow distance (60 m by
+  default). The slices are spaced between even and logarithmic, so near shadows stay sharp. Each cascade is the bounding
+  sphere of its slice, snapped to whole texels so shadows do not crawl as the camera moves. Shadows fade out over the last
+  tenth of the distance. Casters up to 100 m beyond a slice towards the sun still shadow it. The sun casts shadows only
+  while it is above the horizon. An enclosed room is dark to the sun: light it with scene lights.
+- **Spot lights:** a spot with `castsShadows` gets a perspective shadow map (1024²). Up to four per frame, the
+  best-ranked shadow-casting spots first; any others light without shadows. Point-light (cube map) shadows are not
+  implemented yet.
+- **Casters:** every opaque and masked object, generated terrain included. Masked objects cut the same holes in their
+  shadows as in their surfaces (vertex alpha and albedo-texture alpha). Translucent and additive objects cast no shadow.
+  Casters are drawn without face culling, so a one-sided pane casts from either side. Skinned meshes cast in their
+  current pose. Material-graph world-position offsets are not applied to shadows.
+- **Filtering:** 3×3 percentage-closer filtering on hardware depth comparison, with a polygon offset and a normal offset
+  against acne.
+
+Settings:
+
+- **Editor:** `scene.presentation.set` `shadows`: `{enabled, sunDistance, sunResolution, spotResolution}`.
+- **Game client plugins:** `engine_client_env_set("shadows", 0 or 1)` and `engine_client_env_set("shadow_distance", metres)`.
+
+`game.client.inspect` reports `sunShadows`, `spotShadows`, `shadowCasterDraws` and `shadowMs` (CPU time of the depth
+passes).

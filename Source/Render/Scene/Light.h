@@ -31,6 +31,7 @@ struct LocalLight {
     float cosInner = -2.0f;   // spot: cos of the full-brightness half-angle
     float cosOuter = -2.0f;   // spot: cos of the outer half-angle; below -1 means a point light
     bool castsShadows = false;
+    int shadowIndex = -1;     // its spot shadow map (ShadowRenderer), or -1
 };
 
 // Matches CE_MAX_LOCAL_LIGHTS in library/lighting.glsl.
