@@ -53,6 +53,14 @@ public:
     // testing and back-face culling on and blending off.
     void End(unsigned int target, const Camera& camera);
 
+    // A copy of the active slot's depth so far, as a texture a pass can read while drawing into the same target (decals);
+    // the target stays bound. 0 when no slot is active.
+    unsigned int CopyDepth();
+
+    // Settings that make the stack's output the same picture as drawing without it (Reinhard, no bloom, AO, grading,
+    // vignette or FXAA): used when a pass needs the target (decals) while post-processing is off.
+    static Settings Neutral();
+
     // Display colour (gamma-encoded, 0..1, as without post-processing) to the linear scene colour that the Reinhard
     // tone map turns back into it: lets colours authored for the display (sky horizon, fog, grid) look the same.
     static std::array<float, 3> DisplayToScene(std::array<float, 3> display);
@@ -66,7 +74,7 @@ public:
 private:
     struct Target {
         int width = 0, height = 0;
-        unsigned int framebuffer = 0, colour = 0, depth = 0;
+        unsigned int framebuffer = 0, colour = 0, depth = 0, depthCopy = 0;
         unsigned int ao = 0, aoBlurred = 0, ldr = 0;
         std::array<unsigned int, kMaxBloomLevels> bloom{};
         std::array<std::array<int, 2>, kMaxBloomLevels> bloomSize{};
@@ -79,7 +87,7 @@ private:
     void DrawToTexture(unsigned int texture, int width, int height);
 
     std::array<Target, kSlots> targets_{};
-    unsigned int passFramebuffer_ = 0, emptyVertexArray_ = 0;
+    unsigned int passFramebuffer_ = 0, emptyVertexArray_ = 0, copyFramebuffer_ = 0;
     std::array<juce::OpenGLShaderProgram*, 6> programs_{};
     ShaderComposer* composer_ = nullptr;
     const juce::OpenGLContext* context_ = nullptr;

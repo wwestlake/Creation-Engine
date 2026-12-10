@@ -1,6 +1,7 @@
 // The Developer API's scene commands (DeveloperApi/SceneCommands.h), executed on the message thread through the editor's own
 // authoring code: the same cores its menus, drops, panels and Save use, and the shared entity layer (Scene/SceneAuthoring.h).
 #include "MainComponent.h"
+#include "Scene/ParticleControl.h"
 
 #include "Scene/SceneAuthoring.h"
 
@@ -65,7 +66,8 @@ bool ReadOnly(SceneAction action)
 {
     switch (action) {
         case SceneAction::list: case SceneAction::assets: case SceneAction::entities: case SceneAction::entityGet:
-        case SceneAction::components: case SceneAction::materials: case SceneAction::presentationGet: return true;
+        case SceneAction::components: case SceneAction::materials: case SceneAction::presentationGet:
+        case SceneAction::capture: return true;
         default: return false;
     }
 }
@@ -267,7 +269,8 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                 {"spawner", ce::scene::BuiltInKind::spawner}, {"playerStart", ce::scene::BuiltInKind::playerStart},
                 {"cameraMarker", ce::scene::BuiltInKind::cameraMarker}, {"triggerVolume", ce::scene::BuiltInKind::triggerVolume},
                 {"waypoint", ce::scene::BuiltInKind::waypoint}, {"audioEmitter", ce::scene::BuiltInKind::audioEmitter},
-                {"pointLight", ce::scene::BuiltInKind::pointLight}, {"spotLight", ce::scene::BuiltInKind::spotLight} };
+                {"pointLight", ce::scene::BuiltInKind::pointLight}, {"spotLight", ce::scene::BuiltInKind::spotLight},
+                {"particleEmitter", ce::scene::BuiltInKind::particleEmitter}, {"decal", ce::scene::BuiltInKind::decal} };
             for (const auto& [token, builtIn] : kinds)
                 if (kind == token) entity = CreateBuiltInAt(builtIn, position);
             if (entity == entt::null) Fail("invalid_input", "Unknown entity kind \"" + kind + "\".");
@@ -469,6 +472,44 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         const auto reference = Get(arguments, "entity").toString();
         interactions_.select(reference.isEmpty() ? entt::null : findEntity(reference));
         return Object({{"selected", reference}});
+    }
+
+    case SceneAction::capture: {
+        const auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("logs").getChildFile("captures");
+        folder.createDirectory();
+        const auto file = folder.getChildFile("editor-" + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-"
+                                              + juce::String(juce::Time::getMillisecondCounter() % 1000) + ".png");
+        viewport_.CaptureFrame([file](juce::Image image) {
+            const auto partial = file.withFileExtension(".partial");
+            {
+                juce::FileOutputStream stream(partial);
+                if (stream.openedOk()) juce::PNGImageFormat().writeImageToStream(image, stream);
+            }
+            partial.moveFileTo(file);
+        });
+        return Object({{"path", file.getFullPathName()}});
+    }
+
+    case SceneAction::particles: {
+        const auto reference = Get(arguments, "entity").toString();
+        const auto entity = findEntity(reference);
+        const auto action = ce::scene::ParticleActionFromName(Get(arguments, "action").toString().toStdString());
+        std::array<float, 3> position{};
+        if (Has(arguments, "position")) {
+            const auto p = Vec3D(Get(arguments, "position"), {});
+            position = { p.x, p.y, p.z };
+        }
+        const int count = Has(arguments, "count") ? static_cast<int>(Get(arguments, "count")) : 0;
+        const double value = Has(arguments, "value") ? static_cast<double>(Get(arguments, "value")) : 0.0;
+        bool done = false;
+        {
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            done = action && ce::scene::ControlParticles(world_.Registry(), entity, *action, count, position, value);
+        }
+        if (!done) Fail("invalid_input", "\"" + reference + "\" has no particle emitter, or the request's values are out of range.");
+        viewport_.MarkFrameSnapshotDirty();   // the stopped editor publishes a snapshot only when something changed
+        // A preview control: playing state is a component value (saved like an edit); bursts, restarts and spawns are not.
+        return Object({{"done", true}, {"action", Get(arguments, "action")}});
     }
 
     case SceneAction::undo:

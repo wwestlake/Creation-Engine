@@ -1,4 +1,5 @@
 #include "Frust/EngineFrustHost.h"
+#include "Scene/ParticleControl.h"
 #include "Frust/HostBuffers.h"
 #include "Frust/SteamBridge.h"
 #include "engine/deterministic_math.h"
@@ -162,6 +163,13 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_set_material_opacity", reinterpret_cast<void*>(&EngineFrustHost::setMaterialOpacity));
     runtime.registerHostFunction("engine_client_light_set", reinterpret_cast<void*>(&EngineFrustHost::clientLightSet));
     runtime.registerHostFunction("engine_client_light_color", reinterpret_cast<void*>(&EngineFrustHost::clientLightColor));
+    runtime.registerHostFunction("engine_client_particles_play", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesPlay));
+    runtime.registerHostFunction("engine_client_particles_burst", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesBurst));
+    runtime.registerHostFunction("engine_client_particles_restart", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesRestart));
+    runtime.registerHostFunction("engine_client_particles_rate", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesRate));
+    runtime.registerHostFunction("engine_client_decal_opacity", reinterpret_cast<void*>(&EngineFrustHost::clientDecalOpacity));
+    runtime.registerHostFunction("engine_client_decal_frame", reinterpret_cast<void*>(&EngineFrustHost::clientDecalFrame));
+    runtime.registerHostFunction("engine_client_particles_spawn", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesSpawn));
     runtime.registerHostFunction("engine_request_scene_transition", reinterpret_cast<void*>(&EngineFrustHost::requestSceneTransition));
     runtime.registerHostFunction("engine_active_game_id", reinterpret_cast<void*>(&EngineFrustHost::activeGameId));
     runtime.registerHostFunction("engine_active_scene_id", reinterpret_cast<void*>(&EngineFrustHost::activeSceneId));
@@ -889,6 +897,48 @@ void EngineFrustHost::registerEventFunctions()
     add("engine_gameplay_event_send_near", +[](double x, double y, double z, double radius) -> bool {
         auto* e = events();
         return e && e->sendNear && e->sendNear(x, y, z, radius);
+    });
+
+    // Server-triggered particle effects: the built-in engine.vfx event (action, emitter name or instance id, count, world
+    // position), sent to every player. Each game client applies it to its own copy of the emitter (scene::ControlParticles).
+    // Play, stop and rate are state, not moments: they are also set on the server's own emitter, which the replicated scene
+    // carries, so a player who joins later (or reconnects) sees the emitter as it is now. Bursts, restarts and spawns are
+    // moments and go only to the players present.
+    static const auto setServerEmitter = [](const char* emitter, scene::ParticleAction action, double value) -> bool {
+        auto* const host = callbackHost();
+        if (host == nullptr || emitter == nullptr) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& registry = host->world.Registry();
+        const auto entity = scene::FindEntityByNameOrInstanceId(registry, juce::String(emitter));
+        return entity != entt::null && scene::ControlParticles(registry, entity, action, 0, {}, value);
+    };
+    static const auto sendVfx = [](const char* action, const char* emitter, std::int64_t count, double x, double y, double z) -> bool {
+        auto* e = events();
+        if (!e || !e->begin || !e->add || !e->send || emitter == nullptr || *emitter == '\0') return false;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+        const float position[3] = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(position);
+        return e->begin("engine.vfx") && e->add(3, 0, 0.0, action, {}) && e->add(3, 0, 0.0, str(emitter), {})
+            && e->add(0, std::clamp<std::int64_t>(count, 0, 10000), 0.0, {}, {})
+            && e->add(4, 0, 0.0, {}, std::vector<std::uint8_t>(bytes, bytes + sizeof(position))) && e->send("");
+    };
+    add("engine_gameplay_vfx_play", +[](const char* emitter, bool playing) -> bool {
+        // True when the state is set: with no player present there is no one to send the event to, and the state still
+        // reaches every player who joins.
+        if (!setServerEmitter(emitter, playing ? scene::ParticleAction::play : scene::ParticleAction::stop, 0.0)) return false;
+        sendVfx(playing ? "play" : "stop", emitter, 0, 0, 0, 0);
+        return true;
+    });
+    add("engine_gameplay_vfx_rate", +[](const char* emitter, double rate) -> bool {
+        // The rate travels in the event's position slot (x), so the event keeps one shape.
+        if (!std::isfinite(rate) || !setServerEmitter(emitter, scene::ParticleAction::rate, rate)) return false;
+        sendVfx("rate", emitter, 0, rate, 0, 0);
+        return true;
+    });
+    add("engine_gameplay_vfx_burst", +[](const char* emitter, std::int64_t count) -> bool { return sendVfx("burst", emitter, count, 0, 0, 0); });
+    add("engine_gameplay_vfx_restart", +[](const char* emitter) -> bool { return sendVfx("restart", emitter, 0, 0, 0, 0); });
+    add("engine_gameplay_vfx_spawn", +[](const char* emitter, double x, double y, double z, std::int64_t count) -> bool {
+        return sendVfx("spawn", emitter, count, x, y, z);
     });
 
     // The client side reads the event being handled with the same accessors a request handler uses for its arguments.
@@ -2205,6 +2255,67 @@ std::int64_t EngineFrustHost::clientLightColor(std::int64_t entityId, double r, 
     if (light == nullptr) return 0;
     light->color = { static_cast<float>(std::max(0.0, r)), static_cast<float>(std::max(0.0, g)), static_cast<float>(std::max(0.0, b)) };
     return 1;
+}
+
+std::int64_t EngineFrustHost::controlParticles(std::int64_t entityId, int action, int count, std::array<float, 3> position, double value)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0) return 0;
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    return scene::ControlParticles(host->world.Registry(), static_cast<entt::entity>(entityId), static_cast<scene::ParticleAction>(action),
+                                   count, position, value) ? 1 : 0;
+}
+
+std::int64_t EngineFrustHost::clientParticlesPlay(std::int64_t entityId, bool playing)
+{
+    return controlParticles(entityId, static_cast<int>(playing ? scene::ParticleAction::play : scene::ParticleAction::stop), 0, {}, 0.0);
+}
+
+std::int64_t EngineFrustHost::clientParticlesBurst(std::int64_t entityId, std::int64_t count)
+{
+    return controlParticles(entityId, static_cast<int>(scene::ParticleAction::burst), static_cast<int>(std::clamp<std::int64_t>(count, 0, 10000)), {}, 0.0);
+}
+
+std::int64_t EngineFrustHost::clientParticlesRestart(std::int64_t entityId)
+{
+    return controlParticles(entityId, static_cast<int>(scene::ParticleAction::restart), 0, {}, 0.0);
+}
+
+std::int64_t EngineFrustHost::clientDecalOpacity(std::int64_t entityId, double opacity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || !std::isfinite(opacity)) return 0;
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    const auto entity = static_cast<entt::entity>(entityId);
+    auto* decal = registry.valid(entity) ? registry.try_get<scene::Decal>(entity) : nullptr;
+    if (decal == nullptr) return 0;
+    decal->opacity = static_cast<float>(std::clamp(opacity, 0.0, 1.0));
+    return 1;
+}
+
+std::int64_t EngineFrustHost::clientDecalFrame(std::int64_t entityId, std::int64_t frame)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || frame < 0) return 0;
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    const auto entity = static_cast<entt::entity>(entityId);
+    auto* decal = registry.valid(entity) ? registry.try_get<scene::Decal>(entity) : nullptr;
+    if (decal == nullptr) return 0;
+    decal->frame = static_cast<int>(std::min<std::int64_t>(frame, 1 << 20));
+    return 1;
+}
+
+std::int64_t EngineFrustHost::clientParticlesRate(std::int64_t entityId, double rate)
+{
+    return controlParticles(entityId, static_cast<int>(scene::ParticleAction::rate), 0, {}, rate);
+}
+
+std::int64_t EngineFrustHost::clientParticlesSpawn(std::int64_t entityId, double x, double y, double z, std::int64_t count)
+{
+    return controlParticles(entityId, static_cast<int>(scene::ParticleAction::spawn), static_cast<int>(std::clamp<std::int64_t>(count, 0, 10000)),
+                            { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) }, 0.0);
 }
 
 std::int64_t EngineFrustHost::requestSceneTransition(const char* sceneReference)

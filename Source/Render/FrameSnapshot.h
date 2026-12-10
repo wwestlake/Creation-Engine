@@ -10,10 +10,12 @@
 
 #include <JuceHeader.h>
 #include "Scene/GeneratedGeometry.h"
+#include "Scene/Components.h"
 
 namespace ce {
 class Mesh;
 class Material;
+namespace gl { class Texture2D; }
 }
 
 namespace ce::render {
@@ -61,8 +63,43 @@ struct RenderableEntity {
     bool overlay = false;
 };
 
+// A particle emitter as the render thread needs it: settings, where it is, what to draw with, and this tick's requests.
+// The render thread keeps each emitter's particles between snapshots, keyed by id.
+struct ParticleEmitterSnapshot {
+    std::uint32_t id = 0;
+    juce::Matrix3D<float> worldTransform;
+    scene::ParticleEmitter settings;            // runtime request fields cleared
+    int burst = 0;                              // extra particles requested since the last snapshot
+    int restartSerial = 0;
+    std::vector<std::array<float, 4>> spawns;   // one-shot copies: world x, y, z, particle count
+    const gl::Texture2D* texture = nullptr;     // owned by the asset catalog
+    std::shared_ptr<Mesh> mesh;                 // RenderMode::mesh
+    std::shared_ptr<Material> material;
+};
+
+// Collision geometry particles bounce off: an authored collider (placed by position and rotation, as physics places it) or a
+// generated static triangle collider (placed by its full transform). Collected only while an emitter asks for collision.
+struct ParticleColliderSnapshot {
+    enum class Kind { box, sphere, capsule, triangles };
+    Kind kind = Kind::box;
+    juce::Matrix3D<float> world;
+    std::array<float, 3> halfExtents{};
+    float radius = 0.0f, halfHeight = 0.0f;
+    std::shared_ptr<const scene::GeometryData> geometry;   // triangles
+};
+
+// A decal as the render thread needs it: its box (world transform with the decal's size applied) and settings.
+struct DecalSnapshot {
+    juce::Matrix3D<float> worldTransform;
+    scene::Decal settings;
+    const gl::Texture2D* texture = nullptr;   // held by the viewport's effect textures
+};
+
 struct FrameSnapshot {
     std::vector<RenderableEntity> renderables;
+    std::vector<DecalSnapshot> decals;
+    std::vector<ParticleEmitterSnapshot> emitters;
+    std::vector<ParticleColliderSnapshot> particleColliders;
     std::vector<LocalLight> lights;   // the scene's enabled light entities, in world space
     std::shared_ptr<const TerrainDebugState> terrainDebug;
 };

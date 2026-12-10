@@ -58,21 +58,4 @@ void Material::ApplyUniforms(juce::OpenGLShaderProgram& program, juce::Vector3D<
     }
 }
 
-const char* BlendModeName(BlendMode mode) noexcept {
-    switch (mode) {
-        case BlendMode::masked: return "masked";
-        case BlendMode::translucent: return "translucent";
-        case BlendMode::additive: return "additive";
-        case BlendMode::opaque: break;
-    }
-    return "opaque";
-}
-
-BlendMode BlendModeFromName(const juce::String& name) noexcept {
-    if (name == "masked") return BlendMode::masked;
-    if (name == "translucent") return BlendMode::translucent;
-    if (name == "additive") return BlendMode::additive;
-    return BlendMode::opaque;
-}
-
 } // namespace ce

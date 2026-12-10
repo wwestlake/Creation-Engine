@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -49,6 +50,11 @@ public:
     // Where the outdoors settings a plugin makes go (the viewport that draws them). Keys: enabled (0/1), time_of_day (hours),
     // fog_density, overcast. The last value of each is also kept here for diagnostics.
     void SetEnvironmentSink(std::function<void(const std::string&, double)> sink) { environmentSink_ = std::move(sink); }
+    // The built-in engine.vfx server event (engine_gameplay_vfx_*): action, emitter name or instance id, count, world
+    // position. Handled by the engine, not passed to client plugins.
+    using VfxSink = std::function<void(const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position)>;
+    void SetVfxSink(VfxSink sink) { vfxSink_ = std::move(sink); }
+    std::int64_t VfxEventsHandled() const { return vfxEventsHandled_; }
     [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
     // The runtime audio this client's plugins drive. The window plays it through a device; a test renders it directly.
     [[nodiscard]] audio::RuntimeMixer& Mixer() noexcept { return mixer_; }
@@ -89,6 +95,8 @@ private:
     double lastFrameSeconds_ = 0.0;
     std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio_;
     std::function<void(const std::string&, double)> environmentSink_;
+    VfxSink vfxSink_;
+    std::int64_t vfxEventsHandled_ = 0;
     bool active_ = false;
     const TransientEvent* currentEvent_ = nullptr;
     std::uint64_t eventsHandled_ = 0;

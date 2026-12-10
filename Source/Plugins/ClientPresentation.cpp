@@ -333,6 +333,17 @@ void ClientPresentation::Events(std::vector<TransientEvent> events)
 {
     if (!active_) return;
     for (auto& event : events) {
+        if (event.name == "engine.vfx") {
+            // Engine-owned: action, emitter, count, position (see engine_gameplay_vfx_*).
+            const auto& a = event.arguments;
+            using Kind = Argument::Kind;
+            if (a.size() >= 4 && a[0].kind == Kind::text && a[1].kind == Kind::text && a[2].kind == Kind::integer
+                && a[3].kind == Kind::floats && a[3].floats.size() == 3 && vfxSink_) {
+                vfxSink_(a[0].text, a[1].text, static_cast<int>(a[2].integer), { a[3].floats[0], a[3].floats[1], a[3].floats[2] });
+                ++vfxEventsHandled_;
+            }
+            continue;
+        }
         currentEvent_ = &event;
         host_.pluginEvent("on_client_event", event.sequence);
         currentEvent_ = nullptr;
@@ -414,6 +425,7 @@ juce::var ClientPresentation::Inspect() const
         events->setProperty("lastName", juce::String(lastEventName_));
         events->setProperty("lastSequence", static_cast<juce::int64>(lastEventSequence_));
         events->setProperty("lastArguments", lastEventArguments_);
+        events->setProperty("vfx", static_cast<juce::int64>(vfxEventsHandled_));
         object->setProperty("events", juce::var(events));
     }
     {

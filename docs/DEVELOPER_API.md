@@ -161,7 +161,7 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | scene.assets | Read | Optional kind (render, objectDefinition) and search. Placeable assets with ids and versions. |
 | scene.entities | Read | Optional name (substring) and under (an entity: its subtree). Entity summaries. |
 | scene.entity.get | Read | entity. The entity in full. |
-| scene.entity.create | Control | kind (empty, folder, spawner, playerStart, cameraMarker, triggerVolume, waypoint, audioEmitter), optional name, parent, position, rotationDegrees, scale. |
+| scene.entity.create | Control | kind (empty, folder, spawner, playerStart, cameraMarker, triggerVolume, waypoint, audioEmitter, pointLight, spotLight, particleEmitter, decal), optional name, parent, position, rotationDegrees, scale. |
 | scene.entity.instantiate | Control | asset (render asset id or object definition id), optional version and the placement fields. Places it through its object definition, as a viewport drop does. |
 | scene.entity.duplicate | Control | entity. Copies it and its descendants with fresh instance and spawn ids; joints and attachments inside the copy follow it. |
 | scene.entity.remove | Control | entity. Removes it and its descendants, as Delete does. |
@@ -173,6 +173,8 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | scene.select | Control | entity, or empty to clear. |
 | scene.delete | Control | sceneId, optional gameId. Deletes a scene as the Content Browser does; a game keeps at least one scene, and an open scene closes to the entry scene. |
 | scene.undo / scene.redo | Control | Undo or redo the last transform edit. |
+| scene.particles | Control | entity, action (play, stop, burst, restart, spawn, rate), optional count, position, value. Controls a particle emitter in the editor's live preview; see docs/PARTICLES.md. Play, stop and rate change the component (saved like an edit); burst, restart and spawn do not. |
+| scene.capture | Control | Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path. |
 
 ## Game clients (editor)
 

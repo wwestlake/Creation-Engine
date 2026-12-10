@@ -20,6 +20,7 @@
 #include "Render/Scene/Animation.h"
 #include "Scene/AnimationSampler.h"
 #include "Scene/Components.h"
+#include "Physics/PhysicsComponents.h"
 #include "Scene/TransformHierarchy.h"
 
 using namespace juce::gl;
@@ -393,6 +394,10 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         pendingProjectSession_ = nullptr;
         pendingSuiteSettings_ = nullptr;
     }
+    if (!packageResources_) {
+        lastProjectSession_ = &session;
+        lastSuiteSettings_ = &settings;
+    }
 
     // nodeIndex mirrors MeshAssetReference::nodeIndex -- -1 means "whole
     // model / first primitive" (today's exact single-mesh behavior); >= 0
@@ -425,6 +430,26 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
                        item.nodeIndex == reference.nodeIndex;
             });
             if (exists == pending.end()) pending.push_back({ reference.assetId, reference.versionId, reference.nodeIndex });
+        }
+        // Particle emitters' mesh models (RenderMode::mesh), named by asset id or version id, loaded like a placed model.
+        const auto resources = packageResources_ ? packageResources_ : assets::ProjectResources(session);
+        for (auto [entity, emitter] : world_.Registry().view<const scene::ParticleEmitter>().each()) {
+            if (emitter.mesh.isEmpty()) continue;
+            {
+                const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+                particleAssetsTried_.insert("mesh:" + emitter.mesh);
+            }
+            const auto* descriptor = resources.find(emitter.mesh);
+            if (descriptor == nullptr && resources.catalog) descriptor = resources.catalog->findByVersionId(emitter.mesh);
+            if (descriptor == nullptr || descriptor->kind != creation::assets::AssetKind::render) {
+                diagnostics::EngineLog::Error("Render", "Particle emitter mesh \"" + emitter.mesh + "\" is not a render asset of this project.");
+                continue;
+            }
+            if (assetCatalog_.Find(descriptor->id).mesh != nullptr) continue;
+            const auto exists = std::find_if(pending.begin(), pending.end(), [descriptor](const PendingAsset& item) {
+                return item.id == descriptor->id && item.versionId == descriptor->versionId && item.nodeIndex < 0;
+            });
+            if (exists == pending.end()) pending.push_back({ descriptor->id, descriptor->versionId, -1 });
         }
     }
 
@@ -529,6 +554,7 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
     }
 
     ResolveMaterialAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session));
+    resolveParticleAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session));
 
     // A scene load or project-asset resolution changes the set of meshes
     // available to the renderer. In edit mode snapshots are event-driven,
@@ -567,6 +593,46 @@ void ViewportComponent::ResolveMaterialAssets(const assets::GameResources& resou
     }
     const std::lock_guard<std::mutex> lock(materialDiagnosticsMutex_);
     materialDiagnostics_ = description;
+}
+
+void ViewportComponent::resolveParticleAssets(const assets::GameResources& resources)
+{
+    if (!resources) return;
+    std::set<juce::String> references;
+    {
+        const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        for (auto [entity, emitter] : world_.Registry().view<const scene::ParticleEmitter>().each())
+            if (emitter.texture.isNotEmpty()) references.insert(emitter.texture);
+        for (auto [entity, decal] : world_.Registry().view<const scene::Decal>().each())
+            if (decal.texture.isNotEmpty()) references.insert(decal.texture);
+    }
+    for (const auto& reference : references) {
+        {
+            const std::lock_guard<std::mutex> lock(particleAssetMutex_);
+            particleAssetsTried_.insert("texture:" + reference);
+            if (particleTextures_.contains(reference)) continue;
+        }
+        // The same `asset:<id or version id>` image references a material's Texture Sample takes.
+        const auto resolved = material::ResolveTextureReference(resources, reference.toStdString());
+        juce::MemoryBlock bytes;
+        std::string error = resolved.problem;
+        if (!resolved.ok() || !material::ReadTexture(resources, resolved, bytes, error)) {
+            diagnostics::EngineLog::Error("Render", "Particle emitter texture \"" + reference + "\": " + juce::String(error));
+            continue;
+        }
+        std::shared_ptr<gl::Texture2D> texture;
+        RunOnGLThread([&] {
+            auto made = std::make_shared<gl::Texture2D>();
+            if (made->LoadFromMemory(bytes.getData(), bytes.getSize(), reference)) texture = std::move(made);
+        }, true);
+        if (!texture) {
+            diagnostics::EngineLog::Error("Render", "Particle emitter texture \"" + reference + "\" could not be decoded.");
+            continue;
+        }
+        const std::lock_guard<std::mutex> lock(particleAssetMutex_);
+        particleTextures_[reference] = std::move(texture);
+    }
+    MarkFrameSnapshotDirty();
 }
 
 void ViewportComponent::resolvePendingProjectAssetsOnMessageThread()
@@ -1648,6 +1714,106 @@ void ViewportComponent::PublishFrameSnapshot() {
         snapshot->lights.push_back(light);
     }
 
+    // Particle emitters, with this tick's requests taken off the component. Hidden emitters stop (their particles go);
+    // editor-only does not stop one, as for lights.
+    auto emitterView = world_.Registry().view<const scene::Transform, scene::ParticleEmitter>();
+    for (auto entity : emitterView) {
+        if (const auto* sceneFlags = world_.Registry().try_get<const scene::SceneFlags>(entity))
+            if (!sceneFlags->visible) continue;
+        auto& source = emitterView.get<scene::ParticleEmitter>(entity);
+        render::ParticleEmitterSnapshot emitter;
+        // Keyed by the entity's instance id where it has one: a game client restores the whole scene at every replication
+        // keyframe, which makes new entities, and its particles must carry on through that.
+        if (const auto* instance = world_.Registry().try_get<const scene::InstanceId>(entity); instance && instance->value.isNotEmpty())
+            emitter.id = static_cast<std::uint32_t>(instance->value.hashCode64() ^ (instance->value.hashCode64() >> 32));
+        else
+            emitter.id = static_cast<std::uint32_t>(entity);
+        emitter.worldTransform = scene::WorldModelMatrix(world_.Registry(), entity);
+        emitter.burst = std::exchange(source.pendingBurst, 0);
+        emitter.restartSerial = source.restartSerial;
+        emitter.spawns = std::exchange(source.pendingSpawns, {});
+        emitter.settings = source;
+        emitter.settings.pendingBurst = 0;
+        emitter.settings.pendingSpawns.clear();
+        bool missing = false;
+        if (source.texture.isNotEmpty()) {
+            const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+            if (const auto found = particleTextures_.find(source.texture); found != particleTextures_.end()) emitter.texture = found->second.get();
+            else missing = missing || !particleAssetsTried_.contains("texture:" + source.texture);
+        }
+        if (source.renderMode == scene::ParticleEmitter::RenderMode::mesh && source.mesh.isNotEmpty()) {
+            // Named by asset id or version id ("<id>@<n>"); the catalog holds it by asset id.
+            const auto asset = assetCatalog_.Find(source.mesh.contains("@") ? source.mesh.upToLastOccurrenceOf("@", false, false) : source.mesh);
+            emitter.mesh = asset.mesh;
+            emitter.material = asset.material;
+            if (!asset.mesh) {
+                const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+                missing = missing || !particleAssetsTried_.contains("mesh:" + source.mesh);
+            }
+        }
+        // An emitter edited to name an asset not loaded yet: resolve once, after this snapshot (the registry is locked here).
+        if (missing && !particleResolveQueued_ && (packageResources_ || (lastProjectSession_ && lastSuiteSettings_))) {
+            particleResolveQueued_ = true;
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
+                if (safe == nullptr) return;
+                safe->particleResolveQueued_ = false;
+                if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssets(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
+            });
+        }
+        snapshot->emitters.push_back(std::move(emitter));
+    }
+    // Decals: the box is the entity's world transform with the decal's size on its axes.
+    for (auto [entity, transform, source] : world_.Registry().view<const scene::Transform, const scene::Decal>().each()) {
+        (void)transform;
+        if (const auto* sceneFlags = world_.Registry().try_get<const scene::SceneFlags>(entity))
+            if (!sceneFlags->visible) continue;
+        render::DecalSnapshot decal;
+        decal.settings = source;
+        decal.worldTransform = scene::WorldModelMatrix(world_.Registry(), entity);
+        const float size[3] = { std::max(0.001f, source.size.x), std::max(0.001f, source.size.y), std::max(0.001f, source.size.z) };
+        for (int column = 0; column < 3; ++column)
+            for (int row = 0; row < 3; ++row) decal.worldTransform.mat[column * 4 + row] *= size[column];
+        if (source.texture.isNotEmpty()) {
+            const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+            if (const auto found = particleTextures_.find(source.texture); found != particleTextures_.end()) decal.texture = found->second.get();
+            else if (!particleAssetsTried_.contains("texture:" + source.texture) && !particleResolveQueued_
+                     && (packageResources_ || (lastProjectSession_ && lastSuiteSettings_))) {
+                particleResolveQueued_ = true;
+                juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
+                    if (safe == nullptr) return;
+                    safe->particleResolveQueued_ = false;
+                    if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                    else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssets(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
+                });
+            }
+        }
+        snapshot->decals.push_back(std::move(decal));
+    }
+    // The collision geometry particles bounce off, only while an emitter collides: the same colliders physics uses.
+    if (std::any_of(snapshot->emitters.begin(), snapshot->emitters.end(), [](const auto& e) { return e.settings.collide && e.settings.worldSpace; })) {
+        for (auto [entity, collider] : world_.Registry().view<const physics::ColliderComponent>().each()) {
+            if (collider.isSensor || !world_.Registry().all_of<scene::Transform>(entity)) continue;
+            render::ParticleColliderSnapshot shape;
+            shape.kind = collider.shape == physics::ColliderShapeKind::Sphere ? render::ParticleColliderSnapshot::Kind::sphere
+                       : collider.shape == physics::ColliderShapeKind::Capsule ? render::ParticleColliderSnapshot::Kind::capsule
+                                                                                : render::ParticleColliderSnapshot::Kind::box;
+            shape.world = scene::WorldModelMatrix(world_.Registry(), entity);
+            shape.halfExtents = { collider.halfExtentX, collider.halfExtentY, collider.halfExtentZ };
+            shape.radius = collider.radius;
+            shape.halfHeight = collider.halfHeight;
+            snapshot->particleColliders.push_back(std::move(shape));
+        }
+        for (auto [entity, collider] : world_.Registry().view<const scene::GeneratedCollider>().each()) {
+            if (collider.kind != scene::GeneratedCollisionKind::staticTriangles || !collider.data || !world_.Registry().all_of<scene::Transform>(entity)) continue;
+            render::ParticleColliderSnapshot shape;
+            shape.kind = render::ParticleColliderSnapshot::Kind::triangles;
+            shape.world = scene::WorldModelMatrix(world_.Registry(), entity);
+            shape.geometry = collider.data;
+            snapshot->particleColliders.push_back(std::move(shape));
+        }
+    }
+
     const std::lock_guard<std::mutex> snapshotLock(snapshotMutex_);
     currentSnapshot_ = std::move(snapshot);
     frameSnapshotDirty_ = false;
@@ -1913,6 +2079,13 @@ void ViewportComponent::renderOpenGL() {
         const juce::ScopedLock lock(stateLock_);
         postSettings = postSettings_;
     }
+    // Decals read the scene's depth, which only the post-processing target keeps: with post-processing off, a frame with
+    // decals still goes through the stack, set to change nothing.
+    if (!postSettings.enabled) {
+        std::lock_guard<std::mutex> lock(snapshotMutex_);
+        if (currentSnapshot_ && !currentSnapshot_->decals.empty()) postSettings = PostProcessor::Neutral();
+    }
+    int decalsDrawn = 0;
     const std::array<float, 3> displayClear = environmentSnapshot.enabled
         ? std::array<float, 3>{ look.horizon[0], look.horizon[1], look.horizon[2] } : std::array<float, 3>{ 0.05f, 0.05f, 0.07f };
     bool postActive = false;
@@ -2060,6 +2233,26 @@ void ViewportComponent::renderOpenGL() {
     {
         const std::lock_guard<std::mutex> lock(snapshotMutex_);
         frameSnapshot = currentSnapshot_;
+    }
+
+    // Particles: advanced once per frame (both VR eyes draw the same particles). A snapshot's requests (bursts, restarts,
+    // one-shot spawns) apply only the first frame it is seen; the stopped editor keeps drawing one snapshot for many frames.
+    {
+        static const std::vector<render::ParticleEmitterSnapshot> noEmitters;
+        const bool freshSnapshot = frameSnapshot != particleSnapshot_;
+        particleSnapshot_ = frameSnapshot;
+        static const std::vector<render::ParticleColliderSnapshot> noColliders;
+        particleSystem_.Update(frameSnapshot ? frameSnapshot->emitters : noEmitters, frameSnapshot ? frameSnapshot->particleColliders : noColliders,
+                               deltaSeconds, freshSnapshot);
+        particleCount_.store(particleSystem_.ParticleCount(), std::memory_order_relaxed);
+        particleEmitters_.store(particleSystem_.EmitterCount(), std::memory_order_relaxed);
+        particleColliders_.store(particleSystem_.CollisionShapes(), std::memory_order_relaxed);
+    }
+    const auto particleMeshes = particleSystem_.CollectMeshInstances();
+    std::vector<render::RenderableEntity> particleMeshRenderables(particleMeshes.size());
+    for (std::size_t i = 0; i < particleMeshes.size(); ++i) {
+        particleMeshRenderables[i].mesh = particleMeshes[i].mesh;
+        particleMeshRenderables[i].material = particleMeshes[i].material;
     }
 
     std::set<scene::Geometry, std::owner_less<scene::Geometry>> usedGeometry;
@@ -2213,6 +2406,18 @@ void ViewportComponent::renderOpenGL() {
             else mesh->Draw();
             ++draws;
         }
+        // Mesh particles cast like the rest (opaque materials only).
+        for (const auto& instances : particleMeshes) {
+            if (!instances.material || !instances.mesh || instances.material->IsBlended()) continue;
+            auto* program = pass.program(false, false);
+            if (program == nullptr) return draws;
+            program->use();
+            program->setUniformMat4("uLightViewProjection", pass.viewProjection.data(), 1, GL_FALSE);
+            program->setUniform("uInstanced", 1);
+            program->setUniform("uAlphaCutoff", -1.0f);
+            instances.mesh->DrawInstanced(instances.matrices.data(), instances.count);
+            ++draws;
+        }
         return draws;
     };
 
@@ -2220,10 +2425,35 @@ void ViewportComponent::renderOpenGL() {
     if (frameSnapshot == nullptr) return; // Nothing published yet (first frame at startup).
     const auto passStart = std::chrono::steady_clock::now();
     int drawCalls = 0, instancedDraws = 0, drawnObjects = 0;
-    // One batch's draw, shared by the opaque and the blended pass.
-    const auto drawBatch = [&](std::size_t batchIndex) {
-        const auto& batch = batches[batchIndex];
-        const auto& renderable = frameSnapshot->renderables[batch.members.front()];
+    // One draw of a renderable, alone or instanced over `matrices` (16 floats each): shared by the opaque and blended passes
+    // and by mesh particles.
+    // The lighting, shadow, fog and output uniforms every lit shader takes: the mesh pass and decals.
+    const auto applyLighting = [&](juce::OpenGLShaderProgram& program) {
+        program.setUniform("uFogColor", look.fogColor[0], look.fogColor[1], look.fogColor[2]);
+        program.setUniform("uFogDensity", fogDensity);
+        program.setUniform("uEnvironmentAmbient", environmentAmbient);
+        program.setUniform("uSunLight.direction", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y,
+                           sunLightSnapshot.direction.z);
+        program.setUniform("uSunLight.color", sunLightSnapshot.color.x, sunLightSnapshot.color.y, sunLightSnapshot.color.z);
+        program.setUniform("uSunLight.intensity", sunLightSnapshot.intensity);
+        const int lightCount = static_cast<int>(frameLights.size());
+        for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+            const auto& light = frameLights[static_cast<std::size_t>(lightIndex)];
+            const auto& names = LightUniformNames(lightIndex);
+            program.setUniform(names[0].toRawUTF8(), light.position.x, light.position.y, light.position.z);
+            program.setUniform(names[1].toRawUTF8(), light.direction.x, light.direction.y, light.direction.z);
+            program.setUniform(names[2].toRawUTF8(), light.color.x, light.color.y, light.color.z);
+            program.setUniform(names[3].toRawUTF8(), light.intensity);
+            program.setUniform(names[4].toRawUTF8(), light.range);
+            program.setUniform(names[5].toRawUTF8(), light.cosInner);
+            program.setUniform(names[6].toRawUTF8(), light.cosOuter);
+            program.setUniform(names[7].toRawUTF8(), light.shadowIndex);
+        }
+        shadowRenderer_.Bind(program, shadowFrame, eyeCamera);
+        program.setUniform("uHdrOutput", postActive ? 1 : 0);
+        program.setUniform("uLightCount", lightCount);
+    };
+    const auto drawRenderable = [&](const render::RenderableEntity& renderable, bool instanced, const float* matrices, std::size_t count) {
         auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
         if (!mesh || !renderable.material) return;
         if (renderable.overlay) return;   // collision overlays are drawn after the pass, over the surfaces
@@ -2243,7 +2473,7 @@ void ViewportComponent::renderOpenGL() {
 
         program->use();
         program->setUniformMat4("uModel", model.mat, 1, GL_FALSE);
-        program->setUniform("uInstanced", batch.instanced ? 1 : 0);
+        program->setUniform("uInstanced", instanced ? 1 : 0);
         program->setUniformMat4("uView", eyeCamera.ViewMatrix().mat, 1, GL_FALSE);
         program->setUniformMat4("uProjection", eyeCamera.ProjectionMatrix().mat, 1, GL_FALSE);
         program->setUniformMat3("uNormalMatrix", normalMatrix.data(), 1, GL_FALSE);
@@ -2305,31 +2535,7 @@ void ViewportComponent::renderOpenGL() {
             ++materialTextureUnit;
         }
 
-        program->setUniform("uFogColor", look.fogColor[0], look.fogColor[1], look.fogColor[2]);
-        program->setUniform("uFogDensity", fogDensity);
-        program->setUniform("uEnvironmentAmbient", environmentAmbient);
-        program->setUniform("uSunLight.direction", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y,
-                             sunLightSnapshot.direction.z);
-        program->setUniform("uSunLight.color", sunLightSnapshot.color.x, sunLightSnapshot.color.y,
-                             sunLightSnapshot.color.z);
-        program->setUniform("uSunLight.intensity", sunLightSnapshot.intensity);
-
-        const int lightCount = static_cast<int>(frameLights.size());
-        for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
-            const auto& light = frameLights[static_cast<std::size_t>(lightIndex)];
-            const auto& names = LightUniformNames(lightIndex);
-            program->setUniform(names[0].toRawUTF8(), light.position.x, light.position.y, light.position.z);
-            program->setUniform(names[1].toRawUTF8(), light.direction.x, light.direction.y, light.direction.z);
-            program->setUniform(names[2].toRawUTF8(), light.color.x, light.color.y, light.color.z);
-            program->setUniform(names[3].toRawUTF8(), light.intensity);
-            program->setUniform(names[4].toRawUTF8(), light.range);
-            program->setUniform(names[5].toRawUTF8(), light.cosInner);
-            program->setUniform(names[6].toRawUTF8(), light.cosOuter);
-            program->setUniform(names[7].toRawUTF8(), light.shadowIndex);
-        }
-        shadowRenderer_.Bind(*program, shadowFrame, eyeCamera);
-        program->setUniform("uHdrOutput", postActive ? 1 : 0);
-        program->setUniform("uLightCount", lightCount);
+        applyLighting(*program);
 
         // AI5/AI7: bone matrix palette was already sampled/blended/skinned
         // this update tick by PublishFrameSnapshot() -- just upload it.
@@ -2340,15 +2546,20 @@ void ViewportComponent::renderOpenGL() {
                                      1, GL_FALSE);
         }
 
-        if (batch.instanced) {
-            mesh->DrawInstanced(batchMatrices[batchIndex].data(), batch.members.size());
+        if (instanced) {
+            mesh->DrawInstanced(matrices, count);
             ++instancedDraws;
-            drawnObjects += static_cast<int>(batch.members.size());
+            drawnObjects += static_cast<int>(count);
         } else {
             mesh->Draw();
             ++drawnObjects;
         }
         ++drawCalls;
+    };
+    const auto drawBatch = [&](std::size_t batchIndex) {
+        const auto& batch = batches[batchIndex];
+        drawRenderable(frameSnapshot->renderables[batch.members.front()], batch.instanced,
+                       batch.instanced ? batchMatrices[batchIndex].data() : nullptr, batch.members.size());
     };
 
     // Opaque and masked surfaces first, with depth writes; masked ones cut their holes in the shader.
@@ -2362,6 +2573,17 @@ void ViewportComponent::renderOpenGL() {
             continue;
         }
         drawBatch(batchIndex);
+    }
+    // Mesh particles: lit and shadowed like any instanced object.
+    for (std::size_t i = 0; i < particleMeshes.size(); ++i)
+        drawRenderable(particleMeshRenderables[i], true, particleMeshes[i].matrices.data(), particleMeshes[i].count);
+    // Decals, on the opaque surfaces (they read a copy of the depth so far), before anything blended.
+    if (postActive && !frameSnapshot->decals.empty()) {
+        GLint viewportBox[4] = {};
+        glGetIntegerv(GL_VIEWPORT, viewportBox);
+        const auto sceneDepth = postProcessor_.CopyDepth();
+        decalsDrawn += decalRenderer_.Draw(*shaderComposer_, openGLContext_, frameSnapshot->decals,
+                                           DecalRenderer::DrawContext{ eyeCamera, eyePosition, sceneDepth, viewportBox[2], viewportBox[3], applyLighting });
     }
     // Then translucent and additive surfaces, farthest first, tested against the opaque depth but not writing it, so nearer
     // glass never hides farther glass. A blended object is never instanced (see the batch grouping), so each sorts on its own.
@@ -2381,6 +2603,10 @@ void ViewportComponent::renderOpenGL() {
     } else {
         translucentDraws_.store(0, std::memory_order_relaxed);
     }
+    // Particle sprites last: blended over everything, tested against depth.
+    particleSystem_.DrawSprites(*shaderComposer_, openGLContext_,
+                                ParticleSystem::DrawContext{ eyeCamera, eyePosition, postActive,
+                                                             { look.fogColor[0], look.fogColor[1], look.fogColor[2] }, fogDensity });
     drawCalls_.store(drawCalls, std::memory_order_relaxed);
     instancedDraws_.store(instancedDraws, std::memory_order_relaxed);
     drawnObjects_.store(drawnObjects, std::memory_order_relaxed);
@@ -2505,6 +2731,7 @@ void ViewportComponent::renderOpenGL() {
     postMicros_.store(postActive ? static_cast<int>(postMilliseconds * 1000.0f) : -1, std::memory_order_relaxed);
     postAmbientOcclusion_.store(postActive && postProcessor_.LastAmbientOcclusion() ? 1 : 0, std::memory_order_relaxed);
     postBloomLevels_.store(postActive ? postProcessor_.LastBloomLevels() : 0, std::memory_order_relaxed);
+    decalsDrawn_.store(decalsDrawn, std::memory_order_relaxed);
     if (vrFrameActive && gameplay && settings.mirror!=engine::vr::Mirror::off) {
         const auto& eye=settings.mirror==engine::vr::Mirror::left ? vrFrame_.leftEye : vrFrame_.rightEye;
         const auto width=juce::roundToInt(scale*renderSurfaceHost_.getWidth());
@@ -2621,6 +2848,9 @@ void ViewportComponent::openGLContextClosing() {
     if (skyVertexArray_ != 0) { glDeleteVertexArrays(1, &skyVertexArray_); skyVertexArray_ = 0; }
     shadowRenderer_.Release();
     postProcessor_.Release();
+    particleSystem_.Release();
+    decalRenderer_.Release();
+    particleSnapshot_.reset();
     shaderComposer_.reset();
 }
 

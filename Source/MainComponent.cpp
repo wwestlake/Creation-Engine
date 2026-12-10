@@ -1876,6 +1876,16 @@ entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::eng
             markerScale = 0.20f;
             tint.color = { 1.0f, 0.85f, 0.4f };
             break;
+        case ce::scene::BuiltInKind::particleEmitter:
+            name = "Particle Emitter";
+            markerScale = 0.15f;
+            tint.color = { 1.0f, 0.5f, 0.2f };
+            break;
+        case ce::scene::BuiltInKind::decal:
+            // The entity's scale scales the decal's box, so it starts at 1; the decal itself shows where it is (no marker).
+            name = "Decal";
+            markerScale = 1.0f;
+            break;
     }
 
     {
@@ -1896,7 +1906,7 @@ entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::eng
         // The marker is engine-authored visualization, not a project asset.
         // It is rendered only while editing; its built-in components remain
         // present when Play starts.
-        if (markerAsset.mesh != nullptr)
+        if (markerAsset.mesh != nullptr && kind != ce::scene::BuiltInKind::decal)
         {
             registry.emplace<ce::scene::MeshRenderer>(entity, ce::scene::MeshRenderer{ markerAsset.mesh, markerAsset.material });
             registry.emplace<ce::scene::MeshAssetReference>(entity, ce::scene::MeshAssetReference{
@@ -1917,6 +1927,10 @@ entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::eng
             }
             registry.emplace<ce::scene::LightSource>(entity, light);
         }
+        if (kind == ce::scene::BuiltInKind::particleEmitter)
+            registry.emplace<ce::scene::ParticleEmitter>(entity);
+        if (kind == ce::scene::BuiltInKind::decal)
+            registry.emplace<ce::scene::Decal>(entity);
     }
     return entity;
 }

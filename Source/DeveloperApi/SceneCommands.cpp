@@ -64,7 +64,7 @@ Value SceneCommands::Parameters(SceneAction action)
         case SceneAction::entityRemove: return Fields({{"entity", Str()}}, {"entity"});
         case SceneAction::select: return Fields({{"entity", AnyStr()}}, {"entity"});
         case SceneAction::entityCreate:
-            return placement({{"kind", Pick({"empty", "folder", "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight"})}},
+            return placement({{"kind", Pick({"empty", "folder", "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight", "particleEmitter", "decal"})}},
                              {"kind"});
         case SceneAction::entityInstantiate: return placement({{"asset", Str()}, {"version", Str()}}, {"asset"});
         case SceneAction::entitySet:
@@ -73,7 +73,11 @@ Value SceneCommands::Parameters(SceneAction action)
         case SceneAction::materialAssign: return Fields({{"meshAsset", Str()}, {"material", Str()}}, {"meshAsset", "material"});
         case SceneAction::presentationSet:
             return Fields({{"sun", Free()}, {"pointLights", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 16}})},
-                           {"environment", Free()}}, {});
+                           {"environment", Free()}, {"shadows", Free()}, {"post", Free()}}, {});
+        case SceneAction::particles:
+            return Fields({{"entity", Str()}, {"action", Pick({"play", "stop", "burst", "restart", "spawn", "rate"})},
+                           {"count", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 10000}})},
+                           {"position", Vector3()}, {"value", Kind("number")}}, {"entity", "action"});
         default: return Fields({}, {});
     }
 }
@@ -97,7 +101,9 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::materials: return "The materials the editor has installed and the project's material library diagnostics.";
         case SceneAction::materialAssign: return "Points a mesh asset's material slot at a named material, as the Material Graph panel's Assign does.";
         case SceneAction::presentationGet: return "The editor's presentation state: sun, point lights, outdoor environment and the editor camera.";
-        case SceneAction::presentationSet: return "Sets the editor's sun, point lights and outdoor environment, as the Light panel does.";
+        case SceneAction::presentationSet: return "Sets the editor's sun, point lights, outdoor environment, shadows and post-processing.";
+        case SceneAction::capture: return "Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path, as game.client.capture does for a client.";
+        case SceneAction::particles: return "Controls a particle emitter in the editor's live preview: play, stop, burst count, restart, spawn a one-shot copy at position, or set the rate to value.";
         case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
         case SceneAction::undo: return "Undoes the last transform edit, as Undo in the editor does.";
         case SceneAction::redo: return "Redoes the last undone transform edit.";

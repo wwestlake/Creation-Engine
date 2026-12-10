@@ -1,4 +1,5 @@
 #include "RemoteGameWindow.h"
+#include "Scene/ParticleControl.h"
 
 #include "Input/InputActionSystem.h"
 #include "GameUi/GameUiSession.h"
@@ -81,6 +82,14 @@ public:
             }
         }
         presentation_.SetEnvironmentSink([this](const std::string& key, double value) { viewport_.SetPresentationValue(key, value); });
+        presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
+            const auto parsed = scene::ParticleActionFromName(action);
+            if (!parsed) return;
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            const auto entity = scene::FindEntityByNameOrInstanceId(world_.Registry(), juce::String(emitter));
+            if (entity != entt::null)   // "rate" carries its value in the position slot
+                scene::ControlParticles(world_.Registry(), entity, *parsed, count, position, *parsed == scene::ParticleAction::rate ? position[0] : 0.0);
+        });
         // A playing cinematic sequence takes the camera for as long as it has one active.
         presentation_.SetLeaveSink([] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
         presentation_.SetCameraSink([this](engine::Vec3 position, engine::Vec3 forward, bool active) {
@@ -140,6 +149,10 @@ private:
             Put(snapshot, "shadowMs", draw.shadowMicros / 1000.0);
             Put(snapshot, "post", draw.postMicros >= 0);
             Put(snapshot, "postMs", draw.postMicros >= 0 ? draw.postMicros / 1000.0 : 0.0);
+            Put(snapshot, "particles", draw.particles);
+            Put(snapshot, "particleEmitters", draw.particleEmitters);
+            Put(snapshot, "particleColliders", draw.particleColliders);
+            Put(snapshot, "decals", draw.decals);
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());
