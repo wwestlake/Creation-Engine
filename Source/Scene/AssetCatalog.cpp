@@ -348,6 +348,10 @@ bool AssetCatalog::BuildAssetFromPrimitive(const juce::String& name, const Loade
         material->albedo = srcMaterial.baseColorFactor;
         material->metallic = srcMaterial.metallicFactor;
         material->roughness = srcMaterial.roughnessFactor;
+        material->blendMode = srcMaterial.alphaMode == "MASK" ? BlendMode::masked
+            : srcMaterial.alphaMode == "BLEND" ? BlendMode::translucent : BlendMode::opaque;
+        material->opacity = srcMaterial.baseColorAlpha;
+        material->alphaCutoff = srcMaterial.alphaCutoff;
 
         const bool hasAnyDiskTexture = vfs == nullptr &&
             (srcMaterial.baseColorTexturePath.existsAsFile() || srcMaterial.metallicRoughnessTexturePath.existsAsFile() ||

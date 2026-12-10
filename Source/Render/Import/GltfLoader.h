@@ -74,6 +74,9 @@ struct LoadedMaterial {
     juce::Vector3D<float> baseColorFactor{ 1.0f, 1.0f, 1.0f };
     float metallicFactor = 1.0f;
     float roughnessFactor = 1.0f;
+    float baseColorAlpha = 1.0f;       // baseColorFactor[3]
+    juce::String alphaMode = "OPAQUE";  // glTF alphaMode: OPAQUE, MASK or BLEND
+    float alphaCutoff = 0.5f;
     juce::File baseColorTexturePath;          // set by LoadGltf (disk mode); invalid if unset.
     juce::String baseColorTextureVirtualPath; // set by LoadGltfFromVfs (VFS mode); empty if unset.
     juce::MemoryBlock baseColorTextureBytes;  // set for buffer-view images in .glb/.gltf.

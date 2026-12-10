@@ -8,6 +8,7 @@ uniform vec3 uHorizon;
 uniform vec3 uSunDirection; // the way sunlight travels
 uniform vec3 uSunColor;
 uniform float uSunIntensity;
+uniform int uHdrOutput;   // 1: linear scene colour for post-processing (Render/PostProcessor.h)
 out vec4 fragColor;
 
 void main() {
@@ -25,7 +26,10 @@ void main() {
     float glow = pow(cosine, 24.0) * 0.35;
     float visible = clamp(uSunIntensity / 3.0, 0.0, 1.0);
     sky += uSunColor * (disc * 4.0 + glow) * visible;
-    sky = sky / (sky + vec3(1.0));
-    sky = pow(sky, vec3(1.0 / 2.2));
+    // Linear for post-processing to tone map; otherwise tone mapped and gamma-encoded here.
+    if (uHdrOutput != 1) {
+        sky = sky / (sky + vec3(1.0));
+        sky = pow(sky, vec3(1.0 / 2.2));
+    }
     fragColor = vec4(sky, 1.0);
 }

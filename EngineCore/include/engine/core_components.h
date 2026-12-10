@@ -38,6 +38,9 @@ struct Transform {
 // albedo at draw time.
 struct Tint {
     Vec3 color{ 1.0f, 1.0f, 1.0f };
+    // Per-instance opacity, multiplied into the material's. Below 1 the object is drawn in the sorted blended pass, so any
+    // object can fade in or out without its own translucent material.
+    float opacity = 1.0f;
 };
 
 // Per-entity overrides for a compiled material graph's named Scalar/

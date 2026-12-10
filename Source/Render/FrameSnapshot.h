@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Render/Scene/Light.h"
 #include "Render/TerrainDebug.h"
 
 #include <memory>
@@ -44,6 +45,7 @@ struct RenderableEntity {
     // resolved into this single color at snapshot-build time -- render
     // itself never needs to know which entity is selected.
     juce::Vector3D<float> tint{ 1.0f, 1.0f, 1.0f };
+    float opacity = 1.0f;   // engine::Tint::opacity; below 1 the object draws blended
     std::unordered_map<std::string, float> parameterScalarOverrides;
     std::unordered_map<std::string, juce::Vector3D<float>> parameterColorOverrides;
     // Empty for a non-skinned entity. Already sampled/blended/skinned this
@@ -61,6 +63,7 @@ struct RenderableEntity {
 
 struct FrameSnapshot {
     std::vector<RenderableEntity> renderables;
+    std::vector<LocalLight> lights;   // the scene's enabled light entities, in world space
     std::shared_ptr<const TerrainDebugState> terrainDebug;
 };
 

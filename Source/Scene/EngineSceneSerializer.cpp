@@ -122,6 +122,7 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         tint.color.x = static_cast<float>(tintNode.getProperty("r", 1.0));
         tint.color.y = static_cast<float>(tintNode.getProperty("g", 1.0));
         tint.color.z = static_cast<float>(tintNode.getProperty("b", 1.0));
+        tint.opacity = static_cast<float>(tintNode.getProperty("opacity", 1.0));
         reg.emplace<engine::Tint>(entity, tint);
     }
 
@@ -154,6 +155,21 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
     if (entityNode.hasProperty("builtInKind"))
         reg.emplace<SceneBuiltIn>(entity, SceneBuiltIn{
             static_cast<BuiltInKind>(static_cast<int>(entityNode.getProperty("builtInKind"))) });
+
+    if (const auto lightNode = entityNode.getChildWithName("Light"); lightNode.isValid())
+    {
+        LightSource light;
+        light.kind = static_cast<int>(lightNode.getProperty("kind", 0)) == 1 ? LightSource::Kind::spot : LightSource::Kind::point;
+        light.color = { static_cast<float>(lightNode.getProperty("r", 1.0)), static_cast<float>(lightNode.getProperty("g", 0.9)),
+                        static_cast<float>(lightNode.getProperty("b", 0.75)) };
+        light.intensity = static_cast<float>(lightNode.getProperty("intensity", 8.0));
+        light.range = static_cast<float>(lightNode.getProperty("range", 10.0));
+        light.innerConeDegrees = static_cast<float>(lightNode.getProperty("innerConeDegrees", 20.0));
+        light.outerConeDegrees = static_cast<float>(lightNode.getProperty("outerConeDegrees", 30.0));
+        light.enabled = lightNode.getProperty("enabled", true);
+        light.castsShadows = lightNode.getProperty("castsShadows", false);
+        reg.emplace<LightSource>(entity, light);
+    }
 
     if (const auto spawnerNode = entityNode.getChildWithName("Spawner"); spawnerNode.isValid())
     {
@@ -292,6 +308,9 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         mat->albedo.z = static_cast<float>(mNode.getProperty("albedoB", 0.15));
         mat->metallic = static_cast<float>(mNode.getProperty("metallic", 0.2));
         mat->roughness = static_cast<float>(mNode.getProperty("roughness", 0.4));
+        mat->blendMode = BlendModeFromName(mNode.getProperty("blendMode", "opaque").toString());
+        mat->opacity = static_cast<float>(mNode.getProperty("opacity", 1.0));
+        mat->alphaCutoff = static_cast<float>(mNode.getProperty("alphaCutoff", 0.5));
 
         if (existing != nullptr) existing->material = mat;
         else reg.emplace<MeshRenderer>(entity, MeshRenderer{ nullptr, mat });
@@ -391,6 +410,9 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
             mNode.setProperty("albedoB", meshRenderer->material->albedo.z, nullptr);
             mNode.setProperty("metallic", meshRenderer->material->metallic, nullptr);
             mNode.setProperty("roughness", meshRenderer->material->roughness, nullptr);
+            mNode.setProperty("blendMode", BlendModeName(meshRenderer->material->blendMode), nullptr);
+            mNode.setProperty("opacity", meshRenderer->material->opacity, nullptr);
+            mNode.setProperty("alphaCutoff", meshRenderer->material->alphaCutoff, nullptr);
             entityNode.addChild(mNode, -1, nullptr);
         }
     }
@@ -412,6 +434,7 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         tintNode.setProperty("r", tint->color.x, nullptr);
         tintNode.setProperty("g", tint->color.y, nullptr);
         tintNode.setProperty("b", tint->color.z, nullptr);
+        tintNode.setProperty("opacity", tint->opacity, nullptr);
         entityNode.addChild(tintNode, -1, nullptr);
     }
 
@@ -437,6 +460,22 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
 
     if (auto* builtIn = reg.try_get<SceneBuiltIn>(entity))
         entityNode.setProperty("builtInKind", static_cast<int>(builtIn->kind), nullptr);
+
+    if (auto* light = reg.try_get<LightSource>(entity))
+    {
+        juce::ValueTree lightNode("Light");
+        lightNode.setProperty("kind", light->kind == LightSource::Kind::spot ? 1 : 0, nullptr);
+        lightNode.setProperty("r", light->color.x, nullptr);
+        lightNode.setProperty("g", light->color.y, nullptr);
+        lightNode.setProperty("b", light->color.z, nullptr);
+        lightNode.setProperty("intensity", light->intensity, nullptr);
+        lightNode.setProperty("range", light->range, nullptr);
+        lightNode.setProperty("innerConeDegrees", light->innerConeDegrees, nullptr);
+        lightNode.setProperty("outerConeDegrees", light->outerConeDegrees, nullptr);
+        lightNode.setProperty("enabled", light->enabled, nullptr);
+        lightNode.setProperty("castsShadows", light->castsShadows, nullptr);
+        entityNode.addChild(lightNode, -1, nullptr);
+    }
 
     if (auto* spawner = reg.try_get<Spawner>(entity))
     {
@@ -598,7 +637,7 @@ bool EngineSceneSerializer::applyEntity(entt::registry& reg, entt::entity entity
         old != nullptr && (old->assetId != meshAssetId || old->versionId != entityNode.getProperty("meshAssetVersionId").toString()))
         reg.remove<MeshRenderer>(entity);
     reg.remove<GeneratedSurface, GeneratedCollider, RuntimeCreated, ReconstructibleGeometry, Name, InstanceId, Folder, SceneFlags, Transform, MeshAssetReference,
-               engine::Tint, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
+               engine::Tint, LightSource, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
     reg.remove<physics::RigidBodyComponent, physics::ColliderComponent, physics::AttachedComponent, physics::JointComponent,
                BehaviorAttachments, ObjectState, Parent>(entity);
     ApplyContent(reg, entity, entityNode, prepared);

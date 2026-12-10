@@ -73,6 +73,11 @@ private:
     juce::Label roughnessLabel_{ {}, "Roughness" };
     juce::Slider roughnessSlider_{ juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
 
+    juce::Label blendLabel_{ {}, "Blend" };
+    juce::ComboBox blendBox_;
+    juce::Label opacityLabel_{ {}, "Opacity (translucent / additive) / cutoff (masked)" };
+    juce::Slider opacitySlider_{ juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MaterialsPanel)
 };
 

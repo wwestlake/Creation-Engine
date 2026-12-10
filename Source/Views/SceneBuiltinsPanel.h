@@ -30,6 +30,8 @@ private:
     juce::TextButton triggerVolume_{ "Trigger Volume" };
     juce::TextButton waypoint_{ "Waypoint" };
     juce::TextButton audioEmitter_{ "Audio Emitter" };
+    juce::TextButton pointLight_{ "Point Light" };
+    juce::TextButton spotLight_{ "Spot Light" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SceneBuiltinsPanel)
 };

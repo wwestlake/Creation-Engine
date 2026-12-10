@@ -22,6 +22,8 @@
 #include "Render/Scene/FreeCamera.h"
 #include "Render/Scene/GridRenderer.h"
 #include "Render/Scene/Light.h"
+#include "Render/ShadowRenderer.h"
+#include "Render/PostProcessor.h"
 #include "Render/Scene/Environment.h"
 #include "Render/Scene/Material.h"
 #include "Render/Scene/Mesh.h"
@@ -118,6 +120,17 @@ public:
     // (the default), the viewport is unchanged. Safe from any thread.
     void SetEnvironment(const Environment& environment);
     Environment GetEnvironment() const;
+    // Shadow quality and reach (ShadowRenderer::Settings).
+    void SetShadowSettings(const ShadowRenderer::Settings& settings);
+    ShadowRenderer::Settings GetShadowSettings() const;
+    // The post-processing stack's settings (PostProcessor::Settings).
+    void SetPostSettings(const PostProcessor::Settings& settings);
+    PostProcessor::Settings GetPostSettings() const;
+    // One named presentation value, as a game's client plugins set them (engine_client_env_set): the environment's
+    // enabled, time_of_day, fog_density and overcast; shadows (0 or 1) and shadow_distance (metres); and the
+    // post-processing values post, exposure, tonemapper (0 Reinhard, 1 ACES), bloom, bloom_threshold, contrast,
+    // saturation, tint_r/g/b, vignette, fxaa, ao, ao_radius and ao_intensity. False for an unknown name.
+    bool SetPresentationValue(const std::string& key, double value);
 
     int GetPointLightCount() const;
     PointLight GetPointLight(int index) const;
@@ -169,11 +182,18 @@ public:
     [[nodiscard]] juce::Vector3D<float> CameraPosition() const { return SpawnPosition(0.0f); }
     // What the last drawn frame cost: mesh draws issued, how many of them were instanced, the objects they stood for, and the
     // CPU time of the mesh pass in microseconds (command submission, not GPU time).
-    struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0; };
+    struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0, blendedDraws = 0, lights = 0, sceneLights = 0;
+                       int shadowMicros = 0, shadowCasterDraws = 0, spotShadows = 0, sunShadows = 0;
+                       int postMicros = -1, postAmbientOcclusion = 0, postBloomLevels = 0; };
     [[nodiscard]] DrawStats LastDrawStats() const noexcept
     {
         return {drawCalls_.load(std::memory_order_relaxed), instancedDraws_.load(std::memory_order_relaxed),
-                drawnObjects_.load(std::memory_order_relaxed), meshPassMicros_.load(std::memory_order_relaxed)};
+                drawnObjects_.load(std::memory_order_relaxed), meshPassMicros_.load(std::memory_order_relaxed),
+                translucentDraws_.load(std::memory_order_relaxed), drawnLights_.load(std::memory_order_relaxed),
+                sceneLights_.load(std::memory_order_relaxed), shadowMicros_.load(std::memory_order_relaxed),
+                shadowCasterDraws_.load(std::memory_order_relaxed), spotShadows_.load(std::memory_order_relaxed),
+                sunShadows_.load(std::memory_order_relaxed), postMicros_.load(std::memory_order_relaxed),
+                postAmbientOcclusion_.load(std::memory_order_relaxed), postBloomLevels_.load(std::memory_order_relaxed)};
     }
 
     // Rolling frame-time statistics of this view (Render/FrameTiming.h): fps, frame interval average/p99/max, render CPU.
@@ -451,6 +471,14 @@ private:
     std::map<scene::Geometry, std::unique_ptr<Mesh>, std::owner_less<scene::Geometry>> generatedMeshes_;
     std::atomic<int> generatedMeshCount_{0};
     std::atomic<int> drawCalls_{0}, instancedDraws_{0}, drawnObjects_{0}, meshPassMicros_{0};
+    std::atomic<int> translucentDraws_{0};
+    std::atomic<int> drawnLights_{0}, sceneLights_{0};
+    std::atomic<int> shadowMicros_{0}, shadowCasterDraws_{0}, spotShadows_{0}, sunShadows_{0};
+    ShadowRenderer shadowRenderer_;           // render thread only
+    ShadowRenderer::Settings shadowSettings_; // guarded by stateLock_
+    PostProcessor postProcessor_;             // render thread only
+    PostProcessor::Settings postSettings_;    // guarded by stateLock_
+    std::atomic<int> postMicros_{-1}, postAmbientOcclusion_{0}, postBloomLevels_{0};   // lights used by the last frame, and the scene light entities it had   // blended objects drawn in the last sorted pass
     FrameTiming frameTiming_;
     std::shared_ptr<const std::vector<gameui::WorldPanel>> gameUiPanels_;
     gameui::PlaneRenderer gameUiRenderer_;

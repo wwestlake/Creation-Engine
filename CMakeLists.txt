@@ -463,6 +463,10 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Render/GL/Texture2DArray.cpp
     Source/Render/Scene/Camera.h
     Source/Render/Scene/Camera.cpp
+    Source/Render/ShadowRenderer.h
+    Source/Render/ShadowRenderer.cpp
+    Source/Render/PostProcessor.h
+    Source/Render/PostProcessor.cpp
     Source/Render/Scene/FreeCamera.h
     Source/Render/Scene/FreeCamera.cpp
     Source/Render/Scene/GridRenderer.h

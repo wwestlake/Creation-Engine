@@ -80,14 +80,7 @@ public:
                 juce::Logger::writeToLog(pluginError);
             }
         }
-        presentation_.SetEnvironmentSink([this](const std::string& key, double value) {
-            auto environment = viewport_.GetEnvironment();
-            if (key == "enabled") environment.enabled = value != 0.0;
-            else if (key == "time_of_day") environment.timeOfDay = static_cast<float>(value);
-            else if (key == "fog_density") environment.fogDensity = static_cast<float>(value);
-            else if (key == "overcast") environment.overcast = static_cast<float>(value);
-            viewport_.SetEnvironment(environment);
-        });
+        presentation_.SetEnvironmentSink([this](const std::string& key, double value) { viewport_.SetPresentationValue(key, value); });
         // A playing cinematic sequence takes the camera for as long as it has one active.
         presentation_.SetLeaveSink([] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
         presentation_.SetCameraSink([this](engine::Vec3 position, engine::Vec3 forward, bool active) {
@@ -139,6 +132,14 @@ private:
             const auto draw = viewport_.LastDrawStats();
             Put(snapshot, "drawCalls", draw.drawCalls);
             Put(snapshot, "instancedDraws", draw.instancedDraws);
+            Put(snapshot, "blendedDraws", draw.blendedDraws);
+            Put(snapshot, "lights", draw.lights);
+            Put(snapshot, "sceneLights", draw.sceneLights);
+            Put(snapshot, "sunShadows", draw.sunShadows);
+            Put(snapshot, "spotShadows", draw.spotShadows);
+            Put(snapshot, "shadowMs", draw.shadowMicros / 1000.0);
+            Put(snapshot, "post", draw.postMicros >= 0);
+            Put(snapshot, "postMs", draw.postMicros >= 0 ? draw.postMicros / 1000.0 : 0.0);
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());

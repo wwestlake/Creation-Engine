@@ -130,6 +130,17 @@ juce::var GameClientContent::Inspect() const
         const auto draw=viewport_.LastDrawStats();
         developer::Put(result,"drawCalls",draw.drawCalls);
         developer::Put(result,"instancedDraws",draw.instancedDraws);
+        developer::Put(result,"blendedDraws",draw.blendedDraws);
+        developer::Put(result,"lights",draw.lights);
+        developer::Put(result,"sceneLights",draw.sceneLights);
+        developer::Put(result,"sunShadows",draw.sunShadows);
+        developer::Put(result,"spotShadows",draw.spotShadows);
+        developer::Put(result,"shadowCasterDraws",draw.shadowCasterDraws);
+        developer::Put(result,"shadowMs",draw.shadowMicros/1000.0);
+        developer::Put(result,"post",draw.postMicros>=0);
+        developer::Put(result,"postMs",draw.postMicros>=0 ? draw.postMicros/1000.0 : 0.0);
+        developer::Put(result,"postAmbientOcclusion",draw.postAmbientOcclusion!=0);
+        developer::Put(result,"postBloomLevels",draw.postBloomLevels);
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }
@@ -258,14 +269,7 @@ bool GameClientContent::Start(developer::Source requested)
                 ShowSceneStatus();
                 return false;
             }
-            presentation_.SetEnvironmentSink([this](const std::string& key, double value) {
-                auto environment = viewport_.GetEnvironment();
-                if (key == "enabled") environment.enabled = value != 0.0;
-                else if (key == "time_of_day") environment.timeOfDay = static_cast<float>(value);
-                else if (key == "fog_density") environment.fogDensity = static_cast<float>(value);
-                else if (key == "overcast") environment.overcast = static_cast<float>(value);
-                viewport_.SetEnvironment(environment);
-            });
+            presentation_.SetEnvironmentSink([this](const std::string& key, double value) { viewport_.SetPresentationValue(key, value); });
             presentation_.SetCameraSink([this](engine::Vec3 position, engine::Vec3 forward, bool active) {
                 if (!active) return;
                 const juce::Vector3D<float> eye(position.x, position.y, position.z);
