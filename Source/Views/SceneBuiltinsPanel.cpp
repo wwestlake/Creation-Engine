@@ -30,6 +30,8 @@ SceneBuiltinsPanel::SceneBuiltinsPanel()
             "Creates a particle emitter: sparks, smoke, fire, dust or debris. Plays live in the viewport while you edit it.");
     addTile(decal_, scene::BuiltInKind::decal,
             "Creates a decal: an image projected down its -Y onto the surfaces in its box (stains, scorch marks, signs, markings).");
+    addTile(impactResponse_, scene::BuiltInKind::impactResponse,
+            "Creates an impact response: what happens (particles, mark, sound, haptics) when something hits a surface of one physical material.");
 }
 
 void SceneBuiltinsPanel::addTile(juce::TextButton& button, scene::BuiltInKind kind, const juce::String& tooltip)
@@ -70,5 +72,7 @@ void SceneBuiltinsPanel::resized()
     particleEmitter_.setBounds(area.removeFromTop(rowHeight));
     area.removeFromTop(4);
     decal_.setBounds(area.removeFromTop(rowHeight));
+    area.removeFromTop(4);
+    impactResponse_.setBounds(area.removeFromTop(rowHeight));
 }
 } // namespace ce::views

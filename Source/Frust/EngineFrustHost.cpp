@@ -485,8 +485,43 @@ void EngineFrustHost::prePhysicsTick(std::int64_t tick)
 
 void EngineFrustHost::postPhysicsTick(std::int64_t tick)
 {
-    if (!playActive || physicsWorld_ == nullptr)
+    if (physicsWorld_ == nullptr)
         return;
+    // New contacts are drained even when nothing plays, so a later play does not answer stale ones.
+    const auto impacts = physicsWorld_->DrainImpactEvents();
+    if (!playActive)
+        return;
+
+    // Each new contact with the physical materials of both bodies (the Collider's material; empty is "default").
+    std::vector<ContactInfo> contacts;
+    contacts.reserve(impacts.size());
+    {
+        std::lock_guard<std::mutex> lock(world.RegistryMutex());
+        auto& registry = world.Registry();
+        const auto materialOf = [&](std::int64_t id) -> std::string {
+            const auto entity = static_cast<entt::entity>(id);
+            const auto* collider = id >= 0 && registry.valid(entity) ? registry.try_get<physics::ColliderComponent>(entity) : nullptr;
+            return collider != nullptr && !collider->material.empty() ? collider->material : std::string("default");
+        };
+        for (const auto& impact : impacts) {
+            ContactInfo contact;
+            contact.valid = true;
+            contact.entityA = impact.entityA;
+            contact.entityB = impact.entityB;
+            contact.point = { impact.pointX, impact.pointY, impact.pointZ };
+            contact.normal = { impact.normalX, impact.normalY, impact.normalZ };
+            contact.speed = impact.speed;
+            contact.impulse = impact.impulse;
+            contact.materialA = materialOf(impact.entityA);
+            contact.materialB = materialOf(impact.entityB);
+            contacts.push_back(std::move(contact));
+        }
+    }
+    const auto contactFor = [&](std::int64_t a, std::int64_t b) -> const ContactInfo* {
+        for (const auto& contact : contacts)
+            if ((contact.entityA == a && contact.entityB == b) || (contact.entityA == b && contact.entityB == a)) return &contact;
+        return nullptr;
+    };
 
     const auto collisionEvents = physicsWorld_->DrainCollisionEvents();
     for (const auto& [entityId, podId] : attachedObjectBehaviors())
@@ -502,10 +537,215 @@ void EngineFrustHost::postPhysicsTick(std::int64_t tick)
                                                                                                    : "core.physics.onCollisionExit";
             const auto hookName = node_system::EventNodeFrustFunctionName(typeName);
             if (!hookName.empty()) {
+                // A new contact carries its point, normal, speed and materials (engine_contact_*).
+                const auto* contact = collisionEvent.kind == physics::CollisionEvent::Kind::Begin
+                    ? contactFor(collisionEvent.entityA, collisionEvent.entityB) : nullptr;
+                currentContact_ = contact != nullptr ? *contact : ContactInfo{};
                 invokeObjectHook(entityId, podId, hookName.c_str(), EngineFrustEvent::simulationTick, tick);
+                currentContact_ = {};
             }
         }
     }
+
+    // Game plugins hear every new contact that moved at all: on_impact(tick), the contact read with engine_contact_*.
+    for (const auto& contact : contacts) {
+        if (contact.speed < 0.05f) continue;
+        currentContact_ = contact;
+        callPluginHook("on_impact", contact.entityA, tick);
+    }
+    currentContact_ = {};
+    respondToImpacts(contacts, tick);
+}
+
+namespace
+{
+// Builds an engine-owned transient event through the session's event bindings.
+struct EngineEvent {
+    const EngineFrustHost::EventBindings& e;
+    bool ok;
+    EngineEvent(const EngineFrustHost::EventBindings& bindings, const char* name)
+        : e(bindings), ok(bindings.begin && bindings.add && bindings.send && bindings.begin(name)) {}
+    EngineEvent& integer(std::int64_t v) { ok = ok && e.add(0, v, 0.0, {}, {}); return *this; }
+    EngineEvent& number(double v) { ok = ok && std::isfinite(v) && e.add(1, 0, v, {}, {}); return *this; }
+    EngineEvent& text(const std::string& v) { ok = ok && e.add(3, 0, 0.0, v, {}); return *this; }
+    EngineEvent& floats(const std::array<float, 3>& v) { return floatList(v.data(), 3); }
+    EngineEvent& floatList(const float* values, std::size_t count)
+    {
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(values);
+        ok = ok && count > 0 && e.add(4, 0, 0.0, {}, std::vector<std::uint8_t>(bytes, bytes + sizeof(float) * count));
+        return *this;
+    }
+    EngineEvent& integerList(const std::vector<std::int64_t>& values)
+    {
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(values.data());
+        ok = ok && !values.empty() && e.add(5, 0, 0.0, {}, std::vector<std::uint8_t>(bytes, bytes + sizeof(std::int64_t) * values.size()));
+        return *this;
+    }
+    bool send(const std::string& audience) { return ok && e.send(audience); }
+    bool sendNear(const std::array<float, 3>& p, double radius) { return ok && e.sendNear && e.sendNear(p[0], p[1], p[2], radius); }
+};
+
+double NowSeconds() { return juce::Time::getMillisecondCounterHiRes() / 1000.0; }
+} // namespace
+
+// The synchronized impact response (scene::ImpactResponse): for each new contact, each side whose physical material has a
+// response and was hit at or above its minSpeed plays it. The server decides, so every player sees the same thing: the
+// particles and sound go to the players near the point (engine.impact), the mark is placed here and sent to every player
+// (engine.decal, kept for players who join later), and a haptic pulse goes to a player whose own body, or an object held
+// by it, made the contact (engine.haptic).
+void EngineFrustHost::respondToImpacts(const std::vector<ContactInfo>& contacts, std::int64_t tick)
+{
+    if (contacts.empty() || !events_.begin) return;
+    struct Planned {
+        const ContactInfo* contact;
+        scene::ImpactResponse response;
+        bool sideB;   // the response of B's material (the surface B was struck); else A's
+        float strength;
+    };
+    std::vector<Planned> planned;
+    std::map<std::int64_t, std::string> instanceOf;   // entity -> instance id, for the haptic owner search
+    std::map<std::string, std::int64_t> parentOf;      // instance id -> the entity it is attached to
+    {
+        std::lock_guard<std::mutex> lock(world.RegistryMutex());
+        auto& registry = world.Registry();
+        std::map<std::string, scene::ImpactResponse> responses;
+        for (auto [entity, response] : registry.view<const scene::ImpactResponse>().each()) {
+            if (response.material.isEmpty()) continue;
+            responses.emplace(response.material.toStdString(), response);
+        }
+        if (responses.empty()) return;
+        constexpr std::size_t perTickLimit = 16;
+        for (const auto& contact : contacts) {
+            if (planned.size() >= perTickLimit) break;
+            const auto key = std::minmax(contact.entityA, contact.entityB);
+            if (const auto last = impactCooldown_.find(key); last != impactCooldown_.end() && tick - last->second < 6) continue;
+            bool any = false;
+            for (const bool sideB : { true, false }) {
+                const auto& material = sideB ? contact.materialB : contact.materialA;
+                if (!sideB && material == contact.materialB) continue;   // one response for a pair of the same material
+                const auto found = responses.find(material);
+                if (found == responses.end() || found->second.minSpeed <= 0.0f || contact.speed < found->second.minSpeed) continue;
+                planned.push_back({ &contact, found->second, sideB, contact.speed / found->second.minSpeed });
+                any = true;
+            }
+            if (any) impactCooldown_[key] = tick;
+            for (const auto id : { contact.entityA, contact.entityB }) {
+                const auto entity = static_cast<entt::entity>(id);
+                if (id < 0 || !registry.valid(entity)) continue;
+                if (const auto* instance = registry.try_get<scene::InstanceId>(entity)) instanceOf[id] = instance->value.toStdString();
+            }
+        }
+        if (planned.empty()) return;
+        // Who holds what: attachments name their parent by instance id.
+        for (auto [entity, attached, instance] : registry.view<const physics::AttachedComponent, const scene::InstanceId>().each()) {
+            const auto parent = scene::FindEntityByNameOrInstanceId(registry, juce::String(attached.parentInstanceId));
+            if (parent != entt::null) parentOf[instance.value.toStdString()] = static_cast<std::int64_t>(entt::to_integral(parent));
+        }
+        for (auto [entity, instance] : registry.view<const scene::InstanceId>().each())
+            instanceOf.emplace(static_cast<std::int64_t>(entt::to_integral(entity)), instance.value.toStdString());
+    }
+    // Drop cooldown entries that can no longer matter.
+    for (auto it = impactCooldown_.begin(); it != impactCooldown_.end();) it = tick - it->second > 600 ? impactCooldown_.erase(it) : std::next(it);
+
+    // The player whose body is this entity, or holds it (through up to four attachments); "" when none.
+    std::map<std::int64_t, std::string> playerOfBody;
+    if (players_.list && players_.entity)
+        for (const auto& player : players_.list())
+            if (const auto body = players_.entity(player); body >= 0) playerOfBody[body] = player;
+    const auto ownerOf = [&](std::int64_t entity) -> std::string {
+        for (int depth = 0; depth < 5 && entity >= 0; ++depth) {
+            if (const auto player = playerOfBody.find(entity); player != playerOfBody.end()) return player->second;
+            const auto instance = instanceOf.find(entity);
+            if (instance == instanceOf.end()) return {};
+            const auto parent = parentOf.find(instance->second);
+            if (parent == parentOf.end()) return {};
+            entity = parent->second;
+        }
+        return {};
+    };
+
+    for (const auto& plan : planned) {
+        const auto& contact = *plan.contact;
+        const auto& r = plan.response;
+        const float s = plan.strength;
+        // The surface the response belongs to faces out along +normal for B, -normal for A.
+        const std::array<float, 3> facing = plan.sideB ? contact.normal
+                                                       : std::array<float, 3>{ -contact.normal[0], -contact.normal[1], -contact.normal[2] };
+        const auto count = r.effect.isNotEmpty() ? static_cast<std::int64_t>(std::lround(r.effectCount * std::clamp(s / 2.0f, 0.25f, 2.0f))) : 0;
+        const double volume = r.volume * std::clamp(s / 4.0f, 0.2f, 1.0f);
+        EngineEvent(events_, "engine.impact")
+            .text(contact.materialA).text(contact.materialB).floats(contact.point).floats(facing)
+            .number(contact.speed).number(contact.impulse)
+            .text(r.effect.toStdString()).integer(count).text(r.sound.toStdString()).number(volume)
+            .sendNear(contact.point, 60.0);
+        if (r.decal.isNotEmpty()) placeImpactMark(r.decal.toStdString(), contact.point, facing, r.decalSize * std::clamp(0.6f + 0.2f * s, 0.6f, 1.4f));
+        if (r.hapticAmplitude > 0.0f && r.hapticSeconds > 0.0f) {
+            const double amplitude = std::clamp(r.hapticAmplitude * std::clamp(s / 4.0f, 0.2f, 1.0f), 0.0f, 1.0f);
+            std::set<std::string> felt;
+            for (const auto id : { contact.entityA, contact.entityB })
+                if (const auto player = ownerOf(id); !player.empty() && felt.insert(player).second)
+                    EngineEvent(events_, "engine.haptic").integer(-1).number(amplitude).number(r.hapticSeconds).send(player);
+        }
+    }
+}
+
+std::int64_t EngineFrustHost::placeImpactMark(const std::string& decal, const std::array<float, 3>& point,
+                                              const std::array<float, 3>& normal, float size)
+{
+    if (decal.empty() || !events_.begin) return 0;
+    for (const float v : point) if (!std::isfinite(v)) return 0;
+    for (const float v : normal) if (!std::isfinite(v)) return 0;
+    float lifetime = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(world.RegistryMutex());
+        auto& registry = world.Registry();
+        const auto entity = scene::FindEntityByNameOrInstanceId(registry, juce::String(decal));
+        const auto* source = entity != entt::null ? registry.try_get<scene::Decal>(entity) : nullptr;
+        if (source == nullptr) return 0;
+        lifetime = std::max(0.0f, source->lifetime);
+    }
+    ImpactMark mark;
+    mark.id = nextImpactMark_++;
+    mark.decal = decal;
+    mark.point = point;
+    mark.normal = normal;
+    mark.size = std::clamp(std::isfinite(size) ? size : 1.0f, 0.01f, 100.0f);
+    mark.expires = lifetime > 0.0f ? NowSeconds() + lifetime : 0.0;
+    // Expired marks leave; past the limit the oldest go (each client keeps its own limit too).
+    const auto now = NowSeconds();
+    impactMarks_.erase(std::remove_if(impactMarks_.begin(), impactMarks_.end(),
+                                      [now](const ImpactMark& m) { return m.expires > 0.0 && m.expires <= now; }), impactMarks_.end());
+    while (impactMarks_.size() >= impactMarkLimit) impactMarks_.pop_front();
+    impactMarks_.push_back(mark);
+    EngineEvent(events_, "engine.decal").integer(mark.id).text(mark.decal).floats(mark.point).floats(mark.normal)
+        .number(mark.size).number(lifetime).send("");
+    return mark.id;
+}
+
+bool EngineFrustHost::clearImpactMarks()
+{
+    impactMarks_.clear();
+    return events_.begin && EngineEvent(events_, "engine.decal.clear").send("");
+}
+
+void EngineFrustHost::sendImpactMarks(const std::string& audience)
+{
+    if (audience.empty() || !events_.begin) return;
+    // One engine.decal.batch per template: its marks' ids, then 8 floats each (point, normal, size, lifetime left), so a full
+    // backlog stays inside the per-tick event limit.
+    const auto now = NowSeconds();
+    std::map<std::string, std::pair<std::vector<std::int64_t>, std::vector<float>>> byTemplate;
+    for (const auto& mark : impactMarks_) {
+        const double remaining = mark.expires > 0.0 ? mark.expires - now : 0.0;
+        if (mark.expires > 0.0 && remaining <= 0.0) continue;
+        auto& [ids, values] = byTemplate[mark.decal];
+        ids.push_back(mark.id);
+        values.insert(values.end(), { mark.point[0], mark.point[1], mark.point[2], mark.normal[0], mark.normal[1], mark.normal[2],
+                                      mark.size, static_cast<float>(remaining) });
+    }
+    for (const auto& [decal, marks] : byTemplate)
+        EngineEvent(events_, "engine.decal.batch").text(decal).integerList(marks.first).floatList(marks.second.data(), marks.second.size())
+            .send(audience);
 }
 
 void EngineFrustHost::endPlay(std::int64_t tick)
@@ -551,6 +791,8 @@ void EngineFrustHost::releaseLevel(std::int64_t tick)
     }
     objectLifecycles.clear();
     lastRaycastHit_ = {};
+    impactMarks_.clear();   // marks belong to the scene being left; clients clear theirs with the new scene
+    impactCooldown_.clear();
 }
 
 void EngineFrustHost::unloadObjectBehaviors()
@@ -941,6 +1183,64 @@ void EngineFrustHost::registerEventFunctions()
         return sendVfx("spawn", emitter, count, x, y, z);
     });
 
+    // The contact an on_collision* (object behaviour) or on_impact (game plugin) hook is answering. "Self" is the entity
+    // the hook runs for (for on_impact, the contact's first body); the normal pushes self away from the other body.
+    static const auto contact = []() -> const ContactInfo* {
+        auto* host = callbackHost();
+        return host != nullptr && host->currentContact_.valid ? &host->currentContact_ : nullptr;
+    };
+    static const auto selfIsB = [](const ContactInfo& c) { return CallbackScope::current->entity >= 0 && CallbackScope::current->entity == c.entityB; };
+    add("engine_contact_other", +[]() -> std::int64_t { const auto* c = contact(); return c ? (selfIsB(*c) ? c->entityA : c->entityB) : -1; });
+    add("engine_contact_point", +[](std::int64_t axis) -> double {
+        const auto* c = contact();
+        return c && axis >= 0 && axis < 3 ? c->point[static_cast<std::size_t>(axis)] : 0.0;
+    });
+    add("engine_contact_normal", +[](std::int64_t axis) -> double {
+        const auto* c = contact();
+        if (!c || axis < 0 || axis > 2) return 0.0;
+        const double n = c->normal[static_cast<std::size_t>(axis)];
+        return selfIsB(*c) ? -n : n;
+    });
+    add("engine_contact_speed", +[]() -> double { const auto* c = contact(); return c ? c->speed : 0.0; });
+    add("engine_contact_impulse", +[]() -> double { const auto* c = contact(); return c ? c->impulse : 0.0; });
+    add("engine_contact_material", +[]() -> const char* {
+        const auto* c = contact();
+        if (!c) return "";
+        return (CallbackScope::current->gameplayText[3] = selfIsB(*c) ? c->materialB : c->materialA).c_str();
+    });
+    add("engine_contact_other_material", +[]() -> const char* {
+        const auto* c = contact();
+        if (!c) return "";
+        return (CallbackScope::current->gameplayText[4] = selfIsB(*c) ? c->materialA : c->materialB).c_str();
+    });
+
+    // Server: a haptic pulse on one player's controllers (engine.haptic). hand 0 left, 1 right, -1 both; amplitude 0..1.
+    add("engine_gameplay_haptic", +[](const char* player, std::int64_t hand, double amplitude, double seconds) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || player == nullptr || *player == '\0' || hand < -1 || hand > 1) return false;
+        if (!std::isfinite(amplitude) || !std::isfinite(seconds) || seconds <= 0.0) return false;
+        return EngineEvent(host->events_, "engine.haptic").integer(hand).number(std::clamp(amplitude, 0.0, 1.0))
+            .number(std::min(seconds, 2.0)).send(str(player));
+    });
+    // Server: an impact mark, a copy of the scene decal `decal` (name or instance id) at a point, facing along the normal;
+    // every player sees it, players who join later too. Returns the mark id, or 0.
+    add("engine_gameplay_decal_spawn", +[](const char* decal, double x, double y, double z, double nx, double ny, double nz, double size) -> std::int64_t {
+        auto* host = callbackHost();
+        if (host == nullptr) return 0;
+        const double length = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (!(length > 1e-6)) return 0;
+        return host->placeImpactMark(str(decal), { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) },
+                                     { static_cast<float>(nx / length), static_cast<float>(ny / length), static_cast<float>(nz / length) },
+                                     static_cast<float>(size));
+    });
+    add("engine_gameplay_decal_clear", +[]() -> bool { auto* host = callbackHost(); return host != nullptr && host->clearImpactMarks(); });
+    // Client: a haptic pulse on this player's own controllers.
+    add("engine_client_haptic", +[](std::int64_t hand, double amplitude, double seconds) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || !host->client_.haptic || hand < -1 || hand > 1 || !std::isfinite(amplitude) || !std::isfinite(seconds)) return false;
+        return host->client_.haptic(hand, std::clamp(amplitude, 0.0, 1.0), std::clamp(seconds, 0.0, 2.0));
+    });
+
     // The client side reads the event being handled with the same accessors a request handler uses for its arguments.
     add("engine_client_event_name", +[]() -> const char* {
         auto* host = callbackHost();
@@ -1017,6 +1317,8 @@ std::int64_t EngineFrustHost::argumentReadInts(std::int64_t index, void* destina
 
 void EngineFrustHost::gameplayEvent(std::int64_t recipient, const char* name, std::int64_t tick)
 {
+    // A player who joins is sent the impact marks still showing, so every player sees the same marks.
+    if (name != nullptr && std::string_view(name) == "on_player_joined" && gameplay_.player) sendImpactMarks(gameplay_.player());
     callPluginHook(name, recipient, tick);
     for (const auto& [entityId, pod] : attachedObjectBehaviors()) {
         if (recipient != -1 && recipient != entityId) continue;

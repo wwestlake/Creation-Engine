@@ -20,6 +20,7 @@
 #include "Render/Scene/Animation.h"
 #include "Scene/AnimationSampler.h"
 #include "Scene/Components.h"
+#include "Scene/ParticleControl.h"
 #include "Physics/PhysicsComponents.h"
 #include "Scene/TransformHierarchy.h"
 
@@ -1763,6 +1764,23 @@ void ViewportComponent::PublishFrameSnapshot() {
         }
         snapshot->emitters.push_back(std::move(emitter));
     }
+    // A decal's texture by asset reference; an unknown one queues the asset resolution (and draws untextured until then).
+    const auto decalTexture = [this](const juce::String& reference) -> const gl::Texture2D* {
+        if (reference.isEmpty()) return nullptr;
+        const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+        if (const auto found = particleTextures_.find(reference); found != particleTextures_.end()) return found->second.get();
+        if (!particleAssetsTried_.contains("texture:" + reference) && !particleResolveQueued_
+            && (packageResources_ || (lastProjectSession_ && lastSuiteSettings_))) {
+            particleResolveQueued_ = true;
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
+                if (safe == nullptr) return;
+                safe->particleResolveQueued_ = false;
+                if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssets(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
+            });
+        }
+        return nullptr;
+    };
     // Decals: the box is the entity's world transform with the decal's size on its axes.
     for (auto [entity, transform, source] : world_.Registry().view<const scene::Transform, const scene::Decal>().each()) {
         (void)transform;
@@ -1774,21 +1792,25 @@ void ViewportComponent::PublishFrameSnapshot() {
         const float size[3] = { std::max(0.001f, source.size.x), std::max(0.001f, source.size.y), std::max(0.001f, source.size.z) };
         for (int column = 0; column < 3; ++column)
             for (int row = 0; row < 3; ++row) decal.worldTransform.mat[column * 4 + row] *= size[column];
-        if (source.texture.isNotEmpty()) {
-            const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
-            if (const auto found = particleTextures_.find(source.texture); found != particleTextures_.end()) decal.texture = found->second.get();
-            else if (!particleAssetsTried_.contains("texture:" + source.texture) && !particleResolveQueued_
-                     && (packageResources_ || (lastProjectSession_ && lastSuiteSettings_))) {
-                particleResolveQueued_ = true;
-                juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
-                    if (safe == nullptr) return;
-                    safe->particleResolveQueued_ = false;
-                    if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
-                    else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssets(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
-                });
-            }
-        }
+        decal.texture = decalTexture(source.texture);
         snapshot->decals.push_back(std::move(decal));
+    }
+    // Impact marks: alive ones join the decals, fading over their last second.
+    {
+        const std::lock_guard<std::mutex> markLock(impactMarkMutex_);
+        const double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+        impactMarks_.erase(std::remove_if(impactMarks_.begin(), impactMarks_.end(),
+                                          [now](const ImpactMark& m) { return m.lifetime > 0.0f && now - m.born >= m.lifetime; }),
+                           impactMarks_.end());
+        for (const auto& mark : impactMarks_) {
+            render::DecalSnapshot decal;
+            decal.settings = mark.settings;
+            if (mark.lifetime > 0.0f)
+                decal.settings.opacity *= static_cast<float>(std::clamp(mark.lifetime - (now - mark.born), 0.0, 1.0));
+            decal.worldTransform = mark.world;
+            decal.texture = decalTexture(mark.settings.texture);
+            snapshot->decals.push_back(std::move(decal));
+        }
     }
     // The collision geometry particles bounce off, only while an emitter collides: the same colliders physics uses.
     if (std::any_of(snapshot->emitters.begin(), snapshot->emitters.end(), [](const auto& e) { return e.settings.collide && e.settings.worldSpace; })) {
@@ -1846,12 +1868,73 @@ void ViewportComponent::InjectGameplayVR(engine::vr::FrameState frame)
     std::lock_guard lock(vrGameplayMutex_);
     if (vrGameplay_.simulated) vrGameplay_.simulatedFrame=std::move(frame);
 }
+bool ViewportComponent::AddImpactMark(std::int64_t id, const juce::String& decal, const std::array<float, 3>& point,
+                                      const std::array<float, 3>& normal, float size, float lifetime)
+{
+    ImpactMark mark;
+    {
+        std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        auto& registry = world_.Registry();
+        const auto entity = scene::FindEntityByNameOrInstanceId(registry, decal);
+        const auto* source = entity != entt::null ? registry.try_get<scene::Decal>(entity) : nullptr;
+        if (source == nullptr) return false;
+        mark.settings = *source;
+    }
+    juce::Vector3D<float> up(normal[0], normal[1], normal[2]);
+    if (!(up.length() > 1e-6f) || !std::isfinite(point[0]) || !std::isfinite(point[1]) || !std::isfinite(point[2])) return false;
+    up = up.normalised();
+    // A turn about the normal from the mark's id (golden angle), so repeated marks do not all line up.
+    const juce::Vector3D<float> reference = std::abs(up.y) < 0.9f ? juce::Vector3D<float>(0.0f, 1.0f, 0.0f) : juce::Vector3D<float>(1.0f, 0.0f, 0.0f);
+    auto x = (reference ^ up).normalised();
+    auto z = (x ^ up).normalised();
+    const float angle = static_cast<float>(id % 1000) * 2.39996323f;
+    const auto turned = x * std::cos(angle) + z * std::sin(angle);
+    x = turned;
+    z = (x ^ up).normalised();
+    const float factor = std::clamp(std::isfinite(size) ? size : 1.0f, 0.01f, 100.0f);
+    const juce::Vector3D<float> axes[3] = { x * std::max(0.001f, mark.settings.size.x * factor), up * std::max(0.001f, mark.settings.size.y * factor),
+                                            z * std::max(0.001f, mark.settings.size.z * factor) };
+    for (int column = 0; column < 3; ++column) {
+        mark.world.mat[column * 4 + 0] = axes[column].x;
+        mark.world.mat[column * 4 + 1] = axes[column].y;
+        mark.world.mat[column * 4 + 2] = axes[column].z;
+        mark.world.mat[column * 4 + 3] = 0.0f;
+    }
+    mark.world.mat[12] = point[0];
+    mark.world.mat[13] = point[1];
+    mark.world.mat[14] = point[2];
+    mark.world.mat[15] = 1.0f;
+    mark.id = id;
+    mark.born = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+    mark.lifetime = std::max(0.0f, std::isfinite(lifetime) ? lifetime : 0.0f);
+    const std::lock_guard<std::mutex> lock(impactMarkMutex_);
+    // A mark sent again (a backlog after a reconnect) replaces its earlier copy.
+    impactMarks_.erase(std::remove_if(impactMarks_.begin(), impactMarks_.end(), [id](const ImpactMark& m) { return m.id == id; }), impactMarks_.end());
+    while (impactMarks_.size() >= 256) impactMarks_.pop_front();
+    impactMarks_.push_back(std::move(mark));
+    return true;
+}
+
+void ViewportComponent::ClearImpactMarks()
+{
+    const std::lock_guard<std::mutex> lock(impactMarkMutex_);
+    impactMarks_.clear();
+}
+
+int ViewportComponent::ImpactMarkCount() const
+{
+    const std::lock_guard<std::mutex> lock(impactMarkMutex_);
+    return static_cast<int>(impactMarks_.size());
+}
+
 bool ViewportComponent::QueueGameplayHaptic(int hand,float amplitude,float seconds)
 {
+    // hand -1 is both hands (an impact on something the player holds, when which hand is not known).
     std::lock_guard lock(vrGameplayMutex_);
-    if (!vrGameplay_.requested || !vrGameplay_.settings.haptics || hand<0 || hand>1 ||
-        vrGameplay_.latest.state!=engine::vr::SessionState::running || vrGameplay_.haptics.size()>=8) return false;
-    vrGameplay_.haptics.push_back({hand,amplitude,seconds});
+    if (!vrGameplay_.requested || !vrGameplay_.settings.haptics || hand<-1 || hand>1 ||
+        vrGameplay_.latest.state!=engine::vr::SessionState::running || vrGameplay_.haptics.size()+(hand<0?2u:1u)>8) return false;
+    if (hand<0) { vrGameplay_.haptics.push_back({0,amplitude,seconds}); vrGameplay_.haptics.push_back({1,amplitude,seconds}); }
+    else vrGameplay_.haptics.push_back({hand,amplitude,seconds});
     return true;
 }
 

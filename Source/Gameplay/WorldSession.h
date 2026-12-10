@@ -151,7 +151,9 @@ private:
     void Event(const Transport::Event& event);
     void Receive(ConnectionId id, Client& client, Lane lane, const Message& message);
     void Deny(ConnectionId id, Client& client, const char* reason);
-    bool Admit(Client& client, Identity identity);
+    // `admitted` runs once the player is in, before on_player_joined: a remote client's welcome goes there, so anything
+    // the game sends a joining player (events, impact marks) reaches it after the welcome.
+    bool Admit(Client& client, Identity identity, const std::function<void()>& admitted = {});
     void Leave(Client& client);
     void ApplyInputs();
     void ApplyRequests();

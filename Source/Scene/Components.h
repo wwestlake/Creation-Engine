@@ -158,7 +158,8 @@ enum class BuiltInKind : std::uint8_t {
     pointLight,
     spotLight,
     particleEmitter,
-    decal
+    decal,
+    impactResponse
 };
 
 struct SceneBuiltIn {
@@ -252,6 +253,25 @@ struct Decal {
     int flipbookColumns = 1, flipbookRows = 1, frame = 0;   // one frame of a sheet (FRust can step it)
     int sortOrder = 0;                // overlapping decals draw low to high
     Blend blend = Blend::lit;
+    float lifetime = 0.0f;            // as an impact-mark template: seconds a mark stays (fading over its last second); 0 = until replaced
+};
+
+// What happens when something hits a surface of one physical material (the Collider's `material`): one entity per
+// material, anywhere in the scene. The server picks the response for each new contact at or above minSpeed and sends it
+// to the players near the point, who all play it the same way: particles (copies of the `effect` emitter at the point),
+// an impact mark (a copy of the `decal` template decal, placed by the server, so players who join later see it too), a
+// sound and a haptic pulse for a player whose own body or held object made the contact. Strength scales with speed.
+struct ImpactResponse {
+    juce::String material;            // physical material id; "default" answers colliders without one
+    float minSpeed = 1.0f;            // m/s along the contact normal
+    juce::String effect;              // particle emitter (name or instance id) copied at the point; empty = none
+    int effectCount = 24;             // particles at twice minSpeed (scaled 0.25x to 2x with speed)
+    juce::String decal;               // decal entity (name or instance id) used as the mark template; empty = none
+    float decalSize = 1.0f;           // times the template's size
+    juce::String sound;               // audio clip asset id; empty = none
+    float volume = 1.0f;              // at four times minSpeed (scaled down with speed)
+    float hapticAmplitude = 0.6f;     // 0..1 at four times minSpeed; 0 = no pulse
+    float hapticSeconds = 0.06f;
 };
 
 struct Spawner {

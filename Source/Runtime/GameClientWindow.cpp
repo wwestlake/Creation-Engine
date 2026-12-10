@@ -146,6 +146,7 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"particleEmitters",draw.particleEmitters);
         developer::Put(result,"particleColliders",draw.particleColliders);
         developer::Put(result,"decals",draw.decals);
+        developer::Put(result,"impactMarks",viewport_.ImpactMarkCount());
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }
@@ -275,6 +276,12 @@ bool GameClientContent::Start(developer::Source requested)
                 return false;
             }
             presentation_.SetEnvironmentSink([this](const std::string& key, double value) { viewport_.SetPresentationValue(key, value); });
+            presentation_.SetMarkSink([this](std::int64_t id, const std::string& decal, const std::array<float, 3>& point,
+                                             const std::array<float, 3>& normal, float size, float lifetime) {
+                viewport_.AddImpactMark(id, juce::String(decal), point, normal, size, lifetime);
+            });
+            presentation_.SetMarkClearSink([this] { viewport_.ClearImpactMarks(); });
+            presentation_.SetHapticSink([this](int hand, float amplitude, float seconds) { return viewport_.QueueGameplayHaptic(hand, amplitude, seconds); });
             presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
                 const auto parsed = scene::ParticleActionFromName(action);
                 if (!parsed) return;
@@ -531,14 +538,14 @@ void GameClientContent::Tick()
     }
     authority_->Tick(hooks);
     gameUi_.runtime().setPublished(authority_->PublishedApplication());
-    auto transientEvents = authority_->TakeLocalEvents();   // drained every frame, handled only when plugins run
-    if (presentation_.Active()) {
-        presentation_.Events(std::move(transientEvents));
-        if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();   // the sound device is claimed only once something plays
-        const auto look = viewport_.CameraForward();
-        presentation_.Listener({anchor.x, anchor.y + 1.6f, anchor.z}, {look.x, look.y, look.z});
+    // Drained every frame. Engine events (effects, impact marks, sounds, haptics) are handled with or without client
+    // plugins; the plugins' own hooks run only when there are some.
+    presentation_.Events(authority_->TakeLocalEvents());
+    if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();   // the sound device is claimed only once something plays
+    const auto look = viewport_.CameraForward();
+    presentation_.Listener({anchor.x, anchor.y + 1.6f, anchor.z}, {look.x, look.y, look.z});
+    if (presentation_.Active())
         presentation_.Frame(static_cast<std::int64_t>(world_.CurrentTick()), authority_->PublishedApplication(), anchor);
-    }
 }
 
 void GameClientContent::updatePlayerCamera()

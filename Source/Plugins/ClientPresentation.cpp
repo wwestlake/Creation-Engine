@@ -164,12 +164,7 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
         },
         [this](const std::string& clip, double x, double y, double z) -> std::int64_t {
             if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return -1;
-            if (!mixer_.HasClip(clip)) {
-                // Clips are decoded on first use from the game's own content, and refused if they are not audio.
-                std::vector<std::uint8_t> raw;
-                if (!readAudio_ || !readAudio_(clip, raw) || !mixer_.LoadClip(clip, raw.data(), raw.size())) return -1;
-            }
-            return mixer_.Play(clip, static_cast<float>(x), static_cast<float>(y), static_cast<float>(z));
+            return PlayClip(clip, static_cast<float>(x), static_cast<float>(y), static_cast<float>(z));
         },
         [this](std::int64_t handle) { return mixer_.Stop(handle); },
         [this](std::int64_t handle, double x, double y, double z) {
@@ -208,6 +203,9 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
             // Never inside the plugin call: the host may tear this presentation down while it leaves.
             juce::MessageManager::callAsync([sink = leaveSink_] { sink(); });
             return true;
+        },
+        [this](std::int64_t hand, double amplitude, double seconds) {
+            return Haptic(static_cast<int>(hand), static_cast<float>(amplitude), static_cast<float>(seconds));
         }});
     // The event an on_client_event hook is handling: its name, and its values through the request-argument accessors
     // (engine_client_event_arg_*). Outside a hook there is no current event and every read is empty.
@@ -329,10 +327,112 @@ void ClientPresentation::Baseline(std::int64_t tick)
     mixer_.Release();
 }
 
+std::int64_t ClientPresentation::PlayClip(const std::string& clip, float x, float y, float z)
+{
+    if (!mixer_.HasClip(clip)) {
+        // Clips are decoded on first use from the game's own content, and refused if they are not audio.
+        std::vector<std::uint8_t> raw;
+        if (!readAudio_ || !readAudio_(clip, raw) || !mixer_.LoadClip(clip, raw.data(), raw.size())) return -1;
+    }
+    return mixer_.Play(clip, x, y, z);
+}
+
+bool ClientPresentation::Haptic(int hand, float amplitude, float seconds)
+{
+    if (!hapticSink_ || amplitude <= 0.0f || seconds <= 0.0f) return false;
+    bool queued = false;
+    for (const int h : { 0, 1 })
+        if (hand == -1 || hand == h) queued = hapticSink_(h, amplitude, seconds) || queued;
+    if (queued) ++hapticsPlayed_;
+    return queued;
+}
+
+namespace
+{
+// Reads an engine event's arguments in order, checking each kind.
+struct EventReader {
+    const std::vector<Argument>& a;
+    std::size_t i = 0;
+    bool ok = true;
+    const Argument* next(Argument::Kind kind)
+    {
+        if (!ok || i >= a.size() || a[i].kind != kind) { ok = false; return nullptr; }
+        return &a[i++];
+    }
+    std::string text() { const auto* v = next(Argument::Kind::text); return v ? v->text : std::string{}; }
+    std::int64_t integer() { const auto* v = next(Argument::Kind::integer); return v ? v->integer : 0; }
+    double number() { const auto* v = next(Argument::Kind::number); return v ? v->number : 0.0; }
+    std::array<float, 3> vec3()
+    {
+        const auto* v = next(Argument::Kind::floats);
+        if (v == nullptr || v->floats.size() != 3) { ok = false; return {}; }
+        return { v->floats[0], v->floats[1], v->floats[2] };
+    }
+};
+} // namespace
+
 void ClientPresentation::Events(std::vector<TransientEvent> events)
 {
-    if (!active_) return;
     for (auto& event : events) {
+        // Engine-owned impact feedback (engine_gameplay_* and the impact response): handled whether or not the game has
+        // client plugins. engine.impact also reaches plugins, so a game can add its own response.
+        if (event.name == "engine.impact") {
+            // Materials A and B, point, surface normal, speed, impulse, effect emitter, particle count, sound, volume.
+            EventReader r{ event.arguments };
+            r.text(); r.text();
+            const auto point = r.vec3();
+            r.vec3(); r.number(); r.number();
+            const auto effect = r.text();
+            const auto count = r.integer();
+            const auto sound = r.text();
+            const auto volume = r.number();
+            if (r.ok) {
+                if (!effect.empty() && count > 0 && vfxSink_) vfxSink_("spawn", effect, static_cast<int>(count), point);
+                if (!sound.empty()) {
+                    const auto voice = PlayClip(sound, point[0], point[1], point[2]);
+                    if (voice >= 0) { mixer_.Set(voice, "gain", std::clamp(volume, 0.0, 4.0)); ++impactSounds_; }
+                }
+                ++impactsHandled_;
+            }
+            if (!active_) continue;
+        } else if (event.name == "engine.decal") {
+            // Mark id, template decal, point, normal, size, lifetime left (0 = until replaced).
+            EventReader r{ event.arguments };
+            const auto id = r.integer();
+            const auto decal = r.text();
+            const auto point = r.vec3();
+            const auto normal = r.vec3();
+            const auto size = r.number();
+            const auto lifetime = r.number();
+            if (r.ok && markSink_) { markSink_(id, decal, point, normal, static_cast<float>(size), static_cast<float>(lifetime)); ++marksHandled_; }
+            continue;
+        } else if (event.name == "engine.decal.batch") {
+            // A joining player's backlog: template decal, mark ids, then 8 floats per mark (point, normal, size, lifetime left).
+            const auto& a = event.arguments;
+            using Kind = Argument::Kind;
+            if (a.size() == 3 && a[0].kind == Kind::text && a[1].kind == Kind::integers && a[2].kind == Kind::floats
+                && a[2].floats.size() == a[1].integers.size() * 8 && markSink_) {
+                for (std::size_t m = 0; m < a[1].integers.size(); ++m) {
+                    const float* v = a[2].floats.data() + m * 8;
+                    markSink_(a[1].integers[m], a[0].text, { v[0], v[1], v[2] }, { v[3], v[4], v[5] }, v[6], v[7]);
+                    ++marksHandled_;
+                }
+            }
+            continue;
+        } else if (event.name == "engine.decal.clear") {
+            if (markClearSink_) markClearSink_();
+            continue;
+        } else if (event.name == "engine.haptic") {
+            EventReader r{ event.arguments };
+            const auto hand = r.integer();
+            const auto amplitude = r.number();
+            const auto seconds = r.number();
+            ++hapticEvents_;
+            if (r.ok) Haptic(static_cast<int>(hand), static_cast<float>(amplitude), static_cast<float>(seconds));
+            continue;
+        } else if (!active_) {
+            if (event.name != "engine.vfx") continue;
+        }
         if (event.name == "engine.vfx") {
             // Engine-owned: action, emitter, count, position (see engine_gameplay_vfx_*).
             const auto& a = event.arguments;
@@ -426,6 +526,11 @@ juce::var ClientPresentation::Inspect() const
         events->setProperty("lastSequence", static_cast<juce::int64>(lastEventSequence_));
         events->setProperty("lastArguments", lastEventArguments_);
         events->setProperty("vfx", static_cast<juce::int64>(vfxEventsHandled_));
+        events->setProperty("impacts", static_cast<juce::int64>(impactsHandled_));
+        events->setProperty("impactSounds", static_cast<juce::int64>(impactSounds_));
+        events->setProperty("marks", static_cast<juce::int64>(marksHandled_));
+        events->setProperty("hapticEvents", static_cast<juce::int64>(hapticEvents_));
+        events->setProperty("hapticsPlayed", static_cast<juce::int64>(hapticsPlayed_));
         object->setProperty("events", juce::var(events));
     }
     {

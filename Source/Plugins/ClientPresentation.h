@@ -55,6 +55,14 @@ public:
     using VfxSink = std::function<void(const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position)>;
     void SetVfxSink(VfxSink sink) { vfxSink_ = std::move(sink); }
     std::int64_t VfxEventsHandled() const { return vfxEventsHandled_; }
+    // Server impact marks (engine.decal): id, template decal (name or instance id), point, surface normal, size factor,
+    // lifetime left in seconds (0 = until replaced). Kept by the viewport, not the world: a resynchronised world keeps them.
+    using MarkSink = std::function<void(std::int64_t, const std::string&, const std::array<float, 3>&, const std::array<float, 3>&, float, float)>;
+    void SetMarkSink(MarkSink sink) { markSink_ = std::move(sink); }
+    void SetMarkClearSink(std::function<void()> sink) { markClearSink_ = std::move(sink); }
+    // Haptic pulses on this player's controllers (engine.haptic, engine_client_haptic): hand 0 left or 1 right, amplitude,
+    // seconds; false when it cannot play (no headset).
+    void SetHapticSink(std::function<bool(int, float, float)> sink) { hapticSink_ = std::move(sink); }
     [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
     // The runtime audio this client's plugins drive. The window plays it through a device; a test renders it directly.
     [[nodiscard]] audio::RuntimeMixer& Mixer() noexcept { return mixer_; }
@@ -97,6 +105,12 @@ private:
     std::function<void(const std::string&, double)> environmentSink_;
     VfxSink vfxSink_;
     std::int64_t vfxEventsHandled_ = 0;
+    MarkSink markSink_;
+    std::function<void()> markClearSink_;
+    std::function<bool(int, float, float)> hapticSink_;
+    std::int64_t impactsHandled_ = 0, impactSounds_ = 0, marksHandled_ = 0, hapticEvents_ = 0, hapticsPlayed_ = 0;
+    std::int64_t PlayClip(const std::string& clip, float x, float y, float z);
+    bool Haptic(int hand, float amplitude, float seconds);
     bool active_ = false;
     const TransientEvent* currentEvent_ = nullptr;
     std::uint64_t eventsHandled_ = 0;

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include <array>
+#include <deque>
 #include <entt/entt.hpp>
 #include <creation/frust/PanicGuard.h>
 #include <creation/frust/PluginRuntime.h>
@@ -85,6 +86,11 @@ public:
     // phase yet. New runtime hosts call prePhysicsTick/postPhysicsTick.
     void tick(std::int64_t tick);
     void endPlay(std::int64_t tick);
+    // Server-placed impact marks (copies of a scene Decal used as a template), kept here so a player who joins later is sent
+    // the marks that are still showing. Returns the mark's id, or 0 when it could not be sent (no event bindings).
+    std::int64_t placeImpactMark(const std::string& decal, const std::array<float, 3>& point, const std::array<float, 3>& normal, float size);
+    bool clearImpactMarks();
+    [[nodiscard]] std::size_t impactMarkCount() const noexcept { return impactMarks_.size(); }
     void notifyObjectDestroyed(entt::entity entity, std::int64_t tick);
 
     // Game and scene references cross the FRust boundary as UTF-8 names/IDs,
@@ -203,6 +209,8 @@ public:
         std::function<std::string()> sequencePoll;                            // next event the sequence raised, or ""
         // Asks the host to take this player out of the game (an in-world Exit). False when the host cannot.
         std::function<bool()> leaveGame;
+        // A haptic pulse on this player's VR controllers: hand 0 left, 1 right, -1 both; amplitude 0..1. False without a headset.
+        std::function<bool(std::int64_t, double, double)> haptic;
     };
     void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
     // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.
@@ -624,6 +632,28 @@ private:
         double distance = 0.0;
         double normalX = 0.0, normalY = 0.0, normalZ = 0.0;
     } lastRaycastHit_;
+
+    // The contact an on_collision* or on_impact hook is answering (engine_contact_*): valid only during that hook.
+    struct ContactInfo {
+        bool valid = false;
+        std::int64_t entityA = -1, entityB = -1;
+        std::array<float, 3> point{}, normal{ 0.0f, 1.0f, 0.0f };   // normal out of B, towards A
+        float speed = 0.0f, impulse = 0.0f;
+        std::string materialA, materialB;
+    } currentContact_;
+    struct ImpactMark {
+        std::int64_t id = 0;
+        std::string decal;
+        std::array<float, 3> point{}, normal{};
+        float size = 1.0f;
+        double expires = 0.0;   // Time::getMillisecondCounterHiRes seconds; 0 = until replaced
+    };
+    std::deque<ImpactMark> impactMarks_;
+    std::int64_t nextImpactMark_ = 1;
+    std::map<std::pair<std::int64_t, std::int64_t>, std::int64_t> impactCooldown_;   // entity pair -> tick of its last response
+    static constexpr std::size_t impactMarkLimit = 128;
+    void respondToImpacts(const std::vector<ContactInfo>& contacts, std::int64_t tick);
+    void sendImpactMarks(const std::string& audience);
     bool serverMode = false;
     std::unordered_map<std::int64_t, ObjectLifecycle> objectLifecycles;
     std::vector<std::string> moduleFaults_;

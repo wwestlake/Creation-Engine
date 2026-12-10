@@ -44,7 +44,7 @@ juce::var ComponentJson(const juce::ValueTree& node)
 // Node types a scene save writes as an entity's children. Generated geometry is produced by tools, never typed in.
 bool KnownComponent(const juce::String& name)
 {
-    static const juce::StringArray known{ "Transform", "Material", "Tint", "Light", "ParticleEmitter", "Decal", "CharacterInstance", "Spawner", "RigidBody", "Collider",
+    static const juce::StringArray known{ "Transform", "Material", "Tint", "Light", "ParticleEmitter", "Decal", "ImpactResponse", "CharacterInstance", "Spawner", "RigidBody", "Collider",
                                           "Attached", "Joints", "Behaviors", "ObjectState" };
     return known.contains(name);
 }
@@ -130,7 +130,7 @@ juce::var Summary(entt::registry& registry, entt::entity entity)
     if (const auto* p = registry.try_get<Parent>(entity); p != nullptr && p->value != entt::null && Authorable(registry, p->value))
         parent = Reference(registry, p->value);
     row->setProperty("parent", parent);
-    static const char* builtIns[] = { "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight", "particleEmitter", "decal" };
+    static const char* builtIns[] = { "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight", "particleEmitter", "decal", "impactResponse" };
     constexpr int builtInCount = static_cast<int>(sizeof(builtIns) / sizeof(builtIns[0]));
     if (const auto* builtIn = registry.try_get<SceneBuiltIn>(entity)) row->setProperty("builtIn", builtIns[static_cast<int>(builtIn->kind) % builtInCount]);
     if (registry.all_of<Folder>(entity)) row->setProperty("folder", true);
@@ -140,6 +140,8 @@ juce::var Summary(entt::registry& registry, entt::entity entity)
         row->setProperty("position", juce::Array<juce::var>{ transform->position.x, transform->position.y, transform->position.z });
     return juce::var(row.get());
 }
+
+namespace { juce::StringArray UnknownFields(const juce::var& patch, const juce::ValueTree& written); }
 
 bool Apply(entt::registry& registry, entt::entity entity, const juce::var& patch, juce::String& error)
 {
@@ -194,7 +196,16 @@ bool Apply(entt::registry& registry, entt::entity entity, const juce::var& patch
             node.setProperty("parentId", static_cast<juce::int64>(static_cast<std::uint32_t>(found)), nullptr);
         }
     }
-    return EngineSceneSerializer::applyEntity(registry, entity, node, error);
+    const auto before = EngineSceneSerializer::writeEntity(registry, entity);
+    if (!EngineSceneSerializer::applyEntity(registry, entity, node, error)) return false;
+    if (const auto unknown = UnknownFields(patch, EngineSceneSerializer::writeEntity(registry, entity)); !unknown.isEmpty()) {
+        juce::String restoreError;
+        EngineSceneSerializer::applyEntity(registry, entity, before, restoreError);
+        error = "Unknown field" + juce::String(unknown.size() == 1 ? " " : "s ") + unknown.joinIntoString(", ")
+                + "; nothing was changed. scene.components lists the fields.";
+        return false;
+    }
+    return true;
 }
 
 std::vector<entt::entity> Subtree(entt::registry& registry, entt::entity root)
@@ -285,10 +296,12 @@ entt::entity CreateEmpty(engine::World& world, const juce::String& name, bool fo
     return entity;
 }
 
-juce::var Catalog()
+namespace
 {
-    entt::registry registry;
-    const auto entity = registry.create();
+// An entity holding every authorable component with its defaults: the catalog, and the field names scene.entity.set
+// accepts.
+void EmplaceEveryComponent(entt::registry& registry, entt::entity entity)
+{
     registry.emplace<Name>(entity, Name{ "" });
     registry.emplace<InstanceId>(entity, InstanceId{ "" });
     registry.emplace<SceneFlags>(entity);
@@ -304,6 +317,7 @@ juce::var Catalog()
     registry.emplace<LightSource>(entity);
     registry.emplace<ParticleEmitter>(entity);
     registry.emplace<Decal>(entity);
+    registry.emplace<ImpactResponse>(entity);
     registry.emplace<PlayerSpawn>(entity);
     registry.emplace<physics::RigidBodyComponent>(entity);
     registry.emplace<physics::ColliderComponent>(entity);
@@ -314,12 +328,61 @@ juce::var Catalog()
     registry.emplace<BehaviorAttachments>(entity, BehaviorAttachments{ { "" } });
     registry.emplace<ObjectState>(entity);
     registry.emplace<Folder>(entity);
+}
+
+// The full template as a scene node, made once.
+const juce::ValueTree& TemplateNode()
+{
+    static const juce::ValueTree node = [] {
+        entt::registry registry;
+        const auto entity = registry.create();
+        EmplaceEveryComponent(registry, entity);
+        return EngineSceneSerializer::writeEntity(registry, entity);
+    }();
+    return node;
+}
+
+// Names the patch sets (non-null) that the entity's node, as written after the change, does not carry and that the
+// template does not know either: misspelt or invented fields, which loading would silently drop.
+juce::StringArray UnknownFields(const juce::var& patch, const juce::ValueTree& written)
+{
+    juce::StringArray unknown;
+    const auto& known = TemplateNode();
+    const auto check = [&](const juce::String& where, const juce::var& values, const juce::ValueTree& now, const juce::ValueTree& model,
+                           std::initializer_list<const char*> reserved) {
+        const auto* object = values.getDynamicObject();
+        if (object == nullptr) return;
+        for (const auto& property : object->getProperties()) {
+            const auto name = property.name.toString();
+            if (std::any_of(reserved.begin(), reserved.end(), [&](const char* r) { return name == r; })) continue;
+            if (property.value.isVoid() || property.value.isUndefined()) continue;
+            if ((now.isValid() && now.hasProperty(property.name)) || (model.isValid() && model.hasProperty(property.name))) continue;
+            unknown.add(where.isEmpty() ? name : where + "." + name);
+        }
+    };
+    check("", patch.getProperty("attributes", {}), written, known, {});
+    if (const auto* components = patch.getProperty("components", {}).getDynamicObject()) {
+        for (const auto& component : components->getProperties()) {
+            const auto name = component.name.toString();
+            if (name == "ObjectState" || name == "CharacterInstance") continue;   // these take any named values
+            check(name, component.value, written.getChildWithName(component.name), known.getChildWithName(component.name), { "items" });
+        }
+    }
+    return unknown;
+}
+} // namespace
+
+juce::var Catalog()
+{
+    entt::registry registry;
+    const auto entity = registry.create();
+    EmplaceEveryComponent(registry, entity);
     auto json = ToJson(registry, entity);
     auto* object = json.getDynamicObject();
     object->removeProperty("entity");
     object->removeProperty("parent");
     auto enums = juce::DynamicObject::Ptr(new juce::DynamicObject());
-    enums->setProperty("attributes.builtInKind", juce::Array<juce::var>{ "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight", "particleEmitter", "decal" });
+    enums->setProperty("attributes.builtInKind", juce::Array<juce::var>{ "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight", "particleEmitter", "decal", "impactResponse" });
     enums->setProperty("Light.kind", juce::Array<juce::var>{ "Point", "Spot" });
     enums->setProperty("ParticleEmitter.shape", juce::Array<juce::var>{ "Point", "Sphere", "Box", "Cone" });
     enums->setProperty("ParticleEmitter.blend", juce::Array<juce::var>{ "Additive", "Translucent" });

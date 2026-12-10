@@ -34,6 +34,7 @@ private:
     juce::TextButton spotLight_{ "Spot Light" };
     juce::TextButton particleEmitter_{ "Particle Emitter" };
     juce::TextButton decal_{ "Decal" };
+    juce::TextButton impactResponse_{ "Impact Response" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SceneBuiltinsPanel)
 };
