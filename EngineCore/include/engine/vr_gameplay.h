@@ -192,6 +192,11 @@ public:
         const auto head=frame.head;
         const auto hands=std::array{frame.leftController,frame.rightController};
         if (!calibrated_ || recenter_ || spaceGeneration_!=frame.referenceSpaceGeneration) {
+            // The player's facing is read only here: the headset then faces the way the player character faced. After
+            // that the rig owns the view's heading (snap or smooth turn). It must not follow the character's yaw every
+            // frame, because the character turns to face where it moves: with head-relative movement and the head turned,
+            // that feedback spins the player and the stick appears not to move them forward (2026-12-09 headset test).
+            baseYaw_=anchorYaw;
             pivot_=head.position;
             seatHeight_=settings_.seated || !frame.floorOrigin ? settings_.height-head.position.y : 0.0f;
             centerYaw_=-PlanarYaw(head.orientation)-turn_;
@@ -203,7 +208,7 @@ public:
         const auto moveIndex=Index(settings_.moveHand);
         const auto turnIndex=settings_.moveTurns ? moveIndex : 1-moveIndex;
         const auto turnAxis=hands[turnIndex].connected ? hands[turnIndex].thumbstick.x : 0;
-        const auto oldYaw=anchorYaw+centerYaw_+turn_;
+        const auto oldYaw=baseYaw_+centerYaw_+turn_;
         if (settings_.snap) {
             if (std::abs(turnAxis)>settings_.snapThreshold && !snapHeld_ && snapWait_<=0.0f) {
                 turn_-=std::copysign(settings_.turnDegrees*radians,turnAxis);
@@ -216,7 +221,7 @@ public:
             turn_-=std::copysign(amount,turnAxis)*settings_.turnRate*radians*dt;
         }
         turn_=std::remainder(turn_,2.0f*std::numbers::pi_v<float>);
-        result.origin.yaw=anchorYaw+centerYaw_+turn_;
+        result.origin.yaw=baseYaw_+centerYaw_+turn_;
         auto offset=settings_.roomScale ? Vec3{-pivot_.x,seatHeight_,-pivot_.z}
             : Vec3{-head.position.x,seatHeight_,-head.position.z};
         if (settings_.roomScale && oldYaw!=result.origin.yaw) {
@@ -278,7 +283,7 @@ private:
     GameplaySettings settings_;
     std::array<std::array<bool,4>,2> previous_{};
     Vec3 pivot_{}, turnOffset_{}, velocity_{};
-    float seatHeight_{}, centerYaw_{}, turn_{}, snapWait_{};
+    float seatHeight_{}, centerYaw_{}, turn_{}, snapWait_{}, baseYaw_{};
     std::uint64_t spaceGeneration_{};
     bool tracking_{}, calibrated_{}, snapHeld_{}, recenter_{};
 };

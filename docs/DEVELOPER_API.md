@@ -174,6 +174,21 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | scene.delete | Control | sceneId, optional gameId. Deletes a scene as the Content Browser does; a game keeps at least one scene, and an open scene closes to the entry scene. |
 | scene.undo / scene.redo | Control | Undo or redo the last transform edit. |
 
+## Game clients (editor)
+
+The editor's game client windows (**Game > Run**, **Game > Run in VR**) can be opened, driven and observed without the
+operator's mouse or keyboard, so a change can be checked in the running game while someone else uses the desktop.
+
+| Command | Access | Arguments | Result |
+| --- | --- | --- | --- |
+| `game.client.open` | control | `vr` (boolean) | Opens a client for the editor's open game and scene, as the Game menu does. The game's catalog is read again from the project first. |
+| `game.client.close` | control | | Closes every game client. |
+| `game.client.inspect` | read | | The newest client's diagnostics plus `phase`, `camera` (`position`, `forward`, `mode`) and `player` (`handle`, `position`, `yaw`). |
+| `game.client.input` | control | `actions` (`{name: perMille}`), `lookX`, `lookY` | Holds the named input actions until the next call that sends `actions` (`{}` releases all); adds mouse-look counts. Works without the window having the keyboard. |
+| `game.client.capture` | control | | Writes the next drawn frame of the newest client to `logs/captures/*.png` beside the executable and returns its `path` (the file appears when the frame is drawn). |
+
+With `DJEHUTI_DEV_VR_FIXTURE=1`, **Run in VR** uses the simulated headset for the authored game too, and `vr.input` drives it.
+
 ## CLI and MCP
 
 Both tools use Python 3.9 or later and the standard library. Set DJEHUTI_DEV_URL and inject one credential as DJEHUTI_DEV_TOKEN in the tool process. The client connects directly to literal IPv4 loopback.

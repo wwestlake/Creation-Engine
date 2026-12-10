@@ -47,6 +47,13 @@ public:
     // True once the session has actually started (a start deferred until the GL context exists is not running yet).
     bool IsRunning() const { return phase_==developer::Phase::running; }
     bool CommitAndStop() { return phase_==developer::Phase::stopped || Stop(); }
+    // Developer automation of a running client (Developer API game.client.*), so the game can be driven and observed
+    // without the operator's mouse and keyboard. InjectDesktop: {actions:{name:perMille}} held until replaced, plus
+    // lookX/lookY mouse counts. InspectClient: Inspect() plus the camera and the local player. Capture: the next drawn
+    // frame is written as a PNG under logs/captures beside the executable; the path is returned at once.
+    bool InjectDesktop(const juce::var& command);
+    juce::var InspectClient() const;
+    juce::var Capture();
     void resized() override;
     void paint(juce::Graphics& g) override;
 
@@ -110,6 +117,7 @@ public:
     void closeButtonPressed() override;
     developer::RuntimeCommands& Commands();
     void SetGameDataHost(std::shared_ptr<gamedata::GameDataHost> host);
+    GameClientContent& Content();
 
 private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameClientWindow)

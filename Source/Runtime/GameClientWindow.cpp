@@ -14,6 +14,7 @@
 
 #include <cmath>
 #include <mutex>
+#include <unordered_map>
 
 namespace ce::runtime
 {
@@ -431,6 +432,7 @@ void GameClientContent::Tick()
         [this] {
             PrepareScene();
             ShowSceneStatus();
+            gameplayVr_.recenter();   // a VR player faces the way the new scene placed them
             // The scene replaced the world's contents: the client plugins rebuild what they made, as after a baseline.
             presentation_.Baseline(static_cast<std::int64_t>(world_.CurrentTick()));
         },
@@ -564,5 +566,67 @@ namespace ce::runtime
 void GameClientWindow::SetGameDataHost(std::shared_ptr<gamedata::GameDataHost> host)
 {
     static_cast<GameClientContent&>(*getContentComponent()).SetGameDataHost(std::move(host));
+}
+GameClientContent& GameClientWindow::Content()
+{
+    return static_cast<GameClientContent&>(*getContentComponent());
+}
+
+bool GameClientContent::InjectDesktop(const juce::var& command)
+{
+    std::unordered_map<juce::String, int> held;
+    if (const auto* actions = command.getProperty("actions", {}).getDynamicObject())
+        for (const auto& [name, value] : actions->getProperties())
+            held[name.toString()] = juce::jlimit(0, 1000, static_cast<int>(value));
+    if (command.hasProperty("actions")) inputActionSystem_.SetInjectedActions(std::move(held));
+    const float lookX = static_cast<float>(static_cast<double>(command.getProperty("lookX", 0.0)));
+    const float lookY = static_cast<float>(static_cast<double>(command.getProperty("lookY", 0.0)));
+    if (lookX != 0.0f || lookY != 0.0f) viewport_.InjectLook(lookX, lookY);
+    return phase_ == developer::Phase::running;
+}
+
+juce::var GameClientContent::InspectClient() const
+{
+    auto result = Inspect();
+    const auto vector = [](auto v) { return juce::var(juce::Array<juce::var>{ v.x, v.y, v.z }); };
+    auto camera = developer::Object();
+    developer::Put(camera, "position", vector(viewport_.CameraPosition()));
+    developer::Put(camera, "forward", vector(viewport_.CameraForward()));
+    static constexpr const char* modes[] = { "firstPerson", "follow", "topDown", "detachedFly" };
+    developer::Put(camera, "mode", modes[static_cast<int>(cameraDirector_.mode())]);
+    developer::Put(camera, "target", static_cast<juce::int64>(cameraTarget_));
+    developer::Put(result, "camera", camera);
+    if (authority_) {
+        const auto handle = authority_->LocalHandle();
+        auto player = developer::Object();
+        developer::Put(player, "handle", static_cast<juce::int64>(handle));
+        std::lock_guard lock(const_cast<engine::World&>(world_).RegistryMutex());
+        const auto& registry = const_cast<engine::World&>(world_).Registry();
+        if (handle >= 0 && registry.valid(static_cast<entt::entity>(handle)))
+            if (const auto* transform = registry.try_get<engine::Transform>(static_cast<entt::entity>(handle))) {
+                developer::Put(player, "position", juce::var(juce::Array<juce::var>{ transform->position.x, transform->position.y, transform->position.z }));
+                developer::Put(player, "yaw", transform->eulerRotationRadians.y);
+            }
+        developer::Put(result, "player", player);
+    }
+    developer::Put(result, "phase", phase_ == developer::Phase::running ? "running" : phase_ == developer::Phase::paused ? "paused" : "stopped");
+    return result;
+}
+
+juce::var GameClientContent::Capture()
+{
+    const auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("logs").getChildFile("captures");
+    folder.createDirectory();
+    const auto file = folder.getChildFile("client-" + juce::String(clientNumber_) + "-"
+        + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-" + juce::String(juce::Time::getMillisecondCounter() % 1000) + ".png");
+    viewport_.CaptureFrame([file](juce::Image image) {
+        const auto partial = file.withFileExtension(".partial");
+        {
+            juce::FileOutputStream stream(partial);
+            if (stream.openedOk()) juce::PNGImageFormat().writeImageToStream(image, stream);
+        }
+        partial.moveFileTo(file);
+    });
+    return developer::Object({ { "path", file.getFullPathName() } });
 }
 }

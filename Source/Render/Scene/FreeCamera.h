@@ -64,6 +64,8 @@ public:
     // Game look (desktop play): a left click in the view locks the mouse to looking, with no button held, until Escape
     // or the app loses the foreground. degreesPerCount is the turn per raw mouse count.
     void SetGameLook(bool enabled, float degreesPerCount);
+    // Developer automation: mouse counts applied on the next Update exactly as raw mouse movement while looking.
+    void InjectLook(float countsX, float countsY);
 
     juce::Vector3D<float> Position() const { return position_; }
     juce::Vector3D<float> Target() const { return position_ + Forward(); }
@@ -93,6 +95,7 @@ private:
     juce::Vector3D<float> possessedFeetPosition_{};
     static constexpr float kPossessedEyeHeight = 1.6f;
     std::atomic<bool> gameLook_{ false };
+    std::atomic<float> injectedLookX_{ 0.0f }, injectedLookY_{ 0.0f };
     std::atomic<float> gameLookRadians_{ 0.0026f };
     std::atomic<bool> hasDirectedPose_{ false };
     bool directedOrient_ = true;

@@ -42,6 +42,11 @@ constexpr Command commands[] = {
     {"vr.inspect", Access::read, RuntimeAction::vrInspect},
     {"vr.input", Access::control, RuntimeAction::vrInput},
     {"ui.input", Access::control, RuntimeAction::uiInput},
+    {"game.client.open", Access::control, RuntimeAction::clientOpen},
+    {"game.client.close", Access::control, RuntimeAction::clientClose},
+    {"game.client.inspect", Access::read, RuntimeAction::clientInspect},
+    {"game.client.input", Access::control, RuntimeAction::clientInput},
+    {"game.client.capture", Access::control, RuntimeAction::clientCapture},
     {"persistence.info", Access::read, PersistenceAction::info},
     {"persistence.snapshot.open", Access::read, PersistenceAction::open},
     {"persistence.snapshot.inspect", Access::read, PersistenceAction::inspect},
@@ -203,6 +208,12 @@ Value Parameters(const Command& command, const Settings& settings)
             {"leftSelect",boolean},{"leftGrab",boolean},{"leftPrimary",boolean},{"leftMenu",boolean},
             {"rightSelect",boolean},{"rightGrab",boolean},{"rightPrimary",boolean},{"rightMenu",boolean}},{"action"});
     }
+    if (command.action == Action{RuntimeAction::clientOpen})
+        return Struct({{"vr", Type("boolean")}}, {});
+    if (command.action == Action{RuntimeAction::clientInput})
+        return Struct({{"actions", Object({{"type", "object"}, {"properties", Object()}, {"required", Array()},
+                                           {"additionalProperties", true}})},
+                       {"lookX", Type("number")}, {"lookY", Type("number")}}, {});
     if (command.action == Action{RuntimeAction::step})
         return Struct({{"ticks", Integer(1, maxStepTicks)}}, {"ticks"});
     if (const auto* gameData = std::get_if<GameDataAction>(&command.action))
@@ -257,6 +268,7 @@ Value ResultSchema(const Command& command)
 {
     if (command.action == Action{RuntimeAction::uiInspect} || command.action == Action{RuntimeAction::vrInspect}) return Type("object");
     if (command.action == Action{RuntimeAction::uiInput} || command.action == Action{RuntimeAction::vrInput}) return Struct({{"handled",Type("boolean")}},{"handled"});
+    if (const auto* client=std::get_if<RuntimeAction>(&command.action); client && *client>=RuntimeAction::clientOpen) return Type("object");
     if (std::holds_alternative<RuntimeAction>(command.action)) {
         auto result = Struct({{"session", Type("string")}, {"state", Choice({"stopped", "running", "paused"})},
                               {"tick", DecimalSchema()}, {"source", Choice({"", "authored", "fixture"})},
@@ -498,6 +510,8 @@ struct DeveloperApi::Impl {
             return runtime.SupportsUi();
         if (command.action==Action{RuntimeAction::vrInspect} || command.action==Action{RuntimeAction::vrInput})
             return runtime.SupportsVr();
+        if (const auto* client=std::get_if<RuntimeAction>(&command.action); client && *client>=RuntimeAction::clientOpen)
+            return runtime.SupportsClients();
         return !storage || persistence.Supports(*storage);
     }
 
@@ -601,6 +615,7 @@ struct DeveloperApi::Impl {
                 else if (*command==RuntimeAction::uiInput) result=Object({{"handled",runtime.InjectUi(job.arguments)}});
                 else if (*command==RuntimeAction::vrInspect) result=runtime.InspectVr();
                 else if (*command==RuntimeAction::vrInput) result=Object({{"handled",runtime.InjectVr(job.arguments)}});
+                else if (*command>=RuntimeAction::clientOpen) result=runtime.Client(*command,job.arguments);
                 else {
                     result = runtime.Execute(*command, source, static_cast<int>(Get(job.arguments, "ticks")));
                     Put(result, "executionMode", mode);

@@ -199,6 +199,7 @@ public:
     void SetDirectedCameraPose(juce::Vector3D<float> position, juce::Vector3D<float> target, bool orient = true) { freeCamera_.SetDirectedPose(position, target, orient); }
     void ClearDirectedCameraPose() { freeCamera_.ClearDirectedPose(); }
     void SetGameLook(bool enabled, float degreesPerCount = 0.15f) { freeCamera_.SetGameLook(enabled, degreesPerCount); }
+    void InjectLook(float countsX, float countsY) { freeCamera_.InjectLook(countsX, countsY); }
 
     // The free camera's current look direction (Target() - Position(), unit
     // length), snapshotted under stateLock_ the same way SpawnPosition()

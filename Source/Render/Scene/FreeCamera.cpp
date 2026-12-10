@@ -62,11 +62,17 @@ void FreeCamera::Update(float deltaSeconds) {
     }
 
     const bool isLooking = isLooking_.load(std::memory_order_relaxed);
+    const float sensitivity = gameLook ? gameLookRadians_.load(std::memory_order_relaxed) : 0.005f;
     if (isLooking) {
         const auto delta = rawMouse_.consumeDeltas();
-        const float sensitivity = gameLook ? gameLookRadians_.load(std::memory_order_relaxed) : 0.005f;
         yaw_ += delta.x * sensitivity;
         pitch_ = juce::jlimit(-1.5f, 1.5f, pitch_ - delta.y * sensitivity);
+    }
+    {
+        const float injectedX = injectedLookX_.exchange(0.0f, std::memory_order_relaxed);
+        const float injectedY = injectedLookY_.exchange(0.0f, std::memory_order_relaxed);
+        yaw_ += injectedX * sensitivity;
+        pitch_ = juce::jlimit(-1.5f, 1.5f, pitch_ - injectedY * sensitivity);
     }
 
     if (hasDirectedPose_.load(std::memory_order_acquire)) {
@@ -157,6 +163,11 @@ void FreeCamera::SetGameLook(bool enabled, float degreesPerCount) {
     gameLookRadians_.store(degreesPerCount * 3.14159265f / 180.0f, std::memory_order_relaxed);
     gameLook_.store(enabled, std::memory_order_relaxed);
     if (!enabled && isLooking_.exchange(false, std::memory_order_relaxed)) rawMouse_.endCapture();
+}
+
+void FreeCamera::InjectLook(float countsX, float countsY) {
+    injectedLookX_.fetch_add(countsX, std::memory_order_relaxed);
+    injectedLookY_.fetch_add(countsY, std::memory_order_relaxed);
 }
 
 void FreeCamera::SetPossessedFeetPosition(juce::Vector3D<float> feetPosition) {

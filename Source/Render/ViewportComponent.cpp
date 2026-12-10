@@ -222,6 +222,11 @@ ViewportComponent::ViewportComponent(engine::World& world, interaction::EditorIn
     setWantsKeyboardFocus(true);
     openGLContext_.setOpenGLVersionRequired(juce::OpenGLContext::openGL4_1);
     openGLContext_.setRenderer(this);
+    // The viewport draws everything itself (scene, Game UI rasters); neither it nor its surface host paints JUCE
+    // components into the GL frame. With component painting on, JUCE's single shared render thread takes the message
+    // lock before each frame of every context, and the message thread's blocking RunOnGLThread for another context
+    // (a game client's asset resolve) then deadlocks against it. Found 2026-12-09: Game > Run in VR hung the editor.
+    openGLContext_.setComponentPaintingEnabled(false);
     openGLContext_.attachTo(renderSurfaceHost_);
     openGLContext_.setContinuousRepainting(true);
 }
@@ -422,10 +427,14 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         if (packageResources_) {
             if (const auto* descriptor=packageResources_.find(group.id,group.versionId)) {
                 const auto prefix=descriptor->logicalPath.upToLastOccurrenceOf("/",true,false);
-                const auto folder=packageCache_.getChildFile("models").getChildFile(group.versionId);
-                if (deployment::Token(group.versionId) && deployment::Materialize(packageResources_,prefix,folder,error))
+                // Version ids are "asset:<id>@<n>", which is not a file name: the cache folder is named by its hash.
+                const auto folderName=deployment::Hash({group.versionId.toRawUTF8(),group.versionId.getNumBytesAsUTF8()}).substring(0,16);
+                const auto folder=packageCache_.getChildFile("models").getChildFile(folderName);
+                if (group.versionId.isEmpty()) error="Packaged model "+group.id+" has no version.";
+                else if (deployment::Materialize(packageResources_,prefix,folder,error))
                     loaded=assets::ProjectContentAssetStore::decodeRenderable(
                         folder.getChildFile(descriptor->logicalPath.substring(prefix.length())),model,error);
+                if (!loaded && error.isEmpty()) error="Could not decode packaged model "+descriptor->logicalPath+".";
             } else error="Packaged model is unavailable.";
         } else loaded=assets::ProjectContentAssetStore::loadRenderable(session,settings,group.id,group.versionId,model,lease,error);
         if (!loaded)

@@ -780,6 +780,19 @@ void MainComponent::openGameClient(bool vr)
     }
     if (!playModeSceneSnapshot_.isValid())
         saveSessionToDisk(false);
+    // The game's catalog (presentation and control settings among it) is read again from the project for every run, so a
+    // change saved to the project since the editor loaded it (by another tool, the Developer API or a player-settings
+    // reset) is what the game runs with, not the copy the editor held from when the project opened.
+    {
+        juce::Array<ce::project::GameDocumentInfo> games;
+        juce::String error;
+        if (ce::project::EngineGameDocumentStore::loadGames(projectSession_, games, error)) {
+            for (const auto& game : games)
+                if (game.id == activeGame_.id) activeGame_ = game;
+        } else {
+            juce::Logger::writeToLog("Game > Run: could not re-read the game catalog (" + error + "); using the loaded copy.");
+        }
+    }
     std::erase_if(gameClients_, [](const auto& client) { return !client->isVisible(); });
     const auto sceneState = playModeSceneSnapshot_.isValid()
         ? playModeSceneSnapshot_ : ce::scene::EngineSceneSerializer::serializeScene(world_);
@@ -1275,7 +1288,31 @@ ce::developer::RuntimeOperations MainComponent::RuntimeOperations()
         [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectUi(); },
         [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectUi(command); },
         [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectVr(); },
-        [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectVr(command); }
+        [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectVr(command); },
+        [this](const ce::developer::Value& arguments) {
+            if (!projectSession_.isValid() || activeGame_.id.isEmpty() || activeScene_.id.isEmpty())
+                Reject("not_ready", "Open a game and scene before running a client.", 409);
+            openGameClient(static_cast<bool>(Get(arguments, "vr")));
+            return Object({{"clients", static_cast<int>(gameClients_.size())}, {"game", activeGame_.name}, {"scene", activeScene_.name}});
+        },
+        [this] {
+            for (auto& client : gameClients_) client->closeButtonPressed();
+            gameClients_.clear();
+            headerBar_.setStatusText("Game clients closed");
+            return true;
+        },
+        [this] {
+            if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
+            return gameClients_.back()->Content().InspectClient();
+        },
+        [this](const ce::developer::Value& command) {
+            if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
+            return gameClients_.back()->Content().InjectDesktop(command);
+        },
+        [this] {
+            if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
+            return gameClients_.back()->Content().Capture();
+        }
     };
 }
 
