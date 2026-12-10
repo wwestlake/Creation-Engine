@@ -130,6 +130,9 @@ juce::var GameClientContent::Inspect() const
         const auto draw=viewport_.LastDrawStats();
         developer::Put(result,"drawCalls",draw.drawCalls);
         developer::Put(result,"instancedDraws",draw.instancedDraws);
+        developer::Put(result,"blendedDraws",draw.blendedDraws);
+        developer::Put(result,"lights",draw.lights);
+        developer::Put(result,"sceneLights",draw.sceneLights);
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }

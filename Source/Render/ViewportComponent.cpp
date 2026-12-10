@@ -215,6 +215,25 @@ void ConfigureVRCamera(ce::Camera& camera, const ce::engine::vr::View& eye,
 } // namespace
 
 namespace ce {
+namespace {
+// Uniform names of uLights[i]'s fields, built once.
+const std::array<juce::String, 7>& LightUniformNames(int index) {
+    static const auto names = [] {
+        std::array<std::array<juce::String, 7>, kMaxLocalLights> all;
+        static const char* fields[] = { "position", "direction", "color", "intensity", "range", "cosInner", "cosOuter" };
+        for (int i = 0; i < kMaxLocalLights; ++i)
+            for (int f = 0; f < 7; ++f) all[static_cast<std::size_t>(i)][static_cast<std::size_t>(f)] = "uLights[" + juce::String(i) + "]." + fields[f];
+        return all;
+    }();
+    return names[static_cast<std::size_t>(index)];
+}
+
+// Drawn in the sorted blended pass: a translucent or additive material, or any object faded below full opacity.
+bool IsBlendedDraw(const render::RenderableEntity& renderable) noexcept {
+    return renderable.material != nullptr && (renderable.opacity < 1.0f || renderable.material->IsBlended());
+}
+} // namespace
+
 
 ViewportComponent::ViewportComponent(engine::World& world, interaction::EditorInteraction& interactions,
                                       juce::Component& renderSurfaceHost)
@@ -1389,8 +1408,10 @@ void ViewportComponent::PublishFrameSnapshot() {
         renderable.generated = surface.data;
         renderable.material = assetCatalog_.FindMaterial(juce::String(surface.data->material));
         if (!renderable.material) renderable.material = generatedMaterial_;
-        if (const auto* tint = world_.Registry().try_get<const engine::Tint>(entity))
+        if (const auto* tint = world_.Registry().try_get<const engine::Tint>(entity)) {
             renderable.tint = scene::ToJuceVector3D(tint->color);
+            renderable.opacity = juce::jlimit(0.0f, 1.0f, tint->opacity);
+        }
         if (const auto* chunk = world_.Registry().try_get<const scene::TerrainChunk>(entity)) {
             renderable.terrainLevel = chunk->level;
             renderable.terrainId = static_cast<std::uint32_t>(chunk->x * 73856093) ^ static_cast<std::uint32_t>(chunk->y * 19349663) ^ static_cast<std::uint32_t>(chunk->z * 83492791);
@@ -1449,6 +1470,7 @@ void ViewportComponent::PublishFrameSnapshot() {
         // renderOpenGL()'s draw loop used before this moved here.
         if (const auto* runtimeTint = world_.Registry().try_get<const engine::Tint>(entity)) {
             renderable.tint = scene::ToJuceVector3D(runtimeTint->color);
+            renderable.opacity = juce::jlimit(0.0f, 1.0f, runtimeTint->opacity);
         }
         if (entity == selectedEntity) {
             renderable.tint = { 1.0f, 0.62f, 0.12f };
@@ -1550,6 +1572,32 @@ void ViewportComponent::PublishFrameSnapshot() {
         }
 
         snapshot->renderables.push_back(std::move(renderable));
+    }
+
+    // Scene light entities, placed by their world transforms; a spot shines along the entity's -Z.
+    auto lightView = world_.Registry().view<const scene::Transform, const scene::LightSource>();
+    for (auto entity : lightView) {
+        const auto& source = lightView.get<const scene::LightSource>(entity);
+        if (!source.enabled || source.intensity <= 0.0f) continue;
+        // Hidden lights are off. Editor-only does not switch a light off: like a spawner, a light built-in's marker is the
+        // editor-only part, and the light itself works in play.
+        if (const auto* sceneFlags = world_.Registry().try_get<const scene::SceneFlags>(entity))
+            if (!sceneFlags->visible) continue;
+        const auto world = scene::WorldModelMatrix(world_.Registry(), entity);
+        LocalLight light;
+        light.position = { world.mat[12], world.mat[13], world.mat[14] };
+        light.direction = juce::Vector3D<float>{ -world.mat[8], -world.mat[9], -world.mat[10] }.normalised();
+        light.color = scene::ToJuceVector3D(source.color);
+        light.intensity = source.intensity;
+        light.range = std::max(0.0f, source.range);
+        if (source.kind == scene::LightSource::Kind::spot) {
+            const float outer = juce::jlimit(1.0f, 89.0f, source.outerConeDegrees);
+            const float inner = juce::jlimit(0.0f, outer, source.innerConeDegrees);
+            light.cosOuter = std::cos(juce::degreesToRadians(outer));
+            light.cosInner = std::cos(juce::degreesToRadians(inner));
+        }
+        light.castsShadows = source.castsShadows;
+        snapshot->lights.push_back(light);
     }
 
     const std::lock_guard<std::mutex> snapshotLock(snapshotMutex_);
@@ -1963,7 +2011,9 @@ void ViewportComponent::renderOpenGL() {
             candidate.key.mesh = renderable.mesh.get();
             candidate.key.material = renderable.material.get();
             candidate.key.tint = (channel(renderable.tint.x) << 16) | (channel(renderable.tint.y) << 8) | channel(renderable.tint.z);
-            candidate.eligible = !renderable.generated && renderable.mesh && renderable.material && renderable.boneMatrices.empty()
+            // Blended objects are drawn one by one, sorted by distance, so they are never grouped.
+            candidate.eligible = !renderable.generated && renderable.mesh && renderable.material && !IsBlendedDraw(renderable)
+                && renderable.boneMatrices.empty()
                 && renderable.parameterScalarOverrides.empty() && renderable.parameterColorOverrides.empty();
             candidates.push_back(candidate);
         }
@@ -2020,25 +2070,53 @@ void ViewportComponent::renderOpenGL() {
         return true;
     };
 
+    // The lights this frame draws with: the editor's point lights and the scene's light entities, ranked by how much light
+    // each can bring to the camera's surroundings (intensity over squared distance, zero once beyond its range), best first.
+    std::vector<LocalLight> frameLights;
+    {
+        for (const auto& point : pointLightsSnapshot) {
+            LocalLight light;
+            light.position = point.position;
+            light.color = point.color;
+            light.intensity = point.intensity;
+            frameLights.push_back(light);
+        }
+        if (frameSnapshot != nullptr)
+            frameLights.insert(frameLights.end(), frameSnapshot->lights.begin(), frameSnapshot->lights.end());
+        const auto eye = camera_.Position();
+        const auto score = [&](const LocalLight& light) {
+            const auto offset = light.position - eye;
+            const float distance = offset.length();
+            if (light.range > 0.0f && distance > light.range * 2.0f) return 0.0f;   // its light cannot reach anything near the camera
+            return light.intensity / std::max(1.0f, distance * distance);
+        };
+        std::stable_sort(frameLights.begin(), frameLights.end(), [&](const LocalLight& a, const LocalLight& b) { return score(a) > score(b); });
+        while (!frameLights.empty() && score(frameLights.back()) <= 0.0f) frameLights.pop_back();
+        if (frameLights.size() > static_cast<std::size_t>(kMaxLocalLights)) frameLights.resize(kMaxLocalLights);
+        drawnLights_.store(static_cast<int>(frameLights.size()), std::memory_order_relaxed);
+        sceneLights_.store(frameSnapshot != nullptr ? static_cast<int>(frameSnapshot->lights.size()) : 0, std::memory_order_relaxed);
+    }
+
     auto drawMeshes = [&](const Camera& eyeCamera, const juce::Vector3D<float>& eyePosition) {
     if (frameSnapshot == nullptr) return; // Nothing published yet (first frame at startup).
     const auto passStart = std::chrono::steady_clock::now();
     int drawCalls = 0, instancedDraws = 0, drawnObjects = 0;
-    for (std::size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
+    // One batch's draw, shared by the opaque and the blended pass.
+    const auto drawBatch = [&](std::size_t batchIndex) {
         const auto& batch = batches[batchIndex];
         const auto& renderable = frameSnapshot->renderables[batch.members.front()];
         auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
-        if (!mesh || !renderable.material) continue;
-        if (renderable.overlay) continue;   // collision overlays are drawn after the pass, over the surfaces
+        if (!mesh || !renderable.material) return;
+        if (renderable.overlay) return;   // collision overlays are drawn after the pass, over the surfaces
         if (renderable.terrainLevel >= 0 && frameSnapshot->terrainDebug && drawTerrainDebugMesh(eyeCamera, *mesh, renderable, *frameSnapshot->terrainDebug)) {
             ++drawCalls;
             ++drawnObjects;
-            continue;
+            return;
         }
 
         auto* program = renderable.material->Resolve(*shaderComposer_, openGLContext_);
         if (program == nullptr) {
-            continue;
+            return;
         }
 
         const auto& model = renderable.worldTransform;
@@ -2061,6 +2139,8 @@ void ViewportComponent::renderOpenGL() {
         // Selection highlight and any runtime Tint were already resolved
         // into renderable.tint at snapshot-build time.
         renderable.material->ApplyUniforms(*program, renderable.tint);
+        if (renderable.opacity < 1.0f)   // an instance fade multiplies the material's own opacity
+            program->setUniform("uOpacity", (renderable.material->IsBlended() ? juce::jlimit(0.0f, 1.0f, renderable.material->opacity) : 1.0f) * renderable.opacity);
 
         // Compiled material graph parameters (Scalar/Vector Parameter
         // nodes) -- renderable.parameter*Overrides (baked from this
@@ -2115,16 +2195,19 @@ void ViewportComponent::renderOpenGL() {
                              sunLightSnapshot.color.z);
         program->setUniform("uSunLight.intensity", sunLightSnapshot.intensity);
 
-        const int pointLightCount = juce::jmin(static_cast<int>(pointLightsSnapshot.size()), kMaxPointLights);
-        for (int lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
-            const auto& light = pointLightsSnapshot[static_cast<std::size_t>(lightIndex)];
-            const juce::String prefix = "uPointLights[" + juce::String(lightIndex) + "].";
-            program->setUniform((prefix + "position").toRawUTF8(), light.position.x, light.position.y,
-                                 light.position.z);
-            program->setUniform((prefix + "color").toRawUTF8(), light.color.x, light.color.y, light.color.z);
-            program->setUniform((prefix + "intensity").toRawUTF8(), light.intensity);
+        const int lightCount = static_cast<int>(frameLights.size());
+        for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+            const auto& light = frameLights[static_cast<std::size_t>(lightIndex)];
+            const auto& names = LightUniformNames(lightIndex);
+            program->setUniform(names[0].toRawUTF8(), light.position.x, light.position.y, light.position.z);
+            program->setUniform(names[1].toRawUTF8(), light.direction.x, light.direction.y, light.direction.z);
+            program->setUniform(names[2].toRawUTF8(), light.color.x, light.color.y, light.color.z);
+            program->setUniform(names[3].toRawUTF8(), light.intensity);
+            program->setUniform(names[4].toRawUTF8(), light.range);
+            program->setUniform(names[5].toRawUTF8(), light.cosInner);
+            program->setUniform(names[6].toRawUTF8(), light.cosOuter);
         }
-        program->setUniform("uPointLightCount", pointLightCount);
+        program->setUniform("uLightCount", lightCount);
 
         // AI5/AI7: bone matrix palette was already sampled/blended/skinned
         // this update tick by PublishFrameSnapshot() -- just upload it.
@@ -2144,6 +2227,37 @@ void ViewportComponent::renderOpenGL() {
             ++drawnObjects;
         }
         ++drawCalls;
+    };
+
+    // Opaque and masked surfaces first, with depth writes; masked ones cut their holes in the shader.
+    std::vector<std::pair<float, std::size_t>> blended;
+    for (std::size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
+        const auto& renderable = frameSnapshot->renderables[batches[batchIndex].members.front()];
+        if (IsBlendedDraw(renderable)) {
+            const auto* m = renderable.worldTransform.mat;
+            const float dx = m[12] - eyePosition.x, dy = m[13] - eyePosition.y, dz = m[14] - eyePosition.z;
+            blended.emplace_back(dx * dx + dy * dy + dz * dz, batchIndex);
+            continue;
+        }
+        drawBatch(batchIndex);
+    }
+    // Then translucent and additive surfaces, farthest first, tested against the opaque depth but not writing it, so nearer
+    // glass never hides farther glass. A blended object is never instanced (see the batch grouping), so each sorts on its own.
+    if (!blended.empty()) {
+        std::sort(blended.begin(), blended.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        glEnable(GL_BLEND);
+        glDepthMask(GL_FALSE);
+        for (const auto& [distance, batchIndex] : blended) {
+            const auto mode = frameSnapshot->renderables[batches[batchIndex].members.front()].material->blendMode;
+            if (mode == BlendMode::additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            drawBatch(batchIndex);
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        translucentDraws_.store(static_cast<int>(blended.size()), std::memory_order_relaxed);
+    } else {
+        translucentDraws_.store(0, std::memory_order_relaxed);
     }
     drawCalls_.store(drawCalls, std::memory_order_relaxed);
     instancedDraws_.store(instancedDraws, std::memory_order_relaxed);

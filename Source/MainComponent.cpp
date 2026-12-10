@@ -1866,6 +1866,16 @@ entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::eng
             name = "Audio Emitter";
             tint.color = { 1.0f, 0.55f, 0.15f };
             break;
+        case ce::scene::BuiltInKind::pointLight:
+            name = "Point Light";
+            markerScale = 0.20f;
+            tint.color = { 1.0f, 0.95f, 0.6f };
+            break;
+        case ce::scene::BuiltInKind::spotLight:
+            name = "Spot Light";
+            markerScale = 0.20f;
+            tint.color = { 1.0f, 0.85f, 0.4f };
+            break;
     }
 
     {
@@ -1897,6 +1907,16 @@ entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::eng
             registry.emplace<ce::scene::Spawner>(entity, ce::scene::Spawner{ juce::Uuid().toString(), true, 1, 0.0f });
         if (kind == ce::scene::BuiltInKind::playerStart)
             registry.emplace<ce::scene::PossessionSpawn>(entity, ce::scene::PossessionSpawn{ "player-1" });
+        if (kind == ce::scene::BuiltInKind::pointLight || kind == ce::scene::BuiltInKind::spotLight) {
+            ce::scene::LightSource light;
+            if (kind == ce::scene::BuiltInKind::spotLight) {
+                light.kind = ce::scene::LightSource::Kind::spot;
+                light.intensity = 20.0f;
+                // A new spot points straight down (its -Z turned to -Y), the usual ceiling light.
+                registry.get<ce::scene::Transform>(entity).eulerRotationRadians.x = -juce::MathConstants<float>::halfPi;
+            }
+            registry.emplace<ce::scene::LightSource>(entity, light);
+        }
     }
     return entity;
 }

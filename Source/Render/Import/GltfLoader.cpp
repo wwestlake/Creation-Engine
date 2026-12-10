@@ -453,6 +453,7 @@ void ExtractModel(const cgltf_data& data, LoadedModel& outModel, std::vector<Mat
                                           pbr.base_color_factor[2] };
             material.metallicFactor = pbr.metallic_factor;
             material.roughnessFactor = pbr.roughness_factor;
+            material.baseColorAlpha = pbr.base_color_factor[3];
 
             textureUris.baseColor = ExtractTextureUri(pbr.base_color_texture.texture, static_cast<int>(m), "base color",
                                                        material.baseColorTextureBytes, material.baseColorTextureDebugName);
@@ -460,6 +461,8 @@ void ExtractModel(const cgltf_data& data, LoadedModel& outModel, std::vector<Mat
                 ExtractTextureUri(pbr.metallic_roughness_texture.texture, static_cast<int>(m), "metallic-roughness",
                                   material.metallicRoughnessTextureBytes, material.metallicRoughnessTextureDebugName);
         }
+        material.alphaMode = src.alpha_mode == cgltf_alpha_mode_mask ? "MASK" : src.alpha_mode == cgltf_alpha_mode_blend ? "BLEND" : "OPAQUE";
+        material.alphaCutoff = src.alpha_cutoff;
         textureUris.normal = ExtractTextureUri(src.normal_texture.texture, static_cast<int>(m), "normal",
                                                 material.normalTextureBytes, material.normalTextureDebugName);
 

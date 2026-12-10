@@ -266,7 +266,8 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             static const std::pair<const char*, ce::scene::BuiltInKind> kinds[] = {
                 {"spawner", ce::scene::BuiltInKind::spawner}, {"playerStart", ce::scene::BuiltInKind::playerStart},
                 {"cameraMarker", ce::scene::BuiltInKind::cameraMarker}, {"triggerVolume", ce::scene::BuiltInKind::triggerVolume},
-                {"waypoint", ce::scene::BuiltInKind::waypoint}, {"audioEmitter", ce::scene::BuiltInKind::audioEmitter} };
+                {"waypoint", ce::scene::BuiltInKind::waypoint}, {"audioEmitter", ce::scene::BuiltInKind::audioEmitter},
+                {"pointLight", ce::scene::BuiltInKind::pointLight}, {"spotLight", ce::scene::BuiltInKind::spotLight} };
             for (const auto& [token, builtIn] : kinds)
                 if (kind == token) entity = CreateBuiltInAt(builtIn, position);
             if (entity == entt::null) Fail("invalid_input", "Unknown entity kind \"" + kind + "\".");

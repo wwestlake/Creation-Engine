@@ -153,7 +153,9 @@ enum class BuiltInKind : std::uint8_t {
     cameraMarker,
     triggerVolume,
     waypoint,
-    audioEmitter
+    audioEmitter,
+    pointLight,
+    spotLight
 };
 
 struct SceneBuiltIn {
@@ -163,6 +165,21 @@ struct SceneBuiltIn {
 // Player Start is one configured use of this durable generic spawner.
 // NPC, loot, vehicle, and scripted encounter spawners will use the same
 // contract without making Player Start a special asset type.
+// A light placed in the scene: a point light shines every way from the entity; a spot light shines along the entity's
+// forward axis (-Z of its world transform) in a cone. Colour is linear; intensity is in the same units as the editor's
+// point lights; light fades smoothly to nothing at range metres.
+struct LightSource {
+    enum class Kind { point, spot };
+    Kind kind = Kind::point;
+    engine::Vec3 color{ 1.0f, 0.9f, 0.75f };
+    float intensity = 8.0f;
+    float range = 10.0f;
+    float innerConeDegrees = 20.0f;   // spot: full brightness inside this half-angle
+    float outerConeDegrees = 30.0f;   // spot: nothing outside this half-angle
+    bool enabled = true;
+    bool castsShadows = false;
+};
+
 struct Spawner {
     juce::String spawnId;
     bool enabled = true;

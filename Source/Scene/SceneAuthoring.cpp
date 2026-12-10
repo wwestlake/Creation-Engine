@@ -44,7 +44,7 @@ juce::var ComponentJson(const juce::ValueTree& node)
 // Node types a scene save writes as an entity's children. Generated geometry is produced by tools, never typed in.
 bool KnownComponent(const juce::String& name)
 {
-    static const juce::StringArray known{ "Transform", "Material", "Tint", "CharacterInstance", "Spawner", "RigidBody", "Collider",
+    static const juce::StringArray known{ "Transform", "Material", "Tint", "Light", "CharacterInstance", "Spawner", "RigidBody", "Collider",
                                           "Attached", "Joints", "Behaviors", "ObjectState" };
     return known.contains(name);
 }
@@ -130,8 +130,9 @@ juce::var Summary(entt::registry& registry, entt::entity entity)
     if (const auto* p = registry.try_get<Parent>(entity); p != nullptr && p->value != entt::null && Authorable(registry, p->value))
         parent = Reference(registry, p->value);
     row->setProperty("parent", parent);
-    static const char* builtIns[] = { "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter" };
-    if (const auto* builtIn = registry.try_get<SceneBuiltIn>(entity)) row->setProperty("builtIn", builtIns[static_cast<int>(builtIn->kind) % 6]);
+    static const char* builtIns[] = { "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight" };
+    constexpr int builtInCount = static_cast<int>(sizeof(builtIns) / sizeof(builtIns[0]));
+    if (const auto* builtIn = registry.try_get<SceneBuiltIn>(entity)) row->setProperty("builtIn", builtIns[static_cast<int>(builtIn->kind) % builtInCount]);
     if (registry.all_of<Folder>(entity)) row->setProperty("folder", true);
     if (const auto* mesh = registry.try_get<MeshAssetReference>(entity)) row->setProperty("meshAssetId", mesh->assetId);
     if (const auto* definition = registry.try_get<ObjectDefinitionRef>(entity)) row->setProperty("objectDefinitionId", definition->definitionId);
@@ -300,6 +301,7 @@ juce::var Catalog()
     registry.emplace<PossessionSpawn>(entity);
     registry.emplace<SceneBuiltIn>(entity);
     registry.emplace<Spawner>(entity);
+    registry.emplace<LightSource>(entity);
     registry.emplace<PlayerSpawn>(entity);
     registry.emplace<physics::RigidBodyComponent>(entity);
     registry.emplace<physics::ColliderComponent>(entity);
@@ -315,7 +317,8 @@ juce::var Catalog()
     object->removeProperty("entity");
     object->removeProperty("parent");
     auto enums = juce::DynamicObject::Ptr(new juce::DynamicObject());
-    enums->setProperty("attributes.builtInKind", juce::Array<juce::var>{ "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter" });
+    enums->setProperty("attributes.builtInKind", juce::Array<juce::var>{ "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight" });
+    enums->setProperty("Light.kind", juce::Array<juce::var>{ "Point", "Spot" });
     enums->setProperty("RigidBody.motionType", juce::Array<juce::var>{ "Static", "Kinematic", "Dynamic" });
     enums->setProperty("Collider.shape", juce::Array<juce::var>{ "Box", "Sphere", "Capsule" });
     enums->setProperty("Joint.kind", juce::Array<juce::var>{ "Fixed", "Hinge", "Slider", "Distance", "Point" });

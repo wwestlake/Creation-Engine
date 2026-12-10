@@ -463,6 +463,11 @@ private:
     // than a byte for scalar parameters like roughness/an animation phase
     // that aren't naturally 0-255 color channels.
     static std::int64_t setMaterialScalarParameter(std::int64_t entityId, const char* parameterName, std::int64_t valuePerMille);
+    // 0..1, multiplied into the entity's material opacity; below 1 the entity draws in the sorted blended pass.
+    static std::int64_t setMaterialOpacity(std::int64_t entityId, double opacity);
+    // A scene light entity (Light component), client presentation: switch it, set its brightness or its linear colour.
+    static std::int64_t clientLightSet(std::int64_t entityId, bool enabled, double intensity);
+    static std::int64_t clientLightColor(std::int64_t entityId, double r, double g, double b);
     static std::int64_t requestSceneTransition(const char* sceneReference);
     static const char* activeGameId();
     static const char* activeSceneId();

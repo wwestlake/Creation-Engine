@@ -139,6 +139,9 @@ private:
             const auto draw = viewport_.LastDrawStats();
             Put(snapshot, "drawCalls", draw.drawCalls);
             Put(snapshot, "instancedDraws", draw.instancedDraws);
+            Put(snapshot, "blendedDraws", draw.blendedDraws);
+            Put(snapshot, "lights", draw.lights);
+            Put(snapshot, "sceneLights", draw.sceneLights);
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());

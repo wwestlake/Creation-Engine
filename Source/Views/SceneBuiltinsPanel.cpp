@@ -22,6 +22,10 @@ SceneBuiltinsPanel::SceneBuiltinsPanel()
             "Creates an authored waypoint marker.");
     addTile(audioEmitter_, scene::BuiltInKind::audioEmitter,
             "Creates an authored audio-emitter marker.");
+    addTile(pointLight_, scene::BuiltInKind::pointLight,
+            "Creates a point light: shines every way, fades to nothing at its range.");
+    addTile(spotLight_, scene::BuiltInKind::spotLight,
+            "Creates a spot light: shines along its forward axis in a cone. Rotate it to aim it.");
 }
 
 void SceneBuiltinsPanel::addTile(juce::TextButton& button, scene::BuiltInKind kind, const juce::String& tooltip)
@@ -54,5 +58,9 @@ void SceneBuiltinsPanel::resized()
     waypoint_.setBounds(area.removeFromTop(rowHeight));
     area.removeFromTop(4);
     audioEmitter_.setBounds(area.removeFromTop(rowHeight));
+    area.removeFromTop(4);
+    pointLight_.setBounds(area.removeFromTop(rowHeight));
+    area.removeFromTop(4);
+    spotLight_.setBounds(area.removeFromTop(rowHeight));
 }
 } // namespace ce::views

@@ -169,11 +169,13 @@ public:
     [[nodiscard]] juce::Vector3D<float> CameraPosition() const { return SpawnPosition(0.0f); }
     // What the last drawn frame cost: mesh draws issued, how many of them were instanced, the objects they stood for, and the
     // CPU time of the mesh pass in microseconds (command submission, not GPU time).
-    struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0; };
+    struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0, blendedDraws = 0, lights = 0, sceneLights = 0; };
     [[nodiscard]] DrawStats LastDrawStats() const noexcept
     {
         return {drawCalls_.load(std::memory_order_relaxed), instancedDraws_.load(std::memory_order_relaxed),
-                drawnObjects_.load(std::memory_order_relaxed), meshPassMicros_.load(std::memory_order_relaxed)};
+                drawnObjects_.load(std::memory_order_relaxed), meshPassMicros_.load(std::memory_order_relaxed),
+                translucentDraws_.load(std::memory_order_relaxed), drawnLights_.load(std::memory_order_relaxed),
+                sceneLights_.load(std::memory_order_relaxed)};
     }
 
     // Rolling frame-time statistics of this view (Render/FrameTiming.h): fps, frame interval average/p99/max, render CPU.
@@ -451,6 +453,8 @@ private:
     std::map<scene::Geometry, std::unique_ptr<Mesh>, std::owner_less<scene::Geometry>> generatedMeshes_;
     std::atomic<int> generatedMeshCount_{0};
     std::atomic<int> drawCalls_{0}, instancedDraws_{0}, drawnObjects_{0}, meshPassMicros_{0};
+    std::atomic<int> translucentDraws_{0};
+    std::atomic<int> drawnLights_{0}, sceneLights_{0};   // lights used by the last frame, and the scene light entities it had   // blended objects drawn in the last sorted pass
     FrameTiming frameTiming_;
     std::shared_ptr<const std::vector<gameui::WorldPanel>> gameUiPanels_;
     gameui::PlaneRenderer gameUiRenderer_;

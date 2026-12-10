@@ -159,6 +159,9 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_set_position_x", reinterpret_cast<void*>(&EngineFrustHost::setPositionX));
     runtime.registerHostFunction("engine_set_material_color_parameter", reinterpret_cast<void*>(&EngineFrustHost::setMaterialColorParameter));
     runtime.registerHostFunction("engine_set_material_scalar_parameter", reinterpret_cast<void*>(&EngineFrustHost::setMaterialScalarParameter));
+    runtime.registerHostFunction("engine_set_material_opacity", reinterpret_cast<void*>(&EngineFrustHost::setMaterialOpacity));
+    runtime.registerHostFunction("engine_client_light_set", reinterpret_cast<void*>(&EngineFrustHost::clientLightSet));
+    runtime.registerHostFunction("engine_client_light_color", reinterpret_cast<void*>(&EngineFrustHost::clientLightColor));
     runtime.registerHostFunction("engine_request_scene_transition", reinterpret_cast<void*>(&EngineFrustHost::requestSceneTransition));
     runtime.registerHostFunction("engine_active_game_id", reinterpret_cast<void*>(&EngineFrustHost::activeGameId));
     runtime.registerHostFunction("engine_active_scene_id", reinterpret_cast<void*>(&EngineFrustHost::activeSceneId));
@@ -2160,6 +2163,47 @@ std::int64_t EngineFrustHost::setMaterialScalarParameter(std::int64_t entityId, 
 
     auto& overrides = registry.get_or_emplace<engine::MaterialParameterOverrides>(entity);
     overrides.scalars[parameterName] = static_cast<float>(valuePerMille) / 1000.0f;
+    return 1;
+}
+
+std::int64_t EngineFrustHost::setMaterialOpacity(std::int64_t entityId, double opacity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || !std::isfinite(opacity)) return 0;
+
+    const auto entity = static_cast<entt::entity>(entityId);
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    if (!registry.valid(entity)) return 0;
+
+    registry.get_or_emplace<engine::Tint>(entity).opacity = static_cast<float>(juce::jlimit(0.0, 1.0, opacity));
+    return 1;
+}
+
+std::int64_t EngineFrustHost::clientLightSet(std::int64_t entityId, bool enabled, double intensity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || !std::isfinite(intensity) || intensity < 0.0) return 0;
+    const auto entity = static_cast<entt::entity>(entityId);
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    auto* light = registry.valid(entity) ? registry.try_get<scene::LightSource>(entity) : nullptr;
+    if (light == nullptr) return 0;
+    light->enabled = enabled;
+    light->intensity = static_cast<float>(intensity);
+    return 1;
+}
+
+std::int64_t EngineFrustHost::clientLightColor(std::int64_t entityId, double r, double g, double b)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || !std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) return 0;
+    const auto entity = static_cast<entt::entity>(entityId);
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    auto* light = registry.valid(entity) ? registry.try_get<scene::LightSource>(entity) : nullptr;
+    if (light == nullptr) return 0;
+    light->color = { static_cast<float>(std::max(0.0, r)), static_cast<float>(std::max(0.0, g)), static_cast<float>(std::max(0.0, b)) };
     return 1;
 }
 

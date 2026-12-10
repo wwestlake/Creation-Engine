@@ -2,9 +2,6 @@
 #include "library/lighting.glsl"
 #include "library/environment.glsl"
 
-// Must match ce::kMaxPointLights (Source/Render/Scene/Light.h) — the
-// editable light list is capped at the same size as this array.
-#define CE_MAX_POINT_LIGHTS 4
 
 in vec3 vWorldPos;
 in vec3 vNormal;
@@ -13,9 +10,11 @@ in vec4 vColor; // per-vertex colour, white when the mesh has none
 
 uniform vec3 uCameraPos;
 uniform DirectionalLight uSunLight;
-uniform PointLight uPointLights[CE_MAX_POINT_LIGHTS];
-uniform int uPointLightCount;
+uniform LocalLight uLights[CE_MAX_LOCAL_LIGHTS];   // point and spot lights, nearest and brightest first
+uniform int uLightCount;
 uniform float uTime;
+uniform float uOpacity;      // 1 unless the material is translucent or additive
+uniform float uAlphaCutoff;  // >= 0 only for masked materials: below it the pixel is cut away
 
 out vec4 fragColor;
 
@@ -58,13 +57,18 @@ void main() {
     EvaluateMaterial(vUV, vWorldPos, geometricNormal, V, uTime, albedo, metallic, roughness, N);
     N = normalize(N);
     albedo *= vColor.rgb;
+    float alpha = uOpacity * vColor.a;
+    if (uAlphaCutoff >= 0.0) {
+        if (alpha < uAlphaCutoff) discard;
+        alpha = 1.0;
+    }
 
     vec3 color = vec3(0.0);
     color += AccumulateDirectionalLight(uSunLight, N, V, albedo, metallic, roughness);
 
-    int activeLights = min(uPointLightCount, CE_MAX_POINT_LIGHTS);
+    int activeLights = min(uLightCount, CE_MAX_LOCAL_LIGHTS);
     for (int i = 0; i < activeLights; ++i) {
-        color += AccumulatePointLight(uPointLights[i], vWorldPos, N, V, albedo, metallic, roughness);
+        color += AccumulateLocalLight(uLights[i], vWorldPos, N, V, albedo, metallic, roughness);
     }
 
     // Small constant ambient term so unlit-facing areas aren't pure black
@@ -77,5 +81,5 @@ void main() {
     color = pow(color, vec3(1.0 / 2.2));
     color = ApplyFog(color, vWorldPos, uCameraPos);
 
-    fragColor = vec4(color, vColor.a);
+    fragColor = vec4(color, alpha);
 }
