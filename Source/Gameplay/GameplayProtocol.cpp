@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace ce::gameplay
 {
@@ -173,6 +174,26 @@ std::optional<Arguments> DecodeArguments(const Message& list, const ArgumentLimi
         }
     }
     return result;
+}
+
+Message EncodeTransientEvent(const TransientEvent& event)
+{
+    return Object({{"type", "event"}, {"seq", Message(static_cast<juce::int64>(event.sequence))},
+                   {"tick", Message(static_cast<juce::int64>(event.tick))},
+                   {"name", juce::String::fromUTF8(event.name.data(), static_cast<int>(event.name.size()))},
+                   {"args", EncodeArguments(event.arguments)}});
+}
+
+std::optional<TransientEvent> DecodeTransientEvent(const Message& message, const ArgumentLimits& limits)
+{
+    if (!ExactFields(message, {"type", "seq", "tick", "name", "args"})) return std::nullopt;
+    const auto sequence = Integer(Get(message, "seq"), 1, std::numeric_limits<std::int64_t>::max());
+    const auto tick = Integer(Get(message, "tick"), 0, std::numeric_limits<std::int64_t>::max());
+    const auto name = Text(Get(message, "name"), 64);
+    if (!sequence || !tick || !name || !Identifier(*name)) return std::nullopt;
+    auto arguments = DecodeArguments(Get(message, "args"), limits);
+    if (!arguments) return std::nullopt;
+    return TransientEvent{*sequence, *tick, name->toStdString(), std::move(*arguments)};
 }
 
 Message EncodeArguments(const Arguments& arguments)

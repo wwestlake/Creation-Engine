@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Render/FrameTiming.h"
+
 #include <array>
 #include <atomic>
 #include <functional>
@@ -173,6 +175,9 @@ public:
         return {drawCalls_.load(std::memory_order_relaxed), instancedDraws_.load(std::memory_order_relaxed),
                 drawnObjects_.load(std::memory_order_relaxed), meshPassMicros_.load(std::memory_order_relaxed)};
     }
+
+    // Rolling frame-time statistics of this view (Render/FrameTiming.h): fps, frame interval average/p99/max, render CPU.
+    [[nodiscard]] FrameTiming::Summary FrameTimes() const { return frameTiming_.Summarise(); }
 
     // Authoring is event-driven. Selection and transform/material changes
     // request one new immutable render snapshot instead of rebuilding the
@@ -446,6 +451,7 @@ private:
     std::map<scene::Geometry, std::unique_ptr<Mesh>, std::owner_less<scene::Geometry>> generatedMeshes_;
     std::atomic<int> generatedMeshCount_{0};
     std::atomic<int> drawCalls_{0}, instancedDraws_{0}, drawnObjects_{0}, meshPassMicros_{0};
+    FrameTiming frameTiming_;
     std::shared_ptr<const std::vector<gameui::WorldPanel>> gameUiPanels_;
     gameui::PlaneRenderer gameUiRenderer_;
     std::atomic<int> gameUiTextureCount_{0};

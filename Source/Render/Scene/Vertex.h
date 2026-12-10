@@ -28,6 +28,11 @@ struct Vertex {
     // layered shader falls back to layer 0.
     float materialIds[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
     float materialWeights[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    // Per-vertex colour (location 11), linear RGBA. It multiplies the
+    // surface's base colour and opacity, so the default white leaves every
+    // material exactly as authored. Imported from glTF COLOR_0; generated
+    // geometry stores it only when some vertex is not white.
+    float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 };
 
 } // namespace ce

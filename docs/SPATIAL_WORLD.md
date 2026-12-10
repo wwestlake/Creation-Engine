@@ -37,6 +37,7 @@ Native callers can submit validated geometry through the session's spatial servi
 | `engine_geometry_finish(commit) -> bool` | Validate and atomically replace the selected descriptor |
 | `engine_geometry_remove(id, collision) -> bool` | Remove one kind of descriptor |
 | `engine_geometry_submit_blended(id, kind, material, vertices, indices, blends) -> bool` | As `engine_geometry_submit`, plus `blends`: a `Vector<f32>` of 8 floats per vertex (four layer ids, then four weights summing to 1; ids 0..7). See `docs/MATERIAL_LAYERS.md` |
+| `engine_geometry_submit_colored(id, kind, material, vertices, indices, colors) -> bool` | As `engine_geometry_submit`, plus `colors`: a `Vector<f32>` of 4 floats per vertex, linear RGBA from 0 to 1. The colour multiplies the material's base colour (and, once the transparency pass exists, its opacity). Stored with the geometry only when some vertex is not white. |
 | `engine_geometry_submit(id, kind, material, vertices, indices) -> bool` | Replace a whole surface or collision mesh in one call. `vertices` is a `Vector<f32>` of interleaved position (3), normal (3) and UV (2); `indices` is a `Vector<i64>` of triangle indices |
 | `engine_field_mesh(id, material, field, materials, cx, cy, cz, spacing, ox, oy, oz, seams) -> bool` | Mesh a sampled scalar field on a worker and install its surface and collision; see [Scalar-field terrain](SCALAR_FIELD_TERRAIN.md) |
 

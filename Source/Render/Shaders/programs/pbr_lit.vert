@@ -14,6 +14,8 @@ uniform mat4 uModel;
 // supplies the attribute (locations 7 to 10) only for a draw that sets this.
 uniform int uInstanced;
 layout(location = 7) in mat4 aInstanceModel;
+// Per-vertex colour (linear RGBA, white when the mesh has none): multiplies the base colour and opacity.
+layout(location = 11) in vec4 aColor;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat3 uNormalMatrix;
@@ -21,6 +23,7 @@ uniform mat3 uNormalMatrix;
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUV;
+out vec4 vColor;
 
 void main() {
     vec4 localPosition = vec4(aPosition, 1.0);
@@ -38,5 +41,6 @@ void main() {
     vWorldPos = worldPos.xyz;
     vNormal = normalize(normalMatrix * localNormal);
     vUV = aUV;
+    vColor = aColor;
     gl_Position = uProjection * uView * worldPos;
 }

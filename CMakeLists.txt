@@ -380,7 +380,7 @@ add_test(NAME creation_engine_game_plugins COMMAND CreationEngineGamePluginsSmok
 
 add_executable(CreationEngineGeometryCodecSmoke tests/GeometryCodecSmoke.cpp Source/Scene/GeneratedGeometry.cpp)
 target_include_directories(CreationEngineGeometryCodecSmoke PRIVATE Source EngineCore/include)
-target_link_libraries(CreationEngineGeometryCodecSmoke PRIVATE juce::juce_data_structures)
+target_link_libraries(CreationEngineGeometryCodecSmoke PRIVATE juce::juce_data_structures ZLIB::ZLIB)
 add_test(NAME creation_engine_geometry_codec COMMAND CreationEngineGeometryCodecSmoke)
 
 add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp)
@@ -1091,6 +1091,7 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
     Source/Gameplay/TerrainBindings.cpp
+    Source/Gameplay/TransientEvents.cpp
     Source/Gameplay/SpatialReplication.cpp
     Source/Gameplay/SpatialClientSync.cpp
     Source/Gameplay/Replication.cpp

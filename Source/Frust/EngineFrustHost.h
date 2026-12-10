@@ -250,6 +250,20 @@ public:
         std::function<bool(const std::string& key)> erase;
     };
     void setKeyedBindings(KeyedBindings bindings) { keyed_ = std::move(bindings); }
+    // Transient server-to-client events (engine_gameplay_event_*): a server plugin names an event, adds typed values to it (the
+    // kinds of a request's arguments) and sends it to every player, one player, or the players near a point. The session
+    // validates and delivers it once, reliably and in order; it is not stored, persisted or replayed after a resynchronisation.
+    // `kind` is 0 integer, 1 number, 2 boolean, 3 text, 4 f32 array, 5 i64 array; arrays travel as raw little-endian bytes.
+    struct EventBindings {
+        std::function<bool(const std::string& name)> begin;
+        std::function<bool(std::int64_t kind, std::int64_t integer, double number, const std::string& text, std::vector<std::uint8_t>&& bytes)> add;
+        std::function<bool(const std::string& audience)> send;                 // "" every player, else one player id
+        std::function<bool(double x, double y, double z, double radius)> sendNear;
+    };
+    void setEventBindings(EventBindings bindings) { events_ = std::move(bindings); }
+    // On a client: the name of the event an on_client_event hook is handling (engine_client_event_name). Its values are read
+    // with engine_client_event_arg_*, served by the argument bindings the client sets for the duration of the hook.
+    void setClientEventName(std::function<std::string()> name) { clientEventName_ = std::move(name); }
     // Game-defined databases (engine_data_*). Installed on the authority side only; without one every call fails with
     // "unsupported" and scripts see empty results.
     void setDataBridge(std::shared_ptr<DataBridge> bridge) { data_ = std::move(bridge); }
@@ -300,6 +314,8 @@ private:
     void registerDataFunctions();
     // engine_steam_*: Steamworks through steam::Runtime (Steam/SteamRuntime.h).
     void registerSteamFunctions();
+    // engine_gameplay_event_* (server) and engine_client_event_* (client).
+    void registerEventFunctions();
     // Request arguments. Reads outside the request, out of range, or of the wrong kind return 0 / false / "" / -1.
     static std::int64_t argumentCount();
     static std::int64_t argumentKind(std::int64_t index);
@@ -342,8 +358,12 @@ private:
     // (weights sum to 1, ids below 8). The ids pick layers in a material's Layer Texture Sample / Triplanar Sample nodes.
     static bool geometrySubmitBlended(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices,
                                       const void* blends);
+    // As engine_geometry_submit, with one linear RGBA colour (4 floats, 0 to 1) per vertex.
+    static bool geometrySubmitColored(const char* id, std::int64_t kind, const char* material, const void* vertices,
+                                      const void* indices, const void* colors);
     static bool submitGeometry(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices,
-                               const void* blends);
+                               const void* blends,
+                               const void* colors);
     // Meshes a sampled scalar field on a worker and installs the surface and static collision on the entity when it finishes.
     // `field` is a Vector<f32> of (cells + 4)^3 samples, x fastest; `materials` is an optional Vector<i64> of the same length
     // holding a material id per sample (pass an empty Vector for none). See engine/scalar_field_mesher.h for the layout.
@@ -413,6 +433,8 @@ private:
     std::shared_ptr<DataBridge> data_;
     std::shared_ptr<SteamBridge> steam_;
     ArgumentBindings arguments_;
+    EventBindings events_;
+    std::function<std::string()> clientEventName_;
 
     static std::int64_t currentTick();
     static std::int64_t runtimeIsServer();

@@ -41,6 +41,10 @@ Geometry ValidateGeometry(GeometryData input, juce::String& error)
             }
             weightTotal += weight;
         }
+        if (!std::all_of(std::begin(vertex.color), std::end(vertex.color), [](float c) { return std::isfinite(c) && c >= 0.0f && c <= 1.0f; })) {
+            error = "Geometry contains a vertex colour outside 0 to 1.";
+            return {};
+        }
         if (weightTotal != 0.0f && std::abs(weightTotal - 1.0f) > 0.01f) {
             error = "Geometry material weights must sum to 1.";
             return {};
@@ -106,11 +110,23 @@ void OctahedralDecode(std::int16_t u, std::int16_t v, float (&n)[3])
     n[2] = length > 0.0f ? z / length : 1.0f;
 }
 
-constexpr std::size_t exactBytes = 8 + maximumGeneratedVertices * 64 + maximumGeneratedIndices * 4;
+constexpr std::size_t exactBytes = 8 + maximumGeneratedVertices * (64 + 16) + maximumGeneratedIndices * 4;
 constexpr std::size_t compactVertexBytes = 12 + 4 + 8 + 4 + 4;
+// Per-vertex colour is stored only when some vertex is not white (descriptor property colors = 1): four bytes (RGBA, 0-255)
+// after each compact vertex, four floats after each full one. Without it every vertex reads as white.
+constexpr std::size_t compactColorBytes = 4, fullColorBytes = 16;
+
+bool HasVertexColors(const GeometryData& data)
+{
+    for (const auto& vertex : data.vertices)
+        for (const auto c : vertex.color)
+            if (c != 1.0f) return true;
+    return false;
+}
 
 juce::ValueTree WriteCompact(const juce::Identifier& tag, const GeometryData& data)
 {
+    const bool colors = HasVertexColors(data);
     juce::MemoryOutputStream raw;
     raw.writeInt(static_cast<int>(data.vertices.size()));
     raw.writeInt(static_cast<int>(data.indices.size()));
@@ -142,6 +158,9 @@ juce::ValueTree WriteCompact(const juce::Identifier& tag, const GeometryData& da
             remainder[best] = -1.0f;
         }
         for (int s = 0; s < 4; ++s) raw.writeByte(static_cast<char>(static_cast<std::uint8_t>(quantized[s])));
+        if (colors)
+            for (const auto c : vertex.color)
+                raw.writeByte(static_cast<char>(static_cast<std::uint8_t>(std::lround(std::clamp(c, 0.0f, 1.0f) * 255.0f))));
     }
     const bool shortIndices = data.vertices.size() <= 65536;
     raw.writeByte(shortIndices ? 1 : 0);
@@ -157,6 +176,7 @@ juce::ValueTree WriteCompact(const juce::Identifier& tag, const GeometryData& da
     }
     juce::ValueTree descriptor(tag);
     descriptor.setProperty("version", 3, nullptr);
+    if (colors) descriptor.setProperty("colors", 1, nullptr);
     descriptor.setProperty("material", juce::String(data.material), nullptr);
     descriptor.setProperty("bytes", juce::Base64::toBase64(deflated.getData(), deflated.getDataSize()), nullptr);
     return descriptor;
@@ -195,10 +215,12 @@ Geometry ReadCompact(const juce::ValueTree& state, juce::String& error)
         return {};
     }
     juce::MemoryInputStream bytes(block, false);
+    const bool colors = static_cast<int>(state.getProperty("colors", 0)) == 1;
+    const auto vertexBytes = compactVertexBytes + (colors ? compactColorBytes : 0);
     const auto vertexCount = static_cast<std::size_t>(bytes.readInt());
     const auto indexCount = static_cast<std::size_t>(bytes.readInt());
     if (vertexCount > maximumGeneratedVertices || indexCount > maximumGeneratedIndices
-        || block.getSize() < 8 + vertexCount * compactVertexBytes + 1) {
+        || block.getSize() < 8 + vertexCount * vertexBytes + 1) {
         error = "Inconsistent generated geometry length.";
         return {};
     }
@@ -213,9 +235,11 @@ Geometry ReadCompact(const juce::ValueTree& state, juce::String& error)
         for (auto& value : vertex.uv) value = bytes.readFloat();
         for (auto& id : vertex.materialIds) id = static_cast<float>(static_cast<std::uint8_t>(bytes.readByte()));
         for (auto& weight : vertex.materialWeights) weight = static_cast<float>(static_cast<std::uint8_t>(bytes.readByte())) / 255.0f;
+        if (colors)
+            for (auto& c : vertex.color) c = static_cast<float>(static_cast<std::uint8_t>(bytes.readByte())) / 255.0f;
     }
     const bool shortIndices = bytes.readByte() == 1;
-    if (block.getSize() != 8 + vertexCount * compactVertexBytes + 1 + indexCount * (shortIndices ? 2 : 4)) {
+    if (block.getSize() != 8 + vertexCount * vertexBytes + 1 + indexCount * (shortIndices ? 2 : 4)) {
         error = "Inconsistent generated geometry length.";
         return {};
     }
@@ -229,6 +253,7 @@ Geometry ReadCompact(const juce::ValueTree& state, juce::String& error)
 juce::ValueTree WriteGeometry(const juce::Identifier& tag, const GeometryData& data, GeometryEncoding encoding)
 {
     if (encoding == GeometryEncoding::compact) return WriteCompact(tag, data);
+    const bool colors = HasVertexColors(data);
     juce::MemoryOutputStream bytes;
     bytes.writeInt(static_cast<int>(data.vertices.size()));
     bytes.writeInt(static_cast<int>(data.indices.size()));
@@ -238,10 +263,13 @@ juce::ValueTree WriteGeometry(const juce::Identifier& tag, const GeometryData& d
         for (auto value : vertex.uv) bytes.writeFloat(value);
         for (auto value : vertex.materialIds) bytes.writeFloat(value);
         for (auto value : vertex.materialWeights) bytes.writeFloat(value);
+        if (colors)
+            for (auto value : vertex.color) bytes.writeFloat(value);
     }
     for (auto index : data.indices) bytes.writeInt(static_cast<int>(index));
     juce::ValueTree descriptor(tag);
     descriptor.setProperty("version", 2, nullptr);
+    if (colors) descriptor.setProperty("colors", 1, nullptr);
     descriptor.setProperty("material", juce::String(data.material), nullptr);
     descriptor.setProperty("bytes", juce::Base64::toBase64(bytes.getData(), bytes.getDataSize()), nullptr);
     return descriptor;
@@ -250,7 +278,9 @@ juce::ValueTree WriteGeometry(const juce::Identifier& tag, const GeometryData& d
 Geometry ReadGeometry(const juce::ValueTree& state, juce::String& error)
 {
     const auto wire = state.getProperty("bytes").toString();
-    constexpr auto maximumBytes = 8 + maximumGeneratedVertices * 64 + maximumGeneratedIndices * 4;
+    constexpr auto maximumBytes = 8 + maximumGeneratedVertices * (64 + fullColorBytes) + maximumGeneratedIndices * 4;
+    const bool colors = static_cast<int>(state.getProperty("colors", 0)) == 1;
+    const std::size_t vertexBytes = 64 + (colors ? fullColorBytes : 0);
     if (static_cast<int>(state.getProperty("version", 0)) == 3) return ReadCompact(state, error);
     if (static_cast<int>(state.getProperty("version", 0)) != 2 || wire.isEmpty()
         || wire.getNumBytesAsUTF8() > ((maximumBytes + 2) / 3) * 4) {
@@ -267,7 +297,7 @@ Geometry ReadGeometry(const juce::ValueTree& state, juce::String& error)
     const auto vertexCount = static_cast<std::size_t>(bytes.readInt());
     const auto indexCount = static_cast<std::size_t>(bytes.readInt());
     if (vertexCount > maximumGeneratedVertices || indexCount > maximumGeneratedIndices
-        || data.getDataSize() != 8 + vertexCount * 64 + indexCount * 4) {
+        || data.getDataSize() != 8 + vertexCount * vertexBytes + indexCount * 4) {
         error = "Inconsistent generated geometry length.";
         return {};
     }
@@ -282,6 +312,8 @@ Geometry ReadGeometry(const juce::ValueTree& state, juce::String& error)
         for (auto& value : vertex.uv) value = bytes.readFloat();
         for (auto& value : vertex.materialIds) value = bytes.readFloat();
         for (auto& value : vertex.materialWeights) value = bytes.readFloat();
+        if (colors)
+            for (auto& value : vertex.color) value = bytes.readFloat();
     }
     for (auto& index : input.indices) index = static_cast<std::uint32_t>(bytes.readInt());
     return ValidateGeometry(std::move(input), error);

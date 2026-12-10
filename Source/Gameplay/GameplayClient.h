@@ -2,6 +2,8 @@
 
 #include "WorldSession.h"
 
+#include <deque>
+
 namespace ce::gameplay
 {
 struct ClientSettings {
@@ -47,6 +49,10 @@ public:
     [[nodiscard]] Poses InterpolatedPoses() const;
     [[nodiscard]] Message Inspect() const;
     [[nodiscard]] Message PublishedApplication() const { return application_; }
+    // Transient events received since the last call, oldest first (at most maximumPendingTransientEvents are held).
+    std::vector<TransientEvent> TakeEvents() { std::vector<TransientEvent> out(events_.begin(), events_.end()); events_.clear(); return out; }
+    [[nodiscard]] std::uint64_t EventsReceived() const noexcept { return eventsReceived_; }
+    [[nodiscard]] std::uint64_t EventsDropped() const noexcept { return eventsDropped_; }
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -70,6 +76,9 @@ private:
     ConnectionId connection_ = 0;
     std::int64_t baseline_ = 0, tick_ = 0, sequence_ = 0, requestSequence_ = 0;
     std::int64_t resultSequence_ = 0;
+    std::int64_t eventSequence_ = 0;
+    std::uint64_t eventsReceived_ = 0, eventsDropped_ = 0;
+    std::deque<TransientEvent> events_;
     bool requestAccepted_ = false;
     Clock::time_point lastFrame_{}, lastResync_{}, connectDeadline_{};
     Poses baselinePoses_, poses_, previous_;

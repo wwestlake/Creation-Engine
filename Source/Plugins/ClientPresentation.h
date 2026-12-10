@@ -14,6 +14,7 @@
 #include "Audio/RuntimeMixer.h"
 #include "Cinematics/Sequence.h"
 #include "Frust/EngineFrustHost.h"
+#include "Gameplay/GameplayProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "Scene/ObjectDefinitions.h"
 
@@ -41,6 +42,9 @@ public:
     void Baseline(std::int64_t tick);
     // Once per presented frame, with the replicated application values and this player's own position (client frame).
     void Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition);
+    // Transient events the server sent this player, oldest first: each runs every plugin's on_client_event(sequence) hook,
+    // which reads the event with engine_client_event_name and engine_client_event_arg_*. Call before Frame.
+    void Events(std::vector<TransientEvent> events);
 
     // Where the outdoors settings a plugin makes go (the viewport that draws them). Keys: enabled (0/1), time_of_day (hours),
     // fog_density, overcast. The last value of each is also kept here for diagnostics.
@@ -86,6 +90,11 @@ private:
     std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio_;
     std::function<void(const std::string&, double)> environmentSink_;
     bool active_ = false;
+    const TransientEvent* currentEvent_ = nullptr;
+    std::uint64_t eventsHandled_ = 0;
+    std::string lastEventName_;
+    std::int64_t lastEventSequence_ = 0;
+    juce::var lastEventArguments_;
     static constexpr std::size_t decorLimit = 4096;
 };
 } // namespace ce::gameplay

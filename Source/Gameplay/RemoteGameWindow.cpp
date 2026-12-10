@@ -220,6 +220,7 @@ private:
             const auto look = viewport_.CameraForward();
             presentation_.Listener({head.x, head.y, head.z}, {look.x, look.y, look.z});
         }
+        presentation_.Events(client_.TakeEvents());
         if (own != poses.end()) presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), own->second.position);
         else presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), {});
         std::optional<Input> immersive;

@@ -9,6 +9,7 @@
 in vec3 vWorldPos;
 in vec3 vNormal;
 in vec2 vUV;
+in vec4 vColor; // per-vertex colour, white when the mesh has none
 
 uniform vec3 uCameraPos;
 uniform DirectionalLight uSunLight;
@@ -56,6 +57,7 @@ void main() {
     vec3 N;
     EvaluateMaterial(vUV, vWorldPos, geometricNormal, V, uTime, albedo, metallic, roughness, N);
     N = normalize(N);
+    albedo *= vColor.rgb;
 
     vec3 color = vec3(0.0);
     color += AccumulateDirectionalLight(uSunLight, N, V, albedo, metallic, roughness);
@@ -75,5 +77,5 @@ void main() {
     color = pow(color, vec3(1.0 / 2.2));
     color = ApplyFog(color, vWorldPos, uCameraPos);
 
-    fragColor = vec4(color, 1.0);
+    fragColor = vec4(color, vColor.a);
 }

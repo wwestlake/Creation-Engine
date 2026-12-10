@@ -93,6 +93,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_erase", reinterpret_cast<void*>(&EngineFrustHost::keyedErase));
     registerDataFunctions();
     registerSteamFunctions();
+    registerEventFunctions();
     {
         std::size_t count = 0;
         const auto* functions = engine::dm::HostFunctions(count);
@@ -141,6 +142,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_geometry_remove", reinterpret_cast<void*>(&EngineFrustHost::geometryRemove));
     runtime.registerHostFunction("engine_geometry_submit", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmit));
     runtime.registerHostFunction("engine_geometry_submit_blended", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmitBlended));
+    runtime.registerHostFunction("engine_geometry_submit_colored", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmitColored));
     runtime.registerHostFunction("engine_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::fieldMesh));
     runtime.registerHostFunction("engine_terrain_edit", reinterpret_cast<void*>(&EngineFrustHost::terrainEdit));
     runtime.registerHostFunction("engine_terrain_raycast", reinterpret_cast<void*>(&EngineFrustHost::terrainRaycast));
@@ -852,6 +854,59 @@ void EngineFrustHost::registerSteamFunctions()
     add("engine_steam_server_shutdown", +[]() -> I { if (auto* b = bridge()) b->ServerShutdown(); return 0; });
 }
 
+void EngineFrustHost::registerEventFunctions()
+{
+    static const auto events = []() -> const EventBindings* {
+        const auto* host = callbackHost();
+        return host != nullptr ? &host->events_ : nullptr;
+    };
+    static const auto str = [](const char* value) { return std::string(value != nullptr ? value : ""); };
+    const auto add = [this](const char* name, auto fn) { runtime.registerHostFunction(name, reinterpret_cast<void*>(fn)); };
+
+    add("engine_gameplay_event_begin", +[](const char* name) -> bool { auto* e = events(); return e && e->begin && e->begin(str(name)); });
+    add("engine_gameplay_event_int", +[](std::int64_t value) -> bool { auto* e = events(); return e && e->add && e->add(0, value, 0.0, {}, {}); });
+    add("engine_gameplay_event_float", +[](double value) -> bool { auto* e = events(); return e && e->add && e->add(1, 0, value, {}, {}); });
+    add("engine_gameplay_event_bool", +[](bool value) -> bool { auto* e = events(); return e && e->add && e->add(2, value ? 1 : 0, 0.0, {}, {}); });
+    add("engine_gameplay_event_text", +[](const char* value) -> bool { auto* e = events(); return e && e->add && e->add(3, 0, 0.0, str(value), {}); });
+    add("engine_gameplay_event_floats", +[](const void* values) -> bool {
+        auto* e = events();
+        const auto elements = ReadVector<float>(values, keyedElementLimit);
+        if (!e || !e->add || !elements || elements->empty()) return false;
+        const auto* first = reinterpret_cast<const std::uint8_t*>(elements->data());
+        return e->add(4, 0, 0.0, {}, std::vector<std::uint8_t>(first, first + elements->size_bytes()));
+    });
+    add("engine_gameplay_event_ints", +[](const void* values) -> bool {
+        auto* e = events();
+        const auto elements = ReadVector<std::int64_t>(values, keyedElementLimit);
+        if (!e || !e->add || !elements || elements->empty()) return false;
+        const auto* first = reinterpret_cast<const std::uint8_t*>(elements->data());
+        return e->add(5, 0, 0.0, {}, std::vector<std::uint8_t>(first, first + elements->size_bytes()));
+    });
+    add("engine_gameplay_event_send", +[](const char* audience) -> bool { auto* e = events(); return e && e->send && e->send(str(audience)); });
+    add("engine_gameplay_event_send_near", +[](double x, double y, double z, double radius) -> bool {
+        auto* e = events();
+        return e && e->sendNear && e->sendNear(x, y, z, radius);
+    });
+
+    // The client side reads the event being handled with the same accessors a request handler uses for its arguments.
+    add("engine_client_event_name", +[]() -> const char* {
+        auto* host = callbackHost();
+        if (host == nullptr) return "";
+        auto& value = CallbackScope::current->gameplayText[2];
+        value = host->clientEventName_ ? host->clientEventName_() : std::string{};
+        return value.c_str();
+    });
+    add("engine_client_event_arg_count", &EngineFrustHost::argumentCount);
+    add("engine_client_event_arg_kind", &EngineFrustHost::argumentKind);
+    add("engine_client_event_arg_int", &EngineFrustHost::argumentInteger);
+    add("engine_client_event_arg_float", &EngineFrustHost::argumentNumber);
+    add("engine_client_event_arg_bool", &EngineFrustHost::argumentBoolean);
+    add("engine_client_event_arg_text", &EngineFrustHost::argumentText);
+    add("engine_client_event_arg_length", &EngineFrustHost::argumentLength);
+    add("engine_client_event_arg_read_floats", &EngineFrustHost::argumentReadFloats);
+    add("engine_client_event_arg_read_ints", &EngineFrustHost::argumentReadInts);
+}
+
 std::int64_t EngineFrustHost::argumentCount()
 {
     const auto* host = callbackHost();
@@ -1037,15 +1092,20 @@ bool EngineFrustHost::geometryFinish(bool commit)
 }
 bool EngineFrustHost::geometrySubmit(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices)
 {
-    return submitGeometry(id, kind, material, vertices, indices, nullptr);
+    return submitGeometry(id, kind, material, vertices, indices, nullptr, nullptr);
+}
+bool EngineFrustHost::geometrySubmitColored(const char* id, std::int64_t kind, const char* material, const void* vertices,
+                                            const void* indices, const void* colors)
+{
+    return colors != nullptr && submitGeometry(id, kind, material, vertices, indices, nullptr, colors);
 }
 bool EngineFrustHost::geometrySubmitBlended(const char* id, std::int64_t kind, const char* material, const void* vertices,
                                             const void* indices, const void* blends)
 {
-    return blends != nullptr && submitGeometry(id, kind, material, vertices, indices, blends);
+    return blends != nullptr && submitGeometry(id, kind, material, vertices, indices, blends, nullptr);
 }
 bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices,
-                                     const void* blends)
+                                     const void* blends, const void* colors)
 {
     constexpr std::int64_t floatsPerVertex = 8, blendFloatsPerVertex = 8;
     auto* host = callbackHost();
@@ -1058,6 +1118,11 @@ bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const ch
         blendFloats = ReadVector<float>(blends);
         if (!blendFloats || blendFloats->size() != floats->size() / floatsPerVertex * blendFloatsPerVertex) return false;
     }
+    std::optional<std::span<const float>> colorFloats;   // RGBA per vertex, linear 0-1
+    if (colors != nullptr) {
+        colorFloats = ReadVector<float>(colors);
+        if (!colorFloats || colorFloats->size() != floats->size() / floatsPerVertex * 4) return false;
+    }
     std::vector<Vertex> copiedVertices(floats->size() / floatsPerVertex);
     for (std::size_t i = 0; i < copiedVertices.size(); ++i) {
         const float* source = floats->data() + i * floatsPerVertex;
@@ -1069,6 +1134,8 @@ bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const ch
                 copiedVertices[i].materialWeights[slot] = blend[4 + slot];
             }
         }
+        if (colorFloats)
+            for (int c = 0; c < 4; ++c) copiedVertices[i].color[c] = (*colorFloats)[i * 4 + c];
     }
     std::vector<std::uint32_t> copiedIndices;
     copiedIndices.reserve(triangles->size());

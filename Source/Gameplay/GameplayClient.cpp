@@ -160,6 +160,15 @@ void GameplayClient::Receive(Lane lane, const Message& message)
             }
             return;
         }
+        if (type == "event" && (state_ == State::synchronizing || state_ == State::active)) {
+            auto event = DecodeTransientEvent(message);
+            if (!event || event->sequence <= eventSequence_) { Reject("Malformed transient event."); return; }
+            eventSequence_ = event->sequence;
+            ++eventsReceived_;
+            if (events_.size() >= maximumPendingTransientEvents) { events_.pop_front(); ++eventsDropped_; }
+            events_.push_back(std::move(*event));
+            return;
+        }
         Reject("Unexpected reliable gameplay message.");
         return;
     }
@@ -361,6 +370,6 @@ Message GameplayClient::Inspect() const
     return Object({{"state", states[static_cast<int>(state_)]}, {"reason", reason_}, {"player", settings_.player},
         {"world", settings_.world}, {"scene", scene_}, {"entity", entity_}, {"base", Wire(baseline_)},
         {"tick", Wire(tick_)}, {"origin", EncodeOrigin(origin_)}, {"poses", EncodePoses(poses_)}, {"application", application_}, {"resultSeq", Wire(resultSequence_)},
-        {"resultOk", requestAccepted_},{"vrResult",vrResult_},{"vrPlayers",ObservedVrPlayers()}, {"spatialParts", lastSpatialParts_}, {"keptCells", lastKeptCells_}, {"surfaces", Message(std::move(surfaces))}});
+        {"resultOk", requestAccepted_},{"vrResult",vrResult_},{"vrPlayers",ObservedVrPlayers()}, {"eventsReceived", Wire(static_cast<std::int64_t>(eventsReceived_))}, {"eventsDropped", Wire(static_cast<std::int64_t>(eventsDropped_))}, {"spatialParts", lastSpatialParts_}, {"keptCells", lastKeptCells_}, {"surfaces", Message(std::move(surfaces))}});
 }
 } // namespace ce::gameplay

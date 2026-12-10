@@ -490,6 +490,12 @@ void ExtractModel(const cgltf_data& data, LoadedModel& outModel, std::vector<Mat
             const cgltf_accessor* uvAccessor = FindAttributeAccessor(primitive, cgltf_attribute_type_texcoord);
             const cgltf_accessor* jointsAccessor = FindAttributeAccessor(primitive, cgltf_attribute_type_joints);
             const cgltf_accessor* weightsAccessor = FindAttributeAccessor(primitive, cgltf_attribute_type_weights);
+            // COLOR_0: float, or normalized unsigned byte/short (read_float converts those), VEC3 or VEC4; linear RGBA.
+            const cgltf_accessor* colorAccessor = nullptr;
+            for (cgltf_size i = 0; i < primitive.attributes_count; ++i)
+                if (primitive.attributes[i].type == cgltf_attribute_type_color && primitive.attributes[i].index == 0)
+                    colorAccessor = primitive.attributes[i].data;
+            const cgltf_size colorComponents = colorAccessor == nullptr ? 0 : cgltf_num_components(colorAccessor->type);
 
             LoadedPrimitive loaded;
             loaded.vertices.resize(positionAccessor->count);
@@ -541,6 +547,13 @@ void ExtractModel(const cgltf_data& data, LoadedModel& outModel, std::vector<Mat
                     vertex.boneWeights[1] = weights[1];
                     vertex.boneWeights[2] = weights[2];
                     vertex.boneWeights[3] = weights[3];
+                }
+
+                if (colorComponents == 3 || colorComponents == 4) {
+                    float color[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+                    cgltf_accessor_read_float(colorAccessor, v, color, colorComponents);
+                    for (int c = 0; c < 4; ++c)
+                        vertex.color[c] = std::isfinite(color[c]) ? juce::jlimit(0.0f, 1.0f, color[c]) : 1.0f;
                 }
             }
 

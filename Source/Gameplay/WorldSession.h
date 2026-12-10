@@ -96,6 +96,8 @@ public:
     bool AdmitLocal();
     bool SubmitLocal(Input input);
     Message PublishedApplication() const;
+    // Transient events addressed to the in-process (local) player since the last call, oldest first.
+    std::vector<TransientEvent> TakeLocalEvents();
     bool SubmitLocalTracking(const engine::vr::Tracking&);
     bool SubmitLocalVrRequest(engine::vr::Command,int hand);
     Message LocalVrResult() const;
@@ -131,6 +133,8 @@ private:
         std::array<juce::String,2> held,selected;
         std::array<engine::Vec3,2> gripOffset{};
         bool sentTracking{};
+        std::uint64_t eventTick = 0;   // the tick eventsThisTick counts
+        int eventsThisTick = 0;
         Message vrResult;
         std::deque<std::string> spatialOutput;
         // The region cells (content hash) of the last synchronization queued for this client: a later one sends only the
@@ -178,6 +182,9 @@ private:
     // Takes the keyed arrays a checkpoint should write now (those changed, within its row and byte budget) and erasures.
     void TakeKeyedForCheckpoint(Checkpoint& checkpoint);
     void BindPlayers();
+    // Transient events (engine_gameplay_event_*): the draft a plugin is building, and delivery to the chosen clients.
+    void BindEvents();
+    bool SendEvent(const std::function<bool(const Client&)>& addressed);
     // The application object sent to one player: what is published to everyone, plus that player's own "my_" keyed arrays.
     [[nodiscard]] Message WithPrivateState(const Message& shared, const juce::String& player) const;
     void BindSpatial();
@@ -246,6 +253,11 @@ private:
     std::map<juce::String, std::vector<double>> publishedArrays_;
     juce::String currentPlayer_, currentRequest_, currentTarget_, error_;
     const Arguments* currentArguments_ = nullptr;
+    struct EventDraft { std::string name; Arguments arguments; };
+    std::optional<EventDraft> eventDraft_;
+    std::deque<TransientEvent> localEvents_;
+    std::int64_t eventSequence_ = 0;
+    std::uint64_t eventsSent_ = 0, eventsRefused_ = 0, eventsDropped_ = 0;
     juce::ValueTree fetchedScene_;
     std::int64_t nextBaseline_ = 1;
     std::uint64_t lastCheckpointTick_ = 0, rejected_ = 0, syncFailures_ = 0, checkpoints_ = 0;

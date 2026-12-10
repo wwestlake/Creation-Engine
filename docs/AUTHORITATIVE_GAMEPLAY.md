@@ -71,6 +71,39 @@ Limits (`SessionPolicy::arguments`, `maximumRequestBytes`): 32 arguments per req
 
 The client sends them with `GameplayClient::Request(name, target, arguments)`, and a local authority with `WorldSession::SubmitLocalRequest(name, entity, arguments)`; both build the list from `Argument::Integer / Number / Boolean / Text / Floats / Integers`. Arguments belong to the request being handled: a request an `engine_gameplay_submit` queues carries none.
 
+## Transient events (server to client)
+
+A transient event is a one-shot message from the server's game code to the clients that should react to it: an impact, a
+sound cue, a UI flash, a "you won" moment. It carries a name and the same typed values a request carries (the kinds in the
+table above). It is delivered once, reliably and in order, on the control lane. It changes no replicated state, is never
+stored or persisted, and is not replayed after a resynchronisation; anything a late joiner must see belongs in published
+values instead.
+
+| FRust function (server) | Use |
+|---|---|
+| `engine_gameplay_event_begin(name) -> bool` | Starts an event. `name` is an identifier (letters, digits, `.`, `_`, `-`, at most 64). A second `begin` discards an unsent draft. |
+| `engine_gameplay_event_int(i64)`, `_float(f64)`, `_bool(bool)`, `_text(String)`, `_floats(Vector<f32>)`, `_ints(Vector<i64>)` | Appends one value. False when there is no draft or the value is not finite. |
+| `engine_gameplay_event_send(audience) -> bool` | Sends the draft to every player (`""`) or to one player id, and ends it. True when at least one client was addressed. |
+| `engine_gameplay_event_send_near(x, y, z, radius) -> bool` | Sends the draft to the players whose character is within `radius` metres of the point (the simulation frame). |
+
+An event meets the request-argument limits (32 values, 1,024 bytes per string, 4,096 array elements, 32 KiB); one that does not
+is refused and counted (`eventsRefused`). A client receives at most 64 events per tick; more are dropped and counted
+(`eventsDropped`). The session reports `eventsSent`, and a remote client `eventsReceived` and `eventsDropped` (the client keeps at
+most 256 undelivered). Wire form: `{type: "event", seq, tick, name, args}`, `seq` strictly increasing per client.
+
+On a client, each event runs every client and shared plugin's `on_client_event(sequence)` hook once, before that frame's
+`on_client_frame`. The hook reads the event with:
+
+| FRust function (client) | Use |
+|---|---|
+| `engine_client_event_name() -> String` | The event's name ("" outside the hook). |
+| `engine_client_event_arg_count`, `_kind`, `_int`, `_float`, `_bool`, `_text`, `_length`, `_read_floats`, `_read_ints` | Exactly as `engine_gameplay_arg_*` above, over the event's values. |
+
+The in-process player (editor Play, the Player's local world) gets its events the same way, without the network. A client's
+presentation inspection (`game.client.inspect` → `presentation.events`) shows how many it handled and the last one's name,
+sequence and values. `creation_engine_gameplay_integration` sends two events per request (one to every player, one by
+distance) and checks that both remote clients received both.
+
 ### An authoritative terrain edit
 
 The spatial fixture (`tests/SpatialFixture/gameplay-probe.frust`) edits a terrain chunk with eight typed arguments: brush position and radius (numbers), mode (integer), label (text), brush weights (an `f32` array) and a commit flag (boolean). The handler checks them, edits the sampled field it keeps with `engine_gameplay_write_floats`, and calls `engine_field_mesh`. A worker re-meshes the chunk and cooks its collision; both install on the simulation thread. The surface replicates to clients through the usual region synchronization, and the field and edit counter persist with the checkpoint. `creation_engine_spatial_streaming` runs it on every provider: it checks that the triangle count of the replicated surface and of the server's collision both change, that a validate-only request and five handler refusals change nothing, that ten malformed or oversized lists are refused by the engine, and (on the disk providers) that after a restart the edited surface and collision return and the next edit starts from the stored field.

@@ -133,6 +133,25 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }
+    {
+        // Performance readout for measurement (C-10, O-8-b first slice): frame times of this view and the process's memory.
+        const auto frame=viewport_.FrameTimes();
+        const auto memory=ReadProcessMemory();
+        auto performance=developer::Object();
+        developer::Put(performance,"fps",frame.fps);
+        developer::Put(performance,"frameMsAverage",frame.frameMsAverage);
+        developer::Put(performance,"frameMsP99",frame.frameMsP99);
+        developer::Put(performance,"frameMsMax",frame.frameMsMax);
+        developer::Put(performance,"renderCpuMsAverage",frame.cpuMsAverage);
+        developer::Put(performance,"renderCpuMsMax",frame.cpuMsMax);
+        developer::Put(performance,"samples",frame.samples);
+        developer::Put(performance,"frames",static_cast<juce::int64>(frame.frames));
+        developer::Put(performance,"simulationMsAverage",tickMsAverage_.load());
+        developer::Put(performance,"workingSetMB",static_cast<double>(memory.workingSetBytes)/1048576.0);
+        developer::Put(performance,"privateMB",static_cast<double>(memory.privateBytes)/1048576.0);
+        developer::Put(performance,"peakWorkingSetMB",static_cast<double>(memory.peakWorkingSetBytes)/1048576.0);
+        developer::Put(result,"performance",performance);
+    }
     if (authority_) {
         developer::Put(result,"gameplay",authority_->Diagnostics());
         developer::Put(result,"world",authority_->InspectLocal());
@@ -418,6 +437,11 @@ void GameClientContent::timerCallback()
 
 void GameClientContent::Tick()
 {
+    const auto tickStart=std::chrono::steady_clock::now();
+    const juce::ScopeGuard tickTimer{[this,tickStart]{
+        const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tickStart).count();
+        tickMsAverage_.store(tickMsAverage_.load()*0.95+ms*0.05);   // smoothed simulation-frame cost
+    }};
     if (!fixture_)
         inputActionSystem_.PollOncePerFrame(!gameUi_.surface().blocksGameplay() &&
             juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent());
@@ -490,7 +514,9 @@ void GameClientContent::Tick()
     }
     authority_->Tick(hooks);
     gameUi_.runtime().setPublished(authority_->PublishedApplication());
+    auto transientEvents = authority_->TakeLocalEvents();   // drained every frame, handled only when plugins run
     if (presentation_.Active()) {
+        presentation_.Events(std::move(transientEvents));
         if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();   // the sound device is claimed only once something plays
         const auto look = viewport_.CameraForward();
         presentation_.Listener({anchor.x, anchor.y + 1.6f, anchor.z}, {look.x, look.y, look.z});

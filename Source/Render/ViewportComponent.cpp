@@ -1630,6 +1630,8 @@ void ViewportComponent::releaseGameplayVRGraphics()
 }
 
 void ViewportComponent::renderOpenGL() {
+    const auto frameStart=frameTiming_.Begin();
+    const juce::ScopeGuard frameEnd{[this,frameStart]{ frameTiming_.End(frameStart); }};
     using Clock=std::chrono::steady_clock;
     const auto us=[](Clock::time_point from) {
         return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-from).count();
@@ -2374,3 +2376,25 @@ void ViewportComponent::mouseWheelMove(const juce::MouseEvent&, const juce::Mous
 }
 
 } // namespace ce
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <psapi.h>
+#endif
+
+ce::ProcessMemory ce::ReadProcessMemory()
+{
+    ProcessMemory result;
+#if JUCE_WINDOWS
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) {
+        result.workingSetBytes = counters.WorkingSetSize;
+        result.peakWorkingSetBytes = counters.PeakWorkingSetSize;
+        result.privateBytes = counters.PrivateUsage;
+    }
+#endif
+    return result;
+}

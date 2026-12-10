@@ -104,6 +104,7 @@ private:
     bool requestVr_{};
     deployment::ClientLaunch deployment_;
     juce::String launchError_;
+    std::atomic<double> tickMsAverage_{0.0};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameClientContent)
 };

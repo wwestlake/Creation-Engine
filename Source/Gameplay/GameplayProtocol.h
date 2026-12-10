@@ -17,6 +17,9 @@ constexpr int maximumPlayers = 256;
 constexpr int maximumEntities = 512;
 constexpr int maximumRequestsPerTick = 4;
 constexpr int maximumEventsPerPump = 96;
+// Transient server-to-client events: how many one tick may send to one client, and how many a client holds undelivered.
+constexpr int maximumTransientEventsPerTick = 64;
+constexpr std::size_t maximumPendingTransientEvents = 256;
 // A view is sent as cells split into 12 kB pieces and installed once it is whole. A region's geometry travels in its compact
 // form, so a view of a large terrain is tens of megabytes, not the 4 MiB a whole-document limit used to allow.
 constexpr std::size_t maximumSpatialSyncBytes = 64 * 1024 * 1024;
@@ -86,6 +89,17 @@ struct ArgumentLimits {
 std::optional<Arguments> DecodeArguments(const Message& list, const ArgumentLimits& limits);
 // The wire form of an argument list (a JSON array).
 Message EncodeArguments(const Arguments& arguments);
+
+// A transient server-to-client event (engine_gameplay_event_*): a name and typed values, delivered once, reliably and in order,
+// to the clients it was sent to. It changes no replicated state and is not replayed after a resynchronisation.
+// Wire: {"type":"event","seq":n,"tick":t,"name":"<identifier>","args":[...]} on the control lane.
+struct TransientEvent {
+    std::int64_t sequence = 0, tick = 0;
+    std::string name;
+    Arguments arguments;
+};
+Message EncodeTransientEvent(const TransientEvent& event);
+std::optional<TransientEvent> DecodeTransientEvent(const Message& message, const ArgumentLimits& limits = {});
 
 juce::String MakeProof(const juce::String& secret, const juce::String& challenge,
                         const juce::String& world, const juce::String& player);

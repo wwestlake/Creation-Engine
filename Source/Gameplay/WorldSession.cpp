@@ -233,6 +233,7 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         spatial_ = std::make_unique<SpatialWorld>(world_, physics_, zones_, store_, policy_.spatial);
     BindSpatial();
     BindTerrain();
+    BindEvents();
 }
 
 WorldSession::~WorldSession()
@@ -243,6 +244,7 @@ WorldSession::~WorldSession()
     frust_.setArgumentBindings({});
     frust_.setSpatialBindings({});
     frust_.setTerrainBindings({});
+    frust_.setEventBindings({});
 }
 
 const Argument* WorldSession::CurrentArgument(std::int64_t index) const
@@ -1175,6 +1177,7 @@ Message WorldSession::Diagnostics() const
         {"checkpointMillis", Object({{"snapshot", checkpointTiming_.snapshot}, {"regions", checkpointTiming_.regions},
                                      {"commit", checkpointTiming_.commit}, {"total", checkpointTiming_.total}, {"slowest", checkpointTiming_.slowest}})},
         {"rejected", count(rejected_)}, {"syncFailures", count(syncFailures_)}, {"error", error_},
+        {"eventsSent", count(eventsSent_)}, {"eventsRefused", count(eventsRefused_)}, {"eventsDropped", count(eventsDropped_)},
         {"sentPackets", count(transport.sentPackets)}, {"receivedPackets", count(transport.receivedPackets)},
         {"sentBytes", count(transport.sentBytes)}, {"receivedBytes", count(transport.receivedBytes)},
         {"droppedPackets", count(transport.droppedPackets)}, {"cappedPumps", count(transport.cappedPumps)},

@@ -1283,6 +1283,14 @@ ce::developer::RuntimeOperations MainComponent::RuntimeOperations()
             auto diagnostics = ce::runtime::RuntimeDiagnostics(runtimeWorldRunner_, world_, fixtureRuntime_);
             Put(diagnostics, "playing", isPlaying_);
             Put(diagnostics, "editorStatus", playbackStatus_);
+            {
+                const auto frame = viewport_.FrameTimes();
+                const auto memory = ce::ReadProcessMemory();
+                Put(diagnostics, "performance", Object({{"fps", frame.fps}, {"frameMsAverage", frame.frameMsAverage},
+                    {"frameMsP99", frame.frameMsP99}, {"frameMsMax", frame.frameMsMax}, {"renderCpuMsAverage", frame.cpuMsAverage},
+                    {"workingSetMB", static_cast<double>(memory.workingSetBytes) / 1048576.0},
+                    {"privateMB", static_cast<double>(memory.privateBytes) / 1048576.0}}));
+            }
             return diagnostics;
         },
         [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectUi(); },
