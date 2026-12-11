@@ -386,7 +386,7 @@ target_include_directories(CreationEngineGeometryCodecSmoke PRIVATE Source Engin
 target_link_libraries(CreationEngineGeometryCodecSmoke PRIVATE juce::juce_data_structures ZLIB::ZLIB)
 add_test(NAME creation_engine_geometry_codec COMMAND CreationEngineGeometryCodecSmoke)
 
-add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp)
+add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp Source/Environment/EnvironmentVolumes.cpp)
 target_include_directories(CreationEngineEnvironmentSmoke PRIVATE Source)
 add_test(NAME creation_engine_environment COMMAND CreationEngineEnvironmentSmoke)
 
@@ -506,6 +506,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Physics/PhysicsComponents.h
     Source/Physics/PhysicsWorld.h
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
     Source/Render/Scene/Light.h
     Source/Views/LightPanel.h
     Source/Views/LightPanel.cpp
@@ -725,6 +726,7 @@ add_executable(CreationEngineFrustPluginSmoke
     Source/Input/InputBindingDocumentStore.cpp
     Source/Assets/AssetPackStore.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
     Source/Scene/AnimatorControl.cpp
 )
 
@@ -771,6 +773,7 @@ add_executable(CreationEngineObjectBehaviorSmoke
     Source/Input/InputBindingDocumentStore.cpp
     Source/Assets/AssetPackStore.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
     Source/Scene/AnimatorControl.cpp
 )
 target_include_directories(CreationEngineObjectBehaviorSmoke PRIVATE Source)
@@ -961,6 +964,7 @@ add_test(NAME creation_engine_physics_jolt_link_smoke COMMAND CreationEnginePhys
 add_executable(CreationEnginePhysicsWorldSmoke
     tests/PhysicsWorldSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEnginePhysicsWorldSmoke PRIVATE Source)
 target_link_libraries(CreationEnginePhysicsWorldSmoke PRIVATE Jolt::Jolt engine_core)
@@ -970,6 +974,7 @@ add_test(NAME creation_engine_physics_world_smoke COMMAND CreationEnginePhysicsW
 add_executable(CreationEnginePhysicsInteractionSmoke
     tests/PhysicsInteractionSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEnginePhysicsInteractionSmoke PRIVATE Source)
 target_link_libraries(CreationEnginePhysicsInteractionSmoke PRIVATE Jolt::Jolt engine_core)
@@ -981,6 +986,7 @@ add_test(NAME creation_engine_physics_interaction_smoke COMMAND CreationEnginePh
 add_executable(CreationEngineCharacterControllerSmoke
     tests/CharacterControllerSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEngineCharacterControllerSmoke PRIVATE Source)
 target_link_libraries(CreationEngineCharacterControllerSmoke PRIVATE Jolt::Jolt engine_core)
@@ -989,6 +995,7 @@ add_test(NAME creation_engine_character_controller_smoke COMMAND CreationEngineC
 add_executable(CreationEngineZonePhysicsSmoke
     tests/ZonePhysicsSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEngineZonePhysicsSmoke PRIVATE Source)
 target_link_libraries(CreationEngineZonePhysicsSmoke PRIVATE Jolt::Jolt engine_core)
@@ -997,6 +1004,7 @@ add_test(NAME creation_engine_zone_physics_smoke COMMAND CreationEngineZonePhysi
 add_executable(CreationEngineZoneManagerSmoke
     tests/ZoneManagerSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEngineZoneManagerSmoke PRIVATE Source)
 target_link_libraries(CreationEngineZoneManagerSmoke PRIVATE Jolt::Jolt engine_core)
@@ -1005,6 +1013,7 @@ add_test(NAME creation_engine_zone_manager_smoke COMMAND CreationEngineZoneManag
 add_executable(CreationEngineTerrainCollisionSmoke
     tests/TerrainCollisionSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEngineTerrainCollisionSmoke PRIVATE Source)
 target_link_libraries(CreationEngineTerrainCollisionSmoke PRIVATE Jolt::Jolt engine_core)
@@ -1105,6 +1114,9 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayStore.cpp
     Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
+    Source/Water/WaterScene.cpp
+    Source/Environment/EnvironmentVolumes.cpp
+    Source/Environment/EnvironmentScene.cpp
     Source/Character/CharacterMotion.h
     Source/Character/CharacterMotion.cpp
     Source/Plugins/GamePlugins.cpp
@@ -1168,6 +1180,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Input/InputActionSystem.cpp
     Source/Input/InputBindingDocumentStore.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
     Source/Scene/AnimatorControl.cpp
 )
 target_include_directories(CreationEngineServer PRIVATE Source)

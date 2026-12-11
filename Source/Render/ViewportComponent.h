@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Environment/EnvironmentVolumes.h"
 #include "Render/FrameTiming.h"
 
 #include <array>
@@ -155,6 +156,7 @@ public:
     // still need to reach the viewport). Message-thread only.
     void PublishFrameSnapshot();
     void SnapshotVegetation(render::FrameSnapshot& snapshot);   // registry locked by the caller
+    void SnapshotWater(render::FrameSnapshot& snapshot);        // registry locked by the caller
     void PublishGameUi(std::vector<gameui::WorldPanel> panels);
     bool GameUiRay(juce::Point<float> position,juce::Vector3D<float>& origin,juce::Vector3D<float>& direction) const
     { return desktopRay(position,origin,direction); }
@@ -191,7 +193,7 @@ public:
                        int shadowMicros = 0, shadowCasterDraws = 0, spotShadows = 0, sunShadows = 0;
                        int postMicros = -1, postAmbientOcclusion = 0, postBloomLevels = 0;
                        int particles = 0, particleEmitters = 0, particleColliders = 0, decals = 0;
-                       int vegetationNear = 0, vegetationFar = 0, vegetationCulled = 0, vegetationProblems = 0; };
+                       int vegetationNear = 0, vegetationFar = 0, vegetationCulled = 0, vegetationProblems = 0, waterSurfaces = 0; bool underwater = false; };
     [[nodiscard]] DrawStats LastDrawStats() const noexcept
     {
         return {drawCalls_.load(std::memory_order_relaxed), instancedDraws_.load(std::memory_order_relaxed),
@@ -204,7 +206,8 @@ public:
                 particleCount_.load(std::memory_order_relaxed), particleEmitters_.load(std::memory_order_relaxed),
                 particleColliders_.load(std::memory_order_relaxed), decalsDrawn_.load(std::memory_order_relaxed),
                 vegetationNear_.load(std::memory_order_relaxed), vegetationFar_.load(std::memory_order_relaxed),
-                vegetationCulled_.load(std::memory_order_relaxed), vegetationProblems_.load(std::memory_order_relaxed)};
+                vegetationCulled_.load(std::memory_order_relaxed), vegetationProblems_.load(std::memory_order_relaxed),
+                waterSurfaces_.load(std::memory_order_relaxed), underwater_.load(std::memory_order_relaxed)};
     }
 
     // Rolling frame-time statistics of this view (Render/FrameTiming.h): fps, frame interval average/p99/max, render CPU.
@@ -252,6 +255,27 @@ public:
                 return RequestRuntimeTexture(name, { graph, output, params }, error);
             },
             [this](const std::string& name) { return RuntimeTextureGenerated(name); } });
+    }
+    // Environmental volumes made by a client's FRust (engine_client_volume_*), drawn with the scene's own.
+    template <typename Presentation> void ConnectEnvironment(Presentation& presentation)
+    {
+        runtimeVolumes_ = [&presentation] { return presentation.RuntimeVolumes(); };
+    }
+    // The volumes the camera is in, entries and exits so far, and whether it is under water: for inspection.
+    [[nodiscard]] juce::var DescribeVolumes() const
+    {
+        const std::lock_guard<std::mutex> lock(volumeStatusMutex_);
+        auto* object = new juce::DynamicObject();
+        juce::Array<juce::var> names;
+        for (const auto& name : cameraVolumeNames_) names.add(juce::String(name));
+        object->setProperty("inside", names);
+        object->setProperty("enters", static_cast<juce::int64>(cameraEnters_));
+        object->setProperty("exits", static_cast<juce::int64>(cameraExits_));
+        object->setProperty("underwater", underwater_.load(std::memory_order_relaxed));
+        object->setProperty("quality", volumetricSteps_.load(std::memory_order_relaxed));
+        object->setProperty("precipitationRate", precipitationRate_.load(std::memory_order_relaxed));
+        object->setProperty("clouds", cloudCover_.load(std::memory_order_relaxed));
+        return juce::var(object);
     }
     // Gives a client presentation the bounds of the meshes this viewport draws, for its acoustic geometry.
     template <typename Presentation> static void ConnectMeshBounds(Presentation& presentation)
@@ -549,7 +573,15 @@ private:
     std::atomic<int> decalsDrawn_{0};
     ParticleSystem particleSystem_;                                  // render thread only
     std::shared_ptr<const render::FrameSnapshot> particleSnapshot_;  // the snapshot the particles last took requests from
-    std::atomic<int> vegetationNear_{0}, vegetationFar_{0}, vegetationCulled_{0}, vegetationProblems_{0};
+    std::atomic<int> vegetationNear_{0}, vegetationFar_{0}, vegetationCulled_{0}, vegetationProblems_{0}, waterSurfaces_{0};
+    std::atomic<bool> underwater_{false};
+    std::function<std::vector<environment::Volume>()> runtimeVolumes_;
+    environment::Transition cameraMedium_;                 // render thread
+    mutable std::mutex volumeStatusMutex_;
+    std::vector<std::string> cameraVolumeNames_;
+    long long cameraEnters_ = 0, cameraExits_ = 0;
+    std::atomic<int> volumetricSteps_{16};
+    std::atomic<float> precipitationRate_{0.0f}, cloudCover_{0.0f};                 // presentation key volumetric_quality 0..3 -> 0, 8, 16, 32
     // Each vegetation entity's scattered copies, kept until its scatter settings change (render thread only).
     struct VegetationScatter { std::uint64_t key = 0; std::vector<render::VegetationInstance> instances; };
     std::unordered_map<std::uint64_t, VegetationScatter> vegetationScatter_;

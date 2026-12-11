@@ -14,6 +14,9 @@ uniform sampler2D uTexture;
 #endif
 out vec4 fragColor;
 
+#include "library/medium.glsl"
+float MediumSunVisibility(vec3 p) { return 1.0; }
+
 void main() {
 #ifdef USE_TEXTURE
     vec4 texel = texture(uTexture, vUv);
@@ -26,6 +29,10 @@ void main() {
     vec3 colour = vColour.rgb * texel.rgb;
     float alpha = vColour.a * texel.a;
     if (alpha <= 0.002) discard;
+    // Environmental volumes: translucent particles are seen through the medium like surfaces; additive ones only dimmed by it.
+    vec3 mediumBase = ApplyMedium(vec3(0.0), vWorldPos, uCameraPos);
+    vec3 mediumTransmit = ApplyMedium(vec3(1.0), vWorldPos, uCameraPos) - mediumBase;
+    colour = uAdditive == 1 ? colour * mediumTransmit : colour * mediumTransmit + mediumBase;
     float d = length(vWorldPos - uCameraPos) * uFogDensity;
     float visibility = clamp(exp(-d * d), 0.0, 1.0);
     if (uHdrOutput != 1) {

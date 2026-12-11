@@ -220,7 +220,8 @@ Value Parameters(const Command& command, const Settings& settings)
     if (command.action == Action{RuntimeAction::clientInput})
         return Struct({{"actions", Object({{"type", "object"}, {"properties", Object()}, {"required", Array()},
                                            {"additionalProperties", true}})},
-                       {"lookX", Type("number")}, {"lookY", Type("number")}}, {});
+                       {"lookX", Type("number")}, {"lookY", Type("number")},
+                       {"camera", Object({{"type", "array"}, {"items", Type("number")}, {"maxItems", 6}})}}, {});
     if (command.action == Action{RuntimeAction::step})
         return Struct({{"ticks", Integer(1, maxStepTicks)}}, {"ticks"});
     if (const auto* gameData = std::get_if<GameDataAction>(&command.action))

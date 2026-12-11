@@ -1,3 +1,4 @@
+#include "Water/Water.h"
 #include "PhysicsWorld.h"
 #include "Scene/GeneratedGeometry.h"
 
@@ -38,6 +39,7 @@
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <map>
 
 #include <algorithm>
@@ -789,6 +791,35 @@ float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
                 const JPH::Vec3 up = impl_->UpOf(zone, JPH::Vec3(bodyInterface.GetCenterOfMassPosition(rigidBody.jphBody)));
                 const JPH::Vec3 correction = (JPH::Vec3::sAxisY() - up) * (impl_->GravityOf(zone) * kFixedStepSeconds);
                 if (correction.LengthSq() > 1e-12f) bodyInterface.AddLinearVelocity(rigidBody.jphBody, correction);
+            }
+        }
+        // Water (docs/WATER.md): every dynamic body whose centre of mass is in a water body floats or sinks by its physical
+        // material and is slowed by the water's drag (Jolt's buoyancy impulse over the body's submerged part).
+        {
+            water::WaterSampler sampler;
+            if (waterSource_) sampler.SetBodies(waterSource_(registry));
+            waterBodies_ = 0;
+            if (!sampler.Bodies().empty()) {
+                for (const auto entity : dynamicView) {
+                    const auto& rigidBody = dynamicView.get<RigidBodyComponent>(entity);
+                    if (rigidBody.jphBody.IsInvalid() || rigidBody.motionType != MotionType::Dynamic) continue;
+                    const JPH::RVec3 centre = bodyInterface.GetCenterOfMassPosition(rigidBody.jphBody);
+                    // Sampled a little above the centre, so a body resting on the surface still feels it.
+                    const auto sample = sampler.At(static_cast<float>(centre.GetX()), static_cast<float>(centre.GetY()) - 0.5f,
+                                                   static_cast<float>(centre.GetZ()));
+                    if (!sample.inWater) continue;
+                    const auto& body = sampler.Bodies()[static_cast<std::size_t>(sample.body)];
+                    const auto* collider = registry.try_get<const ColliderComponent>(entity);
+                    const float buoyancy = body.buoyancy * water::MaterialBuoyancy(collider ? collider->material : std::string{});
+                    const std::uint32_t zone = ZoneOfEntity(registry, entity);
+                    bodyInterface.ActivateBody(rigidBody.jphBody);
+                    JPH::BodyLockWrite lock(impl_->physicsSystem.GetBodyLockInterface(), rigidBody.jphBody);
+                    if (!lock.Succeeded()) continue;
+                    if (lock.GetBody().ApplyBuoyancyImpulse(JPH::RVec3(centre.GetX(), sample.surface, centre.GetZ()), JPH::Vec3::sAxisY(), buoyancy,
+                                                            body.drag, body.drag * 0.5f, JPH::Vec3::sZero(),
+                                                            JPH::Vec3(0.0f, -impl_->GravityOf(zone), 0.0f), kFixedStepSeconds))
+                        ++waterBodies_;
+                }
             }
         }
         impl_->physicsSystem.Update(kFixedStepSeconds, 1, &impl_->tempAllocator, &impl_->jobSystem);

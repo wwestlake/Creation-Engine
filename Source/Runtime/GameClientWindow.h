@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <optional>
 #include <JuceHeader.h>
 
 #include "Gameplay/WorldSession.h"
@@ -81,6 +83,7 @@ private:
     RuntimeWorldRunner runtimeWorldRunner_{ world_, physicsWorld_, frustHost_ };
     CameraDirector cameraDirector_;
     std::int64_t cameraTarget_ = -1;
+    std::optional<std::array<float, 6>> automationCamera_;   // Developer API game.client.input camera
     creation::assets::ProjectSession projectSession_;
     creation::suite::SuiteSettings suiteSettings_;
     project::GameDocumentInfo game_;

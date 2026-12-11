@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Water/Water.h"
+#include <functional>
 #include "PhysicsComponents.h"
 #include "engine/math.h"
 
@@ -111,6 +113,11 @@ public:
     // entity's PhysicsRenderState double buffer. Returns the leftover
     // accumulator fraction (0..1), the render pass's alpha-interpolation
     // factor between the previous and current physics buffer.
+    // Where the water bodies come from (the scene's WaterBody entities); none set = no water. Called once per fixed step.
+    using WaterSource = std::function<std::vector<water::Body>(const entt::registry&)>;
+    void SetWaterSource(WaterSource source) { waterSource_ = std::move(source); }
+    // Dynamic bodies the water held up or slowed in the last fixed step (docs/WATER.md).
+    [[nodiscard]] int WaterBodiesLastStep() const noexcept { return waterBodies_; }
     float Advance(ce::engine::World& world, float realElapsedSeconds);
 
     // Simulation zones (engine/large_world.h). Every body, character and query belongs to the zone of its entity's
@@ -241,6 +248,8 @@ public:
 
 private:
     struct Impl;
+    int waterBodies_ = 0;
+    WaterSource waterSource_;
     std::unique_ptr<Impl> impl_;
     ce::engine::World* attachedWorld_ = nullptr;
     entt::scoped_connection rigidBodyDestroyConnection_;

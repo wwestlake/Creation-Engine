@@ -87,7 +87,7 @@ public:
             viewport_.AddImpactMark(id, juce::String(decal), point, normal, size, lifetime);
         });
         presentation_.SetMarkClearSink([this] { viewport_.ClearImpactMarks(); });
-        viewport_.ConnectRuntimeTextures(presentation_); viewport_.ConnectMeshBounds(presentation_);
+        viewport_.ConnectRuntimeTextures(presentation_); viewport_.ConnectMeshBounds(presentation_); viewport_.ConnectEnvironment(presentation_);
         presentation_.SetHapticSink([this](int hand, float amplitude, float seconds) { return viewport_.QueueGameplayHaptic(hand, amplitude, seconds); });
         presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
             const auto parsed = scene::ParticleActionFromName(action);
@@ -164,6 +164,9 @@ private:
             Put(snapshot, "vegetationFar", draw.vegetationFar);
             Put(snapshot, "vegetationCulled", draw.vegetationCulled);
             Put(snapshot, "vegetationProblems", draw.vegetationProblems);
+            Put(snapshot, "waterSurfaces", draw.waterSurfaces);
+            Put(snapshot, "underwater", draw.underwater);
+            Put(snapshot, "volumes", viewport_.DescribeVolumes());
             Put(snapshot, "impactMarks", viewport_.ImpactMarkCount());
             Put(snapshot, "runtimeTextures", viewport_.DescribeRuntimeTextures());
             Put(snapshot, "drawnObjects", draw.objects);

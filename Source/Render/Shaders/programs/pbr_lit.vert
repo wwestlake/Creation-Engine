@@ -19,6 +19,8 @@ layout(location = 11) in vec4 aColor;
 uniform mat4 uView;
 uniform mat4 uProjection;
 uniform mat3 uNormalMatrix;
+// A water surface (docs/WATER.md): x height, y wavelength, z speed (all metres), w time. Zero height = not water.
+uniform vec4 uWave;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
@@ -38,8 +40,24 @@ void main() {
     mat4 model = uInstanced != 0 ? aInstanceModel : uModel;
     mat3 normalMatrix = uInstanced != 0 ? transpose(inverse(mat3(aInstanceModel))) : uNormalMatrix;
     vec4 worldPos = model * localPosition;
-    vWorldPos = worldPos.xyz;
     vNormal = normalize(normalMatrix * localNormal);
+    if (uWave.x > 0.0) {
+        // Three travelling sine waves in world x/z; the normal from their slope.
+        const vec2 dirs[3] = vec2[3](vec2(1.0, 0.0), vec2(0.6, 0.8), vec2(-0.7, 0.71));
+        const float scales[3] = float[3](1.0, 0.57, 0.31);
+        float height = 0.0;
+        vec2 slope = vec2(0.0);
+        for (int i = 0; i < 3; ++i) {
+            float k = 6.2831853 / (uWave.y * scales[i]);
+            float phase = k * (dot(dirs[i], worldPos.xz) - uWave.z * uWave.w * scales[i]);
+            float amplitude = uWave.x * scales[i];
+            height += amplitude * sin(phase);
+            slope += amplitude * k * cos(phase) * dirs[i];
+        }
+        worldPos.y += height;
+        vNormal = normalize(vec3(-slope.x, 1.0, -slope.y));
+    }
+    vWorldPos = worldPos.xyz;
     vUV = aUV;
     vColor = aColor;
     gl_Position = uProjection * uView * worldPos;

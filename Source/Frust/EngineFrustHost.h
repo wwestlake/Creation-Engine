@@ -218,6 +218,11 @@ public:
         std::function<bool(const std::string&, const std::string&, double)> textureParam;
         std::function<bool(const std::string&, const std::string&, const std::string&)> textureGraph;
         std::function<std::int64_t(const std::string&)> textureGenerated;
+        // Environmental volumes (docs/ENVIRONMENT_VOLUMES.md) made and changed at run time by name, or an authored one
+        // overridden by its entity name; `volumeInside` is 1 while this player's listener is in the volume.
+        std::function<bool(const std::string&, const std::string&, double)> volumeSet;
+        std::function<bool(const std::string&)> volumeRemove;
+        std::function<std::int64_t(const std::string&)> volumeInside;
     };
     void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
     // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.

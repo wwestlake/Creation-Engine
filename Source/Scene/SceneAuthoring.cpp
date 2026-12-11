@@ -44,7 +44,7 @@ juce::var ComponentJson(const juce::ValueTree& node)
 // Node types a scene save writes as an entity's children. Generated geometry is produced by tools, never typed in.
 bool KnownComponent(const juce::String& name)
 {
-    static const juce::StringArray known{ "Transform", "Material", "Tint", "Light", "ParticleEmitter", "Decal", "ImpactResponse", "AudioEmitter", "AudioZone", "Vegetation", "CharacterInstance", "Spawner", "RigidBody", "Collider",
+    static const juce::StringArray known{ "Transform", "Material", "Tint", "Light", "ParticleEmitter", "Decal", "ImpactResponse", "AudioEmitter", "AudioZone", "Vegetation", "WaterBody", "EnvironmentVolume", "CharacterInstance", "Spawner", "RigidBody", "Collider",
                                           "Attached", "Joints", "Behaviors", "ObjectState" };
     return known.contains(name);
 }
@@ -321,6 +321,8 @@ void EmplaceEveryComponent(entt::registry& registry, entt::entity entity)
     registry.emplace<AudioEmitter>(entity);
     registry.emplace<AudioZone>(entity);
     registry.emplace<Vegetation>(entity);
+    registry.emplace<WaterBody>(entity);
+    registry.emplace<EnvironmentVolume>(entity);
     registry.emplace<PlayerSpawn>(entity);
     registry.emplace<physics::RigidBodyComponent>(entity);
     registry.emplace<physics::ColliderComponent>(entity);

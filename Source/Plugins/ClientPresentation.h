@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Environment/EnvironmentVolumes.h"
+#include <mutex>
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -76,6 +78,8 @@ public:
         std::function<std::int64_t(const std::string& name)> generated;   // finished images, -1 when the last one failed
     };
     void SetTextureSinks(TextureSinks sinks) { textureSinks_ = std::move(sinks); }
+    // Environmental volumes made or changed by this client's FRust (engine_client_volume_*); any thread.
+    [[nodiscard]] std::vector<environment::Volume> RuntimeVolumes() const;
     // A drawn mesh's bounds in its own space, for the acoustic geometry (walls that muffle sound). Set by a host that draws;
     // without it no wall blocks sound (audio zones still apply).
     using MeshBounds = std::function<bool(const scene::MeshRenderer&, std::array<float, 3>&, std::array<float, 3>&)>;
@@ -132,9 +136,17 @@ private:
     std::map<std::int64_t, audio::Obstruction> obstructions_;  // by voice, for inspection
     int obstructedVoices_ = 0;
     std::map<std::string, std::map<std::string, double>> textureParams_;   // staged per texture name
+    mutable std::mutex volumesMutex_;
+    std::map<std::string, environment::Volume> runtimeVolumes_;           // by name
+    environment::Transition listenerMedium_;
+    std::vector<std::string> listenerVolumes_;
+    bool listenerUnderwater_ = false;
+    double lastVolumeSeconds_ = 0.0;
     std::int64_t impactsHandled_ = 0, impactSounds_ = 0, marksHandled_ = 0, hapticEvents_ = 0, hapticsPlayed_ = 0;
     std::int64_t PlayClip(const std::string& clip, float x, float y, float z);
     void SceneAudio(engine::Vec3 listener);
+    bool SetVolume(const std::string& name, const std::string& key, double value);
+    [[nodiscard]] std::vector<environment::Volume> SceneVolumes() const;
     struct EmitterVoice { std::int64_t voice = -1; std::string clip; bool ended = false, failed = false; bool seen = false; };
     std::unordered_map<std::string, EmitterVoice> emitterVoices_;   // scene emitter (instance id) -> its voice
     std::string listenerZone_;

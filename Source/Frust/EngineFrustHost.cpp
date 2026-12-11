@@ -1262,6 +1262,19 @@ void EngineFrustHost::registerEventFunctions()
         return host != nullptr && host->client_.textureGenerated ? host->client_.textureGenerated(str(name)) : -1;
     });
 
+    add("engine_client_volume_set", +[](const char* name, const char* key, double value) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.volumeSet && std::isfinite(value) && host->client_.volumeSet(str(name), str(key), value);
+    });
+    add("engine_client_volume_remove", +[](const char* name) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.volumeRemove && host->client_.volumeRemove(str(name));
+    });
+    add("engine_client_volume_inside", +[](const char* name) -> std::int64_t {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.volumeInside ? host->client_.volumeInside(str(name)) : 0;
+    });
+
     // The client side reads the event being handled with the same accessors a request handler uses for its arguments.
     add("engine_client_event_name", +[]() -> const char* {
         auto* host = callbackHost();

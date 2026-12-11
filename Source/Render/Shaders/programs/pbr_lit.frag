@@ -27,8 +27,11 @@ uniform int uLightCount;
 
 out vec4 fragColor;
 
+float MediumSunVisibility(vec3 p) { return SunShadow(p, vec3(0.0, 1.0, 0.0), uCameraPos); }
+
 void main() {
     vec3 N = normalize(vNormal);
+    if (!gl_FrontFacing) N = -N;   // two-sided surfaces (water seen from below)
     vec3 V = normalize(uCameraPos - vWorldPos);
 
     vec3 albedo = uAlbedo;
@@ -45,7 +48,7 @@ void main() {
 
     vec3 color = vec3(0.0);
     albedo *= vColor.rgb;
-    color += AccumulateDirectionalLight(uSunLight, N, V, albedo, uMetallic, uRoughness) * SunShadow(vWorldPos, N, uCameraPos);
+    color += AccumulateDirectionalLight(uSunLight, N, V, albedo, uMetallic, uRoughness) * SunShadow(vWorldPos, N, uCameraPos) * MediumSunAt(vWorldPos, N);
 
     int activeLights = min(uLightCount, CE_MAX_LOCAL_LIGHTS);
     for (int i = 0; i < activeLights; ++i) {
@@ -54,7 +57,7 @@ void main() {
 
     // Small constant ambient term so unlit-facing areas aren't pure black
     // until real image-based lighting exists (explicitly deferred).
-    color += albedo * max(0.03, uEnvironmentAmbient);
+    color += albedo * (max(0.03, uEnvironmentAmbient) + uMediumAmbient);
 
     // Fog, then tone map and gamma here or in post-processing (FinishLitColour).
     color = FinishLitColour(color, vWorldPos, uCameraPos);

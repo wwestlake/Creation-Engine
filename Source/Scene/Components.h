@@ -331,6 +331,54 @@ struct Vegetation {
     bool castShadows = true;
 };
 
+// A body of water (docs/WATER.md): an ocean (a level surface at the entity's height, everywhere) or a still lake (a box basin
+// whose rim is at the entity and whose level comes from its volume). Bodies float and drag in it on the server; clients draw
+// its surface with waves, from above and below. The space under the surface is an environmental volume (below) with the
+// water's medium: a preset ("clear", "muddy", "deepOcean") or, with no preset, the medium fields here. Rotation is ignored.
+struct WaterBody {
+    enum class Kind { lake, ocean };
+    Kind kind = Kind::lake;
+    engine::Vec3 size{ 20.0f, 4.0f, 20.0f };   // x, z: extent (an ocean's drawn extent); y: a lake basin's depth
+    float volume = 1200.0f;           // a lake's water, m^3 (authoritative; the level follows from it)
+    float buoyancy = 1.0f;            // times each body's own (its physical material's)
+    float drag = 0.5f;                // linear drag in the water; angular is half
+    engine::Vec3 colour{ 0.05f, 0.25f, 0.3f };   // surface (a preset sets its own)
+    float opacity = 0.75f;            // surface, 0..1
+    float waveHeight = 0.08f, waveLength = 6.0f, waveSpeed = 1.2f;   // metres, metres, m/s
+    juce::String preset = "clear";    // "clear", "muddy", "deepOcean"; empty = the fields below
+    engine::Vec3 extinction{ 0.45f, 0.09f, 0.06f };   // 1/m per colour channel
+    engine::Vec3 scatter{ 0.05f, 0.35f, 0.45f };
+    float shafts = 0.8f, caustics = 0.8f;
+    float lowpass = 900.0f;           // Hz, what the listener hears under the surface
+    float transition = 0.25f;         // seconds to cross into or out of the water's look and sound
+};
+
+// An environmental volume (docs/ENVIRONMENT_VOLUMES.md): a box around the entity (or everywhere, when global) filled with a
+// medium that changes what the camera sees (absorption per colour, scattering, fog that thins with height or drifts as smoke
+// or dust, light shafts, extra ambient light) and what the listener hears (muffling, quieter, reverb). Overlaps blend by
+// priority; edges fade over `blend` metres; the change eases in over `transition` seconds. Ground fog, smoke, sandstorms,
+// magical air. Presentation only: the server ignores it.
+struct EnvironmentVolume {
+    bool global = false;
+    engine::Vec3 size{ 10.0f, 4.0f, 10.0f };   // box centred on the entity (axis-aligned; rotation is ignored)
+    int priority = 0;
+    float blend = 1.0f;               // metres
+    float transition = 0.5f;          // seconds
+    engine::Vec3 extinction{ 0.05f, 0.05f, 0.05f };   // 1/m per colour channel
+    engine::Vec3 scatter{ 0.6f, 0.62f, 0.65f };
+    float anisotropy = 0.3f;
+    float heightFalloff = 0.0f;       // 1/m; 0 = even density
+    float heightOffset = 0.0f;        // where full density starts, above the box's floor
+    float noise = 0.0f, noiseScale = 4.0f;
+    engine::Vec3 wind{ 0.0f, 0.0f, 0.0f };   // m/s, drifts the noise
+    float ambient = 0.0f;
+    float shafts = 0.0f;
+    float lowpass = 20000.0f, gain = 1.0f, reverbWet = 0.0f, reverbRoom = 0.5f;
+    float precipitation = -1.0f;      // weather (docs/WEATHER.md): rain or snow falling around the camera, 0..1;
+    float snow = -1.0f;               // 0 rain .. 1 snow;   below 0, each of these three is left to the volumes
+    float clouds = -1.0f;             // sky cover 0..1;     beneath (a fog bank does not clear the sky)
+};
+
 struct Spawner {
     juce::String spawnId;
     bool enabled = true;

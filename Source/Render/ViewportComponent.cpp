@@ -1,4 +1,6 @@
 ﻿#include "Render/ViewportComponent.h"
+#include "Environment/EnvironmentScene.h"
+#include "Water/WaterScene.h"
 
 #include <array>
 #include <algorithm>
@@ -293,6 +295,7 @@ bool ViewportComponent::SetPresentationValue(const std::string& key, double valu
     if (key == "enabled") environment_.enabled = value != 0.0;
     else if (key == "time_of_day") environment_.timeOfDay = static_cast<float>(value);
     else if (key == "fog_density") environment_.fogDensity = static_cast<float>(value);
+    else if (key == "volumetric_quality") volumetricSteps_.store(std::array<int, 4>{ 0, 8, 16, 32 }[static_cast<std::size_t>(juce::jlimit(0.0, 3.0, value))], std::memory_order_relaxed);
     else if (key == "overcast") environment_.overcast = static_cast<float>(value);
     else if (key == "shadows") shadowSettings_.enabled = value != 0.0;
     else if (key == "shadow_distance") shadowSettings_.sunDistance = static_cast<float>(juce::jlimit(5.0, 1000.0, value));
@@ -1466,6 +1469,53 @@ void ViewportComponent::newOpenGLContextCreated() {
     std::cout << "[render] newOpenGLContextCreated: done" << std::endl;
 }
 
+// Each water body's surface: a fine grid, level, scaled to the body's extent, drawn blended with waves (pbr_lit.vert uWave).
+void ViewportComponent::SnapshotWater(render::FrameSnapshot& snapshot)
+{
+    static const scene::Geometry grid = [] {
+        auto data = std::make_shared<scene::GeometryData>();
+        constexpr int cells = 96;
+        for (int z = 0; z <= cells; ++z)
+            for (int x = 0; x <= cells; ++x) {
+                Vertex v{};
+                v.position[0] = static_cast<float>(x) / cells - 0.5f;
+                v.position[2] = static_cast<float>(z) / cells - 0.5f;
+                v.normal[1] = 1.0f;
+                v.uv[0] = static_cast<float>(x) / cells;
+                v.uv[1] = static_cast<float>(z) / cells;
+                data->vertices.push_back(v);
+            }
+        for (int z = 0; z < cells; ++z)
+            for (int x = 0; x < cells; ++x) {
+                const auto i = static_cast<std::uint32_t>(z * (cells + 1) + x);
+                data->indices.insert(data->indices.end(), { i, i + cells + 1, i + 1, i + 1, i + cells + 1, i + cells + 2 });
+            }
+        data->minimum = { -0.5f, 0.0f, -0.5f };
+        data->maximum = { 0.5f, 0.0f, 0.5f };
+        return scene::Geometry(std::move(data));
+    }();
+    water::WaterSampler sampler;
+    sampler.SetBodies(water::CollectWaterBodies(world_.Registry()));
+    for (const auto& body : sampler.Bodies()) {
+        if (!body.ocean && !(body.level > body.bottom)) continue;   // an empty lake
+        render::RenderableEntity surface;
+        const float values[16] = { body.halfX * 2.0f, 0, 0, 0, 0, 1, 0, 0, 0, 0, body.halfZ * 2.0f, 0, body.centreX, body.level, body.centreZ, 1 };
+        surface.worldTransform = juce::Matrix3D<float>(values);
+        surface.generated = grid;
+        auto material = std::make_shared<Material>();
+        material->albedo = { body.colour[0], body.colour[1], body.colour[2] };
+        material->metallic = 0.0f;
+        material->roughness = 0.06f;
+        material->blendMode = BlendMode::translucent;
+        material->opacity = juce::jlimit(0.05f, 1.0f, body.opacity);
+        surface.material = std::move(material);
+        surface.wave = { std::max(0.0f, body.waveHeight), std::max(0.5f, body.waveLength), body.waveSpeed };
+        surface.twoSided = true;
+        snapshot.renderables.push_back(std::move(surface));
+    }
+    snapshot.water = sampler.Bodies();
+}
+
 // Each vegetation entity with its template models: the template entity and every mesh below it, placed relative to the
 // template, with the height the wind sways over.
 void ViewportComponent::SnapshotVegetation(render::FrameSnapshot& snapshot)
@@ -1891,6 +1941,8 @@ void ViewportComponent::PublishFrameSnapshot() {
         snapshot->emitters.push_back(std::move(emitter));
     }
     SnapshotVegetation(*snapshot);
+    SnapshotWater(*snapshot);
+    snapshot->volumes = environment::CollectVolumes(world_.Registry());
     // A decal's texture by asset reference; an unknown one queues the asset resolution (and draws untextured until then).
     const auto decalTexture = [this](const juce::String& reference) -> const gl::Texture2D* {
         if (reference.isEmpty()) return nullptr;
@@ -2208,6 +2260,8 @@ void ViewportComponent::renderOpenGL() {
         const juce::ScopedLock lock(stateLock_);
         environmentSnapshot = environment_;
     }
+    // Weather: the cloud cover of the camera's volumes (last frame's) greys the sky and dims the sun like overcast.
+    environmentSnapshot.overcast = std::max(environmentSnapshot.overcast, cloudCover_.load(std::memory_order_relaxed) * 0.85f);
     const auto look = EvaluateEnvironment(environmentSnapshot);
     if (environmentSnapshot.enabled) glClearColor(look.horizon[0], look.horizon[1], look.horizon[2], 1.0f);
     else glClearColor(0.05f, 0.05f, 0.07f, 1.0f);
@@ -2433,7 +2487,8 @@ void ViewportComponent::renderOpenGL() {
         sunLightSnapshot.color = {look.sunColor[0], look.sunColor[1], look.sunColor[2]};
         sunLightSnapshot.intensity = look.sunIntensity;
     }
-    const float fogDensity = environmentSnapshot.enabled ? std::max(0.0f, environmentSnapshot.fogDensity) : 0.0f;
+    float fogDensity = environmentSnapshot.enabled ? std::max(0.0f, environmentSnapshot.fogDensity) : 0.0f;
+    std::array<float, 3> fogColour{ look.fogColor[0], look.fogColor[1], look.fogColor[2] };
     const float environmentAmbient = environmentSnapshot.enabled ? look.ambient : 0.0f;
 
     // Engine Loop Decoupling plan, Phase 2: the draw pass below reads only
@@ -2447,6 +2502,81 @@ void ViewportComponent::renderOpenGL() {
         frameSnapshot = currentSnapshot_;
     }
 
+    // Environmental volumes (docs/ENVIRONMENT_VOLUMES.md): the atmosphere the camera is in (blended, eased over the volumes'
+    // transitions) and the water bodies nearest the camera, for library/medium.glsl.
+    std::vector<environment::Volume> volumes = frameSnapshot ? frameSnapshot->volumes : std::vector<environment::Volume>{};
+    if (runtimeVolumes_) {
+        auto extra = runtimeVolumes_();
+        volumes.erase(std::remove_if(volumes.begin(), volumes.end(), [&extra](const environment::Volume& v) {
+            return !v.water && std::any_of(extra.begin(), extra.end(), [&v](const environment::Volume& e) { return e.name == v.name; });
+        }), volumes.end());
+        volumes.insert(volumes.end(), std::make_move_iterator(extra.begin()), std::make_move_iterator(extra.end()));
+    }
+    std::vector<environment::Volume> atmosphere, waters;
+    for (auto& v : volumes) (v.water ? waters : atmosphere).push_back(v);
+    const auto eyeNow = camera_.Position();
+    auto cameraEvaluation = environment::Evaluate(atmosphere, { eyeNow.x, eyeNow.y, eyeNow.z });
+    {
+        // Entering and leaving water counts like any volume (the look under water comes from the water boxes below).
+        const auto inWater = environment::Evaluate(waters, { eyeNow.x, eyeNow.y, eyeNow.z });
+        auto counted = cameraEvaluation;
+        counted.volumes.insert(counted.volumes.end(), inWater.volumes.begin(), inWater.volumes.end());
+        cameraMedium_.Update(counted, static_cast<float>(deltaSeconds));
+    }
+    const bool atmosphereActive = cameraEvaluation.inside || cameraMedium_.Current().extinction[0] + cameraMedium_.Current().extinction[1] + cameraMedium_.Current().extinction[2] > 1e-5f;
+    // Nearest water first (the shader takes four).
+    std::sort(waters.begin(), waters.end(), [&eyeNow](const environment::Volume& a, const environment::Volume& b) {
+        const auto distance = [&eyeNow](const environment::Volume& v) {
+            float d = 0.0f;
+            const float p[3] = { eyeNow.x, eyeNow.y, eyeNow.z };
+            for (int i = 0; i < 3; ++i) d += std::pow(std::max({ v.minimum[i] - p[i], 0.0f, p[i] - v.maximum[i] }), 2.0f);
+            return d;
+        };
+        return distance(a) < distance(b);
+    });
+    if (waters.size() > 4) waters.resize(4);
+    {
+        const auto underwater = environment::Evaluate(waters, { eyeNow.x, eyeNow.y, eyeNow.z });
+        underwater_.store(underwater.underwater, std::memory_order_relaxed);
+        std::vector<std::string> names = cameraEvaluation.names;
+        names.insert(names.end(), underwater.names.begin(), underwater.names.end());
+        const std::lock_guard<std::mutex> volumeLock(volumeStatusMutex_);
+        cameraVolumeNames_ = std::move(names);
+        cameraEnters_ = cameraMedium_.Enters();
+        cameraExits_ = cameraMedium_.Exits();
+    }
+    const int mediumSteps = volumetricSteps_.load(std::memory_order_relaxed);
+    const auto applyMedium = [&, medium = cameraMedium_.Current()](juce::OpenGLShaderProgram& program) {
+        program.setUniform("uMediumActive", atmosphereActive ? 1 : 0);
+        program.setUniform("uMediumExtinction", medium.extinction[0], medium.extinction[1], medium.extinction[2]);
+        program.setUniform("uMediumScatter", medium.scatter[0], medium.scatter[1], medium.scatter[2]);
+        program.setUniform("uMediumAnisotropy", medium.anisotropy);
+        program.setUniform("uMediumHeightFalloff", medium.heightFalloff);
+        program.setUniform("uMediumHeightBase", medium.heightBase);
+        program.setUniform("uMediumNoise", medium.noise);
+        program.setUniform("uMediumNoiseScale", medium.noiseScale);
+        program.setUniform("uMediumWind", medium.wind[0], medium.wind[1], medium.wind[2]);
+        program.setUniform("uMediumAmbient", atmosphereActive ? medium.ambient : 0.0f);
+        program.setUniform("uMediumShafts", medium.shafts);
+        program.setUniform("uWaterCount", static_cast<int>(waters.size()));
+        for (std::size_t i = 0; i < waters.size(); ++i) {
+            const auto& w = waters[i];
+            const auto at = [i](const char* name) { return juce::String(name) + "[" + juce::String(static_cast<int>(i)) + "]"; };
+            program.setUniform(at("uWaterMin").toRawUTF8(), w.minimum[0], w.minimum[1], w.minimum[2]);
+            program.setUniform(at("uWaterMax").toRawUTF8(), w.maximum[0], w.maximum[1], w.maximum[2]);
+            program.setUniform(at("uWaterExtinction").toRawUTF8(), w.medium.extinction[0], w.medium.extinction[1], w.medium.extinction[2]);
+            program.setUniform(at("uWaterScatter").toRawUTF8(), w.medium.scatter[0], w.medium.scatter[1], w.medium.scatter[2]);
+            program.setUniform(at("uWaterShafts").toRawUTF8(), w.medium.shafts);
+            program.setUniform(at("uWaterCaustics").toRawUTF8(), w.medium.caustics);
+        }
+        program.setUniform("uMediumSunDirection", look.sunDirection[0], look.sunDirection[1], look.sunDirection[2]);
+        program.setUniform("uMediumSunColour", look.sunColor[0] * look.sunIntensity, look.sunColor[1] * look.sunIntensity, look.sunColor[2] * look.sunIntensity);
+        program.setUniform("uMediumAmbientLight", environmentAmbient);
+        program.setUniform("uMediumTime", static_cast<float>(std::fmod(lastFrameTimeSeconds_, 3600.0)));
+        program.setUniform("uMediumSteps", mediumSteps);
+    };
+    waterSurfaces_.store(frameSnapshot ? static_cast<int>(frameSnapshot->water.size()) : 0, std::memory_order_relaxed);
+
     // Particles: advanced once per frame (both VR eyes draw the same particles). A snapshot's requests (bursts, restarts,
     // one-shot spawns) apply only the first frame it is seen; the stopped editor keeps drawing one snapshot for many frames.
     {
@@ -2454,7 +2584,55 @@ void ViewportComponent::renderOpenGL() {
         const bool freshSnapshot = frameSnapshot != particleSnapshot_;
         particleSnapshot_ = frameSnapshot;
         static const std::vector<render::ParticleColliderSnapshot> noColliders;
-        particleSystem_.Update(frameSnapshot ? frameSnapshot->emitters : noEmitters, frameSnapshot ? frameSnapshot->particleColliders : noColliders,
+        // Weather: rain or snow falls in a box over the camera while its medium has precipitation (docs/WEATHER.md).
+        const auto& weather = cameraMedium_.Current();
+        const auto& authored = frameSnapshot ? frameSnapshot->emitters : noEmitters;
+        const auto* emitters = &authored;
+        std::vector<render::ParticleEmitterSnapshot> withWeather;
+        precipitationRate_.store(0.0f, std::memory_order_relaxed);
+        if (weather.precipitation > 0.01f && !underwater_.load(std::memory_order_relaxed)) {
+            withWeather = authored;
+            render::ParticleEmitterSnapshot fall;
+            fall.id = 0xFFFFFF01u;
+            auto& s = fall.settings;
+            const bool snow = weather.snow >= 0.5f;
+            s.looping = true;
+            s.duration = 1.0f;
+            s.shape = scene::ParticleEmitter::Shape::box;
+            s.boxSize = { 24.0f, 0.5f, 24.0f };
+            s.coneAngleDegrees = 0.0f;
+            s.rate = weather.precipitation * (snow ? 900.0f : 2600.0f);
+            s.maxParticles = 6000;
+            s.lifetimeMin = snow ? 5.0f : 0.9f;
+            s.lifetimeMax = snow ? 6.0f : 1.1f;
+            s.speedMin = snow ? 1.0f : 9.0f;
+            s.speedMax = snow ? 1.4f : 11.0f;
+            s.force = { weather.wind[0] * (snow ? 0.6f : 0.3f), 0.0f, weather.wind[2] * (snow ? 0.6f : 0.3f) };
+            s.sizeStart = snow ? 0.05f : 0.012f;
+            s.sizeEnd = s.sizeStart;
+            s.colorStart = snow ? engine::Vec3{ 1.0f, 1.0f, 1.0f } : engine::Vec3{ 0.75f, 0.8f, 0.9f };
+            s.colorEnd = s.colorStart;
+            s.alphaStart = snow ? 0.9f : 0.45f;
+            s.alphaEnd = snow ? 0.9f : 0.3f;
+            s.brightness = 1.0f;
+            s.blend = scene::ParticleEmitter::Blend::translucent;
+            s.renderMode = snow ? scene::ParticleEmitter::RenderMode::billboard : scene::ParticleEmitter::RenderMode::stretched;
+            s.stretch = 0.035f;
+            s.spinMin = snow ? -40.0f : 0.0f;
+            s.spinMax = snow ? 40.0f : 0.0f;
+            s.worldSpace = true;
+            s.collide = true;             // stops on the ground plane rather than falling through it
+            s.collisionHeight = eyeNow.y - 30.0f;
+            s.bounce = 0.0f;
+            // Emit along local +Y: turn it upside down, 8 m over the eye.
+            const float flip[16] = { 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, eyeNow.x, eyeNow.y + 8.0f, eyeNow.z, 1 };
+            fall.worldTransform = juce::Matrix3D<float>(flip);
+            withWeather.push_back(std::move(fall));
+            emitters = &withWeather;
+            precipitationRate_.store(s.rate, std::memory_order_relaxed);
+        }
+        cloudCover_.store(std::max(0.0f, weather.clouds), std::memory_order_relaxed);
+        particleSystem_.Update(*emitters, frameSnapshot ? frameSnapshot->particleColliders : noColliders,
                                deltaSeconds, freshSnapshot);
         particleCount_.store(particleSystem_.ParticleCount(), std::memory_order_relaxed);
         particleEmitters_.store(particleSystem_.EmitterCount(), std::memory_order_relaxed);
@@ -2672,8 +2850,9 @@ void ViewportComponent::renderOpenGL() {
     // and by mesh particles.
     // The lighting, shadow, fog and output uniforms every lit shader takes: the mesh pass and decals.
     const auto applyLighting = [&](juce::OpenGLShaderProgram& program) {
-        program.setUniform("uFogColor", look.fogColor[0], look.fogColor[1], look.fogColor[2]);
+        program.setUniform("uFogColor", fogColour[0], fogColour[1], fogColour[2]);
         program.setUniform("uFogDensity", fogDensity);
+        applyMedium(program);
         program.setUniform("uEnvironmentAmbient", environmentAmbient);
         program.setUniform("uSunLight.direction", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y,
                            sunLightSnapshot.direction.z);
@@ -2727,6 +2906,8 @@ void ViewportComponent::renderOpenGL() {
         // rather than something ApplyUniforms() deals with (that's skipped
         // entirely for the compiled path, see Material.h).
         program->setUniform("uTime", static_cast<float>(lastFrameTimeSeconds_));
+        program->setUniform("uWave", renderable.wave[0], renderable.wave[1], renderable.wave[2],
+                            static_cast<float>(std::fmod(lastFrameTimeSeconds_, 3600.0)));
 
         // Selection highlight and any runtime Tint were already resolved
         // into renderable.tint at snapshot-build time.
@@ -2794,7 +2975,9 @@ void ViewportComponent::renderOpenGL() {
             ++instancedDraws;
             drawnObjects += static_cast<int>(count);
         } else {
+            if (renderable.twoSided) glDisable(GL_CULL_FACE);
             mesh->Draw();
+            if (renderable.twoSided) glEnable(GL_CULL_FACE);
             ++drawnObjects;
         }
         ++drawCalls;
@@ -2849,7 +3032,7 @@ void ViewportComponent::renderOpenGL() {
     // Particle sprites last: blended over everything, tested against depth.
     particleSystem_.DrawSprites(*shaderComposer_, openGLContext_,
                                 ParticleSystem::DrawContext{ eyeCamera, eyePosition, postActive,
-                                                             { look.fogColor[0], look.fogColor[1], look.fogColor[2] }, fogDensity });
+                                                             { fogColour[0], fogColour[1], fogColour[2] }, fogDensity, applyMedium });
     drawCalls_.store(drawCalls, std::memory_order_relaxed);
     instancedDraws_.store(instancedDraws, std::memory_order_relaxed);
     drawnObjects_.store(drawnObjects, std::memory_order_relaxed);
@@ -2882,6 +3065,8 @@ void ViewportComponent::renderOpenGL() {
         skyProgram_->setUniform("uSunColor", look.sunColor[0], look.sunColor[1], look.sunColor[2]);
         skyProgram_->setUniform("uSunIntensity", look.sunIntensity);
         skyProgram_->setUniform("uHdrOutput", postActive ? 1 : 0);
+        applyMedium(*skyProgram_);
+        skyProgram_->setUniform("uCloudCover", cloudCover_.load(std::memory_order_relaxed));
         glBindVertexArray(skyVertexArray_);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindVertexArray(0);
