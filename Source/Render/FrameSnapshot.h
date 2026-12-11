@@ -2,6 +2,7 @@
 
 #include "Render/Scene/Light.h"
 #include "Render/TerrainDebug.h"
+#include "Render/Vegetation.h"
 
 #include <memory>
 #include <string>
@@ -95,11 +96,22 @@ struct DecalSnapshot {
     const gl::Texture2D* texture = nullptr;   // held by the viewport's effect textures
 };
 
+// A vegetation entity (scene::Vegetation) with its template models resolved at snapshot time.
+struct VegetationSnapshot {
+    std::uint64_t id = 0;
+    Matrix world{};
+    VegetationSettings settings;
+    bool castShadows = true;
+    VegetationModel near, far;
+    std::string problem;   // why it draws nothing (no such template, template has no mesh); empty when fine
+};
+
 struct FrameSnapshot {
     std::vector<RenderableEntity> renderables;
     std::vector<DecalSnapshot> decals;
     std::vector<ParticleEmitterSnapshot> emitters;
     std::vector<ParticleColliderSnapshot> particleColliders;
+    std::vector<VegetationSnapshot> vegetation;
     std::vector<LocalLight> lights;   // the scene's enabled light entities, in world space
     std::shared_ptr<const TerrainDebugState> terrainDebug;
 };

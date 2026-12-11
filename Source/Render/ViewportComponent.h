@@ -154,6 +154,7 @@ public:
     // (edit-mode changes -- moving an object, reassigning a material --
     // still need to reach the viewport). Message-thread only.
     void PublishFrameSnapshot();
+    void SnapshotVegetation(render::FrameSnapshot& snapshot);   // registry locked by the caller
     void PublishGameUi(std::vector<gameui::WorldPanel> panels);
     bool GameUiRay(juce::Point<float> position,juce::Vector3D<float>& origin,juce::Vector3D<float>& direction) const
     { return desktopRay(position,origin,direction); }
@@ -189,7 +190,8 @@ public:
     struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0, blendedDraws = 0, lights = 0, sceneLights = 0;
                        int shadowMicros = 0, shadowCasterDraws = 0, spotShadows = 0, sunShadows = 0;
                        int postMicros = -1, postAmbientOcclusion = 0, postBloomLevels = 0;
-                       int particles = 0, particleEmitters = 0, particleColliders = 0, decals = 0; };
+                       int particles = 0, particleEmitters = 0, particleColliders = 0, decals = 0;
+                       int vegetationNear = 0, vegetationFar = 0, vegetationCulled = 0, vegetationProblems = 0; };
     [[nodiscard]] DrawStats LastDrawStats() const noexcept
     {
         return {drawCalls_.load(std::memory_order_relaxed), instancedDraws_.load(std::memory_order_relaxed),
@@ -200,7 +202,9 @@ public:
                 sunShadows_.load(std::memory_order_relaxed), postMicros_.load(std::memory_order_relaxed),
                 postAmbientOcclusion_.load(std::memory_order_relaxed), postBloomLevels_.load(std::memory_order_relaxed),
                 particleCount_.load(std::memory_order_relaxed), particleEmitters_.load(std::memory_order_relaxed),
-                particleColliders_.load(std::memory_order_relaxed), decalsDrawn_.load(std::memory_order_relaxed)};
+                particleColliders_.load(std::memory_order_relaxed), decalsDrawn_.load(std::memory_order_relaxed),
+                vegetationNear_.load(std::memory_order_relaxed), vegetationFar_.load(std::memory_order_relaxed),
+                vegetationCulled_.load(std::memory_order_relaxed), vegetationProblems_.load(std::memory_order_relaxed)};
     }
 
     // Rolling frame-time statistics of this view (Render/FrameTiming.h): fps, frame interval average/p99/max, render CPU.
@@ -545,6 +549,10 @@ private:
     std::atomic<int> decalsDrawn_{0};
     ParticleSystem particleSystem_;                                  // render thread only
     std::shared_ptr<const render::FrameSnapshot> particleSnapshot_;  // the snapshot the particles last took requests from
+    std::atomic<int> vegetationNear_{0}, vegetationFar_{0}, vegetationCulled_{0}, vegetationProblems_{0};
+    // Each vegetation entity's scattered copies, kept until its scatter settings change (render thread only).
+    struct VegetationScatter { std::uint64_t key = 0; std::vector<render::VegetationInstance> instances; };
+    std::unordered_map<std::uint64_t, VegetationScatter> vegetationScatter_;
     std::atomic<int> particleCount_{0}, particleEmitters_{0}, particleColliders_{0};   // lights used by the last frame, and the scene light entities it had   // blended objects drawn in the last sorted pass
     FrameTiming frameTiming_;
     std::shared_ptr<const std::vector<gameui::WorldPanel>> gameUiPanels_;

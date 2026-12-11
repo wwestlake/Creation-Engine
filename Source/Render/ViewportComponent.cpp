@@ -1,7 +1,8 @@
-#include "Render/ViewportComponent.h"
+﻿#include "Render/ViewportComponent.h"
 
 #include <array>
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <chrono>
 #include <iostream>
@@ -37,7 +38,7 @@ void LogGLErrors(const char* where) {
 // Upper-left 3x3 of a 4x4 column-major matrix, as a 9-float column-major
 // array for setUniformMat3. Correct as a normal matrix for rotation and
 // UNIFORM scale (any uniform scale factor cancels out under the shader's
-// normalize() anyway) — not for non-uniform scale, which would need a
+// normalize() anyway) â€” not for non-uniform scale, which would need a
 // proper inverse-transpose. Fine today since nothing sets a non-uniform
 // scale yet; revisit if/when Transform editing (SC4) lets a designer do
 // that.
@@ -142,7 +143,7 @@ std::array<juce::Vector3D<float>, 4> PlaneHandleQuad(const juce::Vector3D<float>
 
 // Intersects the ray with the plane the handle quad lies in (normal =
 // axisA x axisB), then checks the hit point's local (axisA, axisB)
-// coordinates against the same bounds PlaneHandleQuad used to build it —
+// coordinates against the same bounds PlaneHandleQuad used to build it â€”
 // equivalent to testing against the quad itself, without needing a
 // separate triangle/polygon intersection routine.
 bool RayPlaneHandleHit(const juce::Vector3D<float>& rayOrigin, const juce::Vector3D<float>& rayDirection,
@@ -1465,6 +1466,69 @@ void ViewportComponent::newOpenGLContextCreated() {
     std::cout << "[render] newOpenGLContextCreated: done" << std::endl;
 }
 
+// Each vegetation entity with its template models: the template entity and every mesh below it, placed relative to the
+// template, with the height the wind sways over.
+void ViewportComponent::SnapshotVegetation(render::FrameSnapshot& snapshot)
+{
+    auto& registry = world_.Registry();
+    const auto toMatrix = [](const juce::Matrix3D<float>& m) { render::Matrix r{}; std::copy(m.mat, m.mat + 16, r.begin()); return r; };
+    const auto findTemplate = [&registry](const juce::String& reference) -> entt::entity {
+        if (reference.isEmpty()) return entt::null;
+        for (const auto [entity, instance] : registry.view<const scene::InstanceId>().each())
+            if (instance.value == reference) return entity;
+        for (const auto [entity, name] : registry.view<const scene::Name>().each())
+            if (name.value == reference) return entity;
+        return entt::null;
+    };
+    const auto model = [&](entt::entity root, render::VegetationModel& out) {
+        const auto rootInverse = render::AffineInverse(toMatrix(scene::WorldModelMatrix(registry, root)));
+        float low = 1e30f, high = -1e30f;
+        for (const auto [entity, renderer] : registry.view<const scene::MeshRenderer>().each()) {
+            if (!renderer.mesh || !renderer.material) continue;
+            bool below = entity == root;
+            auto walk = entity;
+            for (int depth = 0; !below && depth < 16; ++depth) {
+                const auto* parent = registry.try_get<const scene::Parent>(walk);
+                if (parent == nullptr || parent->value == entt::null) break;
+                walk = parent->value;
+                below = walk == root;
+            }
+            if (!below) continue;
+            auto world = scene::WorldModelMatrix(registry, entity);
+            if (const auto* imported = registry.try_get<const scene::ImportedModelSpace>(entity)) world = world * imported->basis;
+            render::VegetationPart part{ renderer.mesh, renderer.material, render::Multiply(rootInverse, toMatrix(world)) };
+            const auto& b = renderer.mesh->bounds();
+            for (int corner = 0; corner < 8; ++corner) {
+                const float x = corner & 1 ? b.maximum.x : b.minimum.x, y = corner & 2 ? b.maximum.y : b.minimum.y,
+                            z = corner & 4 ? b.maximum.z : b.minimum.z;
+                const float ly = part.local[1] * x + part.local[5] * y + part.local[9] * z + part.local[13];
+                low = std::min(low, ly);
+                high = std::max(high, ly);
+            }
+            out.parts.push_back(std::move(part));
+        }
+        if (!out.parts.empty()) { out.baseY = low; out.height = std::max(0.01f, high - low); }
+    };
+    for (const auto [entity, source] : registry.view<const scene::Vegetation>().each()) {
+        if (const auto* flags = registry.try_get<const scene::SceneFlags>(entity); flags && !flags->visible) continue;
+        render::VegetationSnapshot item;
+        if (const auto* instance = registry.try_get<const scene::InstanceId>(entity); instance && instance->value.isNotEmpty())
+            item.id = static_cast<std::uint64_t>(instance->value.hashCode64());
+        else
+            item.id = static_cast<std::uint64_t>(entity);
+        item.world = toMatrix(scene::WorldModelMatrix(registry, entity));
+        item.settings = { source.size.x, source.size.z, source.count, source.seed, source.minScale, source.maxScale, source.randomYaw,
+                          source.lodDistance, source.maxDistance, source.windStrength, source.windSpeed, source.windDirection };
+        item.castShadows = source.castShadows;
+        const auto nearRoot = findTemplate(source.model);
+        if (nearRoot == entt::null) item.problem = "no template entity \"" + source.model.toStdString() + "\"";
+        else model(nearRoot, item.near);
+        if (item.problem.empty() && item.near.parts.empty()) item.problem = "template \"" + source.model.toStdString() + "\" has no mesh";
+        if (const auto farRoot = findTemplate(source.farModel); farRoot != entt::null) model(farRoot, item.far);
+        snapshot.vegetation.push_back(std::move(item));
+    }
+}
+
 void ViewportComponent::PublishFrameSnapshot() {
     // Nothing in the stopped editor animates or changes its render state on
     // a timer. Rebuilding the complete snapshot here anyway held the World
@@ -1485,8 +1549,8 @@ void ViewportComponent::PublishFrameSnapshot() {
     }
     const bool terrainCollisionOverlay = snapshot->terrainDebug && snapshot->terrainDebug->collisionOverlay;
 
-    // Everything below touches the World's registry — entities, their
-    // Transforms, and the Mesh/Material each MeshRenderer points at — so
+    // Everything below touches the World's registry â€” entities, their
+    // Transforms, and the Mesh/Material each MeshRenderer points at â€” so
     // it all runs under one RegistryMutex lock for the rest of this
     // function, same as renderOpenGL()'s draw pass used to do directly.
     // entt::registry isn't internally thread-safe: authoring panels on the
@@ -1826,6 +1890,7 @@ void ViewportComponent::PublishFrameSnapshot() {
         }
         snapshot->emitters.push_back(std::move(emitter));
     }
+    SnapshotVegetation(*snapshot);
     // A decal's texture by asset reference; an unknown one queues the asset resolution (and draws untextured until then).
     const auto decalTexture = [this](const juce::String& reference) -> const gl::Texture2D* {
         if (reference.isEmpty()) return nullptr;
@@ -2116,7 +2181,7 @@ void ViewportComponent::renderOpenGL() {
     // and it unconditionally calls glDisable(GL_DEPTH_TEST) as part of
     // its own setup (juce_OpenGLGraphicsContext.cpp). Enabling depth
     // testing once at startup meant frame 1 was correct and every frame
-    // after it silently rendered with no depth test at all — triangles
+    // after it silently rendered with no depth test at all â€” triangles
     // compositing in raw index-buffer order instead of front-to-back, so
     // back faces of a rotating mesh would intermittently paint over
     // front ones. Culling is enabled alongside it for the same reason:
@@ -2353,7 +2418,7 @@ void ViewportComponent::renderOpenGL() {
 
     // Snapshot the UI-editable light state once per frame under the lock,
     // then do all the (fast, non-blocking) GL uniform work below without
-    // holding it — keeps message-thread edits from ever blocking on a
+    // holding it â€” keeps message-thread edits from ever blocking on a
     // render that's mid-frame, and vice versa.
     DirectionalLight sunLightSnapshot;
     std::vector<PointLight> pointLightsSnapshot;
@@ -2395,7 +2460,37 @@ void ViewportComponent::renderOpenGL() {
         particleEmitters_.store(particleSystem_.EmitterCount(), std::memory_order_relaxed);
         particleColliders_.store(particleSystem_.CollisionShapes(), std::memory_order_relaxed);
     }
-    const auto particleMeshes = particleSystem_.CollectMeshInstances();
+    auto particleMeshes = particleSystem_.CollectMeshInstances();
+    // Vegetation: this frame's copies, as more instanced meshes beside the mesh particles. Those that cast shadows come first.
+    std::size_t shadowMeshCount = particleMeshes.size();
+    {
+        std::vector<render::VegetationDraw> draws;
+        render::VegetationFrameStats stats;
+        int problems = 0;
+        const auto eye = camera_.Position();
+        if (frameSnapshot) {
+            for (const auto& item : frameSnapshot->vegetation) {
+                if (!item.problem.empty()) { ++problems; continue; }
+                const auto& s = item.settings;
+                std::uint64_t key = static_cast<std::uint64_t>(s.count) * 1000003ull ^ static_cast<std::uint64_t>(static_cast<std::uint32_t>(s.seed)) * 7919ull;
+                for (const float value : { s.sizeX, s.sizeZ, s.minScale, s.maxScale, s.randomYaw ? 1.0f : 0.0f })
+                    key = key * 1099511628211ull ^ static_cast<std::uint64_t>(std::hash<float>{}(value));
+                auto& scatter = vegetationScatter_[item.id];
+                if (scatter.key != key || scatter.instances.empty()) { scatter.key = key; scatter.instances = render::ScatterVegetation(s); }
+                render::BuildVegetationFrame(s, scatter.instances, item.world, item.near, item.far, { eye.x, eye.y, eye.z },
+                                             lastFrameTimeSeconds_, item.castShadows, draws, stats);
+            }
+        }
+        std::stable_partition(draws.begin(), draws.end(), [](const render::VegetationDraw& d) { return d.castShadows; });
+        for (auto& draw : draws) {
+            if (draw.castShadows) ++shadowMeshCount;
+            particleMeshes.push_back({ std::move(draw.mesh), std::move(draw.material), std::move(draw.matrices), draw.count });
+        }
+        vegetationNear_.store(stats.near, std::memory_order_relaxed);
+        vegetationFar_.store(stats.far, std::memory_order_relaxed);
+        vegetationCulled_.store(stats.culled, std::memory_order_relaxed);
+        vegetationProblems_.store(problems, std::memory_order_relaxed);
+    }
     std::vector<render::RenderableEntity> particleMeshRenderables(particleMeshes.size());
     for (std::size_t i = 0; i < particleMeshes.size(); ++i) {
         particleMeshRenderables[i].mesh = particleMeshes[i].mesh;
@@ -2554,7 +2649,8 @@ void ViewportComponent::renderOpenGL() {
             ++draws;
         }
         // Mesh particles cast like the rest (opaque materials only).
-        for (const auto& instances : particleMeshes) {
+        for (std::size_t m = 0; m < shadowMeshCount; ++m) {
+            const auto& instances = particleMeshes[m];
             if (!instances.material || !instances.mesh || instances.material->IsBlended()) continue;
             auto* program = pass.program(false, false);
             if (program == nullptr) return draws;

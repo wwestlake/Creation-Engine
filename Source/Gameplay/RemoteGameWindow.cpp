@@ -160,6 +160,10 @@ private:
             Put(snapshot, "particleEmitters", draw.particleEmitters);
             Put(snapshot, "particleColliders", draw.particleColliders);
             Put(snapshot, "decals", draw.decals);
+            Put(snapshot, "vegetationNear", draw.vegetationNear);
+            Put(snapshot, "vegetationFar", draw.vegetationFar);
+            Put(snapshot, "vegetationCulled", draw.vegetationCulled);
+            Put(snapshot, "vegetationProblems", draw.vegetationProblems);
             Put(snapshot, "impactMarks", viewport_.ImpactMarkCount());
             Put(snapshot, "runtimeTextures", viewport_.DescribeRuntimeTextures());
             Put(snapshot, "drawnObjects", draw.objects);

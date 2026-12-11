@@ -147,6 +147,10 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"particleEmitters",draw.particleEmitters);
         developer::Put(result,"particleColliders",draw.particleColliders);
         developer::Put(result,"decals",draw.decals);
+        developer::Put(result,"vegetationNear",draw.vegetationNear);
+        developer::Put(result,"vegetationFar",draw.vegetationFar);
+        developer::Put(result,"vegetationCulled",draw.vegetationCulled);
+        developer::Put(result,"vegetationProblems",draw.vegetationProblems);
         developer::Put(result,"impactMarks",viewport_.ImpactMarkCount());
         developer::Put(result,"runtimeTextures",viewport_.DescribeRuntimeTextures());
         developer::Put(result,"drawnObjects",draw.objects);

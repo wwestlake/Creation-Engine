@@ -8,7 +8,7 @@
 namespace ce
 {
 class Mesh;
-struct Material;
+class Material;
 }
 
 namespace ce::render

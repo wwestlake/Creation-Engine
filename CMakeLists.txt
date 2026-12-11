@@ -475,6 +475,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Render/PostProcessor.cpp
     Source/Render/Particles/ParticleSystem.h
     Source/Render/Particles/ParticleSystem.cpp
+    Source/Render/Vegetation.h
+    Source/Render/Vegetation.cpp
     Source/Render/Particles/ParticleCollision.h
     Source/Render/Particles/ParticleCollision.cpp
     Source/Render/Decals/DecalRenderer.h

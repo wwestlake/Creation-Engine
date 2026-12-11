@@ -118,18 +118,15 @@ void BuildVegetationFrame(const VegetationSettings& s, const std::vector<Vegetat
         }
         const auto& model = isNear ? near : farModel;
         const std::size_t base = isNear ? first : (&farModel == &near ? first : farFirst);
-        // Instance: translate * rotate(yaw) * scale, then the wind's shear about the model's base (sway grows with height).
+        // translate * shear * rotate(yaw) * scale. The shear is the wind: x and z move by k (y - base), so the base stays put
+        // and the top sways windStrength metres; it sits outside the yaw so every copy leans the same way.
         const float c = std::cos(v.yaw), sn = std::sin(v.yaw);
-        Matrix instance{ c * v.scale, 0, -sn * v.scale, 0, 0, v.scale, 0, 0, sn * v.scale, 0, c * v.scale, 0, v.x, 0, v.z, 1 };
-        const float sway = s.windStrength / std::max(0.05f, model.height * v.scale)
-                         * static_cast<float>(std::sin(time + v.phase) * 0.8 + std::sin(time * 2.3 + v.phase * 1.7) * 0.2);
-        // Shear in the vegetation's space: x += k (y - base), z += k (y - base); it is applied after the copy's own scale.
-        Matrix shear{ 1, 0, 0, 0, sway * windX, 1, sway * windZ, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+        const Matrix rotateScale{ c * v.scale, 0, -sn * v.scale, 0, 0, v.scale, 0, 0, sn * v.scale, 0, c * v.scale, 0, 0, 0, 0, 1 };
+        const float k = s.windStrength / std::max(0.05f, model.height * v.scale)
+                      * static_cast<float>(std::sin(time + v.phase) * 0.8 + std::sin(time * 2.3 + v.phase * 1.7) * 0.2);
         const float baseY = model.baseY * v.scale;
-        shear[12] = -sway * windX * baseY;
-        shear[14] = -sway * windZ * baseY;
-        const Matrix placed = Multiply(world, Multiply(instance, Multiply(AffineInverse(Matrix{ v.scale, 0, 0, 0, 0, v.scale, 0, 0, 0, 0, v.scale, 0, 0, 0, 0, 1 }),
-                                                                          Multiply(shear, Matrix{ v.scale, 0, 0, 0, 0, v.scale, 0, 0, 0, 0, v.scale, 0, 0, 0, 0, 1 }))));
+        const Matrix shear{ 1, 0, 0, 0, k * windX, 1, k * windZ, 0, 0, 0, 1, 0, v.x - k * windX * baseY, 0, v.z - k * windZ * baseY, 1 };
+        const Matrix placed = Multiply(world, Multiply(shear, rotateScale));
         for (std::size_t p = 0; p < model.parts.size(); ++p) {
             auto& draw = out[base + p];
             const auto m = Multiply(placed, model.parts[p].local);
