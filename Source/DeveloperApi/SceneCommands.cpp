@@ -78,6 +78,12 @@ Value SceneCommands::Parameters(SceneAction action)
             return Fields({{"entity", Str()}, {"action", Pick({"play", "stop", "burst", "restart", "spawn", "rate"})},
                            {"count", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 10000}})},
                            {"position", Vector3()}, {"value", Kind("number")}}, {"entity", "action"});
+        case SceneAction::textureSet:
+            return Fields({{"name", Str(64)}, {"graph", Str()}, {"output", AnyStr()}, {"params", Free()},
+                           {"width", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 256}})},
+                           {"height", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 256}})},
+                           {"pixels", Object({{"type", "array"}, {"items", Kind("number")}, {"maxItems", 262144}})},
+                           {"data", Kind("boolean")}}, {"name"});
         default: return Fields({}, {});
     }
 }
@@ -104,6 +110,8 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::presentationSet: return "Sets the editor's sun, point lights, outdoor environment, shadows and post-processing.";
         case SceneAction::capture: return "Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path, as game.client.capture does for a client.";
         case SceneAction::particles: return "Controls a particle emitter in the editor's live preview: play, stop, burst count, restart, spawn a one-shot copy at position, or set the rate to value.";
+        case SceneAction::textures: return "The editor viewport's runtime textures (runtime:<name>): size, revision, source, state and timing.";
+        case SceneAction::textureSet: return "Makes the runtime texture name: from graph (an Image Graph asset, asset:<id>) with params and output, or from width x height linear RGBA pixels (data = not colour). Graphs run on a worker thread; poll scene.textures.";
         case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
         case SceneAction::undo: return "Undoes the last transform edit, as Undo in the editor does.";
         case SceneAction::redo: return "Redoes the last undone transform edit.";

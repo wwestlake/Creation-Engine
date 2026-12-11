@@ -26,6 +26,7 @@ capabilities registered by `EngineFrustHost`.
 
 | `engine_contact_*` | see IMPACT_FEEDBACK.md | Server: the contact an `on_impact(tick)` plugin hook or an `on_collision_enter` behaviour hook is answering (other entity, point, normal, speed, impulse, both materials). |
 | `engine_gameplay_haptic` | `(player: String, hand: i64, amplitude: f64, seconds: f64) -> bool` | Server: a controller pulse for one player (hand 0, 1, or -1 for both). Client plugins use `engine_client_haptic(hand, amplitude, seconds)`. |
+| `engine_client_texture_pixels` / `_param` / `_graph` / `_generated` | see docs/RUNTIME_TEXTURES.md | Client: runtime textures sampled as `runtime:<name>`, from pixels the plugin computed or an Image Graph asset with params. |
 | `engine_gameplay_decal_spawn` | `(decal: String, x, y, z, nx, ny, nz, size: f64) -> i64` | Server: an impact mark from a scene decal, seen by every player and by later joiners (DECALS.md). `engine_gameplay_decal_clear()` removes them all. |
 
 Scene references are direct FRust strings. There are no hashes, numeric tokens,

@@ -13,7 +13,8 @@ Texture2D::~Texture2D() {
     Release();
 }
 
-Texture2D::Texture2D(Texture2D&& other) noexcept : id_(other.id_) {
+Texture2D::Texture2D(Texture2D&& other) noexcept
+    : id_(other.id_), width_(other.width_), height_(other.height_), deferred_(std::move(other.deferred_)) {
     other.id_ = 0;
 }
 
@@ -21,6 +22,9 @@ Texture2D& Texture2D::operator=(Texture2D&& other) noexcept {
     if (this != &other) {
         Release();
         id_ = other.id_;
+        width_ = other.width_;
+        height_ = other.height_;
+        deferred_ = std::move(other.deferred_);
         other.id_ = 0;
     }
     return *this;
@@ -110,6 +114,8 @@ void Texture2D::UploadCurrent(int width, int height, int channels, const std::ui
     glBindTexture(GL_TEXTURE_2D, id_);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), width, height, 0, format, GL_UNSIGNED_BYTE, pixels);
+    width_ = width;
+    height_ = height;
 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
@@ -125,7 +131,41 @@ void Texture2D::UploadCurrent(int width, int height, int channels, const std::ui
     glBindTexture(GL_TEXTURE_2D, 0);
 }
 
+void Texture2D::SetPixelsDeferred(int width, int height, int channels, std::vector<std::uint8_t> pixels, bool generateMipmaps) {
+    if (width <= 0 || height <= 0 || (channels != 1 && channels != 3 && channels != 4)
+        || pixels.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * static_cast<std::size_t>(channels))
+        return;
+    if (!deferred_) deferred_ = std::make_shared<Deferred>();
+    const std::lock_guard<std::mutex> lock(deferred_->mutex);
+    deferred_->pixels = std::move(pixels);
+    deferred_->width = width;
+    deferred_->height = height;
+    deferred_->channels = channels;
+    deferred_->mipmaps = generateMipmaps;
+    deferred_->waiting = true;
+    ++deferred_->revision;
+}
+
+void Texture2D::UploadDeferred() const {
+    if (!deferred_ || !deferred_->waiting.load()) return;
+    std::vector<std::uint8_t> pixels;
+    int width = 0, height = 0, channels = 4;
+    bool mipmaps = true;
+    {
+        const std::lock_guard<std::mutex> lock(deferred_->mutex);
+        pixels.swap(deferred_->pixels);
+        width = deferred_->width;
+        height = deferred_->height;
+        channels = deferred_->channels;
+        mipmaps = deferred_->mipmaps;
+        deferred_->waiting = false;
+    }
+    if (pixels.empty()) return;
+    const_cast<Texture2D*>(this)->UploadCurrent(width, height, channels, pixels.data(), mipmaps);
+}
+
 void Texture2D::Bind(unsigned int textureUnit) const {
+    UploadDeferred();
     glActiveTexture(GL_TEXTURE0 + textureUnit);
     glBindTexture(GL_TEXTURE_2D, id_);
 }

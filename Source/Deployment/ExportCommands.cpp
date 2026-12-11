@@ -452,7 +452,8 @@ static bool DescribeMaterials(const juce::ArgumentList& args,juce::var& result,S
             ref->setProperty("ok",r.ok());
             if (r.asset) ref->setProperty("asset",r.asset->id);
             if (!r.problem.empty()) ref->setProperty("problem",juce::String(r.problem));
-            if (r.ok()) {
+            if (!r.runtime.empty()) ref->setProperty("runtime",juce::String(r.runtime));
+            if (r.ok() && r.asset) {
                 juce::MemoryBlock bytes;
                 std::string readError;
                 const bool read=material::ReadTexture(resources,r,bytes,readError);

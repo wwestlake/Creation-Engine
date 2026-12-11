@@ -65,6 +65,14 @@ public:
     // Haptic pulses on this player's controllers (engine.haptic, engine_client_haptic): hand 0 left or 1 right, amplitude,
     // seconds; false when it cannot play (no headset).
     void SetHapticSink(std::function<bool(int, float, float)> sink) { hapticSink_ = std::move(sink); }
+    // Runtime textures (docs/RUNTIME_TEXTURES.md): where engine_client_texture_* go, normally the client's viewport.
+    struct TextureSinks {
+        std::function<bool(const std::string& name, int width, int height, const std::vector<float>& linearRgba, bool data)> pixels;
+        std::function<bool(const std::string& name, const std::string& graph, const std::string& output,
+                           const std::map<std::string, double>& params)> graph;
+        std::function<std::int64_t(const std::string& name)> generated;   // finished images, -1 when the last one failed
+    };
+    void SetTextureSinks(TextureSinks sinks) { textureSinks_ = std::move(sinks); }
     [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
     // The runtime audio this client's plugins drive. The window plays it through a device; a test renders it directly.
     [[nodiscard]] audio::RuntimeMixer& Mixer() noexcept { return mixer_; }
@@ -111,6 +119,8 @@ private:
     MarkSink markSink_;
     std::function<void()> markClearSink_;
     std::function<bool(int, float, float)> hapticSink_;
+    TextureSinks textureSinks_;
+    std::map<std::string, std::map<std::string, double>> textureParams_;   // staged per texture name
     std::int64_t impactsHandled_ = 0, impactSounds_ = 0, marksHandled_ = 0, hapticEvents_ = 0, hapticsPlayed_ = 0;
     std::int64_t PlayClip(const std::string& clip, float x, float y, float z);
     void SceneAudio(engine::Vec3 listener);

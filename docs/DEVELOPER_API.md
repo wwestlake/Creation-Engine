@@ -175,6 +175,8 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | scene.undo / scene.redo | Control | Undo or redo the last transform edit. |
 | scene.particles | Control | entity, action (play, stop, burst, restart, spawn, rate), optional count, position, value. Controls a particle emitter in the editor's live preview; see docs/PARTICLES.md. Play, stop and rate change the component (saved like an edit); burst, restart and spawn do not. |
 | scene.capture | Control | Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path. |
+| scene.textures | Read | The editor viewport's runtime textures (`runtime:<name>`): size, revision, source, state, count and timing. See docs/RUNTIME_TEXTURES.md. |
+| scene.texture.set | Control | name, plus graph (Image Graph asset), optional output and params; or width, height, pixels (linear RGBA, up to 256 x 256) and optional data. Makes a runtime texture; allowed while the runtime plays. |
 
 ## Game clients (editor)
 

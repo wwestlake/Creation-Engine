@@ -1,6 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <vector>
 
 #include <JuceHeader.h>
@@ -39,16 +42,37 @@ public:
     void CreateFromPixels(int width, int height, int channels, const std::uint8_t* pixels,
                            bool generateMipmaps = true);
 
+    // Replaces the image from any thread: the pixels are kept and uploaded the next time the texture is bound, on the GL
+    // thread. Used for textures a game generates while it runs (docs/RUNTIME_TEXTURES.md). `revision` counts replacements.
+    void SetPixelsDeferred(int width, int height, int channels, std::vector<std::uint8_t> pixels, bool generateMipmaps = true);
+    [[nodiscard]] std::uint64_t Revision() const noexcept { return deferred_ ? deferred_->revision.load() : 0; }
+    [[nodiscard]] int Width() const noexcept { return width_; }
+    [[nodiscard]] int Height() const noexcept { return height_; }
+
+    // Uploads deferred pixels, if any are waiting. GL thread only.
     void Bind(unsigned int textureUnit) const;
 
     GLuint Id() const { return id_; }
-    bool IsValid() const { return id_ != 0; }
+    bool IsValid() const { return id_ != 0 || (deferred_ && deferred_->waiting.load()); }
 
 private:
     void UploadCurrent(int width, int height, int channels, const std::uint8_t* pixels, bool generateMipmaps);
     void Release();
+    void UploadDeferred() const;
 
-    GLuint id_ = 0;
+    struct Deferred {
+        std::mutex mutex;
+        std::vector<std::uint8_t> pixels;
+        int width = 0, height = 0, channels = 4;
+        bool mipmaps = true;
+        std::atomic<bool> waiting{ false };
+        std::atomic<std::uint64_t> revision{ 0 };
+    };
+
+    mutable GLuint id_ = 0;
+    mutable int width_ = 0;
+    mutable int height_ = 0;
+    std::shared_ptr<Deferred> deferred_;
 };
 
 } // namespace ce::gl

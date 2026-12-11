@@ -1241,6 +1241,27 @@ void EngineFrustHost::registerEventFunctions()
         return host->client_.haptic(hand, std::clamp(amplitude, 0.0, 1.0), std::clamp(seconds, 0.0, 2.0));
     });
 
+    // Client: runtime textures, sampled wherever a texture reference reads runtime:<name>.
+    add("engine_client_texture_pixels", +[](const char* name, std::int64_t width, std::int64_t height, const void* values, bool data) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || !host->client_.texturePixels || width < 1 || height < 1 || width > 512 || height > 512) return false;
+        const auto elements = ReadVector<float>(values, keyedElementLimit);
+        if (!elements || static_cast<std::int64_t>(elements->size()) != width * height * 4) return false;
+        return host->client_.texturePixels(str(name), width, height, std::vector<float>(elements->begin(), elements->end()), data);
+    });
+    add("engine_client_texture_param", +[](const char* name, const char* key, double value) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.textureParam && std::isfinite(value) && host->client_.textureParam(str(name), str(key), value);
+    });
+    add("engine_client_texture_graph", +[](const char* name, const char* graph, const char* output) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.textureGraph && host->client_.textureGraph(str(name), str(graph), str(output));
+    });
+    add("engine_client_texture_generated", +[](const char* name) -> std::int64_t {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.textureGenerated ? host->client_.textureGenerated(str(name)) : -1;
+    });
+
     // The client side reads the event being handled with the same accessors a request handler uses for its arguments.
     add("engine_client_event_name", +[]() -> const char* {
         auto* host = callbackHost();

@@ -67,7 +67,7 @@ bool ReadOnly(SceneAction action)
     switch (action) {
         case SceneAction::list: case SceneAction::assets: case SceneAction::entities: case SceneAction::entityGet:
         case SceneAction::components: case SceneAction::materials: case SceneAction::presentationGet:
-        case SceneAction::capture: return true;
+        case SceneAction::capture: case SceneAction::textures: case SceneAction::textureSet: return true;   // presentation, not the scene
         default: return false;
     }
 }
@@ -489,6 +489,36 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             partial.moveFileTo(file);
         });
         return Object({{"path", file.getFullPathName()}});
+    }
+
+    case SceneAction::textures:
+        return Object({{"textures", viewport_.DescribeRuntimeTextures()}});
+
+    case SceneAction::textureSet: {
+        const auto name = Get(arguments, "name").toString().toStdString();
+        std::string error;
+        if (Has(arguments, "graph")) {
+            ce::render::TextureGraphRequest request;
+            request.graph = Get(arguments, "graph").toString().toStdString();
+            if (Has(arguments, "output")) request.output = Get(arguments, "output").toString().toStdString();
+            if (const auto* params = Get(arguments, "params").getDynamicObject())
+                for (const auto& property : params->getProperties()) {
+                    if (!property.value.isDouble() && !property.value.isInt() && !property.value.isInt64() && !property.value.isBool())
+                        Fail("invalid_arguments", "params." + property.name.toString() + " must be a number.", 400);
+                    request.params[property.name.toString().toStdString()] = static_cast<double>(property.value);
+                }
+            if (!viewport_.RequestRuntimeTexture(name, std::move(request), error)) Fail("invalid_arguments", juce::String(error), 400);
+            return Object({{"name", juce::String(name)}, {"state", "queued"}});
+        }
+        if (!Has(arguments, "pixels") || !Has(arguments, "width") || !Has(arguments, "height"))
+            Fail("invalid_arguments", "Give graph, or width, height and pixels.", 400);
+        std::vector<float> pixels;
+        if (const auto* values = Get(arguments, "pixels").getArray())
+            for (const auto& v : *values) pixels.push_back(static_cast<float>(static_cast<double>(v)));
+        if (!viewport_.SetRuntimeTexturePixels(name, static_cast<int>(Get(arguments, "width")), static_cast<int>(Get(arguments, "height")), pixels,
+                                               Has(arguments, "data") && static_cast<bool>(Get(arguments, "data")), error))
+            Fail("invalid_arguments", juce::String(error), 400);
+        return Object({{"name", juce::String(name)}, {"state", "ready"}});
     }
 
     case SceneAction::particles: {

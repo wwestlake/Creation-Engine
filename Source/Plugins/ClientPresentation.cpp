@@ -207,7 +207,21 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
         },
         [this](std::int64_t hand, double amplitude, double seconds) {
             return Haptic(static_cast<int>(hand), static_cast<float>(amplitude), static_cast<float>(seconds));
-        }});
+        },
+        [this](const std::string& name, std::int64_t width, std::int64_t height, std::vector<float> values, bool data) {
+            return textureSinks_.pixels && textureSinks_.pixels(name, static_cast<int>(width), static_cast<int>(height), values, data);
+        },
+        [this](const std::string& name, const std::string& key, double value) {
+            if (name.empty() || key.empty() || textureParams_.size() > 256) return false;
+            textureParams_[name][key] = value;
+            return true;
+        },
+        [this](const std::string& name, const std::string& graph, const std::string& output) {
+            if (!textureSinks_.graph) return false;
+            const auto params = textureParams_.contains(name) ? textureParams_[name] : std::map<std::string, double>{};
+            return textureSinks_.graph(name, graph, output, params);
+        },
+        [this](const std::string& name) -> std::int64_t { return textureSinks_.generated ? textureSinks_.generated(name) : -1; }});
     // The event an on_client_event hook is handling: its name, and its values through the request-argument accessors
     // (engine_client_event_arg_*). Outside a hook there is no current event and every read is empty.
     host_.setClientEventName([this] { return currentEvent_ ? currentEvent_->name : std::string{}; });

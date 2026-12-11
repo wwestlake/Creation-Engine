@@ -148,6 +148,7 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"particleColliders",draw.particleColliders);
         developer::Put(result,"decals",draw.decals);
         developer::Put(result,"impactMarks",viewport_.ImpactMarkCount());
+        developer::Put(result,"runtimeTextures",viewport_.DescribeRuntimeTextures());
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }
@@ -282,6 +283,7 @@ bool GameClientContent::Start(developer::Source requested)
                 viewport_.AddImpactMark(id, juce::String(decal), point, normal, size, lifetime);
             });
             presentation_.SetMarkClearSink([this] { viewport_.ClearImpactMarks(); });
+            viewport_.ConnectRuntimeTextures(presentation_);
             presentation_.SetHapticSink([this](int hand, float amplitude, float seconds) { return viewport_.QueueGameplayHaptic(hand, amplitude, seconds); });
             presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
                 const auto parsed = scene::ParticleActionFromName(action);

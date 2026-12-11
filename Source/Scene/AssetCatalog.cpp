@@ -550,6 +550,10 @@ bool AssetCatalog::InstallMaterial(const material::LoadedMaterial& loaded, const
     target->textureBindings.clear();
     target->layerBindings.clear();
     for (const auto& slot : loaded.compiled.source.textures) {
+        if (const auto name = material::RuntimeTextureName(slot.path); !name.empty()) {
+            target->textureBindings[slot.uniformName] = RuntimeTexture(name);
+            continue;
+        }
         juce::MemoryBlock bytes;
         juce::String version;
         if (!textureOf(slot.path, bytes, version)) { complete = false; continue; }
@@ -575,6 +579,11 @@ bool AssetCatalog::InstallMaterial(const material::LoadedMaterial& loaded, const
         std::string key = "layers:";
         bool ready = true;
         for (const auto& reference : set.paths) {
+            if (!material::RuntimeTextureName(reference).empty()) {
+                fail(reference + " is a runtime texture; layer sets take texture assets only.");
+                ready = false;
+                continue;
+            }
             juce::MemoryBlock bytes;
             juce::String version;
             if (!textureOf(reference, bytes, version)) { ready = false; continue; }
@@ -599,6 +608,36 @@ bool AssetCatalog::InstallMaterial(const material::LoadedMaterial& loaded, const
         target->layerBindings[set.uniformName] = cached;
     }
     return complete;
+}
+
+std::shared_ptr<gl::Texture2D> AssetCatalog::RuntimeTexture(const std::string& name) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    auto& entry = runtimeTextures_[name];
+    if (entry.texture == nullptr) {
+        entry.texture = std::make_shared<gl::Texture2D>();
+        entry.texture->SetPixelsDeferred(1, 1, 4, { 255, 255, 255, 255 }, false);
+    }
+    return entry.texture;
+}
+
+bool AssetCatalog::SetRuntimeTexture(const std::string& name, int width, int height, std::vector<std::uint8_t> rgba) {
+    if (!material::IsValidRuntimeTextureName(name) || width <= 0 || height <= 0 || width > 4096 || height > 4096
+        || rgba.size() != static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4)
+        return false;
+    auto texture = RuntimeTexture(name);
+    texture->SetPixelsDeferred(width, height, 4, std::move(rgba), true);
+    const std::lock_guard<std::mutex> lock(mutex_);
+    runtimeTextures_[name].width = width;
+    runtimeTextures_[name].height = height;
+    return true;
+}
+
+std::vector<AssetCatalog::RuntimeTextureInfo> AssetCatalog::RuntimeTextures() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    std::vector<RuntimeTextureInfo> list;
+    for (const auto& [name, entry] : runtimeTextures_)
+        list.push_back({ name, entry.width, entry.height, entry.texture ? entry.texture->Revision() : 0 });
+    return list;
 }
 
 bool AssetCatalog::AssignMaterial(const juce::String& meshAssetName, const juce::String& materialName) {

@@ -282,6 +282,9 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/Services" CreationSui
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/UI" CreationSuiteSharedUI)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/FrustPluginRuntime" CreationSuiteSharedFrustPluginRuntime)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/NodeLibraryLoader" CreationSuiteSharedNodeLibraryLoader)
+# Djehuti Texture's Image Lab (image graphs and their FRust pixel routines), linked for runtime texture generation
+# (docs/RUNTIME_TEXTURES.md): the Engine evaluates Image Graph assets with Texture's own code, never a copy of it.
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../CreationTexture/ImageLab" CreationTextureImageLab EXCLUDE_FROM_ALL)
 
 # --- Shared, juce_core-only libraries -------------------------------------
 # Not framework-agnostic like the two above (needs juce::juce_core for
@@ -455,6 +458,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Branding.cpp
     Source/Render/ViewportComponent.h
     Source/Render/ViewportComponent.cpp
+    Source/Render/RuntimeTextureGenerator.h
+    Source/Render/RuntimeTextureGenerator.cpp
     Source/Render/GL/Buffer.h
     Source/Render/GL/Buffer.cpp
     Source/Render/GL/VertexArray.h
@@ -691,6 +696,7 @@ target_link_libraries(CreationEngineEditor PRIVATE
     creation_suite_ui_assets
     creation_suite_frust_plugin_runtime
     node_library_loader
+    creation_texture_image_lab
     creation_engine_ufbx
     CreationDock
     creation_suite_node_editor_ui
@@ -1243,7 +1249,7 @@ if(WIN32)
         engine_local_server_host engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
         engine_sqlite_persistence engine_rocksdb_persistence
         node_system node_library_loader creation_suite_material_system creation_suite_asset_system
-        creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB
+        creation_suite_frust_plugin_runtime creation_engine_ufbx creation_texture_image_lab ZLIB::ZLIB
         juce::juce_gui_extra juce::juce_opengl juce::juce_cryptography juce::juce_audio_basics
         juce::juce_audio_devices juce::juce_audio_formats
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
@@ -1281,7 +1287,7 @@ if(WIN32)
     target_link_libraries(creation_engine_shared_objects PRIVATE
         engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
         node_system node_library_loader creation_suite_material_system creation_suite_asset_system
-        creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB)
+        creation_suite_frust_plugin_runtime creation_engine_ufbx creation_texture_image_lab ZLIB::ZLIB)
     if(CREATION_ENGINE_HAS_OPENXR)
         target_include_directories(creation_engine_shared_objects PRIVATE ${CREATION_OPENXR_INCLUDE_DIR})
     endif()

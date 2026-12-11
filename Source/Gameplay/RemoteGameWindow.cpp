@@ -87,6 +87,7 @@ public:
             viewport_.AddImpactMark(id, juce::String(decal), point, normal, size, lifetime);
         });
         presentation_.SetMarkClearSink([this] { viewport_.ClearImpactMarks(); });
+        viewport_.ConnectRuntimeTextures(presentation_);
         presentation_.SetHapticSink([this](int hand, float amplitude, float seconds) { return viewport_.QueueGameplayHaptic(hand, amplitude, seconds); });
         presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
             const auto parsed = scene::ParticleActionFromName(action);
@@ -160,6 +161,7 @@ private:
             Put(snapshot, "particleColliders", draw.particleColliders);
             Put(snapshot, "decals", draw.decals);
             Put(snapshot, "impactMarks", viewport_.ImpactMarkCount());
+            Put(snapshot, "runtimeTextures", viewport_.DescribeRuntimeTextures());
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());

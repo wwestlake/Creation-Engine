@@ -15,6 +15,7 @@
 #include <JuceHeader.h>
 #include "Assets/GameResources.h"
 #include "Render/TerrainDebug.h"
+#include "Render/RuntimeTextureGenerator.h"
 
 #include "engine/world.h"
 #include "GameUi/GameUiPlaneRenderer.h"
@@ -226,6 +227,28 @@ public:
                        float size, float lifetime);
     void ClearImpactMarks();
     [[nodiscard]] int ImpactMarkCount() const;
+    // Runtime textures (docs/RUNTIME_TEXTURES.md): `runtime:<name>` in a material slot, decal or particle sprite. Pixels
+    // replace the image at once; a graph request evaluates an Image Graph asset of this viewport's content on a worker
+    // thread. Message thread (a graph request reads the current content source).
+    bool SetRuntimeTexturePixels(const std::string& name, int width, int height, const std::vector<float>& linearRgba, bool data,
+                                 std::string& error);
+    bool RequestRuntimeTexture(const std::string& name, render::TextureGraphRequest request, std::string& error);
+    [[nodiscard]] juce::var DescribeRuntimeTextures() const;
+    [[nodiscard]] std::int64_t RuntimeTextureGenerated(const std::string& name) const;   // finished images; -1 when the last failed
+    // Connects a client presentation's engine_client_texture_* calls to this viewport.
+    template <typename Presentation> void ConnectRuntimeTextures(Presentation& presentation)
+    {
+        presentation.SetTextureSinks({
+            [this](const std::string& name, int width, int height, const std::vector<float>& rgba, bool data) {
+                std::string error;
+                return SetRuntimeTexturePixels(name, width, height, rgba, data, error);
+            },
+            [this](const std::string& name, const std::string& graph, const std::string& output, const std::map<std::string, double>& params) {
+                std::string error;
+                return RequestRuntimeTexture(name, { graph, output, params }, error);
+            },
+            [this](const std::string& name) { return RuntimeTextureGenerated(name); } });
+    }
 
     // Possessable Designer Character plan, Phase 4 -- thin pass-throughs to
     // freeCamera_'s new possessed mode (see FreeCamera.h). SetPossessedFeetPosition
@@ -423,6 +446,8 @@ private:
     GLsizei vrCartVertexCount_ = 0;
     std::unique_ptr<ShaderComposer> shaderComposer_;
     scene::AssetCatalog assetCatalog_;
+    // After the catalog: stopped before it goes.
+    std::unique_ptr<render::RuntimeTextureService> runtimeTextures_;
     std::atomic<bool> glReady_{ false };
     // Both pointers refer to MainComponent-owned members. They are only
     // consumed on the message thread and exist for the Viewport's lifetime.

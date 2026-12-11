@@ -39,6 +39,9 @@ inline constexpr const char* nodeGraphMediaType = "application/x-creation-node-g
 // `AssetKind::texture`, so every image picker and resolver must exclude it explicitly.
 inline constexpr const char* textureSetMediaType = "application/x-djehuti-texture-set+json";
 inline constexpr const char* assetReferencePrefix = "asset:";
+// `runtime:<name>`: a texture the running game generates (docs/RUNTIME_TEXTURES.md). It names no asset; until the game makes
+// it, it samples as plain white.
+inline constexpr const char* runtimeTexturePrefix = "runtime:";
 
 // A material graph asset the Engine can read: `AssetKind::material` in either the Engine form or the shared `.frgraph` form.
 [[nodiscard]] bool IsMaterialGraphAsset(const creation::assets::AssetDescriptor& descriptor);
@@ -47,6 +50,10 @@ inline constexpr const char* assetReferencePrefix = "asset:";
 
 [[nodiscard]] bool IsAssetReference(const std::string& text);
 [[nodiscard]] std::string MakeAssetReference(const std::string& assetIdOrVersionId);
+// 1 to 64 letters, digits, '-', '_' or '.'.
+[[nodiscard]] bool IsValidRuntimeTextureName(const std::string& name);
+// The name of a `runtime:<name>` reference, or empty when `text` is not one (or the name is not valid).
+[[nodiscard]] std::string RuntimeTextureName(const std::string& text);
 
 // 1 to 64 characters: letters, digits, space, '-', '_' and '.', not starting or ending with a space or a dot.
 [[nodiscard]] bool IsValidMaterialName(const juce::String& name);
@@ -68,11 +75,12 @@ struct ResolvedReference
     std::string reference;
     // A copy, not a pointer into the catalog: a library outlives the view of the project it was read through.
     std::optional<creation::assets::AssetDescriptor> asset;
+    std::string runtime;   // the name of a `runtime:<name>` texture; then there is no asset
     std::string problem;
-    [[nodiscard]] bool ok() const noexcept { return asset.has_value() && problem.empty(); }
+    [[nodiscard]] bool ok() const noexcept { return (asset.has_value() || !runtime.empty()) && problem.empty(); }
 };
 
-// Resolves `asset:<id or version id>` against the project's catalog. It must name an image asset (`AssetKind::texture`, not a
+// Resolves `asset:<id or version id>` against the project's catalog, or accepts a valid `runtime:<name>`. It must name an image asset (`AssetKind::texture`, not a
 // texture set) whose payload exists. A bare file path, a missing asset, an asset of another kind or one whose payload is missing each yield a
 // problem that says which and what to do.
 [[nodiscard]] ResolvedReference ResolveTextureReference(const assets::GameResources& resources, const std::string& reference);

@@ -192,7 +192,7 @@ struct Discovery {
             if (texture.isNotEmpty()) {
                 const auto resolved=material::ResolveTextureReference(resources,texture.toStdString());
                 if (!resolved.ok()) { error="Decal texture "+texture+": "+juce::String(resolved.problem); return false; }
-                if (!asset(&*resolved.asset,error)) return false;
+                if (resolved.asset && !asset(&*resolved.asset,error)) return false;
             }
         }
         if (node.hasType("ParticleEmitter")) {
@@ -207,7 +207,7 @@ struct Discovery {
             if (texture.isNotEmpty()) {
                 const auto resolved=material::ResolveTextureReference(resources,texture.toStdString());
                 if (!resolved.ok()) { error="Particle emitter texture "+texture+": "+juce::String(resolved.problem); return false; }
-                if (!asset(&*resolved.asset,error)) return false;
+                if (resolved.asset && !asset(&*resolved.asset,error)) return false;
             }
         }
         if (node.hasType("Behavior")) {

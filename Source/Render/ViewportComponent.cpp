@@ -366,6 +366,65 @@ juce::Vector3D<float> ViewportComponent::SpawnPosition(float distance) const {
     return lastCameraPosition_ + lastCameraForward_ * distance;
 }
 
+bool ViewportComponent::SetRuntimeTexturePixels(const std::string& name, int width, int height, const std::vector<float>& linearRgba,
+                                                bool data, std::string& error)
+{
+    if (!material::IsValidRuntimeTextureName(name)) { error = "\"" + name + "\" is not a valid runtime texture name (1 to 64 letters, digits, '-', '_' or '.')."; return false; }
+    if (!runtimeTextures_)
+        runtimeTextures_ = std::make_unique<render::RuntimeTextureService>([this](const std::string& n, int w, int h, std::vector<std::uint8_t> rgba) {
+            const bool set = assetCatalog_.SetRuntimeTexture(n, w, h, std::move(rgba));
+            if (set) MarkFrameSnapshotDirty();
+            return set;
+        });
+    return runtimeTextures_->Pixels(name, width, height, linearRgba, data, error);
+}
+
+bool ViewportComponent::RequestRuntimeTexture(const std::string& name, render::TextureGraphRequest request, std::string& error)
+{
+    if (!material::IsValidRuntimeTextureName(name)) { error = "\"" + name + "\" is not a valid runtime texture name (1 to 64 letters, digits, '-', '_' or '.')."; return false; }
+    const auto resources = packageResources_ ? packageResources_
+                         : lastProjectSession_ != nullptr ? assets::ProjectResources(*lastProjectSession_) : assets::GameResources{};
+    if (!resources) { error = "This view has no game content yet, so it has no Image Graph to evaluate."; return false; }
+    if (!runtimeTextures_) { std::string ignored; SetRuntimeTexturePixels(name, 1, 1, { 1.0f, 1.0f, 1.0f, 1.0f }, false, ignored); }
+    assetCatalog_.RuntimeTexture(name);   // listed (and sampled as white) from the request on, failed or not
+    runtimeTextures_->Request(name, resources, std::move(request));
+    return true;
+}
+
+std::int64_t ViewportComponent::RuntimeTextureGenerated(const std::string& name) const
+{
+    if (!runtimeTextures_) return 0;
+    const auto statuses = runtimeTextures_->Statuses();
+    const auto found = statuses.find(name);
+    if (found == statuses.end()) return 0;
+    return found->second.state == "failed" ? -1 : found->second.generated;
+}
+
+juce::var ViewportComponent::DescribeRuntimeTextures() const
+{
+    juce::Array<juce::var> list;
+    const auto statuses = runtimeTextures_ ? runtimeTextures_->Statuses() : std::map<std::string, render::RuntimeTextureService::Status>{};
+    for (const auto& info : assetCatalog_.RuntimeTextures()) {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("name", juce::String(info.name));
+        entry->setProperty("reference", "runtime:" + juce::String(info.name));
+        entry->setProperty("width", info.width);
+        entry->setProperty("height", info.height);
+        entry->setProperty("revision", static_cast<juce::int64>(info.revision));
+        if (const auto found = statuses.find(info.name); found != statuses.end()) {
+            entry->setProperty("source", juce::String(found->second.source));
+            entry->setProperty("state", juce::String(found->second.state));
+            entry->setProperty("generated", found->second.generated);
+            entry->setProperty("milliseconds", found->second.milliseconds);
+            if (!found->second.error.empty()) entry->setProperty("error", juce::String(found->second.error));
+        } else {
+            entry->setProperty("state", "unmade");   // sampled somewhere, never generated: plain white
+        }
+        list.add(juce::var(entry));
+    }
+    return list;
+}
+
 void ViewportComponent::UsePackageAssets(assets::GameResources resources,juce::File cacheDirectory)
 {
     packageResources_=std::move(resources);
@@ -608,6 +667,7 @@ void ViewportComponent::resolveParticleAssets(const assets::GameResources& resou
             if (decal.texture.isNotEmpty()) references.insert(decal.texture);
     }
     for (const auto& reference : references) {
+        if (!material::RuntimeTextureName(reference.toStdString()).empty()) continue;   // the game makes it; nothing to read
         {
             const std::lock_guard<std::mutex> lock(particleAssetMutex_);
             particleAssetsTried_.insert("texture:" + reference);
@@ -1737,7 +1797,9 @@ void ViewportComponent::PublishFrameSnapshot() {
         emitter.settings.pendingBurst = 0;
         emitter.settings.pendingSpawns.clear();
         bool missing = false;
-        if (source.texture.isNotEmpty()) {
+        if (const auto runtimeName = material::RuntimeTextureName(source.texture.toStdString()); !runtimeName.empty()) {
+            emitter.texture = assetCatalog_.RuntimeTexture(runtimeName).get();
+        } else if (source.texture.isNotEmpty()) {
             const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
             if (const auto found = particleTextures_.find(source.texture); found != particleTextures_.end()) emitter.texture = found->second.get();
             else missing = missing || !particleAssetsTried_.contains("texture:" + source.texture);
@@ -1767,6 +1829,8 @@ void ViewportComponent::PublishFrameSnapshot() {
     // A decal's texture by asset reference; an unknown one queues the asset resolution (and draws untextured until then).
     const auto decalTexture = [this](const juce::String& reference) -> const gl::Texture2D* {
         if (reference.isEmpty()) return nullptr;
+        if (const auto runtimeName = material::RuntimeTextureName(reference.toStdString()); !runtimeName.empty())
+            return assetCatalog_.RuntimeTexture(runtimeName).get();
         const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
         if (const auto found = particleTextures_.find(reference); found != particleTextures_.end()) return found->second.get();
         if (!particleAssetsTried_.contains("texture:" + reference) && !particleResolveQueued_
