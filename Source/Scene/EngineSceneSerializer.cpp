@@ -126,6 +126,25 @@ void VisitAudioZoneFields(AudioZone& z, Visitor&& visit)
     visit.integer("priority", z.priority);
 }
 
+template <typename Visitor>
+void VisitVegetationFields(Vegetation& v, Visitor&& visit)
+{
+    visit.text("model", v.model);
+    visit.text("farModel", v.farModel);
+    visit.vector("size", v.size);
+    visit.integer("count", v.count);
+    visit.integer("seed", v.seed);
+    visit.number("minScale", v.minScale);
+    visit.number("maxScale", v.maxScale);
+    visit.flag("randomYaw", v.randomYaw);
+    visit.number("lodDistance", v.lodDistance);
+    visit.number("maxDistance", v.maxDistance);
+    visit.number("windStrength", v.windStrength);
+    visit.number("windSpeed", v.windSpeed);
+    visit.number("windDirection", v.windDirection);
+    visit.flag("castShadows", v.castShadows);
+}
+
 struct ParticleFieldWriter {
     juce::ValueTree& node;
     void flag(const char* n, bool v) { node.setProperty(n, v, nullptr); }
@@ -349,6 +368,12 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         AudioZone zone;
         VisitAudioZoneFields(zone, ParticleFieldReader{ zoneNode });
         reg.emplace<AudioZone>(entity, std::move(zone));
+    }
+    if (const auto vegetationNode = entityNode.getChildWithName("Vegetation"); vegetationNode.isValid())
+    {
+        Vegetation vegetation;
+        VisitVegetationFields(vegetation, ParticleFieldReader{ vegetationNode });
+        reg.emplace<Vegetation>(entity, std::move(vegetation));
     }
 
     if (const auto spawnerNode = entityNode.getChildWithName("Spawner"); spawnerNode.isValid())
@@ -693,6 +718,13 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         entityNode.addChild(zoneNode, -1, nullptr);
     }
 
+    if (auto* vegetation = reg.try_get<Vegetation>(entity))
+    {
+        juce::ValueTree vegetationNode("Vegetation");
+        VisitVegetationFields(*vegetation, ParticleFieldWriter{ vegetationNode });
+        entityNode.addChild(vegetationNode, -1, nullptr);
+    }
+
     if (auto* spawner = reg.try_get<Spawner>(entity))
     {
         juce::ValueTree spawnerNode("Spawner");
@@ -854,7 +886,7 @@ bool EngineSceneSerializer::applyEntity(entt::registry& reg, entt::entity entity
         old != nullptr && (old->assetId != meshAssetId || old->versionId != entityNode.getProperty("meshAssetVersionId").toString()))
         reg.remove<MeshRenderer>(entity);
     reg.remove<GeneratedSurface, GeneratedCollider, RuntimeCreated, ReconstructibleGeometry, Name, InstanceId, Folder, SceneFlags, Transform, MeshAssetReference,
-               engine::Tint, LightSource, ParticleEmitter, Decal, ImpactResponse, AudioEmitter, AudioZone, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
+               engine::Tint, LightSource, ParticleEmitter, Decal, ImpactResponse, AudioEmitter, AudioZone, Vegetation, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
     reg.remove<physics::RigidBodyComponent, physics::ColliderComponent, physics::AttachedComponent, physics::JointComponent,
                BehaviorAttachments, ObjectState, Parent>(entity);
     ApplyContent(reg, entity, entityNode, prepared);

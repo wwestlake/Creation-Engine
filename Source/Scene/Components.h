@@ -311,6 +311,26 @@ struct AudioZone {
     int priority = 0;
 };
 
+// Vegetation and scatter: many copies of a template object (an entity, usually hidden, with its child meshes: trunk and
+// leaves, a tuft of grass, a rock) spread over the area around this entity, drawn instanced, swaying in the wind, thinned and
+// swapped for a simpler far model with distance. The copies stand on this entity's own plane (y = 0 of its space).
+// Presentation only: no collision, nothing on the server; every client scatters the same copies from the seed.
+struct Vegetation {
+    juce::String model;               // template entity, by name or instance id
+    juce::String farModel;            // drawn beyond lodDistance instead of model; empty = model all the way
+    engine::Vec3 size{ 20.0f, 0.0f, 20.0f };   // area (x, z) centred on the entity, in its space
+    int count = 200;                  // copies (up to 20000)
+    int seed = 1;
+    float minScale = 0.8f, maxScale = 1.2f;
+    bool randomYaw = true;
+    float lodDistance = 30.0f;        // full density, near model, within this distance of the camera
+    float maxDistance = 80.0f;        // thinned evenly to none between lodDistance and here
+    float windStrength = 0.15f;       // metres of sway at the top of the model
+    float windSpeed = 1.5f;           // radians per second
+    float windDirection = 0.0f;       // degrees about up, 0 = +x
+    bool castShadows = true;
+};
+
 struct Spawner {
     juce::String spawnId;
     bool enabled = true;
