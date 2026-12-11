@@ -47,6 +47,7 @@ constexpr Command commands[] = {
     {"game.client.inspect", Access::read, RuntimeAction::clientInspect},
     {"game.client.input", Access::control, RuntimeAction::clientInput},
     {"game.client.capture", Access::control, RuntimeAction::clientCapture},
+    {"game.client.audio.capture", Access::control, RuntimeAction::clientAudioCapture},
     {"persistence.info", Access::read, PersistenceAction::info},
     {"persistence.snapshot.open", Access::read, PersistenceAction::open},
     {"persistence.snapshot.inspect", Access::read, PersistenceAction::inspect},
@@ -212,6 +213,8 @@ Value Parameters(const Command& command, const Settings& settings)
     }
     if (command.action == Action{RuntimeAction::clientOpen})
         return Struct({{"vr", Type("boolean")}}, {});
+    if (command.action == Action{RuntimeAction::clientAudioCapture})
+        return Struct({{"seconds", Type("number")}}, {"seconds"});
     if (command.action == Action{RuntimeAction::clientInput})
         return Struct({{"actions", Object({{"type", "object"}, {"properties", Object()}, {"required", Array()},
                                            {"additionalProperties", true}})},

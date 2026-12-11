@@ -161,7 +161,7 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | scene.assets | Read | Optional kind (render, objectDefinition) and search. Placeable assets with ids and versions. |
 | scene.entities | Read | Optional name (substring) and under (an entity: its subtree). Entity summaries. |
 | scene.entity.get | Read | entity. The entity in full. |
-| scene.entity.create | Control | kind (empty, folder, spawner, playerStart, cameraMarker, triggerVolume, waypoint, audioEmitter, pointLight, spotLight, particleEmitter, decal, impactResponse), optional name, parent, position, rotationDegrees, scale. |
+| scene.entity.create | Control | kind (empty, folder, spawner, playerStart, cameraMarker, triggerVolume, waypoint, audioEmitter, pointLight, spotLight, particleEmitter, decal, impactResponse, audioZone), optional name, parent, position, rotationDegrees, scale. |
 | scene.entity.instantiate | Control | asset (render asset id or object definition id), optional version and the placement fields. Places it through its object definition, as a viewport drop does. |
 | scene.entity.duplicate | Control | entity. Copies it and its descendants with fresh instance and spawn ids; joints and attachments inside the copy follow it. |
 | scene.entity.remove | Control | entity. Removes it and its descendants, as Delete does. |
@@ -188,6 +188,7 @@ operator's mouse or keyboard, so a change can be checked in the running game whi
 | `game.client.inspect` | read | | The newest client's diagnostics plus `phase`, `camera` (`position`, `forward`, `mode`) and `player` (`handle`, `position`, `yaw`). |
 | `game.client.input` | control | `actions` (`{name: perMille}`), `lookX`, `lookY` | Holds the named input actions until the next call that sends `actions` (`{}` releases all); adds mouse-look counts. Works without the window having the keyboard. |
 | `game.client.capture` | control | | Writes the next drawn frame of the newest client to `logs/captures/*.png` beside the executable and returns its `path` (the file appears when the frame is drawn). |
+| `game.client.audio.capture` | control | `seconds` (0.1..30) | Records the next `seconds` of the newest client's sound mix to `logs/captures/client-N-audio-*.wav` and returns its `path` (the file appears when complete). Needs an open sound device. See [AUDIO.md](AUDIO.md). |
 
 With `DJEHUTI_DEV_VR_FIXTURE=1`, **Run in VR** uses the simulated headset for the authored game too, and `vr.input` drives it.
 

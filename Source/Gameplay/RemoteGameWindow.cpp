@@ -209,7 +209,10 @@ private:
             if (deployment_ || project_.isValid()) viewport_.ResolveProjectAssets(project_, suite_);
             interactions_.select(entt::null);
             installed_ = client_.Baseline();
-            presentation_.Baseline(static_cast<std::int64_t>(client_.Tick()));
+            // Keyframes of the same scene arrive every few seconds: they rebuild the world but must not cut the sound.
+            const bool sceneChanged = client_.Scene() != installedScene_;
+            installedScene_ = client_.Scene();
+            presentation_.Baseline(static_cast<std::int64_t>(client_.Tick()), sceneChanged);
         }
 
         const auto poses = client_.InterpolatedPoses();
@@ -302,6 +305,7 @@ private:
     developer::RuntimeCommands developerCommands_{developerOperations()};
     std::unique_ptr<developer::DeveloperApi> developerApi_;
     std::int64_t installed_ = 0;
+    juce::String installedScene_;   // the scene of the installed baseline (a new one stops every sound)
 };
 
 class Window final : public juce::DocumentWindow {

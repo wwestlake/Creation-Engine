@@ -35,6 +35,7 @@ private:
     juce::TextButton particleEmitter_{ "Particle Emitter" };
     juce::TextButton decal_{ "Decal" };
     juce::TextButton impactResponse_{ "Impact Response" };
+    juce::TextButton audioZone_{ "Audio Zone" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(SceneBuiltinsPanel)
 };

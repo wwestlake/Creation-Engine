@@ -10,7 +10,7 @@ inline constexpr int maxStepTicks = 120;
 enum class Phase { stopped, running, paused };
 enum class Source { authored, fixture };
 enum class RuntimeAction { inspect, start, pause, step, resume, stop, uiInspect, uiInput, vrInspect, vrInput,
-    clientOpen, clientClose, clientInspect, clientInput, clientCapture };
+    clientOpen, clientClose, clientInspect, clientInput, clientCapture, clientAudioCapture };
 
 struct RuntimeOperations {
     std::function<Phase()> phase;
@@ -34,6 +34,8 @@ struct RuntimeOperations {
     std::function<Value()> inspectClient;
     std::function<bool(const Value&)> injectClient;
     std::function<Value()> captureClient;
+    // audio.capture records the next {seconds} (0.1..30) of the newest client's sound mix to logs/captures/*.wav.
+    std::function<Value(const Value&)> captureClientAudio;
 };
 
 // Owned by the host's Engine thread. The editor transport buttons and the

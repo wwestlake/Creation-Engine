@@ -1320,6 +1320,10 @@ ce::developer::RuntimeOperations MainComponent::RuntimeOperations()
         [this] {
             if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
             return gameClients_.back()->Content().Capture();
+        },
+        [this](const ce::developer::Value& arguments) {
+            if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
+            return gameClients_.back()->Content().CaptureAudio(static_cast<double>(Get(arguments, "seconds")));
         }
     };
 }
@@ -1881,6 +1885,12 @@ entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::eng
             markerScale = 0.15f;
             tint.color = { 1.0f, 0.5f, 0.2f };
             break;
+        case ce::scene::BuiltInKind::audioZone:
+            // The zone's box is its own size field; the marker only shows where its centre is.
+            name = "Audio Zone";
+            markerScale = 0.3f;
+            tint.color = { 0.3f, 0.6f, 1.0f };
+            break;
         case ce::scene::BuiltInKind::impactResponse:
             // A table entry, not a thing in the world: no marker.
             name = "Impact Response";
@@ -1938,6 +1948,10 @@ entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::eng
             registry.emplace<ce::scene::Decal>(entity);
         if (kind == ce::scene::BuiltInKind::impactResponse)
             registry.emplace<ce::scene::ImpactResponse>(entity);
+        if (kind == ce::scene::BuiltInKind::audioEmitter)
+            registry.emplace<ce::scene::AudioEmitter>(entity);
+        if (kind == ce::scene::BuiltInKind::audioZone)
+            registry.emplace<ce::scene::AudioZone>(entity);
     }
     return entity;
 }

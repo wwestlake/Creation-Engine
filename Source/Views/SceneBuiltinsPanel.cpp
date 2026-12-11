@@ -21,7 +21,7 @@ SceneBuiltinsPanel::SceneBuiltinsPanel()
     addTile(waypoint_, scene::BuiltInKind::waypoint,
             "Creates an authored waypoint marker.");
     addTile(audioEmitter_, scene::BuiltInKind::audioEmitter,
-            "Creates an authored audio-emitter marker.");
+            "Creates an audio emitter: plays a sound from where it stands (or everywhere, for music) on every player's client.");
     addTile(pointLight_, scene::BuiltInKind::pointLight,
             "Creates a point light: shines every way, fades to nothing at its range.");
     addTile(spotLight_, scene::BuiltInKind::spotLight,
@@ -32,6 +32,8 @@ SceneBuiltinsPanel::SceneBuiltinsPanel()
             "Creates a decal: an image projected down its -Y onto the surfaces in its box (stains, scorch marks, signs, markings).");
     addTile(impactResponse_, scene::BuiltInKind::impactResponse,
             "Creates an impact response: what happens (particles, mark, sound, haptics) when something hits a surface of one physical material.");
+    addTile(audioZone_, scene::BuiltInKind::audioZone,
+            "Creates an audio zone: a room or space with its own reverb; sounds through its walls are quieter and muffled.");
 }
 
 void SceneBuiltinsPanel::addTile(juce::TextButton& button, scene::BuiltInKind kind, const juce::String& tooltip)
@@ -74,5 +76,7 @@ void SceneBuiltinsPanel::resized()
     decal_.setBounds(area.removeFromTop(rowHeight));
     area.removeFromTop(4);
     impactResponse_.setBounds(area.removeFromTop(rowHeight));
+    area.removeFromTop(4);
+    audioZone_.setBounds(area.removeFromTop(rowHeight));
 }
 } // namespace ce::views

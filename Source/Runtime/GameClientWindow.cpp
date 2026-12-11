@@ -6,6 +6,7 @@
 #include <creation/ui/CreationSuiteLogos.h>
 #endif
 #include <juce_cryptography/juce_cryptography.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 
 #include "Character/CharacterMotion.h"
 #include "Character/CharacterSpawn.h"
@@ -678,5 +679,39 @@ juce::var GameClientContent::Capture()
         partial.moveFileTo(file);
     });
     return developer::Object({ { "path", file.getFullPathName() } });
+}
+
+juce::var GameClientContent::CaptureAudio(double seconds)
+{
+    if (!(seconds >= 0.1 && seconds <= 30.0)) developer::Reject("invalid_argument", "seconds must be 0.1 to 30.", 400);
+    if (!audioOutput_.IsOpen()) developer::Reject("no_audio", "This client has no open sound device (nothing has played yet, or the machine has none).", 409);
+    auto& mixer = presentation_.Mixer();
+    if (mixer.Capturing()) developer::Reject("busy", "An audio capture is already running.", 409);
+    const auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("logs").getChildFile("captures");
+    folder.createDirectory();
+    const auto file = folder.getChildFile("client-" + juce::String(clientNumber_) + "-audio-"
+        + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + ".wav");
+    mixer.StartCapture(static_cast<float>(seconds));
+    // Collected on the message thread once the device has played that long; the file appears when it is complete.
+    const auto deadline = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(seconds * 1000.0) + 5000u;
+    std::shared_ptr<std::function<void()>> poll = std::make_shared<std::function<void()>>();
+    *poll = [safe = juce::Component::SafePointer<GameClientContent>(this), file, deadline, poll]() {
+        if (safe == nullptr) return;
+        juce::AudioBuffer<float> audio;
+        double rate = 0.0;
+        if (safe->presentation_.Mixer().TakeCapture(audio, rate)) {
+            const auto partial = file.withFileExtension(".partial");
+            {
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(new juce::FileOutputStream(partial), rate, 2, 16, {}, 0));
+                if (writer != nullptr) writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples());
+            }
+            partial.moveFileTo(file);
+            return;
+        }
+        if (juce::Time::getMillisecondCounter() < deadline) juce::Timer::callAfterDelay(100, [poll] { (*poll)(); });
+    };
+    juce::Timer::callAfterDelay(100, [poll] { (*poll)(); });
+    return developer::Object({ { "path", file.getFullPathName() }, { "seconds", seconds } });
 }
 }

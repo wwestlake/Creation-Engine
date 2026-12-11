@@ -94,6 +94,38 @@ void VisitImpactResponseFields(ImpactResponse& r, Visitor&& visit)
     visit.number("hapticSeconds", r.hapticSeconds);
 }
 
+template <typename Visitor>
+void VisitAudioEmitterFields(AudioEmitter& e, Visitor&& visit)
+{
+    visit.text("clip", e.clip);
+    visit.flag("playing", e.playing);
+    visit.flag("loop", e.loop);
+    visit.flag("spatial", e.spatial);
+    visit.integer("bus", e.bus);
+    visit.number("volume", e.volume);
+    visit.number("pitch", e.pitch);
+    visit.number("minDistance", e.minDistance);
+    visit.number("maxDistance", e.maxDistance);
+    visit.number("lowpass", e.lowpass);
+    visit.number("highpass", e.highpass);
+    visit.number("reverb", e.reverb);
+    visit.number("doppler", e.doppler);
+    visit.number("fadeIn", e.fadeIn);
+}
+
+template <typename Visitor>
+void VisitAudioZoneFields(AudioZone& z, Visitor&& visit)
+{
+    visit.vector("size", z.size);
+    visit.number("roomSize", z.roomSize);
+    visit.number("damping", z.damping);
+    visit.number("wet", z.wet);
+    visit.number("width", z.width);
+    visit.number("exteriorVolume", z.exteriorVolume);
+    visit.number("exteriorLowpass", z.exteriorLowpass);
+    visit.integer("priority", z.priority);
+}
+
 struct ParticleFieldWriter {
     juce::ValueTree& node;
     void flag(const char* n, bool v) { node.setProperty(n, v, nullptr); }
@@ -305,6 +337,18 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         ImpactResponse response;
         VisitImpactResponseFields(response, ParticleFieldReader{ responseNode });
         reg.emplace<ImpactResponse>(entity, std::move(response));
+    }
+    if (const auto emitterNode = entityNode.getChildWithName("AudioEmitter"); emitterNode.isValid())
+    {
+        AudioEmitter emitter;
+        VisitAudioEmitterFields(emitter, ParticleFieldReader{ emitterNode });
+        reg.emplace<AudioEmitter>(entity, std::move(emitter));
+    }
+    if (const auto zoneNode = entityNode.getChildWithName("AudioZone"); zoneNode.isValid())
+    {
+        AudioZone zone;
+        VisitAudioZoneFields(zone, ParticleFieldReader{ zoneNode });
+        reg.emplace<AudioZone>(entity, std::move(zone));
     }
 
     if (const auto spawnerNode = entityNode.getChildWithName("Spawner"); spawnerNode.isValid())
@@ -635,6 +679,20 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         entityNode.addChild(responseNode, -1, nullptr);
     }
 
+    if (auto* emitter = reg.try_get<AudioEmitter>(entity))
+    {
+        juce::ValueTree emitterNode("AudioEmitter");
+        VisitAudioEmitterFields(*emitter, ParticleFieldWriter{ emitterNode });
+        entityNode.addChild(emitterNode, -1, nullptr);
+    }
+
+    if (auto* zone = reg.try_get<AudioZone>(entity))
+    {
+        juce::ValueTree zoneNode("AudioZone");
+        VisitAudioZoneFields(*zone, ParticleFieldWriter{ zoneNode });
+        entityNode.addChild(zoneNode, -1, nullptr);
+    }
+
     if (auto* spawner = reg.try_get<Spawner>(entity))
     {
         juce::ValueTree spawnerNode("Spawner");
@@ -796,7 +854,7 @@ bool EngineSceneSerializer::applyEntity(entt::registry& reg, entt::entity entity
         old != nullptr && (old->assetId != meshAssetId || old->versionId != entityNode.getProperty("meshAssetVersionId").toString()))
         reg.remove<MeshRenderer>(entity);
     reg.remove<GeneratedSurface, GeneratedCollider, RuntimeCreated, ReconstructibleGeometry, Name, InstanceId, Folder, SceneFlags, Transform, MeshAssetReference,
-               engine::Tint, LightSource, ParticleEmitter, Decal, ImpactResponse, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
+               engine::Tint, LightSource, ParticleEmitter, Decal, ImpactResponse, AudioEmitter, AudioZone, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
     reg.remove<physics::RigidBodyComponent, physics::ColliderComponent, physics::AttachedComponent, physics::JointComponent,
                BehaviorAttachments, ObjectState, Parent>(entity);
     ApplyContent(reg, entity, entityNode, prepared);

@@ -32,6 +32,9 @@ Value RuntimeCommands::Client(RuntimeAction action, const Value& arguments) cons
     case RuntimeAction::clientInspect: return operations_.inspectClient();
     case RuntimeAction::clientInput: return Object({{"handled",operations_.injectClient(arguments)}});
     case RuntimeAction::clientCapture: return operations_.captureClient();
+    case RuntimeAction::clientAudioCapture:
+        if (!operations_.captureClientAudio) Reject("unsupported","This runtime cannot record client audio.",409);
+        return operations_.captureClientAudio(arguments);
     default: Reject("unsupported","Not a game client command.",400);
     }
     return {};
