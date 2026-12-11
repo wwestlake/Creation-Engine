@@ -54,6 +54,8 @@ public:
     bool InjectDesktop(const juce::var& command);
     juce::var InspectClient() const;
     juce::var Capture();
+    // Records the next `seconds` of this client's sound mix to logs/captures/client-N-audio-*.wav (written once complete).
+    juce::var CaptureAudio(double seconds);
     void resized() override;
     void paint(juce::Graphics& g) override;
 

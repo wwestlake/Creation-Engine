@@ -389,7 +389,7 @@ add_test(NAME creation_engine_environment COMMAND CreationEngineEnvironmentSmoke
 
 add_executable(CreationEngineRuntimeAudioSmoke tests/RuntimeAudioSmoke.cpp Source/Audio/RuntimeMixer.cpp)
 target_include_directories(CreationEngineRuntimeAudioSmoke PRIVATE Source)
-target_link_libraries(CreationEngineRuntimeAudioSmoke PRIVATE juce::juce_audio_basics juce::juce_audio_formats)
+target_link_libraries(CreationEngineRuntimeAudioSmoke PRIVATE juce::juce_audio_basics juce::juce_audio_formats ZLIB::ZLIB)
 add_test(NAME creation_engine_runtime_audio COMMAND CreationEngineRuntimeAudioSmoke)
 
 add_executable(CreationEngineSequenceSmoke tests/SequenceSmoke.cpp Source/Cinematics/Sequence.cpp)

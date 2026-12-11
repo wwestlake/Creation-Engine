@@ -40,7 +40,9 @@ public:
     [[nodiscard]] bool Active() const noexcept { return active_; }
 
     // The world was replaced by a fresh baseline: forget local decor (it went with the old world) and tell the plugins.
-    void Baseline(std::int64_t tick);
+    // `sceneChanged` false is a resynchronisation of the same scene (a remote client's periodic keyframe): sounds carry on
+    // (scene emitters are matched again by instance id, plugin voices keep their handles). True stops every sound.
+    void Baseline(std::int64_t tick, bool sceneChanged = true);
     // Once per presented frame, with the replicated application values and this player's own position (client frame).
     void Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition);
     // Transient events the server sent this player, oldest first: each runs every plugin's on_client_event(sequence) hook,
@@ -66,7 +68,8 @@ public:
     [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
     // The runtime audio this client's plugins drive. The window plays it through a device; a test renders it directly.
     [[nodiscard]] audio::RuntimeMixer& Mixer() noexcept { return mixer_; }
-    // Where the player hears from (the camera), once per frame.
+    // Where the player hears from (the camera), once per frame. Also plays the scene's Audio Emitters and applies its Audio
+    // Zones (the listener's reverb, sounds muffled through walls), with or without client plugins.
     void Listener(engine::Vec3 position, engine::Vec3 forward);
     // Where a playing cinematic sequence puts the camera: called each frame with (position, forward, true) while a sequence has an
     // active camera, and once with active=false when it lets go. The sequence directs presentation only; the server stays authoritative.
@@ -110,6 +113,11 @@ private:
     std::function<bool(int, float, float)> hapticSink_;
     std::int64_t impactsHandled_ = 0, impactSounds_ = 0, marksHandled_ = 0, hapticEvents_ = 0, hapticsPlayed_ = 0;
     std::int64_t PlayClip(const std::string& clip, float x, float y, float z);
+    void SceneAudio(engine::Vec3 listener);
+    struct EmitterVoice { std::int64_t voice = -1; std::string clip; bool ended = false, failed = false; bool seen = false; };
+    std::unordered_map<std::string, EmitterVoice> emitterVoices_;   // scene emitter (instance id) -> its voice
+    std::string listenerZone_;
+    int zonedVoices_ = 0;
     bool Haptic(int hand, float amplitude, float seconds);
     bool active_ = false;
     const TransientEvent* currentEvent_ = nullptr;

@@ -159,7 +159,8 @@ enum class BuiltInKind : std::uint8_t {
     spotLight,
     particleEmitter,
     decal,
-    impactResponse
+    impactResponse,
+    audioZone
 };
 
 struct SceneBuiltIn {
@@ -272,6 +273,42 @@ struct ImpactResponse {
     float volume = 1.0f;              // at four times minSpeed (scaled down with speed)
     float hapticAmplitude = 0.6f;     // 0..1 at four times minSpeed; 0 = no pulse
     float hapticSeconds = 0.06f;
+};
+
+// An audio emitter: plays a clip from the entity on every game client, from the start of the game (or once a plugin sets
+// playing). Spatial emitters are heard from where the entity is (and move with it, with Doppler); a non-spatial one is heard
+// the same everywhere, which is how background music plays. A clip longer than 20 seconds is streamed, not decoded whole.
+// Emitters are presentation: the server never plays sound.
+struct AudioEmitter {
+    juce::String clip;                // audio asset id (asset:<id>) or a file name in the game's audio/ folder
+    bool playing = true;
+    bool loop = true;
+    bool spatial = true;
+    int bus = 2;                      // 0 sfx, 1 music, 2 ambient, 3 ui
+    float volume = 1.0f;
+    float pitch = 1.0f;
+    float minDistance = 1.0f;         // full volume inside this distance
+    float maxDistance = 40.0f;        // silent beyond it
+    float lowpass = 20000.0f;         // Hz; 20000 is open
+    float highpass = 10.0f;           // Hz; 10 is open
+    float reverb = -1.0f;             // send to the listener's space 0..1; -1 = default (spatial sfx and ambient send fully)
+    float doppler = 1.0f;             // 0 turns Doppler off
+    float fadeIn = 0.0f;              // seconds
+};
+
+// An audio zone: one acoustic space, a box `size` metres across centred on the entity (axis-aligned; rotation is ignored).
+// While the listener is inside, the space's reverb is heard; sounds on the other side of its walls (a listener inside and a
+// sound outside, or the other way round) are turned down to exteriorVolume and muffled to exteriorLowpass. Overlapping
+// zones: the higher priority wins, then the smaller. Outside every zone there is no reverb.
+struct AudioZone {
+    engine::Vec3 size{ 10.0f, 4.0f, 10.0f };
+    float roomSize = 0.5f;            // 0..1
+    float damping = 0.5f;             // 0..1: high frequencies die away faster
+    float wet = 0.3f;                 // 0..1 reverb level
+    float width = 1.0f;               // 0..1 stereo width of the reverb
+    float exteriorVolume = 0.35f;     // 0..1
+    float exteriorLowpass = 1000.0f;  // Hz
+    int priority = 0;
 };
 
 struct Spawner {

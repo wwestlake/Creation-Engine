@@ -27,6 +27,7 @@ void RuntimeAudioOutput::Close()
 void RuntimeAudioOutput::audioDeviceAboutToStart(juce::AudioIODevice* device)
 {
     sampleRate_ = device->getCurrentSampleRate();
+    mixer_.SetDeviceRate(sampleRate_);   // streamed voices started from now on are prepared for this rate
     scratch_.setSize(2, std::max(512, device->getCurrentBufferSizeSamples() * 2));
 }
 

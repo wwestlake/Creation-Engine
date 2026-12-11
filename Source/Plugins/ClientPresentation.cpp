@@ -3,6 +3,7 @@
 #include "Steam/SteamBridgeImpl.h"
 #include "Steam/SteamConfig.h"
 #include "Scene/Components.h"
+#include "Scene/TransformHierarchy.h"
 
 #include <juce_events/juce_events.h>
 
@@ -307,6 +308,7 @@ void ClientPresentation::Stop()
     }
     decor_.clear();
     mixer_.StopAll();
+    emitterVoices_.clear();
     if (sequence_) sequence_->Stop();
     sequence_.reset();
     sequenceEvents_.clear();
@@ -317,11 +319,14 @@ void ClientPresentation::Stop()
     active_ = false;
 }
 
-void ClientPresentation::Baseline(std::int64_t tick)
+void ClientPresentation::Baseline(std::int64_t tick, bool sceneChanged)
 {
+    if (sceneChanged) {
+        mixer_.StopAll();
+        emitterVoices_.clear();
+    }
     if (!active_) return;
     decor_.clear(); // the replaced world took the old decor with it
-    mixer_.StopAll();
     if (sequence_) sequence_->Stop(); // its targets belonged to the replaced world
     host_.pluginEvent("on_client_baseline", tick);
     mixer_.Release();
@@ -509,6 +514,119 @@ bool ClientPresentation::PlaySequence(const std::string& name, std::int64_t poli
 void ClientPresentation::Listener(engine::Vec3 position, engine::Vec3 forward)
 {
     mixer_.SetListener(position.x, position.y, position.z, forward.x, forward.y, forward.z);
+    SceneAudio(position);
+    mixer_.Release();
+}
+
+void ClientPresentation::SceneAudio(engine::Vec3 listener)
+{
+    struct ZoneAt { std::string key; engine::Vec3 centre; scene::AudioZone zone; };
+    struct EmitterAt { std::string key; engine::Vec3 position; scene::AudioEmitter emitter; };
+    std::vector<ZoneAt> zones;
+    std::vector<EmitterAt> emitters;
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        const auto& registry = world_.Registry();
+        const auto key = [&registry](entt::entity entity) {
+            if (const auto* id = registry.try_get<const scene::InstanceId>(entity); id && id->value.isNotEmpty()) return id->value.toStdString();
+            return "entity:" + std::to_string(static_cast<std::uint32_t>(entity));
+        };
+        const auto where = [&registry](entt::entity entity) {
+            const auto m = scene::WorldModelMatrix(registry, entity);
+            return engine::Vec3{m.mat[12], m.mat[13], m.mat[14]};
+        };
+        const auto visible = [&registry](entt::entity entity) {
+            const auto* flags = registry.try_get<const scene::SceneFlags>(entity);
+            return flags == nullptr || flags->visible;
+        };
+        for (const auto [entity, zone] : registry.view<const scene::AudioZone>().each())
+            if (visible(entity)) zones.push_back({key(entity), where(entity), zone});
+        for (const auto [entity, emitter] : registry.view<const scene::AudioEmitter>().each())
+            if (visible(entity)) emitters.push_back({key(entity), where(entity), emitter});
+    }
+
+    // The zone a point is in: the highest priority, then the smallest, of the boxes holding it.
+    const auto zoneOf = [&zones](engine::Vec3 p) -> const ZoneAt* {
+        const ZoneAt* best = nullptr;
+        float bestVolume = 0.0f;
+        for (const auto& z : zones) {
+            const auto& s = z.zone.size;
+            if (std::abs(p.x - z.centre.x) > s.x * 0.5f || std::abs(p.y - z.centre.y) > s.y * 0.5f || std::abs(p.z - z.centre.z) > s.z * 0.5f) continue;
+            const float volume = s.x * s.y * s.z;
+            if (best == nullptr || z.zone.priority > best->zone.priority || (z.zone.priority == best->zone.priority && volume < bestVolume)) {
+                best = &z;
+                bestVolume = volume;
+            }
+        }
+        return best;
+    };
+
+    // Scene emitters: start the ones not yet playing, follow the ones that are, stop the ones that went away.
+    for (auto& [key, state] : emitterVoices_) state.seen = false;
+    for (const auto& e : emitters) {
+        auto& state = emitterVoices_[e.key];
+        state.seen = true;
+        const auto clip = e.emitter.clip.toStdString();
+        if (state.clip != clip) {
+            if (state.voice > 0) mixer_.Stop(state.voice);
+            state = {};
+            state.seen = true;
+            state.clip = clip;
+        }
+        float l = 0, r = 0;
+        const bool alive = state.voice > 0 && mixer_.VoiceLevels(state.voice, l, r);
+        if (!e.emitter.playing || clip.empty()) {
+            if (alive) mixer_.Set(state.voice, "fade_out", 0.25);
+            state.voice = -1;
+            state.ended = false;   // playing again later starts it from the beginning
+            continue;
+        }
+        if (!alive) {
+            if (state.voice > 0 && !e.emitter.loop) state.ended = true;   // a one-shot emitter plays once
+            state.voice = -1;
+            if (state.ended || state.failed) continue;
+            state.voice = PlayClip(clip, e.position.x, e.position.y, e.position.z);
+            if (state.voice < 0) { state.failed = true; continue; }   // not audio, or not found: not retried every frame
+            const auto& a = e.emitter;
+            mixer_.Set(state.voice, "loop", a.loop ? 1 : 0);
+            mixer_.Set(state.voice, "spatial", a.spatial ? 1 : 0);
+            mixer_.Set(state.voice, "bus", std::clamp(a.bus, 0, audio::RuntimeMixer::busCount - 1));
+            mixer_.Set(state.voice, "min_distance", a.minDistance);
+            mixer_.Set(state.voice, "max_distance", a.maxDistance);
+            if (a.reverb >= 0.0f) mixer_.Set(state.voice, "reverb", a.reverb);
+            mixer_.Set(state.voice, "doppler", a.doppler);
+            if (a.fadeIn > 0.0f) mixer_.Set(state.voice, "fade_in", a.fadeIn);
+        } else {
+            mixer_.Move(state.voice, e.position.x, e.position.y, e.position.z);
+        }
+        // Live settings follow the component (an edit, or a plugin changing it) every frame.
+        mixer_.Set(state.voice, "gain", e.emitter.volume);
+        mixer_.Set(state.voice, "pitch", e.emitter.pitch);
+        mixer_.Set(state.voice, "lowpass", e.emitter.lowpass);
+        mixer_.Set(state.voice, "highpass", e.emitter.highpass);
+    }
+    for (auto it = emitterVoices_.begin(); it != emitterVoices_.end();) {
+        if (it->second.seen) { ++it; continue; }
+        if (it->second.voice > 0) mixer_.Set(it->second.voice, "fade_out", 0.25);
+        it = emitterVoices_.erase(it);
+    }
+
+    // Zones: the listener's space sets the reverb; a voice on the other side of a zone's walls is muffled and quieter.
+    const auto* here = zoneOf(listener);
+    listenerZone_ = here != nullptr ? here->key : std::string();
+    if (here != nullptr) mixer_.SetReverb(here->zone.roomSize, here->zone.damping, here->zone.wet, here->zone.width);
+    else mixer_.SetReverb(0.0f, 0.0f, 0.0f, 1.0f);
+    zonedVoices_ = 0;
+    for (const auto& voice : mixer_.Voices()) {
+        float gain = 1.0f, lowpass = 20000.0f;
+        if (voice.spatial) {
+            const auto* there = zoneOf({voice.x, voice.y, voice.z});
+            if (here != nullptr && here != there) { gain *= here->zone.exteriorVolume; lowpass = std::min(lowpass, here->zone.exteriorLowpass); }
+            if (there != nullptr && there != here) { gain *= there->zone.exteriorVolume; lowpass = std::min(lowpass, there->zone.exteriorLowpass); }
+        }
+        if (gain < 1.0f || lowpass < 20000.0f) ++zonedVoices_;
+        mixer_.SetZone(voice.handle, gain, lowpass);
+    }
 }
 
 juce::var ClientPresentation::Inspect() const
@@ -540,6 +658,37 @@ juce::var ClientPresentation::Inspect() const
         seq->setProperty("camera", sequence_ ? juce::String(sequence_->ActiveCameraTarget()) : juce::String());
         seq->setProperty("pendingEvents", static_cast<int>(sequenceEvents_.size()));
         object->setProperty("sequence", juce::var(seq));
+    }
+    {
+        auto* audioState = new juce::DynamicObject();
+        const auto reverb = mixer_.Reverb();
+        audioState->setProperty("listenerZone", juce::String(listenerZone_));
+        audioState->setProperty("reverb", juce::Array<juce::var>{reverb.roomSize, reverb.damping, reverb.wet, reverb.width});
+        audioState->setProperty("emitters", static_cast<int>(emitterVoices_.size()));
+        audioState->setProperty("zonedVoices", zonedVoices_);
+        audioState->setProperty("peak", mixer_.LastPeak());
+        juce::Array<juce::var> list;
+        for (const auto& v : mixer_.Voices()) {
+            auto* item = new juce::DynamicObject();
+            item->setProperty("handle", static_cast<juce::int64>(v.handle));
+            item->setProperty("clip", juce::String(v.clip));
+            item->setProperty("position", juce::Array<juce::var>{v.x, v.y, v.z});
+            item->setProperty("bus", v.bus);
+            item->setProperty("level", v.level);
+            item->setProperty("gain", v.gain);
+            item->setProperty("fade", v.fade);
+            item->setProperty("occlusion", v.occlusion);
+            item->setProperty("doppler", v.doppler);
+            item->setProperty("lowpass", v.lowpass);
+            item->setProperty("highpass", v.highpass);
+            item->setProperty("reverbSend", v.reverb);
+            item->setProperty("spatial", v.spatial);
+            item->setProperty("loop", v.loop);
+            item->setProperty("streamed", v.streamed);
+            list.add(juce::var(item));
+        }
+        audioState->setProperty("voices", list);
+        object->setProperty("audio", juce::var(audioState));
     }
     auto* environment = new juce::DynamicObject();
     for (const auto& [key, value] : environment_) environment->setProperty(juce::Identifier(key.c_str()), value);
