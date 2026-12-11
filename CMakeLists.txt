@@ -390,7 +390,7 @@ add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp)
 target_include_directories(CreationEngineEnvironmentSmoke PRIVATE Source)
 add_test(NAME creation_engine_environment COMMAND CreationEngineEnvironmentSmoke)
 
-add_executable(CreationEngineRuntimeAudioSmoke tests/RuntimeAudioSmoke.cpp Source/Audio/RuntimeMixer.cpp)
+add_executable(CreationEngineRuntimeAudioSmoke tests/RuntimeAudioSmoke.cpp Source/Audio/RuntimeMixer.cpp Source/Audio/AcousticGeometry.cpp)
 target_include_directories(CreationEngineRuntimeAudioSmoke PRIVATE Source)
 target_link_libraries(CreationEngineRuntimeAudioSmoke PRIVATE juce::juce_audio_basics juce::juce_audio_formats ZLIB::ZLIB)
 add_test(NAME creation_engine_runtime_audio COMMAND CreationEngineRuntimeAudioSmoke)
@@ -624,6 +624,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Audio/AudioPreviewPlayer.cpp
     Source/Audio/RuntimeMixer.h
     Source/Audio/RuntimeMixer.cpp
+    Source/Audio/AcousticGeometry.h
+    Source/Audio/AcousticGeometry.cpp
     Source/Audio/RuntimeAudioOutput.h
     Source/Audio/RuntimeAudioOutput.cpp
     Source/Cinematics/Sequence.h
@@ -1106,6 +1108,7 @@ set(creation_engine_gameplay_sources
     Source/Plugins/GamePlugins.cpp
     Source/Plugins/ClientPresentation.cpp
     Source/Audio/RuntimeMixer.cpp
+    Source/Audio/AcousticGeometry.cpp
     Source/Cinematics/Sequence.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp

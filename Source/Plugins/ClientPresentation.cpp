@@ -4,6 +4,7 @@
 #include "Steam/SteamConfig.h"
 #include "Scene/Components.h"
 #include "Scene/TransformHierarchy.h"
+#include "Physics/PhysicsComponents.h"
 
 #include <juce_events/juce_events.h>
 
@@ -557,6 +558,19 @@ void ClientPresentation::SceneAudio(engine::Vec3 listener)
             if (visible(entity)) zones.push_back({key(entity), where(entity), zone});
         for (const auto [entity, emitter] : registry.view<const scene::AudioEmitter>().each())
             if (visible(entity)) emitters.push_back({key(entity), where(entity), emitter});
+        // Walls: every visible mesh the client draws, as a box, with its physical material's transmission.
+        acoustics_.Clear();
+        for (const auto [entity, renderer] : registry.view<const scene::MeshRenderer>().each()) {
+            if (!renderer.mesh || !meshBounds_ || !visible(entity)) continue;
+            if (const auto* flags = registry.try_get<const scene::SceneFlags>(entity); flags && flags->editorOnly) continue;
+            auto world = scene::WorldModelMatrix(registry, entity);
+            if (const auto* imported = registry.try_get<const scene::ImportedModelSpace>(entity)) world = world * imported->basis;
+            std::array<float, 3> low{}, high{};
+            if (!meshBounds_(renderer, low, high)) continue;
+            const auto* collider = registry.try_get<const physics::ColliderComponent>(entity);
+            if (collider && collider->isSensor) continue;
+            acoustics_.Add(world.mat, low, high, audio::AcousticTransmission(collider ? collider->material : std::string{}));
+        }
     }
 
     // The zone a point is in: the highest priority, then the smallest, of the boxes holding it.
@@ -631,9 +645,18 @@ void ClientPresentation::SceneAudio(engine::Vec3 listener)
     if (here != nullptr) mixer_.SetReverb(here->zone.roomSize, here->zone.damping, here->zone.wet, here->zone.width);
     else mixer_.SetReverb(0.0f, 0.0f, 0.0f, 1.0f);
     zonedVoices_ = 0;
+    obstructedVoices_ = 0;
+    obstructions_.clear();
     for (const auto& voice : mixer_.Voices()) {
         float gain = 1.0f, lowpass = 20000.0f;
         if (voice.spatial) {
+            const auto blocked = acoustics_.Between({ voice.x, voice.y, voice.z }, { listener.x, listener.y, listener.z });
+            if (blocked.blockers > 0) {
+                gain *= blocked.gain;
+                lowpass = std::min(lowpass, blocked.lowpassHz);
+                ++obstructedVoices_;
+            }
+            obstructions_[voice.handle] = blocked;
             const auto* there = zoneOf({voice.x, voice.y, voice.z});
             if (here != nullptr && here != there) { gain *= here->zone.exteriorVolume; lowpass = std::min(lowpass, here->zone.exteriorLowpass); }
             if (there != nullptr && there != here) { gain *= there->zone.exteriorVolume; lowpass = std::min(lowpass, there->zone.exteriorLowpass); }
@@ -680,6 +703,8 @@ juce::var ClientPresentation::Inspect() const
         audioState->setProperty("reverb", juce::Array<juce::var>{reverb.roomSize, reverb.damping, reverb.wet, reverb.width});
         audioState->setProperty("emitters", static_cast<int>(emitterVoices_.size()));
         audioState->setProperty("zonedVoices", zonedVoices_);
+        audioState->setProperty("acousticBoxes", static_cast<int>(acoustics_.Size()));
+        audioState->setProperty("obstructedVoices", obstructedVoices_);
         audioState->setProperty("peak", mixer_.LastPeak());
         juce::Array<juce::var> list;
         for (const auto& v : mixer_.Voices()) {
@@ -692,6 +717,11 @@ juce::var ClientPresentation::Inspect() const
             item->setProperty("gain", v.gain);
             item->setProperty("fade", v.fade);
             item->setProperty("occlusion", v.occlusion);
+            if (const auto found = obstructions_.find(v.handle); found != obstructions_.end()) {
+                item->setProperty("blockers", found->second.blockers);
+                item->setProperty("transmission", found->second.transmission);
+                item->setProperty("wallLowpass", found->second.lowpassHz);
+            }
             item->setProperty("doppler", v.doppler);
             item->setProperty("lowpass", v.lowpass);
             item->setProperty("highpass", v.highpass);

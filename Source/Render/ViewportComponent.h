@@ -249,6 +249,17 @@ public:
             },
             [this](const std::string& name) { return RuntimeTextureGenerated(name); } });
     }
+    // Gives a client presentation the bounds of the meshes this viewport draws, for its acoustic geometry.
+    template <typename Presentation> static void ConnectMeshBounds(Presentation& presentation)
+    {
+        presentation.SetMeshBounds([](const scene::MeshRenderer& renderer, std::array<float, 3>& low, std::array<float, 3>& high) {
+            if (!renderer.mesh) return false;
+            const auto& b = renderer.mesh->bounds();
+            low = { b.minimum.x, b.minimum.y, b.minimum.z };
+            high = { b.maximum.x, b.maximum.y, b.maximum.z };
+            return true;
+        });
+    }
 
     // Possessable Designer Character plan, Phase 4 -- thin pass-throughs to
     // freeCamera_'s new possessed mode (see FreeCamera.h). SetPossessedFeetPosition

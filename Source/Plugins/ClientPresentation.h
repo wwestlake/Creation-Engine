@@ -12,12 +12,15 @@
 #include <entt/entt.hpp>
 #include <juce_core/juce_core.h>
 
+#include "Audio/AcousticGeometry.h"
 #include "Audio/RuntimeMixer.h"
 #include "Cinematics/Sequence.h"
 #include "Frust/EngineFrustHost.h"
 #include "Gameplay/GameplayProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "Scene/ObjectDefinitions.h"
+
+namespace ce::scene { struct MeshRenderer; }
 
 namespace ce::gameplay
 {
@@ -73,6 +76,10 @@ public:
         std::function<std::int64_t(const std::string& name)> generated;   // finished images, -1 when the last one failed
     };
     void SetTextureSinks(TextureSinks sinks) { textureSinks_ = std::move(sinks); }
+    // A drawn mesh's bounds in its own space, for the acoustic geometry (walls that muffle sound). Set by a host that draws;
+    // without it no wall blocks sound (audio zones still apply).
+    using MeshBounds = std::function<bool(const scene::MeshRenderer&, std::array<float, 3>&, std::array<float, 3>&)>;
+    void SetMeshBounds(MeshBounds bounds) { meshBounds_ = std::move(bounds); }
     [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
     // The runtime audio this client's plugins drive. The window plays it through a device; a test renders it directly.
     [[nodiscard]] audio::RuntimeMixer& Mixer() noexcept { return mixer_; }
@@ -120,6 +127,10 @@ private:
     std::function<void()> markClearSink_;
     std::function<bool(int, float, float)> hapticSink_;
     TextureSinks textureSinks_;
+    MeshBounds meshBounds_;
+    audio::AcousticGeometry acoustics_;                       // rebuilt from the drawn meshes every audio update
+    std::map<std::int64_t, audio::Obstruction> obstructions_;  // by voice, for inspection
+    int obstructedVoices_ = 0;
     std::map<std::string, std::map<std::string, double>> textureParams_;   // staged per texture name
     std::int64_t impactsHandled_ = 0, impactSounds_ = 0, marksHandled_ = 0, hapticEvents_ = 0, hapticsPlayed_ = 0;
     std::int64_t PlayClip(const std::string& clip, float x, float y, float z);
