@@ -378,7 +378,7 @@ set(creation_engine_game_ui_model
 )
 add_executable(CreationEngineGamePluginsSmoke tests/GamePluginsSmoke.cpp Source/Plugins/GamePlugins.cpp)
 target_include_directories(CreationEngineGamePluginsSmoke PRIVATE Source)
-target_link_libraries(CreationEngineGamePluginsSmoke PRIVATE juce::juce_core)
+target_link_libraries(CreationEngineGamePluginsSmoke PRIVATE juce::juce_core ZLIB::ZLIB)
 add_test(NAME creation_engine_game_plugins COMMAND CreationEngineGamePluginsSmoke)
 
 add_executable(CreationEngineGeometryCodecSmoke tests/GeometryCodecSmoke.cpp Source/Scene/GeneratedGeometry.cpp)
@@ -397,12 +397,12 @@ add_test(NAME creation_engine_runtime_audio COMMAND CreationEngineRuntimeAudioSm
 
 add_executable(CreationEngineSequenceSmoke tests/SequenceSmoke.cpp Source/Cinematics/Sequence.cpp)
 target_include_directories(CreationEngineSequenceSmoke PRIVATE Source)
-target_link_libraries(CreationEngineSequenceSmoke PRIVATE juce::juce_core)
+target_link_libraries(CreationEngineSequenceSmoke PRIVATE juce::juce_core ZLIB::ZLIB)
 add_test(NAME creation_engine_sequence COMMAND CreationEngineSequenceSmoke)
 
 add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine_game_ui_model})
 target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
-target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core)
+target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core ZLIB::ZLIB)
 add_test(NAME creation_engine_game_ui_smoke COMMAND CreationEngineGameUiSmoke)
 add_executable(CreationEngineVrGameplaySmoke tests/VrGameplaySmoke.cpp)
 target_link_libraries(CreationEngineVrGameplaySmoke PRIVATE engine_core)
