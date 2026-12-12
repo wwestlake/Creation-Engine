@@ -1,9 +1,11 @@
 #include "ClientPresentation.h"
+#include "Environment/EnvironmentScene.h"
 
 #include "Steam/SteamBridgeImpl.h"
 #include "Steam/SteamConfig.h"
 #include "Scene/Components.h"
 #include "Scene/TransformHierarchy.h"
+#include "Physics/PhysicsComponents.h"
 
 #include <juce_events/juce_events.h>
 
@@ -151,7 +153,7 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
                 { "exposure", { -16.0, 16.0 } }, { "tonemapper", { 0.0, 1.0 } }, { "bloom", { 0.0, 4.0 } },
                 { "bloom_threshold", { 0.0, 64.0 } }, { "contrast", { 0.0, 4.0 } }, { "saturation", { 0.0, 4.0 } },
                 { "tint_r", { 0.0, 4.0 } }, { "tint_g", { 0.0, 4.0 } }, { "tint_b", { 0.0, 4.0 } }, { "vignette", { 0.0, 1.0 } },
-                { "ao_radius", { 0.05, 5.0 } }, { "ao_intensity", { 0.0, 1.0 } } };
+                { "ao_radius", { 0.05, 5.0 } }, { "ao_intensity", { 0.0, 1.0 } }, { "volumetric_quality", { 0.0, 3.0 } } };
             static const std::set<std::string> switches{ "enabled", "shadows", "post", "fxaa", "ao" };
             const auto range = ranges.find(key);
             if (key != "time_of_day" && range == ranges.end() && switches.count(key) == 0) return false;
@@ -207,6 +209,28 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
         },
         [this](std::int64_t hand, double amplitude, double seconds) {
             return Haptic(static_cast<int>(hand), static_cast<float>(amplitude), static_cast<float>(seconds));
+        },
+        [this](const std::string& name, std::int64_t width, std::int64_t height, std::vector<float> values, bool data) {
+            return textureSinks_.pixels && textureSinks_.pixels(name, static_cast<int>(width), static_cast<int>(height), values, data);
+        },
+        [this](const std::string& name, const std::string& key, double value) {
+            if (name.empty() || key.empty() || textureParams_.size() > 256) return false;
+            textureParams_[name][key] = value;
+            return true;
+        },
+        [this](const std::string& name, const std::string& graph, const std::string& output) {
+            if (!textureSinks_.graph) return false;
+            const auto params = textureParams_.contains(name) ? textureParams_[name] : std::map<std::string, double>{};
+            return textureSinks_.graph(name, graph, output, params);
+        },
+        [this](const std::string& name) -> std::int64_t { return textureSinks_.generated ? textureSinks_.generated(name) : -1; },
+        [this](const std::string& name, const std::string& key, double value) { return SetVolume(name, key, value); },
+        [this](const std::string& name) {
+            const std::lock_guard<std::mutex> lock(volumesMutex_);
+            return runtimeVolumes_.erase(name) > 0;
+        },
+        [this](const std::string& name) -> std::int64_t {
+            return std::find(listenerVolumes_.begin(), listenerVolumes_.end(), name) != listenerVolumes_.end() ? 1 : 0;
         }});
     // The event an on_client_event hook is handling: its name, and its values through the request-argument accessors
     // (engine_client_event_arg_*). Outside a hook there is no current event and every read is empty.
@@ -511,6 +535,45 @@ bool ClientPresentation::PlaySequence(const std::string& name, std::int64_t poli
     return true;
 }
 
+bool ClientPresentation::SetVolume(const std::string& name, const std::string& key, double value)
+{
+    if (name.empty() || key.empty()) return false;
+    const std::lock_guard<std::mutex> lock(volumesMutex_);
+    auto found = runtimeVolumes_.find(name);
+    if (found == runtimeVolumes_.end()) {
+        if (runtimeVolumes_.size() >= 64) return false;
+        // A name that matches an authored volume starts from it (and replaces it while the runtime one exists).
+        environment::Volume start;
+        for (const auto& v : environment::CollectVolumes(world_.Registry()))
+            if (v.name == name && !v.water) { start = v; break; }
+        start.name = name;
+        start.id = "runtime:" + name;
+        found = runtimeVolumes_.emplace(name, std::move(start)).first;
+    }
+    return environment::SetField(found->second, key, value);
+}
+
+std::vector<environment::Volume> ClientPresentation::RuntimeVolumes() const
+{
+    const std::lock_guard<std::mutex> lock(volumesMutex_);
+    std::vector<environment::Volume> out;
+    out.reserve(runtimeVolumes_.size());
+    for (const auto& [name, v] : runtimeVolumes_) out.push_back(v);
+    return out;
+}
+
+std::vector<environment::Volume> ClientPresentation::SceneVolumes() const
+{
+    auto volumes = environment::CollectVolumes(world_.Registry());
+    const std::lock_guard<std::mutex> lock(volumesMutex_);
+    // A runtime volume named like an authored one replaces it.
+    volumes.erase(std::remove_if(volumes.begin(), volumes.end(), [this](const environment::Volume& v) {
+        return !v.water && runtimeVolumes_.contains(v.name);
+    }), volumes.end());
+    for (const auto& [name, v] : runtimeVolumes_) volumes.push_back(v);
+    return volumes;
+}
+
 void ClientPresentation::Listener(engine::Vec3 position, engine::Vec3 forward)
 {
     mixer_.SetListener(position.x, position.y, position.z, forward.x, forward.y, forward.z);
@@ -543,6 +606,19 @@ void ClientPresentation::SceneAudio(engine::Vec3 listener)
             if (visible(entity)) zones.push_back({key(entity), where(entity), zone});
         for (const auto [entity, emitter] : registry.view<const scene::AudioEmitter>().each())
             if (visible(entity)) emitters.push_back({key(entity), where(entity), emitter});
+        // Walls: every visible mesh the client draws, as a box, with its physical material's transmission.
+        acoustics_.Clear();
+        for (const auto [entity, renderer] : registry.view<const scene::MeshRenderer>().each()) {
+            if (!renderer.mesh || !meshBounds_ || !visible(entity)) continue;
+            if (const auto* flags = registry.try_get<const scene::SceneFlags>(entity); flags && flags->editorOnly) continue;
+            auto world = scene::WorldModelMatrix(registry, entity);
+            if (const auto* imported = registry.try_get<const scene::ImportedModelSpace>(entity)) world = world * imported->basis;
+            std::array<float, 3> low{}, high{};
+            if (!meshBounds_(renderer, low, high)) continue;
+            const auto* collider = registry.try_get<const physics::ColliderComponent>(entity);
+            if (collider && collider->isSensor) continue;
+            acoustics_.Add(world.mat, low, high, audio::AcousticTransmission(collider ? collider->material : std::string{}));
+        }
     }
 
     // The zone a point is in: the highest priority, then the smallest, of the boxes holding it.
@@ -614,16 +690,40 @@ void ClientPresentation::SceneAudio(engine::Vec3 listener)
     // Zones: the listener's space sets the reverb; a voice on the other side of a zone's walls is muffled and quieter.
     const auto* here = zoneOf(listener);
     listenerZone_ = here != nullptr ? here->key : std::string();
-    if (here != nullptr) mixer_.SetReverb(here->zone.roomSize, here->zone.damping, here->zone.wet, here->zone.width);
-    else mixer_.SetReverb(0.0f, 0.0f, 0.0f, 1.0f);
+    // Environmental volumes: the listener's medium (eased over its transition) muffles, quietens and reverberates everything
+    // it hears; under water most of all (docs/ENVIRONMENT_VOLUMES.md).
+    {
+        const auto evaluation = environment::Evaluate(SceneVolumes(), { listener.x, listener.y, listener.z });
+        const double now = juce::Time::getMillisecondCounterHiRes() * 0.001;
+        listenerMedium_.Update(evaluation, lastVolumeSeconds_ > 0.0 ? static_cast<float>(now - lastVolumeSeconds_) : 0.0f);
+        lastVolumeSeconds_ = now;
+        listenerVolumes_ = evaluation.names;
+        listenerUnderwater_ = evaluation.underwater;
+    }
+    const auto& medium = listenerMedium_.Current();
+    float reverbRoom = 0.0f, reverbDamping = 0.0f, reverbWet = 0.0f, reverbWidth = 1.0f;
+    if (here != nullptr) { reverbRoom = here->zone.roomSize; reverbDamping = here->zone.damping; reverbWet = here->zone.wet; reverbWidth = here->zone.width; }
+    if (medium.reverbWet > reverbWet) { reverbWet = medium.reverbWet; reverbRoom = medium.reverbRoom; reverbDamping = 0.7f; }
+    mixer_.SetReverb(reverbRoom, reverbDamping, reverbWet, reverbWidth);
     zonedVoices_ = 0;
+    obstructedVoices_ = 0;
+    obstructions_.clear();
     for (const auto& voice : mixer_.Voices()) {
         float gain = 1.0f, lowpass = 20000.0f;
         if (voice.spatial) {
+            const auto blocked = acoustics_.Between({ voice.x, voice.y, voice.z }, { listener.x, listener.y, listener.z });
+            if (blocked.blockers > 0) {
+                gain *= blocked.gain;
+                lowpass = std::min(lowpass, blocked.lowpassHz);
+                ++obstructedVoices_;
+            }
+            obstructions_[voice.handle] = blocked;
             const auto* there = zoneOf({voice.x, voice.y, voice.z});
             if (here != nullptr && here != there) { gain *= here->zone.exteriorVolume; lowpass = std::min(lowpass, here->zone.exteriorLowpass); }
             if (there != nullptr && there != here) { gain *= there->zone.exteriorVolume; lowpass = std::min(lowpass, there->zone.exteriorLowpass); }
         }
+        gain *= medium.gain;
+        lowpass = std::min(lowpass, medium.lowpassHz);
         if (gain < 1.0f || lowpass < 20000.0f) ++zonedVoices_;
         mixer_.SetZone(voice.handle, gain, lowpass);
     }
@@ -661,11 +761,29 @@ juce::var ClientPresentation::Inspect() const
     }
     {
         auto* audioState = new juce::DynamicObject();
+        {
+            auto* volumes = new juce::DynamicObject();
+            juce::Array<juce::var> inside;
+            for (const auto& name : listenerVolumes_) inside.add(juce::String(name));
+            volumes->setProperty("inside", inside);
+            volumes->setProperty("underwater", listenerUnderwater_);
+            volumes->setProperty("enters", static_cast<juce::int64>(listenerMedium_.Enters()));
+            volumes->setProperty("exits", static_cast<juce::int64>(listenerMedium_.Exits()));
+            volumes->setProperty("lowpass", listenerMedium_.Current().lowpassHz);
+            volumes->setProperty("gain", listenerMedium_.Current().gain);
+            {
+                const std::lock_guard<std::mutex> lock(volumesMutex_);
+                volumes->setProperty("runtime", static_cast<int>(runtimeVolumes_.size()));
+            }
+            audioState->setProperty("volumes", juce::var(volumes));
+        }
         const auto reverb = mixer_.Reverb();
         audioState->setProperty("listenerZone", juce::String(listenerZone_));
         audioState->setProperty("reverb", juce::Array<juce::var>{reverb.roomSize, reverb.damping, reverb.wet, reverb.width});
         audioState->setProperty("emitters", static_cast<int>(emitterVoices_.size()));
         audioState->setProperty("zonedVoices", zonedVoices_);
+        audioState->setProperty("acousticBoxes", static_cast<int>(acoustics_.Size()));
+        audioState->setProperty("obstructedVoices", obstructedVoices_);
         audioState->setProperty("peak", mixer_.LastPeak());
         juce::Array<juce::var> list;
         for (const auto& v : mixer_.Voices()) {
@@ -678,6 +796,11 @@ juce::var ClientPresentation::Inspect() const
             item->setProperty("gain", v.gain);
             item->setProperty("fade", v.fade);
             item->setProperty("occlusion", v.occlusion);
+            if (const auto found = obstructions_.find(v.handle); found != obstructions_.end()) {
+                item->setProperty("blockers", found->second.blockers);
+                item->setProperty("transmission", found->second.transmission);
+                item->setProperty("wallLowpass", found->second.lowpassHz);
+            }
             item->setProperty("doppler", v.doppler);
             item->setProperty("lowpass", v.lowpass);
             item->setProperty("highpass", v.highpass);

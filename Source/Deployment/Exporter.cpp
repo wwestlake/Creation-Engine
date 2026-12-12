@@ -1,5 +1,6 @@
 #include "Exporter.h"
 #include "GameUi/GameUi.h"
+#include "Material/GpuTexture.h"
 #include "Material/MaterialAssets.h"
 #include "Gameplay/GameplayProtocol.h"
 #include "Gameplay/SpatialWorld.h"
@@ -91,6 +92,9 @@ struct Discovery {
             if (!linked) { error="Missing dependency "+dependency.assetId+" required by "+descriptor->displayName+"."; return false; }
             if (!asset(linked,error)) return false;
         }
+        // A texture travels with its compressed form (docs/ASSET_PIPELINE.md) when the project has one, so the game uploads that.
+        if (material::IsImageTextureAsset(*descriptor) && resources.catalog)
+            if (const auto* compressed=material::FindGpuTexture(*resources.catalog,*descriptor); compressed && !asset(compressed,error)) return false;
         if (descriptor->logicalPath.endsWithIgnoreCase(".gltf") || descriptor->logicalPath.endsWithIgnoreCase(".obj")) {
             const auto folder=descriptor->logicalPath.upToLastOccurrenceOf("/",true,false);
             if (descriptor->logicalPath.endsWithIgnoreCase(".gltf")) {
@@ -125,11 +129,8 @@ struct Discovery {
     bool uiResource(const String& value,String& error)
     {
         if (value.isEmpty()) return true;
-        if (value.startsWith("asset:")) {
-            const auto id=value.substring(6);
-            const auto* descriptor=resources.catalog ? resources.catalog->findByVersionId(id) : nullptr;
-            return asset(descriptor ? descriptor : resources.find(id),error);
-        }
+        if (value.startsWith(assets::assetReferencePrefix))
+            return asset(assets::FindReferencedAsset(resources.catalog.get(),value),error);
         if (value.startsWith("pack/")) {
             const auto parts=juce::StringArray::fromTokens(value,"/","");
             if (parts.size()<4) { error="Invalid pack resource "+value+"."; return false; }
@@ -192,7 +193,7 @@ struct Discovery {
             if (texture.isNotEmpty()) {
                 const auto resolved=material::ResolveTextureReference(resources,texture.toStdString());
                 if (!resolved.ok()) { error="Decal texture "+texture+": "+juce::String(resolved.problem); return false; }
-                if (!asset(&*resolved.asset,error)) return false;
+                if (resolved.asset && !asset(&*resolved.asset,error)) return false;
             }
         }
         if (node.hasType("ParticleEmitter")) {
@@ -207,7 +208,7 @@ struct Discovery {
             if (texture.isNotEmpty()) {
                 const auto resolved=material::ResolveTextureReference(resources,texture.toStdString());
                 if (!resolved.ok()) { error="Particle emitter texture "+texture+": "+juce::String(resolved.problem); return false; }
-                if (!asset(&*resolved.asset,error)) return false;
+                if (resolved.asset && !asset(&*resolved.asset,error)) return false;
             }
         }
         if (node.hasType("Behavior")) {
@@ -348,10 +349,8 @@ struct Discovery {
         for (const auto& key : {gameRoot+"ui/interfaces.json",gameRoot+request.profile.startup})
             if (items.contains("project/"+key) && !inspectUi(key,error)) return false;
         for (const auto& rule : request.profile.include) {
-            if (rule.startsWith("asset:")) {
-                const auto id=rule.substring(6);
-                const auto* found=resources.catalog ? resources.catalog->findByVersionId(id) : nullptr;
-                if (!asset(found ? found : resources.find(id),error)) return false;
+            if (rule.startsWith(assets::assetReferencePrefix)) {
+                if (!asset(assets::FindReferencedAsset(resources.catalog.get(),rule),error)) return false;
                 continue;
             }
             if (!rule.endsWithChar('/')) {

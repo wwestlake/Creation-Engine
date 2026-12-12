@@ -17,6 +17,7 @@
 #include "Deployment/ClientLaunch.h"
 #include "Runtime/GameDataRuntime.h"
 #include "Hosting/LocalServerHost.h"
+#include "Content/ContentLayers.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -35,6 +36,7 @@ struct ServerConfig {
     juce::String projectId;
     juce::String gameId;
     juce::String sceneId;
+    juce::String layers;   // --layers a,b|none: the content layer load order for this run (else the project's saved one)
 };
 
 // Minimal launch-parameter parsing, standing in for the fuller config-file
@@ -54,6 +56,7 @@ ServerConfig ParseArgs(const juce::ArgumentList& args) {
     if (auto index = args.indexOfOption("--project"); index >= 0 && index + 1 < args.size()) config.projectId = args[index + 1].text;
     if (auto index = args.indexOfOption("--game"); index >= 0 && index + 1 < args.size()) config.gameId = args[index + 1].text;
     if (auto index = args.indexOfOption("--scene"); index >= 0 && index + 1 < args.size()) config.sceneId = args[index + 1].text;
+    if (auto index = args.indexOfOption("--layers"); index >= 0 && index + 1 < args.size()) config.layers = args[index + 1].text;
     if (!std::isfinite(config.tickRateHz) || config.tickRateHz < 1.0 || config.tickRateHz > 1000.0)
         config.tickRateHz = 30.0;
     return config;
@@ -83,7 +86,7 @@ bool OpenAuthoredGame(const ServerConfig& config, ce::runtime::RuntimeGameSource
         ? FindDocument(game->scenes, game->entrySceneId) : FindDocument(game->scenes, config.sceneId);
     if (scene == nullptr) { error = "The requested Engine scene was not found."; return false; }
     entry = *scene;
-    source = ce::runtime::FromProject(std::move(session), *game);
+    source = ce::runtime::FromProject(std::move(session), *game, config.layers);
     return true;
 }
 
@@ -163,6 +166,13 @@ int main(int argc, char* argv[]) {
         }
         dataDirectory=deploy::ResolveDataDirectory(*package,GameplayOption(args,"--data-dir"),packageError);
         if (dataDirectory==juce::File{}) { std::cerr << "[server] " << packageError << std::endl; return 2; }
+        // Content layers: the server distribution's layers/, the data directory's layers/ and --layer-dir (a hosting client
+        // passes its players' mods folder); --layers a,b|none sets the order.
+        juce::Array<juce::File> extra;
+        if (const auto dir=GameplayOption(args,"--layer-dir"); dir.isNotEmpty()) extra.add(juce::File::getCurrentWorkingDirectory().getChildFile(dir));
+        package=deploy::WithLayers(std::move(package),dataDirectory,GameplayOption(args,"--layers"),packageError,extra);
+        if (!package) { std::cerr << "[server] " << packageError << std::endl; return 2; }
+        std::cout << "[server] " << package->layerSummary << std::endl;
     } else if (args.containsOption("--join")) return RunGameplayClientProbe(args);
     InstallGameplaySignalHandlers();
     ServerConfig config = ParseArgs(args);
@@ -303,7 +313,18 @@ int main(int argc, char* argv[]) {
         const auto regionSize=setting("--region-size",package ? package->profile.regionSize : juce::String{});
         const auto streamRadius=setting("--stream-radius",package ? package->profile.streamRadius : juce::String{});
         const auto shape=setting("--stream-shape",package ? package->profile.neighborhood : juce::String{});
-        if (package) policy.game={package->profile.applicationId,package->profile.version,package->contentId};
+        if (package) policy.game={package->profile.applicationId,package->profile.version,package->content,package->layers};
+        else if (config.projectId.isNotEmpty() && fixturePath.isEmpty()) {
+            // An authored game: the project's content layers (its saved load order, or --layers) are part of what a client must share.
+            ce::assets::GameResources base;
+            ce::project::GameDocumentInfo game;
+            juce::String unusedStore;
+            if (!OpenProjectResources(config,base,game,unusedStore,loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+            const auto stack=ce::content::ProjectStack(base,game,config.layers);
+            std::cout << "[server] " << stack.Summary() << std::endl;
+            if (!stack.ok()) { std::cerr << "[server] " << stack.Error() << std::endl; return 2; }
+            policy.game=ce::gameplay::AuthoredCompatibility(config.projectId,game.id,stack.content,stack.identities);
+        }
         if (regionSize.isNotEmpty()) {
             if (!ce::gameplay::ConfigureSpatialSettings(policy.spatial,regionSize,streamRadius,shape)) {
                 std::cerr << "[server] Invalid spatial streaming settings." << std::endl;

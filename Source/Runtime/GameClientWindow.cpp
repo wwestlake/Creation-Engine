@@ -147,7 +147,19 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"particleEmitters",draw.particleEmitters);
         developer::Put(result,"particleColliders",draw.particleColliders);
         developer::Put(result,"decals",draw.decals);
+        developer::Put(result,"vegetationNear",draw.vegetationNear);
+        developer::Put(result,"vegetationFar",draw.vegetationFar);
+        developer::Put(result,"vegetationCulled",draw.vegetationCulled);
+        developer::Put(result,"vegetationProblems",draw.vegetationProblems);
+        developer::Put(result,"waterSurfaces",draw.waterSurfaces);
+        developer::Put(result,"underwater",draw.underwater);
+        developer::Put(result,"volumes",viewport_.DescribeVolumes());
+        developer::Put(result,"animation",viewport_.DescribeAnimation());
         developer::Put(result,"impactMarks",viewport_.ImpactMarkCount());
+        developer::Put(result,"runtimeTextures",viewport_.DescribeRuntimeTextures());
+        developer::Put(result,"textureStreaming",viewport_.DescribeTextureStreaming());
+        developer::Put(result,"contentLayers",contentLayers_);
+        developer::Put(result,"assetMemory",viewport_.DescribeAssetMemory());
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }
@@ -183,6 +195,7 @@ bool GameClientContent::Start(developer::Source requested)
     fixture_=requested==developer::Source::fixture && !deployment_;
     auto scene=scene_;
     auto source=fixture_ ? DeveloperFixture() : deployment_ ? FromResources(deployment_.package->resources,game_) : FromProject(projectSession_,game_);
+    contentLayers_=deployment_ ? deployment_.package->layerReport : source.contentLayers;
     if (fixture_ && !source.game.scenes.isEmpty())
         scene = source.game.scenes.getFirst();
     const auto prepare = [this](juce::String&) { PrepareScene(); return true; };
@@ -282,6 +295,7 @@ bool GameClientContent::Start(developer::Source requested)
                 viewport_.AddImpactMark(id, juce::String(decal), point, normal, size, lifetime);
             });
             presentation_.SetMarkClearSink([this] { viewport_.ClearImpactMarks(); });
+            viewport_.ConnectRuntimeTextures(presentation_); viewport_.ConnectMeshBounds(presentation_); viewport_.ConnectEnvironment(presentation_);
             presentation_.SetHapticSink([this](int hand, float amplitude, float seconds) { return viewport_.QueueGameplayHaptic(hand, amplitude, seconds); });
             presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
                 const auto parsed = scene::ParticleActionFromName(action);
@@ -544,7 +558,9 @@ void GameClientContent::Tick()
     presentation_.Events(authority_->TakeLocalEvents());
     if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();   // the sound device is claimed only once something plays
     const auto look = viewport_.CameraForward();
-    presentation_.Listener({anchor.x, anchor.y + 1.6f, anchor.z}, {look.x, look.y, look.z});
+    // The listener is where the view is (the camera's eye), so what is heard matches what is seen: zones, walls, volumes.
+    const auto ear = viewport_.CameraPosition();
+    presentation_.Listener({ear.x, ear.y, ear.z}, {look.x, look.y, look.z});
     if (presentation_.Active())
         presentation_.Frame(static_cast<std::int64_t>(world_.CurrentTick()), authority_->PublishedApplication(), anchor);
 }
@@ -552,6 +568,11 @@ void GameClientContent::Tick()
 void GameClientContent::updatePlayerCamera()
 {
     if (!authority_) return;
+    if (automationCamera_) {
+        const auto& v = *automationCamera_;
+        viewport_.SetDirectedCameraPose({ v[0], v[1], v[2] }, { v[3], v[4], v[5] });
+        return;
+    }
     const auto subject = authority_->LocalHandle();
     if (subject < 0) return;
     if (subject != cameraTarget_) {
@@ -633,6 +654,20 @@ bool GameClientContent::InjectDesktop(const juce::var& command)
     const float lookX = static_cast<float>(static_cast<double>(command.getProperty("lookX", 0.0)));
     const float lookY = static_cast<float>(static_cast<double>(command.getProperty("lookY", 0.0)));
     if (lookX != 0.0f || lookY != 0.0f) viewport_.InjectLook(lookX, lookY);
+    // Automation camera: [x, y, z, targetX, targetY, targetZ] holds the view there (over any possessed camera) until an
+    // empty array releases it, so a check can move the eye through the world without a character.
+    if (command.hasProperty("camera")) {
+        const auto* values = command.getProperty("camera", {}).getArray();
+        if (values != nullptr && values->size() == 6) {
+            float v[6];
+            for (int i = 0; i < 6; ++i) v[i] = static_cast<float>(static_cast<double>((*values)[i]));
+            automationCamera_ = std::array<float, 6>{ v[0], v[1], v[2], v[3], v[4], v[5] };
+            viewport_.SetDirectedCameraPose({ v[0], v[1], v[2] }, { v[3], v[4], v[5] });
+        } else if (automationCamera_) {
+            automationCamera_.reset();
+            viewport_.ClearDirectedCameraPose();
+        }
+    }
     return phase_ == developer::Phase::running;
 }
 

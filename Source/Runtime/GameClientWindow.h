@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <optional>
 #include <JuceHeader.h>
 
 #include "Gameplay/WorldSession.h"
@@ -81,6 +83,7 @@ private:
     RuntimeWorldRunner runtimeWorldRunner_{ world_, physicsWorld_, frustHost_ };
     CameraDirector cameraDirector_;
     std::int64_t cameraTarget_ = -1;
+    std::optional<std::array<float, 6>> automationCamera_;   // Developer API game.client.input camera
     creation::assets::ProjectSession projectSession_;
     creation::suite::SuiteSettings suiteSettings_;
     project::GameDocumentInfo game_;
@@ -106,6 +109,7 @@ private:
     bool requestVr_{};
     deployment::ClientLaunch deployment_;
     juce::String launchError_;
+    juce::var contentLayers_;   // the content layer report of the last start (docs/CONTENT_LAYERS.md)
     std::atomic<double> tickMsAverage_{0.0};
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameClientContent)

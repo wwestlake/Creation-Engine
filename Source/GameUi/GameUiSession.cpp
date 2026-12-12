@@ -90,10 +90,8 @@ bool ProjectUi::save(const Definition& document,String& error)
 bool ProjectUi::resolve(const String& reference,juce::MemoryBlock& data) const
 {
     if (!resources_ || reference.isEmpty() || !assetReference(reference)) return false;
-    if (reference.startsWith("asset:")) {
-        const auto id=reference.substring(6);
-        const auto* asset=resources_.catalog ? resources_.catalog->findByVersionId(id) : nullptr;
-        if (!asset) asset=resources_.find(id);
+    if (reference.startsWith(assets::assetReferencePrefix)) {
+        const auto* asset=assets::FindReferencedAsset(resources_.catalog.get(),reference);
         return asset && resources_.read(asset->logicalPath,data);
     }
     if (reference.startsWith("pack/")) {
@@ -117,7 +115,7 @@ juce::StringArray ProjectUi::resources() const
     for (const auto& asset : project_.getManifest().assetCatalog.assets) {
         if (asset.logicalPath.endsWithIgnoreCase(".png") || asset.logicalPath.endsWithIgnoreCase(".jpg")
             || asset.logicalPath.endsWithIgnoreCase(".ttf") || asset.logicalPath.endsWithIgnoreCase(".otf"))
-            entries.add("asset:"+asset.versionId);
+            entries.add(assets::AssetReferenceFor(asset.versionId));
     }
     entries.removeDuplicates(false);
     entries.sort(true);

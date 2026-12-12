@@ -4,6 +4,11 @@
 #include "Frust/PodCatalog.h"
 #include "Plugins/ClientPresentation.h"
 #include "Scene/ObjectDefinitions.h"
+#include "Content/ContentLayers.h"
+#include "Project/EngineGameDocument.h"
+
+#include <creation/assets/ProjectWorkspaceService.h>
+#include <creation/suite/SuiteSettings.h>
 
 #include <csignal>
 #include <iostream>
@@ -112,6 +117,26 @@ bool ReadClientOptions(const juce::ArgumentList& arguments, gameplay::ClientSett
     // A server installed from a game package admits only clients that name the same application, version and content build
     // (the Player reads them from its own package; the console client is told them).
     settings.game = {GameplayOption(arguments, "--game-application"), GameplayOption(arguments, "--game-version"), GameplayOption(arguments, "--game-content")};
+    if (const auto layers = GameplayOption(arguments, "--game-layers"); layers.isNotEmpty() && layers != "none")
+        settings.game.layers = juce::StringArray::fromTokens(layers, ",", "");
+    // An authored game's server (--project) admits clients that run the same project content layers. The console client composes
+    // them the same way: the project's saved load order, or --layers a,b|none.
+    if (const auto project = GameplayOption(arguments, "--project"); project.isNotEmpty()) {
+        creation::suite::SuiteSettingsStore store;
+        const auto suite = store.load(error);
+        creation::assets::ProjectSession session;
+        juce::Array<project::GameDocumentInfo> games;
+        if (!creation::assets::ProjectWorkspaceService::openProject(suite, project, session, error)
+            || !project::EngineGameDocumentStore::loadGames(session, games, error)) return false;
+        const auto selected = GameplayOption(arguments, "--game");
+        const auto* game = games.isEmpty() ? nullptr : &games.getReference(0);
+        for (const auto& candidate : games) if (candidate.id == selected || candidate.name.equalsIgnoreCase(selected)) game = &candidate;
+        if (game == nullptr) { error = "The authored game was not found."; return false; }
+        const auto stack = content::ProjectStack(assets::ProjectResources(std::move(session)), *game, GameplayOption(arguments, "--layers"));
+        std::cout << stack.Summary() << std::endl;
+        if (!stack.ok()) { error = stack.Error(); return false; }
+        settings.game = gameplay::AuthoredCompatibility(project, game->id, stack.content, stack.identities);
+    }
     if (settings.address.isEmpty() || settings.port < 1 || settings.port > 65535
         || !gameplay::Identifier(settings.world) || !gameplay::Identifier(settings.player)) {
         error = "Specify --join HOST --gameplay-port PORT --world WORLD --player PLAYER.";

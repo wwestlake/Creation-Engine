@@ -311,6 +311,74 @@ struct AudioZone {
     int priority = 0;
 };
 
+// Vegetation and scatter: many copies of a template object (an entity, usually hidden, with its child meshes: trunk and
+// leaves, a tuft of grass, a rock) spread over the area around this entity, drawn instanced, swaying in the wind, thinned and
+// swapped for a simpler far model with distance. The copies stand on this entity's own plane (y = 0 of its space).
+// Presentation only: no collision, nothing on the server; every client scatters the same copies from the seed.
+struct Vegetation {
+    juce::String model;               // template entity, by name or instance id
+    juce::String farModel;            // drawn beyond lodDistance instead of model; empty = model all the way
+    engine::Vec3 size{ 20.0f, 0.0f, 20.0f };   // area (x, z) centred on the entity, in its space
+    int count = 200;                  // copies (up to 20000)
+    int seed = 1;
+    float minScale = 0.8f, maxScale = 1.2f;
+    bool randomYaw = true;
+    float lodDistance = 30.0f;        // full density, near model, within this distance of the camera
+    float maxDistance = 80.0f;        // thinned evenly to none between lodDistance and here
+    float windStrength = 0.15f;       // metres of sway at the top of the model
+    float windSpeed = 1.5f;           // radians per second
+    float windDirection = 0.0f;       // degrees about up, 0 = +x
+    bool castShadows = true;
+};
+
+// A body of water (docs/WATER.md): an ocean (a level surface at the entity's height, everywhere) or a still lake (a box basin
+// whose rim is at the entity and whose level comes from its volume). Bodies float and drag in it on the server; clients draw
+// its surface with waves, from above and below. The space under the surface is an environmental volume (below) with the
+// water's medium: a preset ("clear", "muddy", "deepOcean") or, with no preset, the medium fields here. Rotation is ignored.
+struct WaterBody {
+    enum class Kind { lake, ocean };
+    Kind kind = Kind::lake;
+    engine::Vec3 size{ 20.0f, 4.0f, 20.0f };   // x, z: extent (an ocean's drawn extent); y: a lake basin's depth
+    float volume = 1200.0f;           // a lake's water, m^3 (authoritative; the level follows from it)
+    float buoyancy = 1.0f;            // times each body's own (its physical material's)
+    float drag = 0.5f;                // linear drag in the water; angular is half
+    engine::Vec3 colour{ 0.05f, 0.25f, 0.3f };   // surface (a preset sets its own)
+    float opacity = 0.75f;            // surface, 0..1
+    float waveHeight = 0.08f, waveLength = 6.0f, waveSpeed = 1.2f;   // metres, metres, m/s
+    juce::String preset = "clear";    // "clear", "muddy", "deepOcean"; empty = the fields below
+    engine::Vec3 extinction{ 0.45f, 0.09f, 0.06f };   // 1/m per colour channel
+    engine::Vec3 scatter{ 0.05f, 0.35f, 0.45f };
+    float shafts = 0.8f, caustics = 0.8f;
+    float lowpass = 900.0f;           // Hz, what the listener hears under the surface
+    float transition = 0.25f;         // seconds to cross into or out of the water's look and sound
+};
+
+// An environmental volume (docs/ENVIRONMENT_VOLUMES.md): a box around the entity (or everywhere, when global) filled with a
+// medium that changes what the camera sees (absorption per colour, scattering, fog that thins with height or drifts as smoke
+// or dust, light shafts, extra ambient light) and what the listener hears (muffling, quieter, reverb). Overlaps blend by
+// priority; edges fade over `blend` metres; the change eases in over `transition` seconds. Ground fog, smoke, sandstorms,
+// magical air. Presentation only: the server ignores it.
+struct EnvironmentVolume {
+    bool global = false;
+    engine::Vec3 size{ 10.0f, 4.0f, 10.0f };   // box centred on the entity (axis-aligned; rotation is ignored)
+    int priority = 0;
+    float blend = 1.0f;               // metres
+    float transition = 0.5f;          // seconds
+    engine::Vec3 extinction{ 0.05f, 0.05f, 0.05f };   // 1/m per colour channel
+    engine::Vec3 scatter{ 0.6f, 0.62f, 0.65f };
+    float anisotropy = 0.3f;
+    float heightFalloff = 0.0f;       // 1/m; 0 = even density
+    float heightOffset = 0.0f;        // where full density starts, above the box's floor
+    float noise = 0.0f, noiseScale = 4.0f;
+    engine::Vec3 wind{ 0.0f, 0.0f, 0.0f };   // m/s, drifts the noise
+    float ambient = 0.0f;
+    float shafts = 0.0f;
+    float lowpass = 20000.0f, gain = 1.0f, reverbWet = 0.0f, reverbRoom = 0.5f;
+    float precipitation = -1.0f;      // weather (docs/WEATHER.md): rain or snow falling around the camera, 0..1;
+    float snow = -1.0f;               // 0 rain .. 1 snow;   below 0, each of these three is left to the volumes
+    float clouds = -1.0f;             // sky cover 0..1;     beneath (a fog bank does not clear the sky)
+};
+
 struct Spawner {
     juce::String spawnId;
     bool enabled = true;
@@ -470,6 +538,57 @@ struct Animator {
     float blendFromTime = 0.0f; // seconds into blendFromClip; advances while the crossfade is active.
     float blendTime = 0.0f;
     float blendDuration = 0.0f;
+};
+
+struct AnimationRigState;
+
+// An animation rig (docs/ANIMATION_RIG.md) on a skinned entity: what is played on top of the Animator's base clip and how
+// the pose is corrected afterwards. Layers (a clip or a 1D blend tree, a bone mask, override or additive, a weight that can
+// fade), animation events (named moments in clips), IK chains and look-at, and hit boxes that follow the bones. Decisions
+// (which state the character is in, when to fade a layer) belong to FRust: a state machine is a Pod or client plugin that
+// calls engine_anim_*. Presentation: evaluated where the entity is drawn.
+struct AnimationRig {
+    struct Layer {
+        juce::String name;
+        juce::String clip;      // one clip, or empty when `blend` is set
+        juce::String blend;     // 1D blend tree: "Idle@0 Walk@1.4 Run@4", clips at parameter values, phase-synchronised
+        float parameter = 0.0f; // the blend tree's input
+        juce::String mask;      // joint names whose subtrees the layer affects ("spine,neck"); empty = every joint
+        float weight = 1.0f;
+        bool additive = false;  // adds the clip's motion relative to its first frame, instead of replacing the pose
+        float speed = 1.0f;
+        bool loop = true;
+    };
+    struct Event {
+        juce::String clip;
+        float at = 0.0f;        // seconds into the clip
+        juce::String name;      // e.g. footstep_l, hit
+    };
+    struct Ik {
+        juce::String name;
+        bool lookAt = false;    // false: a chain from `root` to `tip` reaches the target; true: `root`..`tip` turn to face it
+        juce::String root, tip; // joint names (tip only = a single joint)
+        juce::String target;    // an entity name or instance id; its position plus `offset`. Empty: `offset` in this entity's space
+        engine::Vec3 offset{};
+        engine::Vec3 pole{ 0.0f, 0.0f, 1.0f };     // chain: the direction the middle joint bends toward (entity space)
+        engine::Vec3 forward{ 0.0f, 0.0f, 1.0f };  // look-at: the direction the tip faces in the bind pose (entity space)
+        float maxAngle = 75.0f; // look-at limit, degrees
+        float weight = 1.0f;
+        int iterations = 10;
+    };
+    struct HitBox {
+        juce::String name;
+        juce::String joint;     // a capsule from this joint toward `to` (or a sphere at the joint when `to` is empty)
+        juce::String to;
+        float radius = 0.1f;
+    };
+    bool playing = true;
+    juce::String baseClip;      // the Animator's clip when the rig starts
+    std::vector<Layer> layers;
+    std::vector<Event> events;
+    std::vector<Ik> iks;
+    std::vector<HitBox> hitBoxes;
+    std::shared_ptr<AnimationRigState> state; // runtime only (Animation/AnimationRig.h), made on first evaluation
 };
 
 } // namespace ce::scene

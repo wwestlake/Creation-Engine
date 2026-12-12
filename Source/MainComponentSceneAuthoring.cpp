@@ -1,6 +1,10 @@
 // The Developer API's scene commands (DeveloperApi/SceneCommands.h), executed on the message thread through the editor's own
 // authoring code: the same cores its menus, drops, panels and Save use, and the shared entity layer (Scene/SceneAuthoring.h).
+#include "Assets/AssetReport.h"
+#include "Content/ContentLayers.h"
+#include "Deployment/ExportProfile.h"
 #include "MainComponent.h"
+#include "Material/MaterialAssets.h"
 #include "Scene/ParticleControl.h"
 
 #include "Scene/SceneAuthoring.h"
@@ -67,7 +71,11 @@ bool ReadOnly(SceneAction action)
     switch (action) {
         case SceneAction::list: case SceneAction::assets: case SceneAction::entities: case SceneAction::entityGet:
         case SceneAction::components: case SceneAction::materials: case SceneAction::presentationGet:
-        case SceneAction::capture: return true;
+        case SceneAction::capture: case SceneAction::textures: case SceneAction::textureSet: return true;   // presentation, not the scene
+        case SceneAction::assetReport: case SceneAction::texturesCompress:
+        case SceneAction::materialSave: return true;   // project assets, not the scene
+        case SceneAction::contentLayers: case SceneAction::contentLayersSet: case SceneAction::contentLayerWrite:
+        case SceneAction::contentLayerRemove: return true;   // project content layers, not the scene
         default: return false;
     }
 }
@@ -91,7 +99,10 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
     const bool needsScene = action != SceneAction::list && action != SceneAction::open && action != SceneAction::create &&
                             action != SceneAction::assets && action != SceneAction::components && action != SceneAction::materials &&
                             action != SceneAction::materialAssign && action != SceneAction::presentationGet &&
-                            action != SceneAction::presentationSet;
+                            action != SceneAction::presentationSet && action != SceneAction::assetReport &&
+                            action != SceneAction::texturesCompress && action != SceneAction::materialSave &&
+                            action != SceneAction::contentLayers && action != SceneAction::contentLayersSet &&
+                            action != SceneAction::contentLayerWrite && action != SceneAction::contentLayerRemove;
     if (needsScene && activeScene_.id.isEmpty()) Fail("unavailable", "No scene is open. scene.open or scene.create opens one.", 409);
 
     const auto changed = [this] {
@@ -366,6 +377,108 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         return Object({{"assigned", true}, {"meshAsset", mesh}, {"material", material}, {"persisted", false}});
     }
 
+    case SceneAction::materialSave: {
+        namespace ns = ce::node_system;
+        const auto name = Get(arguments, "name").toString().trim();
+        if (!ce::material::IsValidMaterialName(name))
+            Fail("invalid_arguments", "name must be 1 to 64 letters, digits, spaces, '-', '_' or '.', not starting or ending with a space or a dot.", 400);
+        const auto assetRoot = activeGame_.assetRoot();
+        if (assetRoot.isEmpty()) Fail("unavailable", "No game is open: a material is saved into the open game's assets.", 409);
+        if (Has(arguments, "graph") == Has(arguments, "nodes")) Fail("invalid_arguments", "Give either graph or nodes (with links).", 400);
+
+        ns::NodeTypeRegistry registry;
+        ce::material::RegisterMaterialNodes(registry);
+        std::unique_ptr<ns::Graph> graph;
+        if (Has(arguments, "graph")) {
+            std::string error;
+            graph = ns::DeserializeGraph(Get(arguments, "graph").toString().toStdString(), error);
+            if (!graph) Fail("invalid_arguments", "graph is not valid .frgraph text: " + juce::String(error), 400);
+            graph->SetTarget(ns::GraphTarget::Material);
+        } else {
+            graph = std::make_unique<ns::Graph>(name.toStdString(), ns::GraphTarget::Material);
+            std::map<juce::String, ns::NodeId> keys;
+            const auto* nodes = Get(arguments, "nodes").getArray();
+            int index = 0;
+            for (const auto& entry : *nodes) {
+                const auto key = entry.getProperty("id", juce::var()).toString();
+                const auto type = entry.getProperty("type", juce::var()).toString();
+                if (key.isEmpty() || type.isEmpty()) Fail("invalid_arguments", "Every node needs an id and a type.", 400);
+                if (keys.count(key) != 0) Fail("invalid_arguments", "Node id \"" + key + "\" is used twice.", 400);
+                std::string error;
+                auto* node = ns::AddRegisteredNode(*graph, registry, type.toStdString(), &error);
+                if (node == nullptr) Fail("invalid_arguments", "Node \"" + key + "\": " + type + " is not a material node type. " + juce::String(error), 400);
+                node->SetEditorPosition(40.0f + 240.0f * static_cast<float>(index % 4), 80.0f + 160.0f * static_cast<float>(index / 4));
+                ++index;
+                keys[key] = node->Id();
+                if (const auto* values = entry.getProperty("values", juce::var()).getDynamicObject())
+                    for (const auto& property : values->getProperties()) {
+                        const auto pinName = property.name.toString().toStdString();
+                        const auto found = std::find_if(node->Inputs().begin(), node->Inputs().end(),
+                                                        [&](const ns::Pin& pin) { return pin.name == pinName; });
+                        if (found == node->Inputs().end())
+                            Fail("invalid_arguments", "Node \"" + key + "\" (" + type + ") has no input " + property.name.toString() + ".", 400);
+                        auto* pin = node->FindPin(found->id);
+                        const auto& value = property.value;
+                        const auto bad = [&] { Fail("invalid_arguments", "Node \"" + key + "\" input " + property.name.toString() + " has the wrong kind of value.", 400); };
+                        if (const auto* list = value.getArray()) {
+                            if (list->size() != 3) bad();
+                            pin->defaultValue = ns::Vec3Default{static_cast<float>(static_cast<double>((*list)[0])), static_cast<float>(static_cast<double>((*list)[1])),
+                                                                static_cast<float>(static_cast<double>((*list)[2]))};
+                        } else if (value.isString()) {
+                            pin->defaultValue = value.toString().toStdString();
+                        } else if (value.isBool()) {
+                            pin->defaultValue = static_cast<bool>(value);
+                        } else if (value.isInt() || value.isInt64() || value.isDouble()) {
+                            if (std::holds_alternative<std::int64_t>(pin->defaultValue)) pin->defaultValue = static_cast<std::int64_t>(value);
+                            else pin->defaultValue = static_cast<float>(static_cast<double>(value));
+                        } else {
+                            bad();
+                        }
+                    }
+            }
+            if (const auto* links = Get(arguments, "links").getArray())
+                for (const auto& link : *links) {
+                    const auto from = link.getProperty("from", juce::var()).toString();
+                    const auto to = link.getProperty("to", juce::var()).toString();
+                    const auto split = [&](const juce::String& end, bool output) {
+                        const auto key = end.upToFirstOccurrenceOf(".", false, false);
+                        const auto pinName = end.fromFirstOccurrenceOf(".", false, false).toStdString();
+                        const auto node = keys.find(key);
+                        if (node == keys.end()) Fail("invalid_arguments", "Link end \"" + end + "\" names no node (write node.pin).", 400);
+                        const auto* graphNode = graph->FindNode(node->second);
+                        const auto& pins = output ? graphNode->Outputs() : graphNode->Inputs();
+                        const auto pin = std::find_if(pins.begin(), pins.end(), [&](const ns::Pin& p) { return p.name == pinName; });
+                        if (pin == pins.end())
+                            Fail("invalid_arguments", "Node \"" + key + "\" has no " + (output ? "output " : "input ") + juce::String(pinName) + ".", 400);
+                        return std::pair<ns::NodeId, ns::PinId>{node->second, pin->id};
+                    };
+                    const auto source = split(from, true);
+                    const auto target = split(to, false);
+                    if (!graph->Connect(source.first, source.second, target.first, target.second).has_value())
+                        Fail("invalid_arguments", "Could not link " + from + " to " + to + " (the pin types do not connect).", 400);
+                }
+        }
+
+        creation::assets::AssetDescriptor saved;
+        juce::String error;
+        if (!ce::material::SaveMaterialAsset(projectSession_, assetRoot, name, *graph, registry, saved, error))
+            Fail("invalid_arguments", "Not saved: " + error, 400);
+        viewport_.ResolveMaterialAssets(ce::assets::ProjectResources(projectSession_));
+        materialsPanel_.refreshLists();
+        viewport_.MarkFrameSnapshotDirty();
+        juce::Array<juce::var> problems;
+        if (const auto* diagnostics = viewport_.MaterialDiagnostics().getDynamicObject())
+            if (const auto* list = diagnostics->getProperty("problems").getArray())
+                for (const auto& problem : *list)
+                    if (problem.toString().contains("\"" + name + "\"")) problems.add(problem);
+        juce::Array<juce::var> dependencies;
+        for (const auto& dependency : saved.dependencies) dependencies.add(dependency.assetId);
+        return Object({{"saved", true}, {"name", name}, {"assetId", saved.id}, {"versionId", saved.versionId},
+                       {"logicalPath", saved.logicalPath}, {"dependencies", dependencies}, {"problems", problems},
+                       {"installed", viewport_.Catalog().FindMaterial(name) != nullptr},
+                       {"projectRevision", projectSession_.getManifest().revision}});
+    }
+
     case SceneAction::presentationGet: {
         const auto sun = viewport_.GetSunLight();
         juce::Array<juce::var> lights;
@@ -491,6 +604,79 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         return Object({{"path", file.getFullPathName()}});
     }
 
+    case SceneAction::textures:
+        return Object({{"textures", viewport_.DescribeRuntimeTextures()}});
+
+    case SceneAction::assetReport: {
+        ce::assets::AssetReportOptions options;
+        options.kind = Get(arguments, "kind").toString();
+        options.search = Get(arguments, "search").toString();
+        if (Has(arguments, "limit")) options.limit = static_cast<int>(Get(arguments, "limit"));
+        {
+            // Pack assets the open scene places: the catalog of the project does not list them.
+            std::map<juce::String, ce::assets::PackUse> uses;
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            for (auto [entity, reference] : world_.Registry().view<const ce::scene::MeshAssetReference>().each()) {
+                if (reference.packId.isEmpty()) continue;
+                auto& use = uses[reference.packId + "@" + reference.packVersion + "/" + reference.assetId];
+                use.packId = reference.packId;
+                use.packVersion = reference.packVersion;
+                use.assetId = reference.assetId;
+                ++use.instances;
+            }
+            for (auto& [key, use] : uses) options.packUses.push_back(use);
+        }
+        auto report = ce::assets::BuildAssetReport(projectSession_, options);
+        Put(report, "editorMemory", viewport_.DescribeAssetMemory());
+        Put(report, "editorTextureStreaming", viewport_.DescribeTextureStreaming());
+        if (textureBuilder_) Put(report, "textureBuilder", textureBuilder_->Describe());
+        return report;
+    }
+
+    case SceneAction::texturesCompress: {
+        const bool everything = Has(arguments, "everything") && static_cast<bool>(Get(arguments, "everything"));
+        if (Has(arguments, "wait") && static_cast<bool>(Get(arguments, "wait"))) {
+            juce::StringArray problems;
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+            const int built = ce::assets::BuildGpuTexturesNow(projectSession_, everything, problems);
+            juce::Array<juce::var> list;
+            for (const auto& p : problems) list.add(p);
+            return Object({{"built", built}, {"problems", list}, {"milliseconds", juce::Time::getMillisecondCounterHiRes() - started},
+                           {"projectRevision", projectSession_.getManifest().revision}});
+        }
+        const int queued = textureBuilder_ ? textureBuilder_->Scan(everything) : 0;
+        auto state = textureBuilder_ ? textureBuilder_->Describe() : juce::var(new juce::DynamicObject());
+        Put(state, "newlyQueued", queued);
+        return state;
+    }
+
+    case SceneAction::textureSet: {
+        const auto name = Get(arguments, "name").toString().toStdString();
+        std::string error;
+        if (Has(arguments, "graph")) {
+            ce::render::TextureGraphRequest request;
+            request.graph = Get(arguments, "graph").toString().toStdString();
+            if (Has(arguments, "output")) request.output = Get(arguments, "output").toString().toStdString();
+            if (const auto* params = Get(arguments, "params").getDynamicObject())
+                for (const auto& property : params->getProperties()) {
+                    if (!property.value.isDouble() && !property.value.isInt() && !property.value.isInt64() && !property.value.isBool())
+                        Fail("invalid_arguments", "params." + property.name.toString() + " must be a number.", 400);
+                    request.params[property.name.toString().toStdString()] = static_cast<double>(property.value);
+                }
+            if (!viewport_.RequestRuntimeTexture(name, std::move(request), error)) Fail("invalid_arguments", juce::String(error), 400);
+            return Object({{"name", juce::String(name)}, {"state", "queued"}});
+        }
+        if (!Has(arguments, "pixels") || !Has(arguments, "width") || !Has(arguments, "height"))
+            Fail("invalid_arguments", "Give graph, or width, height and pixels.", 400);
+        std::vector<float> pixels;
+        if (const auto* values = Get(arguments, "pixels").getArray())
+            for (const auto& v : *values) pixels.push_back(static_cast<float>(static_cast<double>(v)));
+        if (!viewport_.SetRuntimeTexturePixels(name, static_cast<int>(Get(arguments, "width")), static_cast<int>(Get(arguments, "height")), pixels,
+                                               Has(arguments, "data") && static_cast<bool>(Get(arguments, "data")), error))
+            Fail("invalid_arguments", juce::String(error), 400);
+        return Object({{"name", juce::String(name)}, {"state", "ready"}});
+    }
+
     case SceneAction::particles: {
         const auto reference = Get(arguments, "entity").toString();
         const auto entity = findEntity(reference);
@@ -511,6 +697,49 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         viewport_.MarkFrameSnapshotDirty();   // the stopped editor publishes a snapshot only when something changed
         // A preview control: playing state is a component value (saved like an edit); bursts, restarts and spawns are not.
         return Object({{"done", true}, {"action", Get(arguments, "action")}});
+    }
+
+    case SceneAction::contentLayers: case SceneAction::contentLayersSet: case SceneAction::contentLayerWrite:
+    case SceneAction::contentLayerRemove: {
+        if (activeGame_.id.isEmpty()) Fail("unavailable", "No game is open: content layers belong to a game.", 409);
+        const auto root = ce::content::ProjectLayerRoot(activeGame_);
+        const auto report = [this] {
+            if (contentLayersPanel_) contentLayersPanel_->Refresh();
+            return ContentLayerReport(nullptr);
+        };
+        if (action == SceneAction::contentLayers) return ContentLayerReport(nullptr);
+        if (action == SceneAction::contentLayersSet) {
+            juce::StringArray order;
+            for (const auto& id : *Get(arguments, "enabled").getArray()) order.add(id.toString());
+            if (const auto why = SaveContentLoadOrder(order); why.isNotEmpty()) Fail("invalid_arguments", why, 400);
+            return report();
+        }
+        const auto layer = Get(arguments, "layer").toString();
+        if (!ce::deployment::Token(layer, 64)) Fail("invalid_arguments", "layer must be a portable identifier (letters, digits, '-', '_', '.').", 400);
+        const auto path = Get(arguments, "path").toString();
+        const bool validPath = path == ce::content::layerManifestName ||
+                               (path.startsWith("files/") && ce::deployment::PortablePath(path.substring(6)));
+        if (action == SceneAction::contentLayerWrite) {
+            if (!validPath) Fail("invalid_arguments", "path must be layer.json or files/<logical path of the game resource>.", 400);
+            if (Has(arguments, "text") == Has(arguments, "base64")) Fail("invalid_arguments", "Give either text or base64.", 400);
+            juce::MemoryBlock bytes;
+            if (Has(arguments, "text")) {
+                const auto text = Get(arguments, "text").toString();
+                bytes.append(text.toRawUTF8(), text.getNumBytesAsUTF8());
+            } else if (!bytes.fromBase64Encoding(Get(arguments, "base64").toString())) Fail("invalid_arguments", "base64 is not valid.", 400);
+            if (!projectSession_.writeEntry(root + layer + "/" + path, bytes)) Fail("storage_failure", projectSession_.getLastWriteError(), 500);
+            return report();
+        }
+        if (path.isNotEmpty()) {
+            if (!validPath || !projectSession_.containsEntry(root + layer + "/" + path) || !projectSession_.removeEntry(root + layer + "/" + path))
+                Fail("not_found", "That layer file does not exist or could not be removed.", 404);
+        } else {
+            int removed = 0;
+            for (const auto& entry : projectSession_.listEntryPaths())
+                if (entry.startsWith(root + layer + "/") && projectSession_.removeEntry(entry)) ++removed;
+            if (removed == 0) Fail("not_found", "No layer " + layer + " in the open game.", 404);
+        }
+        return report();
     }
 
     case SceneAction::undo:

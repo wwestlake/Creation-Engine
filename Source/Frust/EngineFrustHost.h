@@ -211,6 +211,18 @@ public:
         std::function<bool()> leaveGame;
         // A haptic pulse on this player's VR controllers: hand 0 left, 1 right, -1 both; amplitude 0..1. False without a headset.
         std::function<bool(std::int64_t, double, double)> haptic;
+        // Runtime textures (docs/RUNTIME_TEXTURES.md), sampled as runtime:<name>: linear RGBA pixels the game computed
+        // (width, height, values, data), or an Image Graph asset evaluated with params (name, graph, output). `textureParam`
+        // stages a param for the next graph request of that name; `textureGenerated` counts finished images (-1 failed).
+        std::function<bool(const std::string&, std::int64_t, std::int64_t, std::vector<float>, bool)> texturePixels;
+        std::function<bool(const std::string&, const std::string&, double)> textureParam;
+        std::function<bool(const std::string&, const std::string&, const std::string&)> textureGraph;
+        std::function<std::int64_t(const std::string&)> textureGenerated;
+        // Environmental volumes (docs/ENVIRONMENT_VOLUMES.md) made and changed at run time by name, or an authored one
+        // overridden by its entity name; `volumeInside` is 1 while this player's listener is in the volume.
+        std::function<bool(const std::string&, const std::string&, double)> volumeSet;
+        std::function<bool(const std::string&)> volumeRemove;
+        std::function<std::int64_t(const std::string&)> volumeInside;
     };
     void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
     // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.

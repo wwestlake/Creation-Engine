@@ -75,7 +75,9 @@ public:
         // The game's client plugins (presentation scripting) come from the same content the world is read from.
         {
             juce::String pluginError;
-            const auto resources = deployment_ ? deployment_.package->resources : assets::ProjectResources(project_);
+            // An authored game presents its project's content layers in the saved load order, as its server runs them.
+            const auto resources = deployment_ ? deployment_.package->resources
+                : content::ProjectStack(assets::ProjectResources(project_), game).resources;
             if (resources && !presentation_.Start(runtime::FromResources(resources, game), pluginError)) {
                 error_ = pluginError;
                 juce::Logger::writeToLog(pluginError);
@@ -87,6 +89,7 @@ public:
             viewport_.AddImpactMark(id, juce::String(decal), point, normal, size, lifetime);
         });
         presentation_.SetMarkClearSink([this] { viewport_.ClearImpactMarks(); });
+        viewport_.ConnectRuntimeTextures(presentation_); viewport_.ConnectMeshBounds(presentation_); viewport_.ConnectEnvironment(presentation_);
         presentation_.SetHapticSink([this](int hand, float amplitude, float seconds) { return viewport_.QueueGameplayHaptic(hand, amplitude, seconds); });
         presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
             const auto parsed = scene::ParticleActionFromName(action);
@@ -159,7 +162,18 @@ private:
             Put(snapshot, "particleEmitters", draw.particleEmitters);
             Put(snapshot, "particleColliders", draw.particleColliders);
             Put(snapshot, "decals", draw.decals);
+            Put(snapshot, "vegetationNear", draw.vegetationNear);
+            Put(snapshot, "vegetationFar", draw.vegetationFar);
+            Put(snapshot, "vegetationCulled", draw.vegetationCulled);
+            Put(snapshot, "vegetationProblems", draw.vegetationProblems);
+            Put(snapshot, "waterSurfaces", draw.waterSurfaces);
+            Put(snapshot, "underwater", draw.underwater);
+            Put(snapshot, "volumes", viewport_.DescribeVolumes());
+            Put(snapshot, "animation", viewport_.DescribeAnimation());
             Put(snapshot, "impactMarks", viewport_.ImpactMarkCount());
+            Put(snapshot, "runtimeTextures", viewport_.DescribeRuntimeTextures());
+            Put(snapshot, "textureStreaming", viewport_.DescribeTextureStreaming());
+            Put(snapshot, "assetMemory", viewport_.DescribeAssetMemory());
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());
@@ -331,7 +345,7 @@ std::unique_ptr<juce::Component> MakePackagedRemote(ClientSettings client,deploy
                                                      bool requestVr,gameui::Session::ApplicationBridge bridge)
 {
     const auto game=deploy.package->game;
-    client.game={deploy.package->profile.applicationId,deploy.package->profile.version,deploy.package->contentId};
+    client.game={deploy.package->profile.applicationId,deploy.package->profile.version,deploy.package->content,deploy.package->layers};
     const auto simulated=deploy.simulated;
     return std::make_unique<Content>(std::move(client),creation::assets::ProjectSession{},creation::suite::SuiteSettings{},
         game,std::move(output),false,requestVr || simulated,simulated,std::move(deploy),std::move(bridge));
@@ -362,6 +376,10 @@ std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& a
         });
         if (found == games.end()) { error = "The authored game was not found."; return {}; }
         game = *found;
+        // A --project server admits only clients with the same content layers (Content/ContentLayers.h).
+        const auto stack = content::ProjectStack(assets::ProjectResources(projectSession), game);
+        if (!stack.ok()) { error = stack.Error(); return {}; }
+        client.game = AuthoredCompatibility(id, game.id, stack.content, stack.identities);
     }
     const auto diagnostic = Option(arguments, "--client-output");
     const auto output = diagnostic.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(diagnostic);

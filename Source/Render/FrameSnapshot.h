@@ -2,6 +2,9 @@
 
 #include "Render/Scene/Light.h"
 #include "Render/TerrainDebug.h"
+#include "Render/Vegetation.h"
+#include "Water/Water.h"
+#include "Environment/EnvironmentVolumes.h"
 
 #include <memory>
 #include <string>
@@ -61,6 +64,8 @@ struct RenderableEntity {
     int terrainLevel = -1;
     std::uint32_t terrainId = 0;
     bool overlay = false;
+    std::array<float, 3> wave{ 0.0f, 0.0f, 0.0f };   // a water surface's waves: height, length, speed (metres, metres, m/s)
+    bool twoSided = false;                            // drawn from both sides (a water surface, seen from below too)
 };
 
 // A particle emitter as the render thread needs it: settings, where it is, what to draw with, and this tick's requests.
@@ -95,11 +100,24 @@ struct DecalSnapshot {
     const gl::Texture2D* texture = nullptr;   // held by the viewport's effect textures
 };
 
+// A vegetation entity (scene::Vegetation) with its template models resolved at snapshot time.
+struct VegetationSnapshot {
+    std::uint64_t id = 0;
+    Matrix world{};
+    VegetationSettings settings;
+    bool castShadows = true;
+    VegetationModel near, far;
+    std::string problem;   // why it draws nothing (no such template, template has no mesh); empty when fine
+};
+
 struct FrameSnapshot {
     std::vector<RenderableEntity> renderables;
     std::vector<DecalSnapshot> decals;
     std::vector<ParticleEmitterSnapshot> emitters;
     std::vector<ParticleColliderSnapshot> particleColliders;
+    std::vector<VegetationSnapshot> vegetation;
+    std::vector<water::Body> water;   // the scene's water bodies
+    std::vector<environment::Volume> volumes;   // the scene's environmental volumes, water included
     std::vector<LocalLight> lights;   // the scene's enabled light entities, in world space
     std::shared_ptr<const TerrainDebugState> terrainDebug;
 };

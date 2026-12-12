@@ -109,6 +109,7 @@ constexpr Command commands[] = {
     {"scene.components", Access::read, SceneAction::components},
     {"scene.materials", Access::read, SceneAction::materials},
     {"scene.material.assign", Access::control, SceneAction::materialAssign},
+    {"scene.material.save", Access::control, SceneAction::materialSave},
     {"scene.presentation.get", Access::read, SceneAction::presentationGet},
     {"scene.presentation.set", Access::control, SceneAction::presentationSet},
     {"scene.select", Access::control, SceneAction::select},
@@ -116,6 +117,14 @@ constexpr Command commands[] = {
     {"scene.redo", Access::control, SceneAction::redo},
     {"scene.particles", Access::control, SceneAction::particles},
     {"scene.capture", Access::control, SceneAction::capture},
+    {"scene.textures", Access::read, SceneAction::textures},
+    {"content.layers", Access::read, SceneAction::contentLayers},
+    {"content.layers.set", Access::control, SceneAction::contentLayersSet},
+    {"content.layer.write", Access::control, SceneAction::contentLayerWrite},
+    {"content.layer.remove", Access::control, SceneAction::contentLayerRemove},
+    {"scene.texture.set", Access::control, SceneAction::textureSet},
+    {"assets.report", Access::read, SceneAction::assetReport},
+    {"assets.textures.compress", Access::control, SceneAction::texturesCompress},
 };
 
 // Runtime control and scene authoring change the editor's own world: they run on its message thread, not the worker.
@@ -218,7 +227,8 @@ Value Parameters(const Command& command, const Settings& settings)
     if (command.action == Action{RuntimeAction::clientInput})
         return Struct({{"actions", Object({{"type", "object"}, {"properties", Object()}, {"required", Array()},
                                            {"additionalProperties", true}})},
-                       {"lookX", Type("number")}, {"lookY", Type("number")}}, {});
+                       {"lookX", Type("number")}, {"lookY", Type("number")},
+                       {"camera", Object({{"type", "array"}, {"items", Type("number")}, {"maxItems", 6}})}}, {});
     if (command.action == Action{RuntimeAction::step})
         return Struct({{"ticks", Integer(1, maxStepTicks)}}, {"ticks"});
     if (const auto* gameData = std::get_if<GameDataAction>(&command.action))

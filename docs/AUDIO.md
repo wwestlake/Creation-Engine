@@ -102,8 +102,22 @@ How zones apply:
   `exteriorLowpass`. This covers a listener inside and the voice outside, or the other way round. Between two different zones,
   both zones' walls apply.
 
-This is room-based occlusion. The client holds no collision geometry, so walls that are not zones do not occlude. A plugin can
-add its own judgement with the `occlusion` key.
+Zones are room-based occlusion; walls (below) add the level's own geometry on top. A plugin can still add its own judgement
+with the `occlusion` key.
+
+## Walls (acoustic geometry)
+
+Every game client builds a light acoustic model from the meshes it draws (`Source/Audio/AcousticGeometry`): each visible mesh
+at least 0.5 m across is a box (its mesh bounds, placed by its world matrix). No collision is sent to clients. Each audio update
+the straight line from every spatial voice to the listener is tested against the boxes. A box blocks when the line crosses it
+and neither end is inside it, so the room around both, the emitter's own object and the floor do not count.
+
+Each blocking box lets through its material's share (`ColliderComponent.material` on the mesh entity; none = `default`):
+stone 0.08, brick 0.08, concrete 0.06, earth/dirt 0.1, metal 0.15, default 0.3, ice 0.3, wood 0.35, water 0.4, rubber 0.4,
+glass 0.5, flesh 0.6, cloth/fabric 0.7, foliage 0.85. The shares multiply (never below 0.05). The voice's gain is the share
+(never below 0.1) and its low-pass is 500 Hz + 19.5 kHz x share squared, combined with the zone's values.
+
+Inspection: `presentation.audio.acousticBoxes`, `obstructedVoices`, and per voice `blockers`, `transmission`, `wallLowpass`.
 
 ## Diagnostics and evidence
 

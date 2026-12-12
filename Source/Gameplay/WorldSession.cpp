@@ -1,4 +1,5 @@
 #include "WorldSession.h"
+#include "Water/WaterScene.h"
 
 #include "Frust/EngineFrustHost.h"
 #include "Physics/PhysicsComponents.h"
@@ -97,6 +98,7 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
     : world_(world), physics_(physics), frust_(frust), runner_(runner), store_(store), policy_(std::move(policy))
 {
     policy_.capacity = std::clamp(policy_.capacity, 1, maximumConnections);
+    physics_.SetWaterSource(&water::CollectWaterBodies);
     policy_.maximumRequestBytes = std::min(policy_.maximumRequestBytes, maximumPacketBytes);
     {
         auto limits = zones_.Limits();
@@ -495,6 +497,7 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
             return;
         }
         if (policy_.game && !policy_.game.Matches(Get(message,"game"))) {
+            juce::Logger::writeToLog("Refused a client: "+policy_.game.Mismatch(Get(message,"game")));
             Deny(id,client,"incompatible_game_content");
             return;
         }

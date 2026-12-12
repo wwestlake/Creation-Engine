@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "Content/ContentLayers.h"
 #include "GameUi/GameUiDesigner.h"
 #include "VR/PresentationConfig.h"
 #include "VR/GameplayVrDemo.h"
@@ -72,6 +73,7 @@ constexpr DockPanelMenuEntry kDockPanelMenuEntries[] = {
     { "terrain", "Terrain" },
     { "databases", "Game Databases" },
     { "steam", "Steam" },
+    { "content-layers", "Content Layers" },
     { "editor-avatar", "Editor Avatar" },
     { "content-browser", "Content Browser" },
     // "server"/"settings" deliberately not listed here -- both are still
@@ -406,6 +408,7 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
 
     setSize(1400, 900);
     startTimerHz(30);
+    textureBuilder_ = std::make_unique<ce::assets::GpuTextureBuilder>([this] { return &projectSession_; });
 
     if (StartDeveloperApi()) {
         FinishStartupProgress("Djehuti Engine is ready for developer automation.");
@@ -432,6 +435,7 @@ MainComponent::~MainComponent() {
     if (playModeSceneSnapshot_.isValid()) StopRuntime();
     if (auto host = GameDataHost()) host->Close();
     steamPanel_.reset();
+    contentLayersPanel_.reset();
     steamService_.reset();
     if (developerDiscoveryId_.isNotEmpty()) {
         creation::services::SuiteVfsServiceClient registry;
@@ -652,6 +656,7 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
             else if (id == "terrain") EnsureTerrainPanelOpen();
             else if (id == "databases") EnsureDatabasePanelOpen();
             else if (id == "steam") EnsureSteamPanelOpen();
+            else if (id == "content-layers") EnsureContentLayersPanelOpen();
             else dockManager_->activatePanel(id);
         }
         return;
@@ -660,6 +665,11 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
     if (menuItemID==kGameExportItemId) {
         if (projectSession_.isValid() && activeGame_.id.isNotEmpty()) {
             saveSessionToDisk(false);
+            // A shipped game uploads compressed textures: make any that are missing or stale before the package is read.
+            juce::StringArray problems;
+            if (const int built=ce::assets::BuildGpuTexturesNow(projectSession_,false,problems); built>0)
+                juce::Logger::writeToLog("Export: compressed "+juce::String(built)+" texture(s) first.");
+            for (const auto& problem : problems) juce::Logger::writeToLog("Export: texture compression: "+problem);
             ce::deployment::ShowExportDialog(projectSession_,activeGame_);
         }
         return;
@@ -956,6 +966,55 @@ void MainComponent::EnsureSteamPanelOpen() {
     dockManager_->activatePanel("steam");
 }
 
+void MainComponent::EnsureContentLayersPanelOpen() {
+    if (dockManager_ == nullptr) return;
+    if (!dockManager_->isRegistered("content-layers")) {
+        ce::views::ContentLayersPanel::Access access;
+        access.report = [this] { return ContentLayerReport(nullptr); };
+        access.preview = [this](const juce::StringArray& order) { return ContentLayerReport(&order); };
+        access.save = [this](const juce::StringArray& order) { return SaveContentLoadOrder(order); };
+        contentLayersPanel_ = std::make_unique<ce::views::ContentLayersPanel>(std::move(access));
+        auto* panel = dockManager_->registerPanel("content-layers", "Content Layers",
+                                                   std::make_unique<NonOwningPanelHost>(*contentLayersPanel_),
+                                                   CreationDock::DockTargetZone::Right);
+        panel->onCloseRequested = [this](CreationDock::DockPanel*) {
+            juce::MessageManager::callAsync([this] {
+                if (dockManager_ != nullptr) dockManager_->unregisterPanel("content-layers");
+                contentLayersPanel_.reset();
+            });
+        };
+    } else if (contentLayersPanel_) {
+        contentLayersPanel_->Refresh();
+    }
+    dockManager_->activatePanel("content-layers");
+}
+
+juce::var MainComponent::ContentLayerReport(const juce::StringArray* order) const {
+    if (!projectSession_.isValid() || activeGame_.id.isEmpty()) {
+        auto empty = juce::var(new juce::DynamicObject());
+        empty.getDynamicObject()->setProperty("summary", "No game is open.");
+        return empty;
+    }
+    const auto base = ce::assets::ProjectResources(projectSession_);
+    const auto stack = order ? ce::content::Compose(base, ce::content::ProjectLayers(base, activeGame_), *order, {}, "preview")
+                             : ce::content::ProjectStack(base, activeGame_);
+    auto report = stack.Report();
+    report.getDynamicObject()->setProperty("summary", stack.Summary());
+    return report;
+}
+
+juce::String MainComponent::SaveContentLoadOrder(const juce::StringArray& order) {
+    if (!projectSession_.isValid() || activeGame_.id.isEmpty()) return "No game is open.";
+    const auto base = ce::assets::ProjectResources(projectSession_);
+    const auto stack = ce::content::Compose(base, ce::content::ProjectLayers(base, activeGame_), order, {}, "save");
+    if (!stack.ok()) return stack.Error();
+    if (!projectSession_.writeEntry(ce::content::ProjectLayerRoot(activeGame_) + ce::content::loadOrderName,
+                                    ce::content::EncodeLoadOrder(order)))
+        return projectSession_.getLastWriteError();
+    juce::Logger::writeToLog("Content layer load order saved: " + stack.Summary());
+    return {};
+}
+
 std::shared_ptr<ce::steam::EditorSteamService> MainComponent::SteamService() {
     std::lock_guard lock(gameDataMutex_);
     if (!steamService_) {
@@ -1174,6 +1233,7 @@ void MainComponent::RefreshGameData()
         steamGame_ = {projectSession_, activeGame_};
     }
     if (steamPanel_) steamPanel_->Refresh();
+    if (contentLayersPanel_) contentLayersPanel_->Refresh();
     if (!projectSession_.isValid() || activeGame_.id.isEmpty()) {
         if (databasePanel_) databasePanel_->Refresh();
         return;

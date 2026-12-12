@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Environment/EnvironmentVolumes.h"
+#include <mutex>
 #include <array>
 #include <cstdint>
 #include <deque>
@@ -12,12 +14,15 @@
 #include <entt/entt.hpp>
 #include <juce_core/juce_core.h>
 
+#include "Audio/AcousticGeometry.h"
 #include "Audio/RuntimeMixer.h"
 #include "Cinematics/Sequence.h"
 #include "Frust/EngineFrustHost.h"
 #include "Gameplay/GameplayProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "Scene/ObjectDefinitions.h"
+
+namespace ce::scene { struct MeshRenderer; }
 
 namespace ce::gameplay
 {
@@ -65,6 +70,20 @@ public:
     // Haptic pulses on this player's controllers (engine.haptic, engine_client_haptic): hand 0 left or 1 right, amplitude,
     // seconds; false when it cannot play (no headset).
     void SetHapticSink(std::function<bool(int, float, float)> sink) { hapticSink_ = std::move(sink); }
+    // Runtime textures (docs/RUNTIME_TEXTURES.md): where engine_client_texture_* go, normally the client's viewport.
+    struct TextureSinks {
+        std::function<bool(const std::string& name, int width, int height, const std::vector<float>& linearRgba, bool data)> pixels;
+        std::function<bool(const std::string& name, const std::string& graph, const std::string& output,
+                           const std::map<std::string, double>& params)> graph;
+        std::function<std::int64_t(const std::string& name)> generated;   // finished images, -1 when the last one failed
+    };
+    void SetTextureSinks(TextureSinks sinks) { textureSinks_ = std::move(sinks); }
+    // Environmental volumes made or changed by this client's FRust (engine_client_volume_*); any thread.
+    [[nodiscard]] std::vector<environment::Volume> RuntimeVolumes() const;
+    // A drawn mesh's bounds in its own space, for the acoustic geometry (walls that muffle sound). Set by a host that draws;
+    // without it no wall blocks sound (audio zones still apply).
+    using MeshBounds = std::function<bool(const scene::MeshRenderer&, std::array<float, 3>&, std::array<float, 3>&)>;
+    void SetMeshBounds(MeshBounds bounds) { meshBounds_ = std::move(bounds); }
     [[nodiscard]] std::size_t DecorCount() const noexcept { return decor_.size(); }
     // The runtime audio this client's plugins drive. The window plays it through a device; a test renders it directly.
     [[nodiscard]] audio::RuntimeMixer& Mixer() noexcept { return mixer_; }
@@ -111,9 +130,23 @@ private:
     MarkSink markSink_;
     std::function<void()> markClearSink_;
     std::function<bool(int, float, float)> hapticSink_;
+    TextureSinks textureSinks_;
+    MeshBounds meshBounds_;
+    audio::AcousticGeometry acoustics_;                       // rebuilt from the drawn meshes every audio update
+    std::map<std::int64_t, audio::Obstruction> obstructions_;  // by voice, for inspection
+    int obstructedVoices_ = 0;
+    std::map<std::string, std::map<std::string, double>> textureParams_;   // staged per texture name
+    mutable std::mutex volumesMutex_;
+    std::map<std::string, environment::Volume> runtimeVolumes_;           // by name
+    environment::Transition listenerMedium_;
+    std::vector<std::string> listenerVolumes_;
+    bool listenerUnderwater_ = false;
+    double lastVolumeSeconds_ = 0.0;
     std::int64_t impactsHandled_ = 0, impactSounds_ = 0, marksHandled_ = 0, hapticEvents_ = 0, hapticsPlayed_ = 0;
     std::int64_t PlayClip(const std::string& clip, float x, float y, float z);
     void SceneAudio(engine::Vec3 listener);
+    bool SetVolume(const std::string& name, const std::string& key, double value);
+    [[nodiscard]] std::vector<environment::Volume> SceneVolumes() const;
     struct EmitterVoice { std::int64_t voice = -1; std::string clip; bool ended = false, failed = false; bool seen = false; };
     std::unordered_map<std::string, EmitterVoice> emitterVoices_;   // scene emitter (instance id) -> its voice
     std::string listenerZone_;

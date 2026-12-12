@@ -282,6 +282,9 @@ add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/Services" CreationSui
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/UI" CreationSuiteSharedUI)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/FrustPluginRuntime" CreationSuiteSharedFrustPluginRuntime)
 add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../shared/NodeLibraryLoader" CreationSuiteSharedNodeLibraryLoader)
+# Djehuti Texture's Image Lab (image graphs and their FRust pixel routines), linked for runtime texture generation
+# (docs/RUNTIME_TEXTURES.md): the Engine evaluates Image Graph assets with Texture's own code, never a copy of it.
+add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../CreationTexture/ImageLab" CreationTextureImageLab EXCLUDE_FROM_ALL)
 
 # --- Shared, juce_core-only libraries -------------------------------------
 # Not framework-agnostic like the two above (needs juce::juce_core for
@@ -344,14 +347,15 @@ juce_generate_juce_header(CreationEngineEditor)
 
 add_library(engine_deployment_common STATIC
     Source/Deployment/ExportProfile.cpp
-    Source/Deployment/Package.cpp)
+    Source/Deployment/Package.cpp
+    Source/Content/ContentLayers.cpp)
 target_include_directories(engine_deployment_common PUBLIC Source)
 target_compile_definitions(engine_deployment_common PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
 target_link_libraries(engine_deployment_common PRIVATE engine_core creation_suite_asset_system ZLIB::ZLIB juce::juce_core juce::juce_cryptography)
 
 # Named material graphs as project assets (docs/MATERIAL_GRAPH_ASSETS.md). No GL: the editor, the Player and the headless
 # Server all read, compile and resolve materials through this one library.
-add_library(engine_material_assets STATIC Source/Material/MaterialAssets.cpp Source/Terrain/TerrainAsset.cpp)
+add_library(engine_material_assets STATIC Source/Material/MaterialAssets.cpp Source/Material/GpuTexture.cpp Source/Terrain/TerrainAsset.cpp)
 target_include_directories(engine_material_assets PUBLIC Source)
 target_compile_definitions(engine_material_assets PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
 target_link_libraries(engine_material_assets PUBLIC creation_suite_material_system creation_suite_asset_system node_system ZLIB::ZLIB juce::juce_core)
@@ -375,7 +379,7 @@ set(creation_engine_game_ui_model
 )
 add_executable(CreationEngineGamePluginsSmoke tests/GamePluginsSmoke.cpp Source/Plugins/GamePlugins.cpp)
 target_include_directories(CreationEngineGamePluginsSmoke PRIVATE Source)
-target_link_libraries(CreationEngineGamePluginsSmoke PRIVATE juce::juce_core)
+target_link_libraries(CreationEngineGamePluginsSmoke PRIVATE juce::juce_core ZLIB::ZLIB)
 add_test(NAME creation_engine_game_plugins COMMAND CreationEngineGamePluginsSmoke)
 
 add_executable(CreationEngineGeometryCodecSmoke tests/GeometryCodecSmoke.cpp Source/Scene/GeneratedGeometry.cpp)
@@ -383,24 +387,30 @@ target_include_directories(CreationEngineGeometryCodecSmoke PRIVATE Source Engin
 target_link_libraries(CreationEngineGeometryCodecSmoke PRIVATE juce::juce_data_structures ZLIB::ZLIB)
 add_test(NAME creation_engine_geometry_codec COMMAND CreationEngineGeometryCodecSmoke)
 
-add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp)
+add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp Source/Environment/EnvironmentVolumes.cpp)
 target_include_directories(CreationEngineEnvironmentSmoke PRIVATE Source)
 add_test(NAME creation_engine_environment COMMAND CreationEngineEnvironmentSmoke)
 
-add_executable(CreationEngineRuntimeAudioSmoke tests/RuntimeAudioSmoke.cpp Source/Audio/RuntimeMixer.cpp)
+add_executable(CreationEngineRuntimeAudioSmoke tests/RuntimeAudioSmoke.cpp Source/Audio/RuntimeMixer.cpp Source/Audio/AcousticGeometry.cpp)
 target_include_directories(CreationEngineRuntimeAudioSmoke PRIVATE Source)
 target_link_libraries(CreationEngineRuntimeAudioSmoke PRIVATE juce::juce_audio_basics juce::juce_audio_formats ZLIB::ZLIB)
 add_test(NAME creation_engine_runtime_audio COMMAND CreationEngineRuntimeAudioSmoke)
 
 add_executable(CreationEngineSequenceSmoke tests/SequenceSmoke.cpp Source/Cinematics/Sequence.cpp)
 target_include_directories(CreationEngineSequenceSmoke PRIVATE Source)
-target_link_libraries(CreationEngineSequenceSmoke PRIVATE juce::juce_core)
+target_link_libraries(CreationEngineSequenceSmoke PRIVATE juce::juce_core ZLIB::ZLIB)
 add_test(NAME creation_engine_sequence COMMAND CreationEngineSequenceSmoke)
 
 add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine_game_ui_model})
 target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
-target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core)
+target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core ZLIB::ZLIB)
 add_test(NAME creation_engine_game_ui_smoke COMMAND CreationEngineGameUiSmoke)
+add_executable(CreationEngineContentLayersSmoke tests/ContentLayersSmoke.cpp Source/Gameplay/GameplayProtocol.cpp)
+target_include_directories(CreationEngineContentLayersSmoke PRIVATE Source)
+target_compile_definitions(CreationEngineContentLayersSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineContentLayersSmoke PRIVATE engine_deployment_common engine_core creation_suite_asset_system
+    juce::juce_core juce::juce_cryptography ZLIB::ZLIB)
+add_test(NAME creation_engine_content_layers COMMAND CreationEngineContentLayersSmoke)
 add_executable(CreationEngineVrGameplaySmoke tests/VrGameplaySmoke.cpp)
 target_link_libraries(CreationEngineVrGameplaySmoke PRIVATE engine_core)
 add_test(NAME creation_engine_vr_gameplay_smoke COMMAND CreationEngineVrGameplaySmoke)
@@ -436,6 +446,10 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Assets/AssetPackStore.cpp
     Source/Assets/ProjectContentAssetStore.h
     Source/Assets/ProjectContentAssetStore.cpp
+    Source/Assets/TextureDerivatives.h
+    Source/Assets/TextureDerivatives.cpp
+    Source/Assets/AssetReport.h
+    Source/Assets/AssetReport.cpp
     Source/Frust/PodCatalog.h
     Source/Frust/PodCatalog.cpp
     Source/Frust/PodCompiler.cpp
@@ -455,12 +469,16 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Branding.cpp
     Source/Render/ViewportComponent.h
     Source/Render/ViewportComponent.cpp
+    Source/Render/RuntimeTextureGenerator.h
+    Source/Render/RuntimeTextureGenerator.cpp
     Source/Render/GL/Buffer.h
     Source/Render/GL/Buffer.cpp
     Source/Render/GL/VertexArray.h
     Source/Render/GL/VertexArray.cpp
     Source/Render/GL/Texture2D.h
     Source/Render/GL/Texture2D.cpp
+    Source/Render/TextureStreamer.h
+    Source/Render/TextureStreamer.cpp
     Source/Render/GL/Texture2DArray.cpp
     Source/Render/Scene/Camera.h
     Source/Render/Scene/Camera.cpp
@@ -470,6 +488,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Render/PostProcessor.cpp
     Source/Render/Particles/ParticleSystem.h
     Source/Render/Particles/ParticleSystem.cpp
+    Source/Render/Vegetation.h
+    Source/Render/Vegetation.cpp
     Source/Render/Particles/ParticleCollision.h
     Source/Render/Particles/ParticleCollision.cpp
     Source/Render/Decals/DecalRenderer.h
@@ -499,6 +519,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Physics/PhysicsComponents.h
     Source/Physics/PhysicsWorld.h
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
     Source/Render/Scene/Light.h
     Source/Views/LightPanel.h
     Source/Views/LightPanel.cpp
@@ -528,6 +549,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Views/InputBindingsPanel.cpp
     Source/Views/DatabasePanel.cpp
     Source/Views/SteamPanel.cpp
+    Source/Views/ContentLayersPanel.h
+    Source/Views/ContentLayersPanel.cpp
     Source/Steam/EditorSteamService.cpp
     Source/Runtime/GameClientWindow.h
     Source/Runtime/GameClientWindow.cpp
@@ -594,6 +617,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Scene/AssetPlacement.cpp
     Source/Scene/AnimationSampler.h
     Source/Scene/AnimationSampler.cpp
+    Source/Animation/AnimationRig.h
+    Source/Animation/AnimationRig.cpp
     Source/Animation/ProceduralLocomotion.h
     Source/Animation/ProceduralLocomotion.cpp
     Source/Scene/AnimatorControl.h
@@ -619,6 +644,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Audio/AudioPreviewPlayer.cpp
     Source/Audio/RuntimeMixer.h
     Source/Audio/RuntimeMixer.cpp
+    Source/Audio/AcousticGeometry.h
+    Source/Audio/AcousticGeometry.cpp
     Source/Audio/RuntimeAudioOutput.h
     Source/Audio/RuntimeAudioOutput.cpp
     Source/Cinematics/Sequence.h
@@ -691,6 +718,7 @@ target_link_libraries(CreationEngineEditor PRIVATE
     creation_suite_ui_assets
     creation_suite_frust_plugin_runtime
     node_library_loader
+    creation_texture_image_lab
     creation_engine_ufbx
     CreationDock
     creation_suite_node_editor_ui
@@ -715,6 +743,7 @@ add_executable(CreationEngineFrustPluginSmoke
     Source/Input/InputBindingDocumentStore.cpp
     Source/Assets/AssetPackStore.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
     Source/Scene/AnimatorControl.cpp
 )
 
@@ -761,6 +790,7 @@ add_executable(CreationEngineObjectBehaviorSmoke
     Source/Input/InputBindingDocumentStore.cpp
     Source/Assets/AssetPackStore.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
     Source/Scene/AnimatorControl.cpp
 )
 target_include_directories(CreationEngineObjectBehaviorSmoke PRIVATE Source)
@@ -811,6 +841,23 @@ target_link_libraries(CreationEngineObjectDefinitionSmoke PRIVATE
     juce::juce_opengl
 )
 add_test(NAME creation_engine_object_definition_smoke COMMAND CreationEngineObjectDefinitionSmoke)
+
+add_executable(CreationEngineAnimationRigSmoke
+    tests/AnimationRigSmoke.cpp
+    Source/Animation/AnimationRig.cpp
+    Source/Scene/AnimationSampler.cpp
+    Source/Animation/ProceduralLocomotion.cpp
+)
+target_include_directories(CreationEngineAnimationRigSmoke PRIVATE Source)
+target_link_libraries(CreationEngineAnimationRigSmoke PRIVATE
+    engine_core
+    creation_suite_asset_system
+    ZLIB::ZLIB
+    juce::juce_core
+    juce::juce_graphics
+    juce::juce_opengl
+)
+add_test(NAME creation_engine_animation_rig_smoke COMMAND CreationEngineAnimationRigSmoke)
 
 add_executable(CreationEngineFrustGraphSmoke
     tests/FrustGraphSmoke.cpp
@@ -922,6 +969,11 @@ target_compile_definitions(CreationEngineMaterialAssetsSmoke PRIVATE JUCE_USE_CU
 target_link_libraries(CreationEngineMaterialAssetsSmoke PRIVATE engine_material_assets)
 add_test(NAME creation_engine_material_assets_smoke COMMAND CreationEngineMaterialAssetsSmoke)
 
+add_executable(CreationEngineGpuTextureSmoke tests/GpuTextureSmoke.cpp)
+target_compile_definitions(CreationEngineGpuTextureSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineGpuTextureSmoke PRIVATE engine_material_assets)
+add_test(NAME creation_engine_gpu_texture_smoke COMMAND CreationEngineGpuTextureSmoke)
+
 add_executable(CreationEngineInstancingSmoke tests/InstancingSmoke.cpp)
 target_link_libraries(CreationEngineInstancingSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_instancing_smoke COMMAND CreationEngineInstancingSmoke)
@@ -951,6 +1003,7 @@ add_test(NAME creation_engine_physics_jolt_link_smoke COMMAND CreationEnginePhys
 add_executable(CreationEnginePhysicsWorldSmoke
     tests/PhysicsWorldSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEnginePhysicsWorldSmoke PRIVATE Source)
 target_link_libraries(CreationEnginePhysicsWorldSmoke PRIVATE Jolt::Jolt engine_core)
@@ -960,6 +1013,7 @@ add_test(NAME creation_engine_physics_world_smoke COMMAND CreationEnginePhysicsW
 add_executable(CreationEnginePhysicsInteractionSmoke
     tests/PhysicsInteractionSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEnginePhysicsInteractionSmoke PRIVATE Source)
 target_link_libraries(CreationEnginePhysicsInteractionSmoke PRIVATE Jolt::Jolt engine_core)
@@ -971,6 +1025,7 @@ add_test(NAME creation_engine_physics_interaction_smoke COMMAND CreationEnginePh
 add_executable(CreationEngineCharacterControllerSmoke
     tests/CharacterControllerSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEngineCharacterControllerSmoke PRIVATE Source)
 target_link_libraries(CreationEngineCharacterControllerSmoke PRIVATE Jolt::Jolt engine_core)
@@ -979,6 +1034,7 @@ add_test(NAME creation_engine_character_controller_smoke COMMAND CreationEngineC
 add_executable(CreationEngineZonePhysicsSmoke
     tests/ZonePhysicsSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEngineZonePhysicsSmoke PRIVATE Source)
 target_link_libraries(CreationEngineZonePhysicsSmoke PRIVATE Jolt::Jolt engine_core)
@@ -987,6 +1043,7 @@ add_test(NAME creation_engine_zone_physics_smoke COMMAND CreationEngineZonePhysi
 add_executable(CreationEngineZoneManagerSmoke
     tests/ZoneManagerSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEngineZoneManagerSmoke PRIVATE Source)
 target_link_libraries(CreationEngineZoneManagerSmoke PRIVATE Jolt::Jolt engine_core)
@@ -995,6 +1052,7 @@ add_test(NAME creation_engine_zone_manager_smoke COMMAND CreationEngineZoneManag
 add_executable(CreationEngineTerrainCollisionSmoke
     tests/TerrainCollisionSmoke.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
 )
 target_include_directories(CreationEngineTerrainCollisionSmoke PRIVATE Source)
 target_link_libraries(CreationEngineTerrainCollisionSmoke PRIVATE Jolt::Jolt engine_core)
@@ -1045,7 +1103,7 @@ target_compile_definitions(CreationEngineInstancedRenderSmoke PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0 JUCE_MODAL_LOOPS_PERMITTED=1
     CE_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Source/Render/Shaders")
 target_link_libraries(CreationEngineInstancedRenderSmoke PRIVATE
-    creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
+    engine_material_assets creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
     juce::juce_gui_basics juce::juce_opengl
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 creation_engine_stage_package_dlls(CreationEngineInstancedRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
@@ -1095,11 +1153,15 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayStore.cpp
     Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
+    Source/Water/WaterScene.cpp
+    Source/Environment/EnvironmentVolumes.cpp
+    Source/Environment/EnvironmentScene.cpp
     Source/Character/CharacterMotion.h
     Source/Character/CharacterMotion.cpp
     Source/Plugins/GamePlugins.cpp
     Source/Plugins/ClientPresentation.cpp
     Source/Audio/RuntimeMixer.cpp
+    Source/Audio/AcousticGeometry.cpp
     Source/Cinematics/Sequence.cpp
     Source/Gameplay/SpatialWorld.cpp
     Source/Gameplay/SpatialBindings.cpp
@@ -1157,7 +1219,11 @@ target_sources(CreationEngineServer PRIVATE
     Source/Input/InputActionSystem.cpp
     Source/Input/InputBindingDocumentStore.cpp
     Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
     Source/Scene/AnimatorControl.cpp
+    Source/Animation/AnimationRig.cpp
+    Source/Animation/ProceduralLocomotion.cpp
+    Source/Scene/AnimationSampler.cpp
 )
 target_include_directories(CreationEngineServer PRIVATE Source)
 
@@ -1213,7 +1279,7 @@ if(WIN32)
     set_target_properties(CreationEnginePlayer PROPERTIES OUTPUT_NAME DjehutiGamePlayer)
     juce_generate_juce_header(CreationEnginePlayer)
     get_target_property(player_sources CreationEngineEditor SOURCES)
-    list(FILTER player_sources INCLUDE REGEX "^Source/(Assets|Audio|Animation|Character|Cinematics|Frust|GameUi|Gameplay|Input|Interaction|Physics|Plugins|Render|Runtime|Scene|VR)/")
+    list(FILTER player_sources INCLUDE REGEX "^Source/(Assets|Audio|Animation|Character|Cinematics|Environment|Frust|GameUi|Gameplay|Input|Interaction|Physics|Plugins|Render|Runtime|Scene|VR|Water)/")
     list(REMOVE_ITEM player_sources
         Source/GameUi/GameUiDesigner.cpp
         Source/Audio/AudioCatalog.cpp
@@ -1243,7 +1309,7 @@ if(WIN32)
         engine_local_server_host engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
         engine_sqlite_persistence engine_rocksdb_persistence
         node_system node_library_loader creation_suite_material_system creation_suite_asset_system
-        creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB
+        creation_suite_frust_plugin_runtime creation_engine_ufbx creation_texture_image_lab ZLIB::ZLIB
         juce::juce_gui_extra juce::juce_opengl juce::juce_cryptography juce::juce_audio_basics
         juce::juce_audio_devices juce::juce_audio_formats
         juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
@@ -1281,7 +1347,7 @@ if(WIN32)
     target_link_libraries(creation_engine_shared_objects PRIVATE
         engine_deployment_common engine_material_assets engine_developer_api engine_core Jolt::Jolt enet
         node_system node_library_loader creation_suite_material_system creation_suite_asset_system
-        creation_suite_frust_plugin_runtime creation_engine_ufbx ZLIB::ZLIB)
+        creation_suite_frust_plugin_runtime creation_engine_ufbx creation_texture_image_lab ZLIB::ZLIB)
     if(CREATION_ENGINE_HAS_OPENXR)
         target_include_directories(creation_engine_shared_objects PRIVATE ${CREATION_OPENXR_INCLUDE_DIR})
     endif()
@@ -1509,6 +1575,7 @@ set_target_properties(CreationEngineNodeLibraryLoaderSmoke PROPERTIES OUTPUT_NAM
 set_target_properties(creation_engine_ufbx PROPERTIES OUTPUT_NAME "djehuti_engine_ufbx")
 set_target_properties(CreationEngineF64FfiCheckSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineF64FfiCheckSmoke")
 set_target_properties(CreationEngineObjectDefinitionSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineObjectDefinitionSmoke")
+set_target_properties(CreationEngineAnimationRigSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineAnimationRigSmoke")
 
 # The VFS service is a suite service: every build of these programs brings it up to date and stages it beside the program.
 include("${CREATION_ENGINE_SUITE_DIR}/shared/CMake/CreationSuiteBuildSettings.cmake")

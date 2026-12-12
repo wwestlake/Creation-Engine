@@ -13,7 +13,7 @@ multiplies the box.
 
 | Field | Meaning |
 | --- | --- |
-| `texture` | Image asset (`asset:<id>` or a version id). Empty draws the colour: a square, or a soft disc with `round`. A catalog id already begins with `asset:` (`asset:f4a7...`), so the reference is written `asset:asset:f4a7...`, which is the form Djehuti Texture returns when it renders an image. Checked in a running client (2026-12-10) with an image rendered by Djehuti Texture into the game project. |
+| `texture` | Image asset (`asset:<id>` or a version id). Empty draws the colour: a square, or a soft disc with `round`. A Suite catalog id already begins with `asset:` (`asset:f4a7...`) and is its own reference: write `asset:f4a7...`, never `asset:asset:f4a7...` (refused since Step 9; Djehuti Texture still returns the doubled form, so drop its first `asset:`). Checked in a running client (2026-12-10) with an image rendered by Djehuti Texture into the game project. |
 | `size` | Box size in metres (X, Y depth, Z). |
 | `color` | Linear colour; multiplies the texture. |
 | `opacity` | 0 to 1. |

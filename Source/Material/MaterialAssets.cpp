@@ -1,6 +1,8 @@
 #include "Material/MaterialAssets.h"
+#include "Material/GpuTexture.h"
 
 #include <algorithm>
+#include <cctype>
 #include <set>
 
 namespace ce::material
@@ -21,21 +23,31 @@ ResolvedReference Resolve(const creation::assets::AssetCatalog* catalog, const E
         result.problem = "A texture slot is empty. Choose a texture asset from the project.";
         return result;
     }
+    if (reference.rfind(runtimeTexturePrefix, 0) == 0) {
+        result.runtime = RuntimeTextureName(reference);
+        if (result.runtime.empty())
+            result.problem = "\"" + reference + "\" is not a valid runtime texture name. Use runtime:<name> with 1 to 64 letters, digits, '-', '_' or '.'.";
+        return result;
+    }
     if (!IsAssetReference(reference)) {
         result.problem = "\"" + reference + "\" is a file path, not a project asset. Import the image into the project and reference it as asset:<id>.";
         return result;
     }
     const auto id = juce::String(reference.substr(std::string(assetReferencePrefix).size()));
-    if (id.isEmpty()) {
+    if (!assets::IsAssetReferenceText(juce::String(reference))) {
         result.problem = "\"" + reference + "\" names no asset. Use asset:<id> with the id of a texture asset.";
+        return result;
+    }
+    if (assets::IsDoublePrefixedAssetReference(juce::String(reference))) {
+        result.problem = "\"" + reference + "\" repeats the asset: prefix. Catalog ids already start with asset:, so reference them as the id itself ("
+            + reference.substr(std::string(assetReferencePrefix).size()) + ").";
         return result;
     }
     if (catalog == nullptr) {
         result.problem = "\"" + reference + "\" cannot be resolved because the project has no asset catalog.";
         return result;
     }
-    const auto* descriptor = catalog->findByVersionId(id);
-    if (descriptor == nullptr) descriptor = catalog->findById(id);
+    const auto* descriptor = assets::FindReferencedAsset(catalog, juce::String(reference));
     if (descriptor == nullptr) {
         result.problem = "No asset \"" + id.toStdString() + "\" in this project's catalog (referenced as \"" + reference + "\"). It may have been deleted or belong to another project.";
         return result;
@@ -83,11 +95,30 @@ bool IsMaterialGraphAsset(const creation::assets::AssetDescriptor& descriptor)
 
 bool IsImageTextureAsset(const creation::assets::AssetDescriptor& descriptor)
 {
-    return descriptor.kind == creation::assets::AssetKind::texture && descriptor.mediaType != textureSetMediaType;
+    return descriptor.kind == creation::assets::AssetKind::texture && descriptor.mediaType != textureSetMediaType
+        && descriptor.mediaType != gpuTextureMediaType;
 }
 
 bool IsAssetReference(const std::string& text) { return text.rfind(assetReferencePrefix, 0) == 0; }
-std::string MakeAssetReference(const std::string& assetIdOrVersionId) { return std::string(assetReferencePrefix) + assetIdOrVersionId; }
+std::string MakeAssetReference(const std::string& assetIdOrVersionId)
+{
+    return assets::AssetReferenceFor(juce::String(assetIdOrVersionId)).toStdString();
+}
+
+bool IsValidRuntimeTextureName(const std::string& name)
+{
+    if (name.empty() || name.size() > 64) return false;
+    for (const auto c : name)
+        if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '-' || c == '_' || c == '.')) return false;
+    return true;
+}
+
+std::string RuntimeTextureName(const std::string& text)
+{
+    if (text.rfind(runtimeTexturePrefix, 0) != 0) return {};
+    auto name = text.substr(std::string(runtimeTexturePrefix).size());
+    return IsValidRuntimeTextureName(name) ? name : std::string{};
+}
 
 bool IsValidMaterialName(const juce::String& name)
 {
@@ -191,6 +222,7 @@ bool SaveMaterialAsset(creation::assets::ProjectSession& session, const juce::St
     for (const auto& reference : TextureReferencesOf(compiled)) {
         const auto resolved = Resolve(catalog, exists, reference);
         if (!resolved.ok()) { problems.addIfNotAlreadyThere(resolved.problem); continue; }
+        if (!resolved.asset) continue;   // a runtime texture depends on no asset
         const creation::assets::AssetDependency dependency{resolved.asset->id, resolved.asset->versionId};
         if (!dependencies.contains(dependency)) dependencies.add(dependency);
     }
@@ -292,6 +324,7 @@ MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources)
 bool ReadTexture(const assets::GameResources& resources, const ResolvedReference& reference, juce::MemoryBlock& bytes, std::string& error)
 {
     if (!reference.ok()) { error = reference.problem; return false; }
+    if (!reference.asset) { error = "\"" + reference.reference + "\" is a runtime texture: the game generates it, there is no image to read."; return false; }
     if (!resources.read || !resources.read(reference.asset->logicalPath, bytes)) {
         error = "The image of texture asset \"" + reference.asset->displayName.toStdString() + "\" (" + reference.asset->logicalPath.toStdString() + ") could not be read.";
         return false;
@@ -301,5 +334,24 @@ bool ReadTexture(const assets::GameResources& resources, const ResolvedReference
         return false;
     }
     return true;
+}
+
+bool ReadTextureForGpu(const assets::GameResources& resources, const ResolvedReference& reference, juce::MemoryBlock& bytes, std::string& error,
+                       std::optional<creation::assets::AssetDescriptor>* compressed)
+{
+    if (compressed) compressed->reset();
+    if (reference.ok() && reference.asset && resources.catalog && resources.read)
+        if (const auto* derived = FindGpuTexture(*resources.catalog, *reference.asset)) {
+            juce::MemoryBlock candidate;
+            if (resources.read(derived->logicalPath, candidate)) {
+                const auto header = ParseGpuTexture(candidate.getData(), candidate.getSize());
+                if (header && header->sourceRevision == static_cast<std::uint32_t>(std::max(0, reference.asset->revision))) {
+                    bytes = std::move(candidate);
+                    if (compressed) *compressed = *derived;
+                    return true;
+                }
+            }
+        }
+    return ReadTexture(resources, reference, bytes, error);
 }
 } // namespace ce::material

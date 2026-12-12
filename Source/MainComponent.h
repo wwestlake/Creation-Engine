@@ -39,9 +39,11 @@
 #include "Views/SceneGraphPanel.h"
 #include "Views/DatabasePanel.h"
 #include "Views/SteamPanel.h"
+#include "Views/ContentLayersPanel.h"
 #include "Steam/EditorSteamService.h"
 #include "Runtime/GameClientWindow.h"
 #include "Runtime/CameraDirector.h"
+#include "Assets/TextureDerivatives.h"
 #include "Runtime/PossessionService.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "DeveloperApi/DeveloperApi.h"
@@ -154,6 +156,12 @@ private:
     void EnsureDatabasePanelOpen();
     void EnsureSteamPanelOpen();
     std::unique_ptr<ce::views::SteamPanel> steamPanel_;
+    // Content layers of the open game (docs/CONTENT_LAYERS.md): the panel and the content.layers Developer API commands share
+    // these. The report composes `order` (the saved load order when null); saving composes first and refuses a broken order.
+    void EnsureContentLayersPanelOpen();
+    juce::var ContentLayerReport(const juce::StringArray* order) const;
+    juce::String SaveContentLoadOrder(const juce::StringArray& order);
+    std::unique_ptr<ce::views::ContentLayersPanel> contentLayersPanel_;
     std::unique_ptr<ce::views::DatabasePanel> databasePanel_;
     // Same lazy-registration shape again -- an editor for a specific
     // Material asset has no reason to be open before any Material is
@@ -446,6 +454,8 @@ private:
     std::unique_ptr<juce::DocumentWindow> uiDesigner_;
     juce::String uiDesignerGame_;
     int nextClientNumber_ = 1;
+    // Compressed forms of the project's textures (docs/ASSET_PIPELINE.md), built in the background as textures arrive or change.
+    std::unique_ptr<ce::assets::GpuTextureBuilder> textureBuilder_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

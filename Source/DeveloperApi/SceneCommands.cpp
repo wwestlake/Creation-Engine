@@ -71,6 +71,10 @@ Value SceneCommands::Parameters(SceneAction action)
             return Fields({{"entity", Str()}, {"attributes", Free()}, {"components", Free()}, {"parent", Any()},
                            {"position", Vector3()}, {"rotationDegrees", Vector3()}, {"scale", Vector3()}}, {"entity"});
         case SceneAction::materialAssign: return Fields({{"meshAsset", Str()}, {"material", Str()}}, {"meshAsset", "material"});
+        case SceneAction::materialSave:
+            return Fields({{"name", Str(64)}, {"graph", Object({{"type", "string"}, {"minLength", 1}, {"maxLength", 1048576}})},
+                           {"nodes", Object({{"type", "array"}, {"items", Free()}, {"minItems", 1}, {"maxItems", 256}})},
+                           {"links", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 1024}})}}, {"name"});
         case SceneAction::presentationSet:
             return Fields({{"sun", Free()}, {"pointLights", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 16}})},
                            {"environment", Free()}, {"shadows", Free()}, {"post", Free()}}, {});
@@ -78,6 +82,23 @@ Value SceneCommands::Parameters(SceneAction action)
             return Fields({{"entity", Str()}, {"action", Pick({"play", "stop", "burst", "restart", "spawn", "rate"})},
                            {"count", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 10000}})},
                            {"position", Vector3()}, {"value", Kind("number")}}, {"entity", "action"});
+        case SceneAction::textureSet:
+            return Fields({{"name", Str(64)}, {"graph", Str()}, {"output", AnyStr()}, {"params", Free()},
+                           {"width", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 256}})},
+                           {"height", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 256}})},
+                           {"pixels", Object({{"type", "array"}, {"items", Kind("number")}, {"maxItems", 262144}})},
+                           {"data", Kind("boolean")}}, {"name"});
+        case SceneAction::assetReport:
+            return Fields({{"kind", AnyStr()}, {"search", AnyStr()}, {"limit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 5000}})}}, {});
+        case SceneAction::texturesCompress:
+            return Fields({{"everything", Kind("boolean")}, {"wait", Kind("boolean")}}, {});
+        case SceneAction::contentLayersSet:
+            return Fields({{"enabled", Object({{"type", "array"}, {"items", Kind("string")}, {"maxItems", 256}})}}, {"enabled"});
+        case SceneAction::contentLayerWrite:
+            return Fields({{"layer", Str(64)}, {"path", Str(400)},
+                           {"text", Object({{"type", "string"}, {"maxLength", 1048576}})},
+                           {"base64", Object({{"type", "string"}, {"maxLength", 1400000}})}}, {"layer", "path"});
+        case SceneAction::contentLayerRemove: return Fields({{"layer", Str(64)}, {"path", AnyStr()}}, {"layer"});
         default: return Fields({}, {});
     }
 }
@@ -100,11 +121,20 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::components: return "Every persisted component and attribute with defaults and enumerations: what entity.set accepts.";
         case SceneAction::materials: return "The materials the editor has installed and the project's material library diagnostics.";
         case SceneAction::materialAssign: return "Points a mesh asset's material slot at a named material, as the Material Graph panel's Assign does.";
+        case SceneAction::materialSave: return "Saves a named material graph asset into the open game's project (materials/<name>.material) and installs it, as the Material Graph panel's Compile and Save does: the graph must compile and its textures (asset:<id>) resolve. Give graph (the shared .frgraph text) or nodes [{id, type, values: {pin: number | bool | string | [r, g, b]}}] with links [{from: \"node.outputPin\", to: \"node.inputPin\"}]. Set an entity's materialName attribute to use it.";
         case SceneAction::presentationGet: return "The editor's presentation state: sun, point lights, outdoor environment and the editor camera.";
         case SceneAction::presentationSet: return "Sets the editor's sun, point lights, outdoor environment, shadows and post-processing.";
         case SceneAction::capture: return "Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path, as game.client.capture does for a client.";
         case SceneAction::particles: return "Controls a particle emitter in the editor's live preview: play, stop, burst count, restart, spawn a one-shot copy at position, or set the rate to value.";
+        case SceneAction::textures: return "The editor viewport's runtime textures (runtime:<name>): size, revision, source, state and timing.";
+        case SceneAction::textureSet: return "Makes the runtime texture name: from graph (an Image Graph asset, asset:<id>) with params and output, or from width x height linear RGBA pixels (data = not colour). Graphs run on a worker thread; poll scene.textures.";
         case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
+        case SceneAction::assetReport: return "Size, memory and dependency report of the project's assets: stored and compressed bytes, what each depends on and what uses it, unused and missing assets, totals by kind, and what the editor view holds in video memory.";
+        case SceneAction::texturesCompress: return "Builds the compressed (BC1/BC3/BC4, full mip chain) form of every texture asset that lacks an up-to-date one (everything: all of them). wait: build now on the editor thread and return the results; otherwise queue for the background builder and return its state.";
+        case SceneAction::contentLayers: return "The open game's content layers (engine/games/<game>/layers/<id>/: layer.json and files/<logical path>): every layer found, the saved load order (lowest priority first), conflicts (paths two enabled layers provide, with the winner), base resources replaced, resources added, problems (any refuses the stack) and the content identity the network check uses.";
+        case SceneAction::contentLayersSet: return "Saves the open game's load order (enabled layer ids, lowest priority first) after composing it: an order with an unknown, invalid or out-of-order layer is refused with its problems. Takes effect at the next play or client start; nothing is rebuilt.";
+        case SceneAction::contentLayerWrite: return "Writes one file of a content layer: path is layer.json or files/<logical path> (the game resource it replaces or adds), as text or base64. Returns the composed report.";
+        case SceneAction::contentLayerRemove: return "Removes one file of a content layer (path), or the whole layer (no path). Returns the composed report.";
         case SceneAction::undo: return "Undoes the last transform edit, as Undo in the editor does.";
         case SceneAction::redo: return "Redoes the last undone transform edit.";
         case SceneAction::remove: return "Deletes a scene (of the open game, or of gameId), as Delete in the Content Browser does; a game keeps at least one scene.";

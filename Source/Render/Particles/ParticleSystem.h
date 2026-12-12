@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <array>
 #include <cstdint>
 #include <memory>
@@ -35,6 +36,7 @@ public:
         bool hdrOutput = false;
         std::array<float, 3> fogColour{};
         float fogDensity = 0.0f;
+        std::function<void(juce::OpenGLShaderProgram&)> applyMedium;   // environmental volume uniforms (library/medium.glsl)
     };
 
     struct MeshInstances {

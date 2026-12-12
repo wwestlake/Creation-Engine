@@ -31,6 +31,8 @@ uniform int uLightCount;
 
 out vec4 fragColor;
 
+float MediumSunVisibility(vec3 p) { return SunShadow(p, vec3(0.0, 1.0, 0.0), uCameraPos); }
+
 void main() {
     vec2 screen = gl_FragCoord.xy / uViewportSize;
     float depth = texture(uSceneDepth, screen).r;
@@ -76,10 +78,10 @@ void main() {
         fragColor = vec4(colour * uBrightness * alpha, 1.0);
         return;
     }
-    vec3 lit = AccumulateDirectionalLight(uSunLight, N, V, colour, 0.0, uRoughness) * SunShadow(worldPos, N, uCameraPos);
+    vec3 lit = AccumulateDirectionalLight(uSunLight, N, V, colour, 0.0, uRoughness) * SunShadow(worldPos, N, uCameraPos) * MediumSunAt(worldPos, N);
     int activeLights = min(uLightCount, CE_MAX_LOCAL_LIGHTS);
     for (int i = 0; i < activeLights; ++i)
         lit += AccumulateLocalLight(uLights[i], worldPos, N, V, colour, 0.0, uRoughness) * SpotShadow(uLights[i].shadowIndex, worldPos, N);
-    lit += colour * max(0.03, uEnvironmentAmbient);
+    lit += colour * (max(0.03, uEnvironmentAmbient) + uMediumAmbient);
     fragColor = vec4(FinishLitColour(lit, worldPos, uCameraPos), alpha);
 }

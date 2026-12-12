@@ -1,7 +1,9 @@
+#include "Audio/AcousticGeometry.h"
 #include "Audio/RuntimeMixer.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -38,8 +40,43 @@ static void Pump(RuntimeMixer& mixer, int blocks, juce::AudioBuffer<float>& bloc
     for (int i = 0; i < blocks; ++i) { block.clear(); mixer.Render(block, block.getNumSamples(), 48000.0); }
 }
 
+// Walls from mesh boxes: a wall between emitter and listener blocks, a room around both does not, a small prop does not,
+// a rotated and scaled wall is placed by its matrix, stone lets less through than wood.
+static void AcousticChecks()
+{
+    using ce::audio::AcousticGeometry;
+    const auto matrix = [](float sx, float sy, float sz, float tx, float ty, float tz, bool turn) {
+        // Column-major; `turn` rotates 90 degrees about Y (x -> -z).
+        std::array<float, 16> m{};
+        if (turn) { m[2] = -sx; m[5] = sy; m[8] = sz; } else { m[0] = sx; m[5] = sy; m[10] = sz; }
+        m[12] = tx; m[13] = ty; m[14] = tz; m[15] = 1;
+        return m;
+    };
+    const std::array<float, 3> lo{ -0.5f, -0.5f, -0.5f }, hi{ 0.5f, 0.5f, 0.5f };
+    AcousticGeometry g;
+    // A stone wall 0.2 thick at x = 5, 4 high, 6 long; a 20 m room shell around everything; a 0.3 m cup.
+    Expect(g.Add(matrix(0.2f, 4, 6, 5, 2, 0, false).data(), lo, hi, ce::audio::AcousticTransmission("stone")), "wall added");
+    Expect(g.Add(matrix(20, 10, 20, 0, 5, 0, false).data(), lo, hi, 0.0f), "room shell added");
+    Expect(!g.Add(matrix(0.3f, 0.3f, 0.3f, 2, 1, 0, false).data(), lo, hi, 0.0f), "a small prop is not a blocker");
+    const auto through = g.Between({ 8, 1.5f, 0 }, { 2, 1.5f, 0 });
+    Expect(through.blockers == 1 && through.gain < 0.2f && through.lowpassHz < 800.0f, "the wall muffles the voice, the room does not count");
+    const auto clear = g.Between({ 4, 1.5f, 0 }, { 2, 1.5f, 0 });
+    Expect(clear.blockers == 0 && clear.gain == 1.0f && clear.lowpassHz == 20000.0f, "a voice on the same side is clear");
+    const auto around = g.Between({ 8, 1.5f, 5 }, { 2, 1.5f, 5 });
+    Expect(around.blockers == 0, "a path past the end of the wall is clear");
+    // The same wall turned 90 degrees now runs along x, at z = 5 after the turn: crossing it along z is blocked.
+    AcousticGeometry turned;
+    Expect(turned.Add(matrix(0.2f, 4, 6, 0, 2, 5, true).data(), lo, hi, ce::audio::AcousticTransmission("wood")), "turned wall added");
+    const auto wood = turned.Between({ 0, 1.5f, 8 }, { 0, 1.5f, 2 });
+    Expect(wood.blockers == 1 && wood.transmission > through.transmission, "the turned wooden wall blocks, and less than stone");
+    Expect(turned.Between({ 8, 1.5f, 8 }, { 8, 1.5f, 2 }).blockers == 0, "beyond the turned wall's length is clear");
+    Expect(ce::audio::AcousticTransmission("Stone") == ce::audio::AcousticTransmission("stone")
+           && ce::audio::AcousticTransmission("unknown") == ce::audio::AcousticTransmission("default"), "material names");
+}
+
 int main()
 {
+    AcousticChecks();
     RuntimeMixer mixer;
     const auto tone = Tone(44100.0, 1, 0.8f);
     Expect(mixer.LoadClip("tone", tone.getData(), tone.getSize()), "a wav clip decodes");

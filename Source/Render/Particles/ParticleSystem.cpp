@@ -352,6 +352,7 @@ void ParticleSystem::DrawSprites(ShaderComposer& composer, const juce::OpenGLCon
         program->setUniform("uHdrOutput", draw.hdrOutput ? 1 : 0);
         program->setUniform("uFogColor", draw.fogColour[0], draw.fogColour[1], draw.fogColour[2]);
         program->setUniform("uFogDensity", draw.fogDensity);
+        if (draw.applyMedium) draw.applyMedium(*program);
         if (textured) {
             emitter->texture->Bind(0);
             program->setUniform("uTexture", 0);

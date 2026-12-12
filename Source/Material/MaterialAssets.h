@@ -38,7 +38,10 @@ inline constexpr const char* nodeGraphMediaType = "application/x-creation-node-g
 // A texture asset whose payload is a texture-set manifest (Djehuti Texture's Surface Map), not an image. It is registered as
 // `AssetKind::texture`, so every image picker and resolver must exclude it explicitly.
 inline constexpr const char* textureSetMediaType = "application/x-djehuti-texture-set+json";
-inline constexpr const char* assetReferencePrefix = "asset:";
+using assets::assetReferencePrefix;
+// `runtime:<name>`: a texture the running game generates (docs/RUNTIME_TEXTURES.md). It names no asset; until the game makes
+// it, it samples as plain white.
+inline constexpr const char* runtimeTexturePrefix = "runtime:";
 
 // A material graph asset the Engine can read: `AssetKind::material` in either the Engine form or the shared `.frgraph` form.
 [[nodiscard]] bool IsMaterialGraphAsset(const creation::assets::AssetDescriptor& descriptor);
@@ -46,7 +49,12 @@ inline constexpr const char* assetReferencePrefix = "asset:";
 [[nodiscard]] bool IsImageTextureAsset(const creation::assets::AssetDescriptor& descriptor);
 
 [[nodiscard]] bool IsAssetReference(const std::string& text);
+// `asset:<id>`; an id that already starts with "asset:" (every Suite catalog id) is returned unchanged.
 [[nodiscard]] std::string MakeAssetReference(const std::string& assetIdOrVersionId);
+// 1 to 64 letters, digits, '-', '_' or '.'.
+[[nodiscard]] bool IsValidRuntimeTextureName(const std::string& name);
+// The name of a `runtime:<name>` reference, or empty when `text` is not one (or the name is not valid).
+[[nodiscard]] std::string RuntimeTextureName(const std::string& text);
 
 // 1 to 64 characters: letters, digits, space, '-', '_' and '.', not starting or ending with a space or a dot.
 [[nodiscard]] bool IsValidMaterialName(const juce::String& name);
@@ -68,11 +76,12 @@ struct ResolvedReference
     std::string reference;
     // A copy, not a pointer into the catalog: a library outlives the view of the project it was read through.
     std::optional<creation::assets::AssetDescriptor> asset;
+    std::string runtime;   // the name of a `runtime:<name>` texture; then there is no asset
     std::string problem;
-    [[nodiscard]] bool ok() const noexcept { return asset.has_value() && problem.empty(); }
+    [[nodiscard]] bool ok() const noexcept { return (asset.has_value() || !runtime.empty()) && problem.empty(); }
 };
 
-// Resolves `asset:<id or version id>` against the project's catalog. It must name an image asset (`AssetKind::texture`, not a
+// Resolves `asset:<id or version id>` against the project's catalog, or accepts a valid `runtime:<name>`. It must name an image asset (`AssetKind::texture`, not a
 // texture set) whose payload exists. A bare file path, a missing asset, an asset of another kind or one whose payload is missing each yield a
 // problem that says which and what to do.
 [[nodiscard]] ResolvedReference ResolveTextureReference(const assets::GameResources& resources, const std::string& reference);
@@ -118,4 +127,10 @@ struct MaterialLibrary
 // The bytes of a resolved texture asset.
 [[nodiscard]] bool ReadTexture(const assets::GameResources& resources, const ResolvedReference& reference, juce::MemoryBlock& bytes,
                                std::string& error);
+
+// What to upload for a resolved texture asset: its compressed form (docs/ASSET_PIPELINE.md) when the project or package has one
+// made from this revision of the image, else the image itself. `compressed` names the compressed asset that was read, or is
+// empty. A compressed form that cannot be read or is stale falls back to the image, never to nothing.
+[[nodiscard]] bool ReadTextureForGpu(const assets::GameResources& resources, const ResolvedReference& reference, juce::MemoryBlock& bytes,
+                                     std::string& error, std::optional<creation::assets::AssetDescriptor>* compressed = nullptr);
 } // namespace ce::material
