@@ -470,6 +470,10 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Input/RawMouseInput.cpp
     Source/Interaction/EditorInteraction.h
     Source/Interaction/EditorInteraction.cpp
+    Source/Interaction/SceneHistory.h
+    Source/Interaction/SceneHistory.cpp
+    Source/Interaction/GraphHistory.h
+    Source/Interaction/GraphHistory.cpp
     Source/Branding.h
     Source/Branding.cpp
     Source/Render/ViewportComponent.h

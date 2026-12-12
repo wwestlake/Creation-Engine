@@ -49,6 +49,12 @@ Value RuntimeCommands::Inspect() const
                    {"diagnostics", operations_.diagnostics ? operations_.diagnostics() : Object()}});
 }
 
+Value RuntimeCommands::Patch() const
+{
+    if (!operations_.patch) Reject("unavailable", "This host cannot patch a running game.", 409);
+    return operations_.patch();
+}
+
 Value RuntimeCommands::Execute(RuntimeAction action, Source source, int ticks)
 {
     if (action == RuntimeAction::inspect)

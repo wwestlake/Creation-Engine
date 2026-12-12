@@ -58,6 +58,9 @@ public:
     juce::var Capture();
     // Records the next `seconds` of this client's sound mix to logs/captures/client-N-audio-*.wav (written once complete).
     juce::var CaptureAudio(double seconds);
+    // Live patching (docs/LIVE_PATCHING.md): the world's behaviors and server/shared plugins, then this client's client/shared
+    // plugins, re-read from the project and swapped in where they changed. Between ticks, on the message thread.
+    juce::var Patch();
     void resized() override;
     void paint(juce::Graphics& g) override;
 
@@ -100,6 +103,7 @@ private:
     // The game's client and shared plugins: the same host a remote client runs (Plugins/ClientPresentation), here against the
     // local authority's world.
     gameplay::ClientPresentation presentation_{world_};
+    RuntimeGameSource presentationSource_;   // what presentation_ was started from, for a live patch
     audio::RuntimeAudioOutput audioOutput_{presentation_.Mixer()};
     juce::String inputMappingError_;
     ViewportComponent viewport_;

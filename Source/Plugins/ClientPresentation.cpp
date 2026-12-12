@@ -320,6 +320,35 @@ bool ClientPresentation::Start(const runtime::RuntimeGameSource& source, juce::S
     return true;
 }
 
+ClientPresentation::PatchCounts ClientPresentation::Patch(const runtime::RuntimeGameSource& source, std::int64_t tick)
+{
+    using Outcome = frust::EngineFrustHost::PatchOutcome;
+    PatchCounts counts;
+    if (!active_ || !source.readPlugins) return counts;
+    plugins::Catalog catalog;
+    juce::String error;
+    if (!source.readPlugins(catalog, error)) {
+        ++counts.failed;
+        counts.modules.add("client plugins: " + error);
+        return counts;
+    }
+    const auto readSibling = [&source](const std::string& name, std::string& text) {
+        return source.readModule && source.readModule("plugins/" + name, text);
+    };
+    for (const auto* plugin : catalog.LoadOrder(false)) {
+        if (std::find(plugins_.begin(), plugins_.end(), plugin->name) == plugins_.end()) continue;
+        std::string message;
+        const auto what = "client plugin " + juce::String(plugin->name);
+        switch (host_.patchGamePlugin(plugin->name, plugin->source, readSibling, tick, message)) {
+            case Outcome::patched: ++counts.patched; counts.modules.add(what + ": patched"); break;
+            case Outcome::unchanged: ++counts.unchanged; break;
+            case Outcome::failed: ++counts.failed; counts.modules.add((what + ": failed: " + juce::String(message)).substring(0, 400)); break;
+            case Outcome::notLoaded: break;
+        }
+    }
+    return counts;
+}
+
 void ClientPresentation::Stop()
 {
     steamActive_ = false;

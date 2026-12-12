@@ -9,7 +9,7 @@ inline constexpr int maxStepTicks = 120;
 
 enum class Phase { stopped, running, paused };
 enum class Source { authored, fixture };
-enum class RuntimeAction { inspect, start, pause, step, resume, stop, uiInspect, uiInput, vrInspect, vrInput,
+enum class RuntimeAction { inspect, start, pause, step, resume, stop, uiInspect, uiInput, vrInspect, vrInput, patch,
     clientOpen, clientClose, clientInspect, clientInput, clientCapture, clientAudioCapture };
 
 struct RuntimeOperations {
@@ -36,6 +36,9 @@ struct RuntimeOperations {
     std::function<Value()> captureClient;
     // audio.capture records the next {seconds} (0.1..30) of the newest client's sound mix to logs/captures/*.wav.
     std::function<Value(const Value&)> captureClientAudio;
+    // runtime.patch: swaps every changed Behavior Pod and plugin into the running game (docs/LIVE_PATCHING.md) and reports
+    // what it did. The editor patches its Play world and every game client; the server patches its world.
+    std::function<Value()> patch;
 };
 
 // Owned by the host's Engine thread. The editor transport buttons and the
@@ -52,6 +55,8 @@ public:
     bool InjectVr(const Value& command) const;
     [[nodiscard]] bool SupportsClients() const { return static_cast<bool>(operations_.openClient); }
     Value Client(RuntimeAction action, const Value& arguments) const;
+    [[nodiscard]] bool SupportsPatch() const { return static_cast<bool>(operations_.patch); }
+    Value Patch() const;
 
 private:
     Value Inspect() const;

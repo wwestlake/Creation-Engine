@@ -39,6 +39,15 @@ public:
     // Loads the client and shared plugins. A game with none is valid and leaves this inactive. On failure, `error` says why.
     bool Start(const runtime::RuntimeGameSource& source, juce::String& error);
     void Stop();
+    // Live patching of the client and shared plugins this presentation runs (docs/LIVE_PATCHING.md), re-read from `source`:
+    // the same contract as RuntimeWorldRunner::Patch. Plugins are patched in place; one the game adds or drops takes effect
+    // when the client starts again.
+    struct PatchCounts
+    {
+        int patched = 0, unchanged = 0, failed = 0;
+        juce::StringArray modules;
+    };
+    PatchCounts Patch(const runtime::RuntimeGameSource& source, std::int64_t tick);
     // Where the Steam status (Runtime::StatusJson) is written whenever its state changes while the steam plugin runs. Empty:
     // DJEHUTI_STEAM_STATUS, else nowhere. Set before Start.
     void SetSteamStatusFile(std::string path) { steamStatusFile_ = std::move(path); }

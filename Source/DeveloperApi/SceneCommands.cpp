@@ -99,6 +99,15 @@ Value SceneCommands::Parameters(SceneAction action)
                            {"text", Object({{"type", "string"}, {"maxLength", 1048576}})},
                            {"base64", Object({{"type", "string"}, {"maxLength", 1400000}})}}, {"layer", "path"});
         case SceneAction::contentLayerRemove: return Fields({{"layer", Str(64)}, {"path", AnyStr()}}, {"layer"});
+        case SceneAction::graphInspect: case SceneAction::graphUndo: case SceneAction::graphRedo:
+            return Fields({{"panel", Pick({"material", "behavior"})}, {"pod", AnyStr()}}, {"panel"});
+        case SceneAction::graphReplace:
+            return Fields({{"panel", Pick({"material", "behavior"})}, {"pod", AnyStr()},
+                           {"graph", Object({{"type", "string"}, {"maxLength", 1000000}})}}, {"panel", "graph"});
+        case SceneAction::podOpen: return Fields({{"pod", Str(128)}, {"create", Pick({"graph", "source"})}}, {"pod"});
+        case SceneAction::podSource:
+            return Fields({{"pod", Str(128)}, {"source", Object({{"type", "string"}, {"maxLength", 200000}})}}, {"pod", "source"});
+        case SceneAction::podSave: return Fields({{"pod", Str(128)}}, {"pod"});
         default: return Fields({}, {});
     }
 }
@@ -135,8 +144,16 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::contentLayersSet: return "Saves the open game's load order (enabled layer ids, lowest priority first) after composing it: an order with an unknown, invalid or out-of-order layer is refused with its problems. Takes effect at the next play or client start; nothing is rebuilt.";
         case SceneAction::contentLayerWrite: return "Writes one file of a content layer: path is layer.json or files/<logical path> (the game resource it replaces or adds), as text or base64. Returns the composed report.";
         case SceneAction::contentLayerRemove: return "Removes one file of a content layer (path), or the whole layer (no path). Returns the composed report.";
-        case SceneAction::undo: return "Undoes the last transform edit, as Undo in the editor does.";
-        case SceneAction::redo: return "Redoes the last undone transform edit.";
+        case SceneAction::undo: return "Undoes the last scene edit (any entity change: transforms, properties, components, parenting, entities created or removed), as Edit > Undo does with the viewport focused. Returns done and the history.";
+        case SceneAction::redo: return "Redoes the last undone scene edit.";
+        case SceneAction::history: return "The editor's undo histories: the scene's (steps, labels, bytes, limits, the last capture's cost) and each open graph panel's.";
+        case SceneAction::graphInspect: return "A node-graph panel's graph (the material graph panel, or the behavior Pod editor named pod, else the newest) as .frgraph text, with its undo history.";
+        case SceneAction::graphReplace: return "Replaces a node-graph panel's graph with .frgraph text, recorded as one undoable graph edit (as an edit made on the canvas is).";
+        case SceneAction::graphUndo: return "Undoes the last edit in a node-graph panel, as Edit > Undo does while that panel has the focus.";
+        case SceneAction::graphRedo: return "Redoes the last undone edit in a node-graph panel.";
+        case SceneAction::podOpen: return "Opens a Behavior Pod in the Pod editor, as opening it from the Content Browser does; create (graph or source) makes the Pod first when the project has none of that name.";
+        case SceneAction::podSource: return "Replaces the open Source Pod's FRust text in its editor, as typing it does (Save persists it).";
+        case SceneAction::podSave: return "Saves the Pod open in the Pod editor, as its Save button does: the Pod is persisted to the project and a running game takes it as a live patch (docs/LIVE_PATCHING.md).";
         case SceneAction::remove: return "Deletes a scene (of the open game, or of gameId), as Delete in the Content Browser does; a game keeps at least one scene.";
     }
     return "";

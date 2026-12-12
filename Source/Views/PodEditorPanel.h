@@ -7,6 +7,7 @@
 
 #include "Frust/EngineFrustHost.h"
 #include "Frust/PodCatalog.h"
+#include "Interaction/GraphHistory.h"
 #include "node_system/core_control_flow.h"
 #include "node_system/frgraph_serialization.h"
 #include "node_system/frust_codegen.h"
@@ -29,7 +30,7 @@ namespace ce::views
 // live in the separate, independently dockable PodInfoPanel, also opened
 // and closed in lockstep with this one. Pod/Asset Workflow plan Phase 4
 // (this panel), Phase 5 (the dock lifecycle around it).
-class PodEditorPanel final : public juce::Component, public juce::DragAndDropContainer
+class PodEditorPanel final : public juce::Component, public juce::DragAndDropContainer, public interaction::GraphUndoTarget
 {
 public:
     PodEditorPanel(frust::EngineFrustHost& frustHost, frust::PodCatalog& catalog,
@@ -49,11 +50,27 @@ public:
     // Fired on every graph selection change, including to "none" (id 0).
     // The selected node's property editor lives in PodInfoPanel, not here.
     std::function<void(node_system::NodeId)> onSelectedNodeChanged;
+    // Fired after a Save has persisted the Pod to the project (a running game then takes it as a live patch).
+    std::function<void(juce::String)> onSaved;
 
     void resized() override;
     void paint(juce::Graphics& g) override;
+    void mouseUp(const juce::MouseEvent& event) override;
+
+    // Undo/redo of graph edits (Interaction/GraphHistory). A Source Pod's text has its own editor undo.
+    bool UndoGraphEdit() override;
+    bool RedoGraphEdit() override;
+    juce::var DescribeGraph() const override;
+    bool ReplaceGraph(const std::string& frgraph, juce::String& error) override;
+    // A value edited in the Pod's node inspector (PodInfoPanel) is a graph edit too.
+    void NoteGraphEdited();
+    // Developer API: the Save button, the text of a Source Pod's editor (as typed), and the status line.
+    void Save() { SaveContent(); }
+    bool SetSourceText(const juce::String& text);
+    [[nodiscard]] juce::String StatusText() const { return status_.getText(); }
 
 private:
+    void graphRestored(const juce::String& what);
     void SaveContent();
     void CompileAndLoad();
     void InsertSnippet();
@@ -63,6 +80,7 @@ private:
     creation::assets::ProjectSession& projectSession_;
 
     node_system::Graph graph_ { "untitled", node_system::GraphTarget::Behavior };
+    interaction::GraphHistory history_;
     node_system::NodeTypeRegistry registry_;
     juce::String openName_;
 

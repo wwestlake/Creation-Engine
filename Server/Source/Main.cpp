@@ -185,6 +185,11 @@ int main(int argc, char* argv[]) {
     const auto shutdownFile = shutdownPath.isEmpty() ? juce::File{}
         : juce::File::getCurrentWorkingDirectory().getChildFile(shutdownPath);
     const auto stopping = [&] { return GameplayStopping() || (shutdownFile != juce::File{} && shutdownFile.existsAsFile()); };
+    // --patch-file <path>: hot-loads the game's rules into the running world (docs/LIVE_PATCHING.md). Each time the file appears
+    // the server re-reads its Behavior Pods and plugins from the project or fixture, swaps the changed ones in between ticks,
+    // writes the report beside it as <path>.result.json and deletes the trigger. A dev API host does the same with runtime.patch.
+    const auto patchPath = GameplayOption(args, "--patch-file");
+    const auto patchFile = patchPath.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(patchPath);
     if ((local && (remote || config.ticks < 0)) || ((local || remote || fixturePath.isNotEmpty()) && worldId.isEmpty())
         || (worldId.isNotEmpty() && config.projectId.isEmpty() && fixturePath.isEmpty() && !package)) {
         std::cerr << "[server] Gameplay requires --world and an authored --project. Local console runs also require --ticks." << std::endl;
@@ -439,6 +444,16 @@ int main(int argc, char* argv[]) {
         return stopHosted();
     }
 
+    const auto checkPatchFile = [&] {
+        if (patchFile == juce::File{} || !patchFile.existsAsFile()) return;
+        const auto report = worldRuntime.Patch();
+        const auto json = juce::JSON::toString(report.Describe(), true);
+        patchFile.getSiblingFile(patchFile.getFileName() + ".result.json").replaceWithText(json);
+        patchFile.deleteFile();
+        std::cout << "[server] live patch: " << report.patched << " patched, " << report.failed << " failed, " << report.added
+                  << " added, " << report.removed << " removed (" << report.milliseconds << " ms)" << std::endl;
+    };
+
     if (developerSettings.enabled) {
         developerSettings.allowAuthored = config.projectId.isNotEmpty() || fixturePath.isNotEmpty();
         if (authority) developerSettings.allowFixture = false;
@@ -465,7 +480,10 @@ int main(int argc, char* argv[]) {
                 if (authority) properties->setProperty("gameplay", authority->Diagnostics());
                 if (loadError.isNotEmpty()) properties->setProperty("runtimeError", loadError);
                 return diagnostics;
-            }
+            },
+            {}, {}, {}, {},
+            {}, {}, {}, {}, {}, {},
+            [&] { return worldRuntime.Patch().Describe(); }
         });
         try {
             auto mount = store ? store->InspectableMount() : MakeTestMount(developerSettings);
@@ -475,6 +493,7 @@ int main(int argc, char* argv[]) {
             std::cout << "Developer API http://127.0.0.1:" << port << std::endl;
             while (!stopping()) {
                 api.PumpOwner();
+                checkPatchFile();
                 if (authority) authority->Pump();
                 if (phase == Phase::running) tick();
                 hosted.writer.Heartbeat(hosted.port, hosted.world, world.CurrentTick());
@@ -493,6 +512,7 @@ int main(int argc, char* argv[]) {
     std::cout << "Creation Engine dedicated server starting at " << config.tickRateHz << " Hz." << std::endl;
     const auto startTime = juce::Time::getMillisecondCounterHiRes();
     while (!stopping()) {
+        checkPatchFile();
         if (authority) authority->Pump();
         tick();
         if (world.CurrentTick() % static_cast<ce::engine::Tick>(config.tickRateHz * 10) == 0) {

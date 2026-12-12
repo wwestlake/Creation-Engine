@@ -140,6 +140,7 @@ PodInfoPanel::PodInfoPanel(frust::PodCatalog& catalog, creation::assets::Project
     addChildComponent(bindOutputButton_);
 
     addChildComponent(inspector_);
+    inspector_.onValueChanged = [this] { if (onGraphValueChanged) onGraphValueChanged(); };
 
     RefreshPodInfo();
 }

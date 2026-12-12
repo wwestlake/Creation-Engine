@@ -92,18 +92,17 @@ public:
     bool beginRotation(entt::entity entity, int axisIndex, float angleRadians);
     void updateRotation(float angleRadians);
 
-    // Records a transform change made outside a drag (typed values, the Developer API) so Undo reverts it like a drag.
-    void recordTransformEdit(entt::entity entity, const scene::Transform& before, const scene::Transform& after);
-
-    bool undo();
-    bool redo();
+    // True once after a gizmo drag (mouse or VR controller) ended having changed the transform: the editor then records an
+    // undo step (Interaction/SceneHistory). The history itself lives there, for every kind of scene edit.
+    [[nodiscard]] bool takeEditFinished();
+    // Marks `entity` as the one an undo or redo changed: it becomes the selection and its transform is refreshed.
+    void noteRestored(entt::entity entity);
 
 private:
     struct TransformEdit { entt::entity entity = entt::null; scene::Transform before, after; };
 
     [[nodiscard]] engine::Vec3 snapped(const engine::Vec3& position) const;
     [[nodiscard]] float snappedAngle(float radians) const;
-    bool apply(const TransformEdit& edit, bool useAfter);
 
     engine::World& world_;
     mutable std::mutex stateMutex_;
@@ -127,8 +126,7 @@ private:
     int rotationAxisIndex_ = -1;
     float rotationAngle0_ = 0.0f;
 
-    std::vector<TransformEdit> undoStack_;
-    std::vector<TransformEdit> redoStack_;
+    bool editFinished_ = false;
 };
 
 } // namespace ce::interaction

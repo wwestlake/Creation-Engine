@@ -27,6 +27,8 @@
 #include "Views/ImportPanel.h"
 #include "Views/ObjectDefinitionEditorPanel.h"
 #include "Views/PodEditorPanel.h"
+#include "Interaction/GraphHistory.h"
+#include "Interaction/SceneHistory.h"
 #include "Views/PodInfoPanel.h"
 #include "Views/LightPanel.h"
 #include "Views/MaterialGraphPanel.h"
@@ -127,6 +129,11 @@ private:
     bool StopRuntime();
     ce::developer::Phase RuntimePhase() const;
     ce::developer::RuntimeOperations RuntimeOperations();
+    // Live patching (docs/LIVE_PATCHING.md): the Play world and every game client take the project's current behaviors and
+    // plugins. RequestLivePatch queues one for the next message-loop turn (a code write or a Pod save asks for it).
+    ce::developer::Value PatchRunningGame();
+    void RequestLivePatch();
+    bool livePatchQueued_ = false;
     void SetPlaybackStatus(const juce::String& text);
     bool StartDeveloperApi();
     void initialiseDockingWorkspace();
@@ -305,6 +312,22 @@ private:
     // plan). AttachToWorld() is called once, in the constructor body.
     ce::physics::PhysicsWorld physicsWorld_;
     ce::interaction::EditorInteraction interactions_ { world_ };
+    // The scene's undo history (Interaction/SceneHistory, docs/EDITOR_UNDO.md): every edit path ends in a checkpoint.
+    ce::interaction::SceneHistory sceneHistory_ { world_ };
+    // Records the scene's changes since the last checkpoint as one undo step (only while the scene is authored, not played).
+    void CheckpointScene(const juce::String& label);
+    // A checkpoint `delayMs` from now, taken once no mouse button is held (a drag is one step).
+    void ScheduleSceneCheckpoint(int delayMs);
+    bool UndoSceneEdit();
+    bool RedoSceneEdit();
+    // The node-graph panel holding the keyboard focus, if any (Edit > Undo goes to it then).
+    ce::interaction::GraphUndoTarget* FocusedGraphPanel() const;
+    ce::interaction::GraphUndoTarget* GraphPanel(const juce::String& panel, const juce::String& pod);
+    double sceneCheckpointDueMs_ = 0.0;
+    double lastTypingCheckpointMs_ = 0.0;
+    // Watches mouse releases and focus changes anywhere in the editor: the moments an edit has been made.
+    class EditInputWatcher;
+    std::unique_ptr<EditInputWatcher> editInputWatcher_;
     ce::frust::EngineFrustHost frustHost_ { world_ };
     ce::input::InputActionSystem inputActionSystem_;
     ce::runtime::PossessionService possessionService_ { world_, physicsWorld_, inputActionSystem_ };

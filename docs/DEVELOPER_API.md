@@ -45,6 +45,7 @@ The headless process begins stopped when launched with the Developer API enabled
 | runtime.step | Control | ticks from 1 through 120. Advances the simulation while paused and returns advanced. |
 | runtime.resume | Control | Empty arguments. Paused to running. |
 | runtime.stop | Control | Empty arguments. Running or paused to stopped. |
+| runtime.patch | Control | Empty arguments. Live patching (docs/LIVE_PATCHING.md): swaps every changed Behavior Pod and plugin into the running game. The editor answers `{editor, clients}` (its Play world, then each game client); a server answers one report: `running`, `patched`, `unchanged`, `failed`, `added`, `removed`, `modules` (one line per module that did something) and `milliseconds`. `runtime.inspect` keeps the last one under `diagnostics.livePatch`. |
 | persistence.info | Read | Empty arguments. Provider, capabilities, mounted session, latest revision and history floor. |
 | persistence.snapshot.open | Read | Empty arguments. Opens a pinned snapshot and returns its token and revision. |
 | persistence.snapshot.inspect | Read | snapshot. Reports the pinned revision. |
@@ -173,7 +174,14 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | scene.presentation.get / set | Read / Control | sun (direction, color, intensity), pointLights (up to 4: position, color, intensity), environment (enabled, timeOfDay, fogDensity, overcast), shadows (enabled, sunDistance, sunResolution, spotResolution), post (enabled, exposure, tonemapper, bloomIntensity, bloomThreshold, contrast, saturation, tint, vignette, fxaa, ambientOcclusion, aoRadius, aoIntensity; see docs/RENDERING.md); get adds the editor camera. Presentation belongs to the viewport, not the scene: persisted false. |
 | scene.select | Control | entity, or empty to clear. |
 | scene.delete | Control | sceneId, optional gameId. Deletes a scene as the Content Browser does; a game keeps at least one scene, and an open scene closes to the entry scene. |
-| scene.undo / scene.redo | Control | Undo or redo the last transform edit. |
+| scene.undo / scene.redo | Control | Undo or redo the last scene edit: any entity change (transform, attributes, components, parenting) and entities created or removed, whichever panel, gizmo or command made it (docs/EDITOR_UNDO.md). Returns `done` and the scene history. |
+| editor.history | Read | The scene's undo history (`undo`, `redo`, labels, `bytes`, `baselineEntities`, `lastCaptureMs`, limits) and each open graph panel's. |
+| editor.graph.inspect | Read | panel (`material` or `behavior`), optional pod. The panel's graph as .frgraph text with its undo history. |
+| editor.graph.replace | Control | panel, optional pod, graph (.frgraph text). Replaces the panel's graph, recorded as one undoable graph edit. |
+| editor.graph.undo / editor.graph.redo | Control | panel, optional pod. Undo or redo the panel's last graph edit, as Edit > Undo does while the panel has the focus. |
+| editor.pod.open | Control | pod, optional create (`graph` or `source`). Opens a Behavior Pod in the Pod editor, making it first when create is given and the project has none. |
+| editor.pod.source | Control | pod, source. Replaces an open Source Pod's FRust text in its editor, as typing does. |
+| editor.pod.save | Control | pod. The Pod editor's Save: persists the Pod, and a running game takes it as a live patch. Returns the editor's status line. |
 | scene.particles | Control | entity, action (play, stop, burst, restart, spawn, rate), optional count, position, value. Controls a particle emitter in the editor's live preview; see docs/PARTICLES.md. Play, stop and rate change the component (saved like an edit); burst, restart and spawn do not. |
 | scene.capture | Control | Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path. |
 | scene.textures | Read | The editor viewport's runtime textures (`runtime:<name>`): size, revision, source, state, count and timing. See docs/RUNTIME_TEXTURES.md. |

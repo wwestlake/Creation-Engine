@@ -92,7 +92,9 @@ developer::RuntimeOperations GameClientContent::RuntimeOperations()
         [this] { return gameUi_.inspect(); },
         [this](const auto& command) { return gameUi_.inject(command); },
         [this] { return gameplayVr_.inspect(); },
-        [this](const auto& command) { return gameplayVr_.inject(command); }
+        [this](const auto& command) { return gameplayVr_.inject(command); },
+        {}, {}, {}, {}, {}, {},
+        [this] { return Patch(); }
     };
 }
 
@@ -268,6 +270,7 @@ bool GameClientContent::Start(developer::Source requested)
                 runtimeWorldRunner_, *gameplayStore_, std::move(policy));
         }
         const auto presentationSource = source;
+        presentationSource_ = source;
         if (!authority_->Start(std::move(source), std::move(scene), initialState_, prepare) || !authority_->AdmitLocal()) {
             authority_->Stop();
             ShowSceneStatus();
@@ -376,9 +379,27 @@ bool GameClientContent::Start(developer::Source requested)
     return true;
 }
 
+juce::var GameClientContent::Patch()
+{
+    const auto report = runtimeWorldRunner_.Patch();
+    auto result = report.Describe();
+    if (phase_ != developer::Phase::stopped) {
+        const auto counts = presentation_.Patch(presentationSource_, static_cast<std::int64_t>(world_.CurrentTick()));
+        auto* object = result.getDynamicObject();
+        object->setProperty("clientPatched", counts.patched);
+        object->setProperty("clientUnchanged", counts.unchanged);
+        object->setProperty("clientFailed", counts.failed);
+        juce::Array<juce::var> lines;
+        for (const auto& line : counts.modules) lines.add(line);
+        object->setProperty("clientModules", lines);
+    }
+    return result;
+}
+
 bool GameClientContent::Stop()
 {
     presentation_.Stop();
+    presentationSource_ = {};
     cameraDirector_.detach();
     cameraTarget_ = -1;
     viewport_.ClearDirectedCameraPose();

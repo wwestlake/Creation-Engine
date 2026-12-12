@@ -15,7 +15,8 @@ enum class SceneAction {
     entities, entityGet, entityCreate, entityInstantiate, entityDuplicate, entityRemove, entitySet,
     components, materials, materialAssign, presentationGet, presentationSet, select, undo, redo, remove, particles, capture,
     textures, textureSet, assetReport, texturesCompress, materialSave,
-    contentLayers, contentLayersSet, contentLayerWrite, contentLayerRemove
+    contentLayers, contentLayersSet, contentLayerWrite, contentLayerRemove,
+    history, graphInspect, graphReplace, graphUndo, graphRedo, podOpen, podSource, podSave
 };
 
 // Executes one action with validated arguments and returns its result. Throws Failure (Reject) with a sentence on failure.

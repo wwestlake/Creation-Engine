@@ -94,6 +94,23 @@ public:
     // and skipped; it only fails the world when an entity actually attaches it.
     void SetPreloadAllBehaviors(bool enabled) noexcept { preloadAllBehaviors_ = enabled; }
 
+    // Live patching (docs/LIVE_PATCHING.md): re-reads the game's Behavior Pods and server/shared plugins from the source the world
+    // was started with and swaps every changed module into the running world (EngineFrustHost::patch*). A module whose new
+    // source does not compile keeps running as it was and is reported; a plugin the game now declares is loaded, and one it no
+    // longer declares is unloaded. Runs on the runtime owner's thread, between ticks.
+    struct PatchReport
+    {
+        bool running = false;
+        int patched = 0, unchanged = 0, failed = 0, added = 0, removed = 0;
+        juce::StringArray modules;    // "behavior <id>: patched", "plugin <name>: failed: <message>", ...
+        double milliseconds = 0.0;
+        std::uint64_t tick = 0;
+        [[nodiscard]] juce::var Describe() const;
+    };
+    PatchReport Patch();
+    [[nodiscard]] const PatchReport& LastPatch() const noexcept { return lastPatch_; }
+    [[nodiscard]] int PatchRuns() const noexcept { return patchRuns_; }
+
     [[nodiscard]] bool LoadTerrain(const std::string& name, std::vector<std::uint8_t>& raw, std::string& error) const
     {
         if (!source_.loadTerrain) { error = "This game has no terrain assets."; return false; }
@@ -116,6 +133,8 @@ private:
     void LoadMaterials();
     material::MaterialLibrary materials_;
     bool preloadAllBehaviors_ = false;
+    PatchReport lastPatch_;
+    int patchRuns_ = 0;
     void ApplyTransition(const Hooks& hooks);
 
     engine::World& world_;

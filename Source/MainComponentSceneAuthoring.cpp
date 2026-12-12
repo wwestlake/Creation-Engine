@@ -76,16 +76,13 @@ bool ReadOnly(SceneAction action)
         case SceneAction::materialSave: return true;   // project assets, not the scene
         case SceneAction::contentLayers: case SceneAction::contentLayersSet: case SceneAction::contentLayerWrite:
         case SceneAction::contentLayerRemove: return true;   // project content layers, not the scene
+        case SceneAction::history: case SceneAction::graphInspect: case SceneAction::graphReplace: case SceneAction::graphUndo:
+        case SceneAction::graphRedo: case SceneAction::podOpen: case SceneAction::podSource: case SceneAction::podSave:
+            return true;   // editor histories, graph panels and Pods, not the scene
         default: return false;
     }
 }
 
-bool SameTransform(const ce::scene::Transform& a, const ce::scene::Transform& b)
-{
-    return a.position.x == b.position.x && a.position.y == b.position.y && a.position.z == b.position.z &&
-           a.eulerRotationRadians.x == b.eulerRotationRadians.x && a.eulerRotationRadians.y == b.eulerRotationRadians.y &&
-           a.eulerRotationRadians.z == b.eulerRotationRadians.z && a.scale.x == b.scale.x && a.scale.y == b.scale.y && a.scale.z == b.scale.z;
-}
 } // namespace
 
 ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneAction action, const ce::developer::Value& arguments)
@@ -102,8 +99,21 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                             action != SceneAction::presentationSet && action != SceneAction::assetReport &&
                             action != SceneAction::texturesCompress && action != SceneAction::materialSave &&
                             action != SceneAction::contentLayers && action != SceneAction::contentLayersSet &&
-                            action != SceneAction::contentLayerWrite && action != SceneAction::contentLayerRemove;
+                            action != SceneAction::contentLayerWrite && action != SceneAction::contentLayerRemove &&
+                            action != SceneAction::history && action != SceneAction::graphInspect &&
+                            action != SceneAction::graphReplace && action != SceneAction::graphUndo && action != SceneAction::graphRedo &&
+                            action != SceneAction::podOpen && action != SceneAction::podSource && action != SceneAction::podSave;
     if (needsScene && activeScene_.id.isEmpty()) Fail("unavailable", "No scene is open. scene.open or scene.create opens one.", 409);
+
+    // A command that changed the scene is one undo step, recorded when it returns (a command that failed records what it
+    // changed, if anything, at the next checkpoint). Opening or creating a scene starts a new history instead.
+    struct CheckpointWhenDone {
+        MainComponent& owner;
+        bool active;
+        ~CheckpointWhenDone() { if (active && std::uncaught_exceptions() == 0) owner.CheckpointScene("Developer API edit"); }
+    } checkpointWhenDone{ *this, !ReadOnly(action) && action != SceneAction::undo && action != SceneAction::redo &&
+                                     action != SceneAction::open && action != SceneAction::create && action != SceneAction::save &&
+                                     action != SceneAction::remove && action != SceneAction::select };
 
     const auto changed = [this] {
         sceneGraphPanel_.Refresh();
@@ -121,11 +131,9 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         std::lock_guard<std::mutex> lock(world_.RegistryMutex());
         return authoring::ToJson(world_.Registry(), entity);
     };
-    // Applies an entity patch the way a hand edit does: a transform change goes on the undo stack.
+    // Applies an entity patch the way a hand edit does (the command's checkpoint makes it one undo step).
     const auto apply = [this](entt::entity entity, const juce::var& patch) {
         if (!patch.isObject()) return;
-        ce::scene::Transform before, after;
-        bool hadTransform = false, hasTransform = false;
         juce::String error;
         {
             std::lock_guard<std::mutex> lock(world_.RegistryMutex());
@@ -135,11 +143,8 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                 const bool unlocking = Has(attributes, "locked") && !static_cast<bool>(Get(attributes, "locked"));
                 if (!unlocking) Fail("conflict", "The entity is locked. Unlock it first (attributes.locked = false).", 409);
             }
-            if (const auto* t = registry.try_get<ce::scene::Transform>(entity)) { before = *t; hadTransform = true; }
             if (!authoring::Apply(registry, entity, patch, error)) Fail("invalid_input", error);
-            if (const auto* t = registry.try_get<ce::scene::Transform>(entity)) { after = *t; hasTransform = true; }
         }
-        if (hadTransform && hasTransform && !SameTransform(before, after)) interactions_.recordTransformEdit(entity, before, after);
         if (Has(Get(patch, "attributes"), "meshAssetId")) viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
     };
     const auto placementPatch = [&arguments]() {
@@ -742,10 +747,58 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         return report();
     }
 
-    case SceneAction::undo:
-        return Object({{"done", interactions_.undo()}});
-    case SceneAction::redo:
-        return Object({{"done", interactions_.redo()}});
+    case SceneAction::undo: {
+        const bool done = UndoSceneEdit();
+        return Object({{"done", done}, {"history", sceneHistory_.Describe()}});
+    }
+    case SceneAction::redo: {
+        const bool done = RedoSceneEdit();
+        return Object({{"done", done}, {"history", sceneHistory_.Describe()}});
+    }
+    case SceneAction::history: {
+        juce::Array<juce::var> graphs;
+        graphs.add(materialsPanel_.DescribeGraph());
+        for (const auto& [name, entry] : openPodEditors_) graphs.add(entry.editor->DescribeGraph());
+        for (auto& graph : graphs) if (auto* object = graph.getDynamicObject()) object->removeProperty("graph");
+        return Object({{"scene", sceneHistory_.Describe()}, {"graphs", graphs}});
+    }
+    case SceneAction::podOpen: case SceneAction::podSource: case SceneAction::podSave: {
+        const auto pod = Get(arguments, "pod").toString();
+        if (action == SceneAction::podOpen) {
+            if (podCatalog_.FindEntry(pod) == nullptr) {
+                const auto create = Get(arguments, "create").toString();
+                if (create.isEmpty()) Fail("not_found", "The project has no Pod \"" + pod + "\" (create makes one).", 404);
+                if (create == "source") podCatalog_.GetOrCreateSource(pod, ce::frust::PodKind::Behavior);
+                else podCatalog_.GetOrCreateGraph(pod, ce::frust::PodKind::Behavior);
+                juce::String error;
+                if (!podCatalog_.Save(projectSession_, pod, error)) Fail("failed", "Could not save the new Pod: " + error, 500);
+                contentBrowserPanel_.Refresh();
+            }
+            OpenPodEditor(pod);
+        }
+        const auto found = openPodEditors_.find(pod);
+        if (found == openPodEditors_.end()) Fail("not_found", "The Pod \"" + pod + "\" is not open in the Pod editor (editor.pod.open opens it).", 404);
+        auto& editor = *found->second.editor;
+        if (action == SceneAction::podSource && !editor.SetSourceText(Get(arguments, "source").toString()))
+            Fail("conflict", "The open Pod is a graph Pod; its graph is edited with editor.graph.replace.", 409);
+        if (action == SceneAction::podSave) editor.Save();
+        const bool source = podCatalog_.AuthoringMode(pod) == ce::frust::PodAuthoringMode::Source;
+        return Object({{"pod", pod}, {"mode", source ? "source" : "graph"}, {"status", editor.StatusText()}});
+    }
+    case SceneAction::graphInspect: case SceneAction::graphReplace: case SceneAction::graphUndo: case SceneAction::graphRedo: {
+        auto* panel = GraphPanel(Get(arguments, "panel").toString(), Get(arguments, "pod").toString());
+        if (panel == nullptr) Fail("not_found", "No such graph panel is open (a behavior Pod opens in the Pod editor).", 404);
+        if (action == SceneAction::graphReplace) {
+            juce::String error;
+            if (!panel->ReplaceGraph(Get(arguments, "graph").toString().toStdString(), error)) Fail("invalid_input", error);
+        }
+        bool done = true;
+        if (action == SceneAction::graphUndo) done = panel->UndoGraphEdit();
+        if (action == SceneAction::graphRedo) done = panel->RedoGraphEdit();
+        auto result = panel->DescribeGraph();
+        Put(result, "done", done);
+        return result;
+    }
     }
     Fail("unsupported", "Unknown scene command.", 404);
 }
