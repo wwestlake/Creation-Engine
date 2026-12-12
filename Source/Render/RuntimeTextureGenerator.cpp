@@ -24,15 +24,10 @@ float LinearToSrgb(float value)
     return value <= 0.0031308f ? value * 12.92f : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
 }
 
-// `asset:<id or version id>`. Djehuti Texture's own ids carry an `asset:` prefix of their own, so its graphs are named
-// `asset:asset:<id>`; the first prefix is the reference's, the rest is the id exactly as the catalog keeps it.
+// `asset:<id or version id>`; a Suite id that already starts with "asset:" is its own reference (GameResources.h).
 const creation::assets::AssetDescriptor* FindGraphAsset(const assets::GameResources& resources, const std::string& reference)
 {
-    if (!resources.catalog || reference.rfind("asset:", 0) != 0) return nullptr;
-    const juce::String id(reference.substr(6));
-    const auto* descriptor = resources.catalog->findByVersionId(id);
-    if (descriptor == nullptr) descriptor = resources.catalog->findById(id);
-    return descriptor;
+    return assets::FindReferencedAsset(resources.catalog.get(), juce::String(reference));
 }
 
 bool IsImageGraphAsset(const creation::assets::AssetDescriptor& descriptor)
@@ -67,19 +62,26 @@ RuntimeTextureGenerator::RuntimeTextureGenerator(assets::GameResources resources
     image_graph::Host host;
     // Both read through the generator's current content source (SetResources), on the generator's own thread.
     auto* state = state_.get();
-    // A project image by logical path, for image nodes that load one.
-    host.loadImage = [state](const juce::String& logicalPath) -> image_graph::ImagePtr {
+    // Image nodes name a project image by asset reference (what Djehuti Texture writes) or by logical path.
+    const auto pathOf = [state](const juce::String& referenceOrPath) -> juce::String {
+        if (!referenceOrPath.startsWith(assets::assetReferencePrefix)) return referenceOrPath;
+        const auto* asset = assets::FindReferencedAsset(state->resources.catalog.get(), referenceOrPath);
+        return asset ? asset->logicalPath : juce::String();
+    };
+    host.loadImage = [state, pathOf](const juce::String& referenceOrPath) -> image_graph::ImagePtr {
         juce::MemoryBlock bytes;
-        if (!state->resources || !state->resources.read(logicalPath, bytes)) return nullptr;
+        const auto logicalPath = pathOf(referenceOrPath);
+        if (!state->resources || logicalPath.isEmpty() || !state->resources.read(logicalPath, bytes)) return nullptr;
         const auto image = juce::ImageFileFormat::loadFrom(bytes.getData(), bytes.getSize());
         return image.isValid() ? image_graph::fromDisplayImage(image) : nullptr;
     };
-    // A saved graph used inside a graph, by logical path.
-    host.loadGraph = [state](const juce::String& logicalPath) {
+    // A saved graph used inside a graph, by asset reference or logical path.
+    host.loadGraph = [state, pathOf](const juce::String& referenceOrPath) {
         juce::MemoryBlock bytes;
-        if (!state->resources || !state->resources.read(logicalPath, bytes)) {
+        const auto logicalPath = pathOf(referenceOrPath);
+        if (!state->resources || logicalPath.isEmpty() || !state->resources.read(logicalPath, bytes)) {
             image_graph::Host::LoadedGraph failed;
-            failed.error = "could not read " + logicalPath;
+            failed.error = "could not read " + referenceOrPath;
             return failed;
         }
         return image_graph::readGraphDocument(bytes.toString());
@@ -100,7 +102,9 @@ bool RuntimeTextureGenerator::Generate(const TextureGraphRequest& request, Gener
     const auto started = juce::Time::getMillisecondCounterHiRes();
     const auto* descriptor = FindGraphAsset(state_->resources, request.graph);
     if (descriptor == nullptr) {
-        error = "No Image Graph asset \"" + request.graph + "\" in this game's catalog. Name one as asset:<id or version id>.";
+        error = assets::IsDoublePrefixedAssetReference(juce::String(request.graph))
+            ? "\"" + request.graph + "\" repeats the asset: prefix. Catalog ids already start with asset:; name the graph by its id (" + request.graph.substr(6) + ")."
+            : "No Image Graph asset \"" + request.graph + "\" in this game's catalog. Name one as asset:<id or version id>.";
         return false;
     }
     if (!IsImageGraphAsset(*descriptor)) {

@@ -38,7 +38,7 @@ inline constexpr const char* nodeGraphMediaType = "application/x-creation-node-g
 // A texture asset whose payload is a texture-set manifest (Djehuti Texture's Surface Map), not an image. It is registered as
 // `AssetKind::texture`, so every image picker and resolver must exclude it explicitly.
 inline constexpr const char* textureSetMediaType = "application/x-djehuti-texture-set+json";
-inline constexpr const char* assetReferencePrefix = "asset:";
+using assets::assetReferencePrefix;
 // `runtime:<name>`: a texture the running game generates (docs/RUNTIME_TEXTURES.md). It names no asset; until the game makes
 // it, it samples as plain white.
 inline constexpr const char* runtimeTexturePrefix = "runtime:";
@@ -49,6 +49,7 @@ inline constexpr const char* runtimeTexturePrefix = "runtime:";
 [[nodiscard]] bool IsImageTextureAsset(const creation::assets::AssetDescriptor& descriptor);
 
 [[nodiscard]] bool IsAssetReference(const std::string& text);
+// `asset:<id>`; an id that already starts with "asset:" (every Suite catalog id) is returned unchanged.
 [[nodiscard]] std::string MakeAssetReference(const std::string& assetIdOrVersionId);
 // 1 to 64 letters, digits, '-', '_' or '.'.
 [[nodiscard]] bool IsValidRuntimeTextureName(const std::string& name);

@@ -34,16 +34,20 @@ ResolvedReference Resolve(const creation::assets::AssetCatalog* catalog, const E
         return result;
     }
     const auto id = juce::String(reference.substr(std::string(assetReferencePrefix).size()));
-    if (id.isEmpty()) {
+    if (!assets::IsAssetReferenceText(juce::String(reference))) {
         result.problem = "\"" + reference + "\" names no asset. Use asset:<id> with the id of a texture asset.";
+        return result;
+    }
+    if (assets::IsDoublePrefixedAssetReference(juce::String(reference))) {
+        result.problem = "\"" + reference + "\" repeats the asset: prefix. Catalog ids already start with asset:, so reference them as the id itself ("
+            + reference.substr(std::string(assetReferencePrefix).size()) + ").";
         return result;
     }
     if (catalog == nullptr) {
         result.problem = "\"" + reference + "\" cannot be resolved because the project has no asset catalog.";
         return result;
     }
-    const auto* descriptor = catalog->findByVersionId(id);
-    if (descriptor == nullptr) descriptor = catalog->findById(id);
+    const auto* descriptor = assets::FindReferencedAsset(catalog, juce::String(reference));
     if (descriptor == nullptr) {
         result.problem = "No asset \"" + id.toStdString() + "\" in this project's catalog (referenced as \"" + reference + "\"). It may have been deleted or belong to another project.";
         return result;
@@ -96,7 +100,10 @@ bool IsImageTextureAsset(const creation::assets::AssetDescriptor& descriptor)
 }
 
 bool IsAssetReference(const std::string& text) { return text.rfind(assetReferencePrefix, 0) == 0; }
-std::string MakeAssetReference(const std::string& assetIdOrVersionId) { return std::string(assetReferencePrefix) + assetIdOrVersionId; }
+std::string MakeAssetReference(const std::string& assetIdOrVersionId)
+{
+    return assets::AssetReferenceFor(juce::String(assetIdOrVersionId)).toStdString();
+}
 
 bool IsValidRuntimeTextureName(const std::string& name)
 {

@@ -71,7 +71,11 @@ bool Validate(const Profile& p,juce::String& error)
     if (p.include.size()>512) return fail("An export supports up to 512 explicit include rules.");
     for (auto path : p.include) {
         if (path.startsWith("asset:")) {
-            if (!Token(path.substring(6))) return fail("An explicit asset rule has an invalid catalog ID.");
+            // `asset:<id>` or `asset:<id>@<version>`, one prefix only (catalog ids that carry "asset:" are not prefixed again).
+            const auto id=path.substring(6);
+            const auto version=id.fromFirstOccurrenceOf("@",false,false);
+            if (!Token(id.upToFirstOccurrenceOf("@",false,false),96) || (id.containsChar('@') && !(version.isNotEmpty() && version.containsOnly("0123456789"))))
+                return fail("An explicit asset rule has an invalid catalog ID.");
         } else if (!PortablePath(path.endsWithChar('/') ? path.dropLastCharacters(1) : path))
             return fail("An explicit include has an invalid VFS path.");
     }
