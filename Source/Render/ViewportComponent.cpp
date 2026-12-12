@@ -94,13 +94,13 @@ float RaySegmentDistance(const juce::Vector3D<float>& rayOrigin, const juce::Vec
 
 bool RayAxisAlignedBoxHit(const juce::Vector3D<float>& rayOrigin, const juce::Vector3D<float>& rayDirection,
                           const juce::Vector3D<float>& center, const juce::Vector3D<float>& halfExtents,
-                          float& distance, juce::Vector3D<float>& surfaceNormal)
+                          float& distance, juce::Vector3D<float>& surfaceNormal, float reach = 8.0f)
 {
     const float origin[3]{ rayOrigin.x, rayOrigin.y, rayOrigin.z };
     const float direction[3]{ rayDirection.x, rayDirection.y, rayDirection.z };
     const float minimum[3]{ center.x - halfExtents.x, center.y - halfExtents.y, center.z - halfExtents.z };
     const float maximum[3]{ center.x + halfExtents.x, center.y + halfExtents.y, center.z + halfExtents.z };
-    float enter = 0.0f, exit = 8.0f;
+    float enter = 0.0f, exit = reach;   // a parallel view's rays start far behind the view (desktopRay), so they reach further
     juce::Vector3D<float> enterNormal{};
     for (int axis = 0; axis < 3; ++axis) {
         if (std::abs(direction[axis]) < 0.00001f) {
@@ -124,7 +124,7 @@ bool RayAxisAlignedBoxHit(const juce::Vector3D<float>& rayOrigin, const juce::Ve
     if (exit <= 0.0f) return false;
     distance = enter > 0.0f ? enter : exit;
     surfaceNormal = enter > 0.0f ? enterNormal : -rayDirection;
-    return distance <= 8.0f;
+    return distance <= reach;
 }
 
 constexpr float kPlaneHandleInner = 0.18f;
@@ -736,17 +736,28 @@ bool ViewportComponent::desktopRay(const juce::Point<float>& screenPosition,
 {
     if (getWidth() <= 0 || getHeight() <= 0) return false;
     juce::Vector3D<float> forward;
+    EditorView view;
     {
         const juce::ScopedLock lock(stateLock_);
         origin = lastCameraPosition_;
         forward = lastCameraForward_.normalised();
+        view = lastDrawnView_;
     }
     if (forward.length() < 0.001f) return false;
+    const float x = 2.0f * screenPosition.x / static_cast<float>(getWidth()) - 1.0f;
+    const float y = 1.0f - 2.0f * screenPosition.y / static_cast<float>(getHeight());
+    if (view.orthographic()) {
+        // Parallel rays, starting well behind the view plane so everything the view draws is in front of them.
+        const auto right = (forward ^ view.up).normalised();
+        const auto up = (right ^ forward).normalised();
+        const float aspect = static_cast<float>(getWidth()) / static_cast<float>(getHeight());
+        origin = view.position + right * (x * aspect * view.halfHeight) + up * (y * view.halfHeight) - forward * kParallelRayBack;
+        direction = forward;
+        return true;
+    }
     const auto worldUp = juce::Vector3D<float>{ 0.0f, 1.0f, 0.0f };
     const auto right = (forward ^ worldUp).normalised();
     const auto up = (right ^ forward).normalised();
-    const float x = 2.0f * screenPosition.x / static_cast<float>(getWidth()) - 1.0f;
-    const float y = 1.0f - 2.0f * screenPosition.y / static_cast<float>(getHeight());
     constexpr float verticalFov = juce::MathConstants<float>::pi / 4.0f;
     const float tangent = std::tan(verticalFov * 0.5f);
     const float aspect = static_cast<float>(getWidth()) / static_cast<float>(getHeight());
@@ -786,6 +797,10 @@ entt::entity ViewportComponent::desktopPick(const juce::Vector3D<float>& origin,
                                             float& distance) const
 {
     distance = 8.0f;
+    {
+        const juce::ScopedLock stateGuard(stateLock_);
+        if (lastDrawnView_.orthographic()) distance = kParallelRayBack * 2.0f;
+    }
     entt::entity closest = entt::null;
     const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
     const auto view = world_.Registry().view<const scene::Transform, const scene::MeshAssetReference>();
@@ -813,7 +828,7 @@ entt::entity ViewportComponent::desktopPick(const juce::Vector3D<float>& origin,
         float hitDistance = 0.0f;
         juce::Vector3D<float> normal;
         if (RayAxisAlignedBoxHit(origin, direction, worldPosition, halfExtents,
-                                 hitDistance, normal) && hitDistance < distance) {
+                                 hitDistance, normal, distance) && hitDistance < distance) {
             distance = hitDistance;
             closest = entity;
         }
@@ -1045,8 +1060,10 @@ void ViewportComponent::handleDesktopPointer(const juce::Point<float>& screenPos
                     ? std::optional<engine::Vec3>(scene::ToVec3(gizmo.positionAxes[static_cast<std::size_t>(axisIndex)]))
                     : std::nullopt;
                 if (interactions_.beginTranslation(gizmo.entity,
-                        scene::ToVec3(origin + direction * desktopDragDistance_), constraintFor(handle), localAxis))
+                        scene::ToVec3(origin + direction * desktopDragDistance_), constraintFor(handle), localAxis)) {
                     desktopTransformDrag_ = true;
+                    desktopDragFree_ = handle == TranslationHandle::free;
+                }
             } else {
                 float hitDistance = 0.0f;
                 interactions_.select(desktopPick(origin, direction, hitDistance));
@@ -1067,12 +1084,34 @@ void ViewportComponent::handleDesktopPointer(const juce::Point<float>& screenPos
         } else if (mode == interaction::GizmoMode::scale) {
             interactions_.updateScale(scene::ToVec3(origin + direction * desktopDragDistance_));
         } else {
-            interactions_.updateTranslation(scene::ToVec3(origin + direction * desktopDragDistance_));
+            bool placed = false;
+            const auto grabbed = interactions_.grabbedEntity();
+            if (desktopDragFree_ && interactions_.snapSettings().surface && grabbed != entt::null) {
+                // Surface snap: rest the object's box on the surface under the pointer, centred on the hit point.
+                const auto hit = SurfaceUnder(origin, direction, grabbed);
+                juce::Vector3D<float> low, high;
+                if (hit.hit && EntityBox(grabbed, low, high)) {
+                    juce::Vector3D<float> pivot;
+                    {
+                        const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+                        pivot = scene::MatrixTranslation(scene::WorldModelMatrix(world_.Registry(), grabbed));
+                    }
+                    const auto centre = (low + high) * 0.5f;
+                    const auto half = (high - low) * 0.5f;
+                    const auto& n = hit.normal;
+                    const float along = std::abs(half.x * n.x) + std::abs(half.y * n.y) + std::abs(half.z * n.z);
+                    const auto target = hit.point + n * along + (pivot - centre);
+                    placed = interactions_.placeGrabbedAt(scene::ToVec3(target));
+                    if (placed) { lastSurfaceSnap_ = hit; ++surfaceSnaps_; }
+                }
+            }
+            if (!placed) interactions_.updateTranslation(scene::ToVec3(origin + direction * desktopDragDistance_));
         }
         RefreshDesktopGizmo();
     } else if (!isDown && desktopMouseWasDown_ && desktopTransformDrag_) {
         // Released: commit the drag to the undo stack.
         desktopTransformDrag_ = false;
+        desktopDragFree_ = false;
         desktopRotationAxisIndex_ = -1;
         interactions_.endGrab();
         RefreshDesktopGizmo();
@@ -2103,6 +2142,11 @@ void ViewportComponent::releaseGameplayVRGraphics()
 void ViewportComponent::renderOpenGL() {
     const auto frameStart=frameTiming_.Begin();
     const juce::ScopeGuard frameEnd{[this,frameStart]{ frameTiming_.End(frameStart); }};
+    diagnostics::Profiler::Laps renderLaps(renderProfiler_);
+    const juce::ScopeGuard profileEnd{[this,&renderLaps]{
+        renderLaps.Lap("overlays, UI, capture and submit", "render");
+        renderProfiler_.EndUnit(renderLaps.Elapsed());
+    }};
     using Clock=std::chrono::steady_clock;
     const auto us=[](Clock::time_point from) {
         return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-from).count();
@@ -2250,10 +2294,26 @@ void ViewportComponent::renderOpenGL() {
     const float aspect = renderSurfaceHost_.getHeight() > 0
         ? static_cast<float>(renderSurfaceHost_.getWidth()) / static_cast<float>(renderSurfaceHost_.getHeight())
         : 1.0f;
-    camera_.SetPerspective(juce::MathConstants<float>::pi / 4.0f, aspect, 0.1f, farPlane_.load(std::memory_order_relaxed));
-    const auto cameraPos = freeCamera_.Position();
-    const auto cameraTarget = freeCamera_.Target();
-    camera_.SetLookAt(cameraPos, cameraTarget);
+    // Editor views: a parallel view draws from its centre with depth reaching kParallelDepth both ways. Shadows are fitted,
+    // and fog and highlights measured, from a perspective eye that would see the same area (shadowFitCamera).
+    const auto editorView = freeCamera_.CurrentView();
+    const bool parallelView = editorView.orthographic() && !vrFrameActive;
+    auto cameraPos = freeCamera_.Position();
+    auto cameraTarget = freeCamera_.Target();
+    Camera shadowFitCamera;
+    auto shadingEye = cameraPos;
+    if (parallelView) {
+        cameraPos = editorView.position;
+        cameraTarget = editorView.position + editorView.forward;
+        camera_.SetOrthographic(editorView.halfHeight, aspect, -kParallelDepth, kParallelDepth);
+        camera_.SetLookAt(cameraPos, cameraTarget, editorView.up);
+        shadingEye = editorView.position - editorView.forward * (editorView.halfHeight / std::tan(juce::MathConstants<float>::pi / 8.0f));
+        shadowFitCamera.SetPerspective(juce::MathConstants<float>::pi / 4.0f, aspect, 0.1f, farPlane_.load(std::memory_order_relaxed));
+        shadowFitCamera.SetLookAt(shadingEye, editorView.position, editorView.up);
+    } else {
+        camera_.SetPerspective(juce::MathConstants<float>::pi / 4.0f, aspect, 0.1f, farPlane_.load(std::memory_order_relaxed));
+        camera_.SetLookAt(cameraPos, cameraTarget);
+    }
     if (vrFrameActive) {
         ConfigureVRCamera(camera_, vrFrame_.leftEye, gameplay ? rigPosition : vrRigPosition_, gameplay ? rigYaw : vrRigYaw_, gameplay ? 0.0f : vrRigPitch_);
     }
@@ -2262,7 +2322,10 @@ void ViewportComponent::renderOpenGL() {
         const juce::ScopedLock lock(stateLock_);
         lastCameraPosition_ = cameraPos;
         lastCameraForward_ = cameraTarget - cameraPos; // Target() = Position() + Forward(), already unit length.
+        lastDrawnView_ = parallelView ? editorView : EditorView{};
+        if (!parallelView) { lastDrawnView_.position = cameraPos; lastDrawnView_.forward = lastCameraForward_; }
     }
+    renderLaps.Lap("frame setup (VR, camera, gizmos)", "render");
 
     std::int64_t gpuMicros=-1;
     bool measureGpu=false;
@@ -3036,22 +3099,26 @@ void ViewportComponent::renderOpenGL() {
         glBindVertexArray(0);
         glEnable(GL_DEPTH_TEST);
     };
+    renderLaps.Lap("scene preparation (snapshot, lights, particles, decals)", "render");
     {
         ShadowRenderer::Settings shadowSettings;
         {
             const juce::ScopedLock lock(stateLock_);
             shadowSettings = shadowSettings_;
         }
-        shadowFrame = shadowRenderer_.Render(*shaderComposer_, openGLContext_, shadowSettings, camera_, sunLightSnapshot.direction,
+        shadowFrame = shadowRenderer_.Render(*shaderComposer_, openGLContext_, shadowSettings, parallelView ? shadowFitCamera : camera_, sunLightSnapshot.direction,
                                              sunLightSnapshot.intensity, frameLights, drawCasters);
         shadowMicros_.store(static_cast<int>(shadowFrame.milliseconds * 1000.0f), std::memory_order_relaxed);
         shadowCasterDraws_.store(shadowFrame.casterDraws, std::memory_order_relaxed);
         spotShadows_.store(shadowFrame.spotCount, std::memory_order_relaxed);
         sunShadows_.store(shadowFrame.sun ? 1 : 0, std::memory_order_relaxed);
     }
-    drawSky(camera_);
-    drawMeshes(camera_, camera_.Position());
+    renderLaps.Lap("shadows", "render");
+    if (!parallelView) drawSky(camera_);   // a parallel view has no sky: every pixel would look the same way
+    drawMeshes(camera_, parallelView ? shadingEye : camera_.Position());
+    renderLaps.Lap("sky and meshes (animation, skinning, draws)", "render");
     endPost(mainTarget);
+    renderLaps.Lap("post-processing", "render");
     // Terrain inspection overlays: collision geometry over the surface, then chunk bounds and the brush cursor as lines.
     if (frameSnapshot != nullptr && frameSnapshot->terrainDebug && terrainDebugProgram_ != nullptr) {
         const auto& debug = *frameSnapshot->terrainDebug;
@@ -3245,6 +3312,216 @@ void ViewportComponent::openGLContextClosing() {
     decalRenderer_.Release();
     particleSnapshot_.reset();
     shaderComposer_.reset();
+}
+
+bool ViewportComponent::EntityBounds(entt::entity entity, juce::Vector3D<float>& centre, float& radius) const
+{
+    juce::Vector3D<float> low, high;
+    if (!EntityBox(entity, low, high)) return false;
+    centre = (low + high) * 0.5f;
+    radius = juce::jmax(0.05f, (high - low).length() * 0.5f);
+    return true;
+}
+
+bool ViewportComponent::EntityBox(entt::entity entity, juce::Vector3D<float>& lowOut, juce::Vector3D<float>& highOut) const
+{
+    const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    const auto& registry = world_.Registry();
+    if (entity == entt::null || !registry.valid(entity)) return false;
+    juce::Vector3D<float> low{ 1.0e30f, 1.0e30f, 1.0e30f }, high{ -1.0e30f, -1.0e30f, -1.0e30f };
+    bool any = false;
+    // The entity and every descendant (folders are transparent; at most 4096 entities, 32 levels deep).
+    std::vector<entt::entity> pending{ entity };
+    std::size_t visited = 0;
+    std::unordered_map<entt::entity, std::vector<entt::entity>> children;
+    for (const auto [child, parent] : registry.view<const scene::Parent>().each())
+        if (parent.value != entt::null) children[parent.value].push_back(child);
+    while (!pending.empty() && visited < 4096) {
+        const auto current = pending.back();
+        pending.pop_back();
+        ++visited;
+        if (const auto found = children.find(current); found != children.end())
+            pending.insert(pending.end(), found->second.begin(), found->second.end());
+        const auto* renderer = registry.try_get<const scene::MeshRenderer>(current);
+        if (renderer == nullptr || renderer->mesh == nullptr) continue;
+        auto world = scene::WorldModelMatrix(registry, current);
+        if (const auto* imported = registry.try_get<const scene::ImportedModelSpace>(current)) world = world * imported->basis;
+        const auto& b = renderer->mesh->bounds();
+        const auto& m = world.mat;
+        for (int corner = 0; corner < 8; ++corner) {
+            const float x = corner & 1 ? b.maximum.x : b.minimum.x, y = corner & 2 ? b.maximum.y : b.minimum.y,
+                        z = corner & 4 ? b.maximum.z : b.minimum.z;
+            const juce::Vector3D<float> p{ m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13],
+                                           m[2] * x + m[6] * y + m[10] * z + m[14] };
+            low = { std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z) };
+            high = { std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z) };
+            any = true;
+        }
+    }
+    if (!any) {
+        const auto at = scene::MatrixTranslation(scene::WorldModelMatrix(registry, entity));
+        lowOut = at - juce::Vector3D<float>{ 0.29f, 0.29f, 0.29f };
+        highOut = at + juce::Vector3D<float>{ 0.29f, 0.29f, 0.29f };
+        return true;
+    }
+    lowOut = low;
+    highOut = high;
+    return true;
+}
+
+namespace {
+// Inverse of an affine model matrix (column-major, last row 0 0 0 1). False when it is singular.
+bool InverseAffine(const float* m, float* out)
+{
+    const float a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10];
+    const float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if (std::abs(det) < 1.0e-12f) return false;
+    const float s = 1.0f / det;
+    const float r[9] = { (e * i - f * h) * s, (c * h - b * i) * s, (b * f - c * e) * s,
+                         (f * g - d * i) * s, (a * i - c * g) * s, (c * d - a * f) * s,
+                         (d * h - e * g) * s, (b * g - a * h) * s, (a * e - b * d) * s };
+    // out as column-major: out[col*4+row] = r[row*3+col]
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col) out[col * 4 + row] = r[row * 3 + col];
+    for (int row = 0; row < 3; ++row)
+        out[12 + row] = -(out[row] * m[12] + out[4 + row] * m[13] + out[8 + row] * m[14]);
+    out[3] = out[7] = out[11] = 0.0f;
+    out[15] = 1.0f;
+    return true;
+}
+}
+
+ViewportComponent::SurfaceHit ViewportComponent::SurfaceUnder(juce::Vector3D<float> origin, juce::Vector3D<float> direction,
+                                                              entt::entity exclude) const
+{
+    SurfaceHit best;
+    constexpr float maxDistance = 20000.0f;
+    best.distance = maxDistance;
+    if (surfaceRaycast) {
+        if (const auto distance = surfaceRaycast(origin, direction, maxDistance); distance && *distance >= 0.0f && *distance < best.distance) {
+            best.hit = true;
+            best.distance = *distance;
+            best.point = origin + direction * *distance;
+            best.normal = { 0.0f, 1.0f, 0.0f };
+        }
+    }
+    const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    const auto& registry = world_.Registry();
+    const auto excluded = [&](entt::entity entity) {
+        for (int depth = 0; entity != entt::null && depth < 32; ++depth) {
+            if (entity == exclude) return true;
+            const auto* parent = registry.try_get<const scene::Parent>(entity);
+            entity = parent != nullptr ? parent->value : entt::null;
+        }
+        return false;
+    };
+    for (const auto [entity, renderer] : registry.view<const scene::MeshRenderer>().each()) {
+        if (renderer.mesh == nullptr || excluded(entity)) continue;
+        if (const auto* flags = registry.try_get<const scene::SceneFlags>(entity);
+            flags != nullptr && (!flags->visible || (flags->editorOnly && isPlaying_))) continue;
+        auto world = scene::WorldModelMatrix(registry, entity);
+        if (const auto* imported = registry.try_get<const scene::ImportedModelSpace>(entity)) world = world * imported->basis;
+        float inverse[16];
+        if (!InverseAffine(world.mat, inverse)) continue;
+        // The ray in the mesh's own space (not normalised, so t stays in world metres along `direction`).
+        const auto toLocalPoint = [&](juce::Vector3D<float> p) {
+            return juce::Vector3D<float>{ inverse[0] * p.x + inverse[4] * p.y + inverse[8] * p.z + inverse[12],
+                                          inverse[1] * p.x + inverse[5] * p.y + inverse[9] * p.z + inverse[13],
+                                          inverse[2] * p.x + inverse[6] * p.y + inverse[10] * p.z + inverse[14] };
+        };
+        const auto o = toLocalPoint(origin);
+        const auto d = toLocalPoint(origin + direction) - o;
+        const auto& b = renderer.mesh->bounds();
+        float tNear = 0.0f, tFar = best.distance;
+        int axis = -1;
+        float sign = 1.0f;
+        bool miss = false;
+        const float os[3] = { o.x, o.y, o.z }, ds[3] = { d.x, d.y, d.z };
+        const float lo[3] = { b.minimum.x, b.minimum.y, b.minimum.z }, hi[3] = { b.maximum.x, b.maximum.y, b.maximum.z };
+        for (int k = 0; k < 3 && !miss; ++k) {
+            if (std::abs(ds[k]) < 1.0e-9f) {
+                if (os[k] < lo[k] || os[k] > hi[k]) miss = true;
+                continue;
+            }
+            float t0 = (lo[k] - os[k]) / ds[k], t1 = (hi[k] - os[k]) / ds[k];
+            float faceSign = -1.0f;
+            if (t0 > t1) { std::swap(t0, t1); faceSign = 1.0f; }
+            if (t0 > tNear) { tNear = t0; axis = k; sign = faceSign; }
+            tFar = std::min(tFar, t1);
+            if (tNear > tFar) miss = true;
+        }
+        if (miss || axis < 0 || tNear >= best.distance) continue;
+        // The face normal back in world space: the inverse-transpose of the model matrix.
+        const float ln[3] = { axis == 0 ? sign : 0.0f, axis == 1 ? sign : 0.0f, axis == 2 ? sign : 0.0f };
+        juce::Vector3D<float> normal{ inverse[0] * ln[0] + inverse[1] * ln[1] + inverse[2] * ln[2],
+                                      inverse[4] * ln[0] + inverse[5] * ln[1] + inverse[6] * ln[2],
+                                      inverse[8] * ln[0] + inverse[9] * ln[1] + inverse[10] * ln[2] };
+        if (normal.length() < 1.0e-6f) continue;
+        best.hit = true;
+        best.distance = tNear;
+        best.point = origin + direction * tNear;
+        best.normal = normal.normalised();
+        best.entity = entity;
+    }
+    return best;
+}
+
+bool ViewportComponent::ProjectToView(juce::Vector3D<float> world, juce::Point<float>& screen) const
+{
+    if (getWidth() <= 0 || getHeight() <= 0) return false;
+    EditorView view;
+    juce::Vector3D<float> eye, forward;
+    {
+        const juce::ScopedLock lock(stateLock_);
+        view = lastDrawnView_;
+        eye = lastCameraPosition_;
+        forward = lastCameraForward_.normalised();
+    }
+    const float aspect = static_cast<float>(getWidth()) / static_cast<float>(getHeight());
+    const auto upHint = view.orthographic() ? view.up : juce::Vector3D<float>{ 0.0f, 1.0f, 0.0f };
+    const auto right = (forward ^ upHint).normalised();
+    const auto up = (right ^ forward).normalised();
+    const auto relative = world - (view.orthographic() ? view.position : eye);
+    float x = 0.0f, y = 0.0f;
+    if (view.orthographic()) {
+        x = (relative * right) / (aspect * view.halfHeight);
+        y = (relative * up) / view.halfHeight;
+    } else {
+        const float depth = relative * forward;
+        if (depth <= 0.01f) return false;
+        const float tangent = std::tan(juce::MathConstants<float>::pi / 8.0f);
+        x = (relative * right) / (depth * tangent * aspect);
+        y = (relative * up) / (depth * tangent);
+    }
+    screen = { (x + 1.0f) * 0.5f * static_cast<float>(getWidth()), (1.0f - y) * 0.5f * static_cast<float>(getHeight()) };
+    return true;
+}
+
+juce::var ViewportComponent::DescribeLastSurfaceSnap() const
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("snaps", surfaceSnaps_);
+    if (lastSurfaceSnap_.hit) {
+        const auto& h = lastSurfaceSnap_;
+        object->setProperty("point", juce::Array<juce::var>{ h.point.x, h.point.y, h.point.z });
+        object->setProperty("normal", juce::Array<juce::var>{ h.normal.x, h.normal.y, h.normal.z });
+        object->setProperty("onTerrain", h.entity == entt::null);
+        if (h.entity != entt::null) {
+            const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            if (const auto* name = world_.Registry().try_get<const scene::Name>(h.entity)) object->setProperty("surfaceEntity", name->value);
+        }
+    }
+    return juce::var(object);
+}
+
+bool ViewportComponent::FrameEntity(entt::entity entity)
+{
+    if (entity == entt::null) entity = interactions_.selected();
+    juce::Vector3D<float> centre;
+    float radius = 0.0f;
+    if (!EntityBounds(entity, centre, radius)) return false;
+    freeCamera_.FocusOn(centre, radius);
+    return true;
 }
 
 void ViewportComponent::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) {

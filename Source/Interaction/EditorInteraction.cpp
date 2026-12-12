@@ -1,4 +1,5 @@
 #include "Interaction/EditorInteraction.h"
+#include "Scene/TransformHierarchy.h"
 
 #include <algorithm>
 #include <utility>
@@ -263,6 +264,31 @@ void EditorInteraction::updateTranslation(const engine::Vec3& controllerWorldPos
         activeGrab_->before.position.z + delta.z
     });
     activeGrab_->after = transform;
+}
+
+bool EditorInteraction::placeGrabbedAt(const engine::Vec3& worldPosition)
+{
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    if (!activeGrab_) return false;
+    std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    auto& registry = world_.Registry();
+    if (!registry.valid(activeGrab_->entity) || !registry.all_of<scene::Transform>(activeGrab_->entity)) {
+        activeGrab_.reset();
+        return false;
+    }
+    juce::Vector3D<float> local{ worldPosition.x, worldPosition.y, worldPosition.z };
+    if (const auto* parent = registry.try_get<scene::Parent>(activeGrab_->entity); parent != nullptr && parent->value != entt::null)
+        local = scene::InverseTransformPoint(scene::WorldModelMatrix(registry, parent->value), local);
+    auto& transform = registry.get<scene::Transform>(activeGrab_->entity);
+    transform.position = { local.x, local.y, local.z };
+    activeGrab_->after = transform;
+    return true;
+}
+
+entt::entity EditorInteraction::grabbedEntity() const
+{
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    return activeGrab_ ? activeGrab_->entity : entt::null;
 }
 
 bool EditorInteraction::takeEditFinished()

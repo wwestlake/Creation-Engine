@@ -12,6 +12,10 @@
 #include <array>
 #include <deque>
 #include <thread>
+#include <cstdio>
+#include <mutex>
+#include <string_view>
+#include <type_traits>
 
 #include "node_system/core_control_flow.h"
 
@@ -57,6 +61,8 @@ public:
     bool isDraftOwner = false;
     std::string module; // the plugin key of the code this callback runs (empty: inherited from the enclosing callback)
     [[nodiscard]] const std::string& Module() const { return module.empty() && previous != nullptr ? previous->Module() : module; }
+    const char* hook = nullptr; // the hook this callback runs (null: inherited)
+    [[nodiscard]] const char* Hook() const { return hook == nullptr && previous != nullptr ? previous->Hook() : hook; }
     static thread_local CallbackScope* current;
 
 private:
@@ -69,6 +75,101 @@ namespace
 // The background job this worker thread is running (engine_job_input / engine_job_output_*); null elsewhere.
 thread_local struct RunningJob { std::int64_t id; const std::vector<double>* input; std::vector<float>* floats; std::vector<std::int64_t>* ints; }* runningJob = nullptr;
 } // namespace
+
+namespace
+{
+// Graph trace: a host function wrapped so each call is recorded (RecordHostEffect) before it runs.
+std::string TraceArgument(const char* text) { std::string s = text != nullptr ? text : ""; return s.size() > 48 ? s.substr(0, 48) + "..." : "\"" + s + "\""; }
+std::string TraceArgument(bool value) { return value ? "true" : "false"; }
+template <typename T> std::string TraceArgument(T value)
+{
+    if constexpr (std::is_floating_point_v<T>) { char text[32]; std::snprintf(text, sizeof text, "%.3g", static_cast<double>(value)); return text; }
+    else if constexpr (std::is_integral_v<T>) return std::to_string(value);
+    else return "?";
+}
+template <typename... A> std::string TraceArguments(A... arguments)
+{
+    std::string text;
+    int index = 0;
+    ((text += (index++ == 0 ? "" : ", ") + TraceArgument(arguments)), ...);
+    return text;
+}
+template <auto Fn, typename = decltype(Fn)> struct Traced;
+template <auto Fn, typename R, typename... A> struct Traced<Fn, R (*)(A...)> {
+    static inline const char* name = "";
+    static R Call(A... arguments) { EngineFrustHost::RecordHostEffect(name, TraceArguments(arguments...)); return Fn(arguments...); }
+    static void* Register(const char* functionName) { name = functionName; return reinterpret_cast<void*>(&Call); }
+};
+template <auto Fn, typename R, typename... A> struct Traced<Fn, R (*)(A...) noexcept> {
+    static inline const char* name = "";
+    static R Call(A... arguments) { EngineFrustHost::RecordHostEffect(name, TraceArguments(arguments...)); return Fn(arguments...); }
+    static void* Register(const char* functionName) { name = functionName; return reinterpret_cast<void*>(&Call); }
+};
+// "pod:Door#3" -> "pod Door", "game-plugin:rules" -> "plugin rules" (the logical module a runtime key belongs to).
+std::string LogicalModule(const std::string& key)
+{
+    auto logical = key.substr(0, key.find('#'));
+    if (logical.rfind("game-plugin:", 0) == 0) return "plugin " + logical.substr(12);
+    if (logical.rfind("object-behavior:", 0) == 0) return "pod " + logical.substr(16);
+    if (const auto colon = logical.find(':'); colon != std::string::npos) return logical.substr(0, colon) + " " + logical.substr(colon + 1);
+    return logical.empty() ? std::string("default") : logical;
+}
+}
+
+void EngineFrustHost::RecordHostEffect(const char* function, std::string detail)
+{
+    auto* scope = CallbackScope::current;
+    if (scope == nullptr) return;
+    auto& host = scope->host;
+    TracedEffect effect;
+    effect.tick = static_cast<std::int64_t>(host.world.CurrentTick());
+    effect.entity = scope->entity;
+    const auto& key = scope->Module();
+    effect.module = LogicalModule(key);
+    effect.hook = scope->Hook() != nullptr ? scope->Hook() : "";
+    effect.function = function;
+    effect.detail = std::move(detail);
+    effect.sequence = host.effectSequence_.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::lock_guard lock(host.traceMutex_);
+    // A behaviour Pod's node for this call: its key is "object-behavior:<pod id>" (possibly patched, "#n").
+    static constexpr std::string_view behaviorPrefix = "object-behavior:";
+    if (key.rfind(behaviorPrefix, 0) == 0) {
+        const auto end = key.find('#');
+        const auto pod = key.substr(behaviorPrefix.size(), end == std::string::npos ? std::string::npos : end - behaviorPrefix.size());
+        if (const auto found = host.moduleNodes_.find(pod); found != host.moduleNodes_.end())
+            if (const auto nodes = found->second.find(function); nodes != found->second.end()) effect.nodes = nodes->second;
+    }
+    host.traced_.push_back(std::move(effect));
+    while (host.traced_.size() > kTracedEffects) host.traced_.pop_front();
+}
+
+void EngineFrustHost::setModuleNodes(const std::string& podId, std::map<std::string, std::vector<std::pair<std::int64_t, std::string>>> nodes)
+{
+    std::lock_guard lock(traceMutex_);
+    if (nodes.empty()) moduleNodes_.erase(podId);
+    else moduleNodes_[podId] = std::move(nodes);
+}
+
+std::vector<EngineFrustHost::TracedEffect> EngineFrustHost::recentEffects(std::size_t limit, const std::string& function, std::int64_t entity) const
+{
+    std::vector<TracedEffect> result;
+    std::lock_guard lock(traceMutex_);
+    for (auto it = traced_.rbegin(); it != traced_.rend() && result.size() < limit; ++it) {
+        if (!function.empty() && it->function.find(function) == std::string::npos) continue;
+        if (entity >= 0 && it->entity != entity) continue;
+        result.push_back(*it);
+    }
+    return result;
+}
+
+int EngineFrustHost::profileSection(const std::string& key)
+{
+    if (profiler_ == nullptr) return -1;
+    if (const auto found = profileSections_.find(key); found != profileSections_.end()) return found->second;
+    const int section = profiler_->Section("FRust " + LogicalModule(key), "scripts");
+    if (profileSections_.size() < 4096) profileSections_.emplace(key, section);
+    return section;
+}
 
 EngineFrustHost* EngineFrustHost::callbackHost() noexcept
 {
@@ -83,16 +184,16 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_request_name", reinterpret_cast<void*>(&EngineFrustHost::gameplayRequest));
     runtime.registerHostFunction("engine_gameplay_target_id", reinterpret_cast<void*>(&EngineFrustHost::gameplayTarget));
     runtime.registerHostFunction("engine_gameplay_read_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayRead));
-    runtime.registerHostFunction("engine_gameplay_write_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayWrite));
-    runtime.registerHostFunction("engine_gameplay_publish_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayPublish));
-    runtime.registerHostFunction("engine_gameplay_submit", reinterpret_cast<void*>(&EngineFrustHost::gameplaySubmit));
-    runtime.registerHostFunction("engine_gameplay_write_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedWriteFloats));
-    runtime.registerHostFunction("engine_gameplay_write_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedWriteInts));
-    runtime.registerHostFunction("engine_gameplay_publish_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedPublishFloats));
+    runtime.registerHostFunction("engine_gameplay_write_int", Traced<&EngineFrustHost::gameplayWrite>::Register("engine_gameplay_write_int"));
+    runtime.registerHostFunction("engine_gameplay_publish_int", Traced<&EngineFrustHost::gameplayPublish>::Register("engine_gameplay_publish_int"));
+    runtime.registerHostFunction("engine_gameplay_submit", Traced<&EngineFrustHost::gameplaySubmit>::Register("engine_gameplay_submit"));
+    runtime.registerHostFunction("engine_gameplay_write_floats", Traced<&EngineFrustHost::keyedWriteFloats>::Register("engine_gameplay_write_floats"));
+    runtime.registerHostFunction("engine_gameplay_write_ints", Traced<&EngineFrustHost::keyedWriteInts>::Register("engine_gameplay_write_ints"));
+    runtime.registerHostFunction("engine_gameplay_publish_floats", Traced<&EngineFrustHost::keyedPublishFloats>::Register("engine_gameplay_publish_floats"));
     runtime.registerHostFunction("engine_gameplay_read_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedReadFloats));
     runtime.registerHostFunction("engine_gameplay_read_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedReadInts));
     runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
-    runtime.registerHostFunction("engine_gameplay_erase", reinterpret_cast<void*>(&EngineFrustHost::keyedErase));
+    runtime.registerHostFunction("engine_gameplay_erase", Traced<&EngineFrustHost::keyedErase>::Register("engine_gameplay_erase"));
     registerDataFunctions();
     registerSteamFunctions();
     registerEventFunctions();
@@ -115,13 +216,13 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_session_has_parameter", reinterpret_cast<void*>(&EngineFrustHost::sessionHasParameter));
     runtime.registerHostFunction("engine_spatial_address", reinterpret_cast<void*>(&EngineFrustHost::regionAt));
     runtime.registerHostFunction("engine_spatial_entity_region", reinterpret_cast<void*>(&EngineFrustHost::entityRegion));
-    runtime.registerHostFunction("engine_runtime_entity_create", reinterpret_cast<void*>(&EngineFrustHost::createRuntimeEntity));
-    runtime.registerHostFunction("engine_runtime_entity_create_keyed", reinterpret_cast<void*>(&EngineFrustHost::createKeyedRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_entity_create", Traced<&EngineFrustHost::createRuntimeEntity>::Register("engine_runtime_entity_create"));
+    runtime.registerHostFunction("engine_runtime_entity_create_keyed", Traced<&EngineFrustHost::createKeyedRuntimeEntity>::Register("engine_runtime_entity_create_keyed"));
     runtime.registerHostFunction("engine_runtime_keyed_id", reinterpret_cast<void*>(&EngineFrustHost::runtimeKeyedId));
-    runtime.registerHostFunction("engine_runtime_entity_destroy", reinterpret_cast<void*>(&EngineFrustHost::destroyRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_entity_destroy", Traced<&EngineFrustHost::destroyRuntimeEntity>::Register("engine_runtime_entity_destroy"));
     runtime.registerHostFunction("engine_runtime_entity_set_reconstructible", reinterpret_cast<void*>(&EngineFrustHost::setRuntimeReconstructible));
     runtime.registerHostFunction("engine_runtime_entity_key", reinterpret_cast<void*>(&EngineFrustHost::runtimeEntityKey));
-    runtime.registerHostFunction("engine_job_submit", reinterpret_cast<void*>(&EngineFrustHost::jobSubmit));
+    runtime.registerHostFunction("engine_job_submit", Traced<&EngineFrustHost::jobSubmit>::Register("engine_job_submit"));
     runtime.registerHostFunction("engine_job_id", reinterpret_cast<void*>(&EngineFrustHost::jobId));
     runtime.registerHostFunction("engine_job_input_count", reinterpret_cast<void*>(&EngineFrustHost::jobInputCount));
     runtime.registerHostFunction("engine_job_input", reinterpret_cast<void*>(&EngineFrustHost::jobInput));
@@ -133,7 +234,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_job_read_floats", reinterpret_cast<void*>(&EngineFrustHost::jobReadFloats));
     runtime.registerHostFunction("engine_job_read_ints", reinterpret_cast<void*>(&EngineFrustHost::jobReadInts));
     runtime.registerHostFunction("engine_job_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::jobFieldMesh));
-    runtime.registerHostFunction("engine_runtime_entity_move", reinterpret_cast<void*>(&EngineFrustHost::moveRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_entity_move", Traced<&EngineFrustHost::moveRuntimeEntity>::Register("engine_runtime_entity_move"));
     runtime.registerHostFunction("engine_runtime_entity_position", reinterpret_cast<void*>(&EngineFrustHost::entityPosition));
     runtime.registerHostFunction("engine_body_define", reinterpret_cast<void*>(&EngineFrustHost::defineBody));
     runtime.registerHostFunction("engine_body_at", reinterpret_cast<void*>(&EngineFrustHost::bodyAt));
@@ -146,7 +247,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_geometry_submit_blended", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmitBlended));
     runtime.registerHostFunction("engine_geometry_submit_colored", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmitColored));
     runtime.registerHostFunction("engine_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::fieldMesh));
-    runtime.registerHostFunction("engine_terrain_edit", reinterpret_cast<void*>(&EngineFrustHost::terrainEdit));
+    runtime.registerHostFunction("engine_terrain_edit", Traced<&EngineFrustHost::terrainEdit>::Register("engine_terrain_edit"));
     runtime.registerHostFunction("engine_terrain_raycast", reinterpret_cast<void*>(&EngineFrustHost::terrainRaycast));
     runtime.registerHostFunction("engine_terrain_height", reinterpret_cast<void*>(&EngineFrustHost::terrainHeight));
     runtime.registerHostFunction("engine_terrain_load", reinterpret_cast<void*>(&EngineFrustHost::terrainLoad));
@@ -158,20 +259,20 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_current_object_entity", reinterpret_cast<void*>(&EngineFrustHost::currentObjectEntity));
     runtime.registerHostFunction("engine_entity_find_by_name", reinterpret_cast<void*>(&EngineFrustHost::entityFindByName));
     runtime.registerHostFunction("engine_entity_find_by_instance_id", reinterpret_cast<void*>(&EngineFrustHost::entityFindByInstanceId));
-    runtime.registerHostFunction("engine_set_position_x", reinterpret_cast<void*>(&EngineFrustHost::setPositionX));
-    runtime.registerHostFunction("engine_set_material_color_parameter", reinterpret_cast<void*>(&EngineFrustHost::setMaterialColorParameter));
-    runtime.registerHostFunction("engine_set_material_scalar_parameter", reinterpret_cast<void*>(&EngineFrustHost::setMaterialScalarParameter));
-    runtime.registerHostFunction("engine_set_material_opacity", reinterpret_cast<void*>(&EngineFrustHost::setMaterialOpacity));
-    runtime.registerHostFunction("engine_client_light_set", reinterpret_cast<void*>(&EngineFrustHost::clientLightSet));
+    runtime.registerHostFunction("engine_set_position_x", Traced<&EngineFrustHost::setPositionX>::Register("engine_set_position_x"));
+    runtime.registerHostFunction("engine_set_material_color_parameter", Traced<&EngineFrustHost::setMaterialColorParameter>::Register("engine_set_material_color_parameter"));
+    runtime.registerHostFunction("engine_set_material_scalar_parameter", Traced<&EngineFrustHost::setMaterialScalarParameter>::Register("engine_set_material_scalar_parameter"));
+    runtime.registerHostFunction("engine_set_material_opacity", Traced<&EngineFrustHost::setMaterialOpacity>::Register("engine_set_material_opacity"));
+    runtime.registerHostFunction("engine_client_light_set", Traced<&EngineFrustHost::clientLightSet>::Register("engine_client_light_set"));
     runtime.registerHostFunction("engine_client_light_color", reinterpret_cast<void*>(&EngineFrustHost::clientLightColor));
-    runtime.registerHostFunction("engine_client_particles_play", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesPlay));
-    runtime.registerHostFunction("engine_client_particles_burst", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesBurst));
-    runtime.registerHostFunction("engine_client_particles_restart", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesRestart));
-    runtime.registerHostFunction("engine_client_particles_rate", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesRate));
-    runtime.registerHostFunction("engine_client_decal_opacity", reinterpret_cast<void*>(&EngineFrustHost::clientDecalOpacity));
-    runtime.registerHostFunction("engine_client_decal_frame", reinterpret_cast<void*>(&EngineFrustHost::clientDecalFrame));
-    runtime.registerHostFunction("engine_client_particles_spawn", reinterpret_cast<void*>(&EngineFrustHost::clientParticlesSpawn));
-    runtime.registerHostFunction("engine_request_scene_transition", reinterpret_cast<void*>(&EngineFrustHost::requestSceneTransition));
+    runtime.registerHostFunction("engine_client_particles_play", Traced<&EngineFrustHost::clientParticlesPlay>::Register("engine_client_particles_play"));
+    runtime.registerHostFunction("engine_client_particles_burst", Traced<&EngineFrustHost::clientParticlesBurst>::Register("engine_client_particles_burst"));
+    runtime.registerHostFunction("engine_client_particles_restart", Traced<&EngineFrustHost::clientParticlesRestart>::Register("engine_client_particles_restart"));
+    runtime.registerHostFunction("engine_client_particles_rate", Traced<&EngineFrustHost::clientParticlesRate>::Register("engine_client_particles_rate"));
+    runtime.registerHostFunction("engine_client_decal_opacity", Traced<&EngineFrustHost::clientDecalOpacity>::Register("engine_client_decal_opacity"));
+    runtime.registerHostFunction("engine_client_decal_frame", Traced<&EngineFrustHost::clientDecalFrame>::Register("engine_client_decal_frame"));
+    runtime.registerHostFunction("engine_client_particles_spawn", Traced<&EngineFrustHost::clientParticlesSpawn>::Register("engine_client_particles_spawn"));
+    runtime.registerHostFunction("engine_request_scene_transition", Traced<&EngineFrustHost::requestSceneTransition>::Register("engine_request_scene_transition"));
     runtime.registerHostFunction("engine_active_game_id", reinterpret_cast<void*>(&EngineFrustHost::activeGameId));
     runtime.registerHostFunction("engine_active_scene_id", reinterpret_cast<void*>(&EngineFrustHost::activeSceneId));
     runtime.registerHostFunction("pod_get_variable_bool", reinterpret_cast<void*>(&EngineFrustHost::podGetVariableBool));
@@ -181,8 +282,8 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("pod_get_variable_string", reinterpret_cast<void*>(&EngineFrustHost::podGetVariableString));
     runtime.registerHostFunction("pod_set_variable_string", reinterpret_cast<void*>(&EngineFrustHost::podSetVariableString));
     runtime.registerHostFunction("engine_asset_exists", reinterpret_cast<void*>(&EngineFrustHost::assetExists));
-    runtime.registerHostFunction("engine_anim_set_active_clip", reinterpret_cast<void*>(&EngineFrustHost::animSetActiveClip));
-    runtime.registerHostFunction("engine_anim_crossfade_to", reinterpret_cast<void*>(&EngineFrustHost::animCrossfadeTo));
+    runtime.registerHostFunction("engine_anim_set_active_clip", Traced<&EngineFrustHost::animSetActiveClip>::Register("engine_anim_set_active_clip"));
+    runtime.registerHostFunction("engine_anim_crossfade_to", Traced<&EngineFrustHost::animCrossfadeTo>::Register("engine_anim_crossfade_to"));
     runtime.registerHostFunction("engine_anim_set_playback_speed_permille", reinterpret_cast<void*>(&EngineFrustHost::animSetPlaybackSpeedPerMille));
     runtime.registerHostFunction("engine_anim_get_active_clip_name", reinterpret_cast<void*>(&EngineFrustHost::animGetActiveClipName));
     runtime.registerHostFunction("engine_anim_get_clip_duration_millis", reinterpret_cast<void*>(&EngineFrustHost::animGetClipDurationMillis));
@@ -193,9 +294,9 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_input_get_action_value_permille", reinterpret_cast<void*>(&EngineFrustHost::inputGetActionValuePerMille));
     runtime.registerHostFunction("engine_physics_set_rigid_body", reinterpret_cast<void*>(&EngineFrustHost::physicsSetRigidBody));
     runtime.registerHostFunction("engine_physics_set_collider_shape", reinterpret_cast<void*>(&EngineFrustHost::physicsSetColliderShape));
-    runtime.registerHostFunction("engine_physics_apply_force", reinterpret_cast<void*>(&EngineFrustHost::physicsApplyForce));
-    runtime.registerHostFunction("engine_physics_apply_impulse", reinterpret_cast<void*>(&EngineFrustHost::physicsApplyImpulse));
-    runtime.registerHostFunction("engine_physics_set_linear_velocity", reinterpret_cast<void*>(&EngineFrustHost::physicsSetLinearVelocity));
+    runtime.registerHostFunction("engine_physics_apply_force", Traced<&EngineFrustHost::physicsApplyForce>::Register("engine_physics_apply_force"));
+    runtime.registerHostFunction("engine_physics_apply_impulse", Traced<&EngineFrustHost::physicsApplyImpulse>::Register("engine_physics_apply_impulse"));
+    runtime.registerHostFunction("engine_physics_set_linear_velocity", Traced<&EngineFrustHost::physicsSetLinearVelocity>::Register("engine_physics_set_linear_velocity"));
     runtime.registerHostFunction("engine_physics_get_linear_velocity_x", reinterpret_cast<void*>(&EngineFrustHost::physicsGetLinearVelocityX));
     runtime.registerHostFunction("engine_physics_get_linear_velocity_y", reinterpret_cast<void*>(&EngineFrustHost::physicsGetLinearVelocityY));
     runtime.registerHostFunction("engine_physics_get_linear_velocity_z", reinterpret_cast<void*>(&EngineFrustHost::physicsGetLinearVelocityZ));
@@ -208,45 +309,45 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_client_app_length", reinterpret_cast<void*>(&EngineFrustHost::clientAppLength));
     runtime.registerHostFunction("engine_client_app_value", reinterpret_cast<void*>(&EngineFrustHost::clientAppValue));
     runtime.registerHostFunction("engine_client_leave_game", reinterpret_cast<void*>(&EngineFrustHost::clientLeaveGame));
-    runtime.registerHostFunction("engine_client_decor_spawn", reinterpret_cast<void*>(&EngineFrustHost::clientDecorSpawn));
+    runtime.registerHostFunction("engine_client_decor_spawn", Traced<&EngineFrustHost::clientDecorSpawn>::Register("engine_client_decor_spawn"));
     runtime.registerHostFunction("engine_client_decor_move", reinterpret_cast<void*>(&EngineFrustHost::clientDecorMove));
-    runtime.registerHostFunction("engine_client_decor_destroy", reinterpret_cast<void*>(&EngineFrustHost::clientDecorDestroy));
+    runtime.registerHostFunction("engine_client_decor_destroy", Traced<&EngineFrustHost::clientDecorDestroy>::Register("engine_client_decor_destroy"));
     runtime.registerHostFunction("engine_client_decor_count", reinterpret_cast<void*>(&EngineFrustHost::clientDecorCount));
     runtime.registerHostFunction("engine_client_player_position", reinterpret_cast<void*>(&EngineFrustHost::clientPlayerPosition));
-    runtime.registerHostFunction("engine_client_env_set", reinterpret_cast<void*>(&EngineFrustHost::clientEnvironmentSet));
-    runtime.registerHostFunction("engine_client_audio_play", reinterpret_cast<void*>(&EngineFrustHost::clientAudioPlay));
-    runtime.registerHostFunction("engine_client_audio_stop", reinterpret_cast<void*>(&EngineFrustHost::clientAudioStop));
+    runtime.registerHostFunction("engine_client_env_set", Traced<&EngineFrustHost::clientEnvironmentSet>::Register("engine_client_env_set"));
+    runtime.registerHostFunction("engine_client_audio_play", Traced<&EngineFrustHost::clientAudioPlay>::Register("engine_client_audio_play"));
+    runtime.registerHostFunction("engine_client_audio_stop", Traced<&EngineFrustHost::clientAudioStop>::Register("engine_client_audio_stop"));
     runtime.registerHostFunction("engine_client_audio_move", reinterpret_cast<void*>(&EngineFrustHost::clientAudioMove));
     runtime.registerHostFunction("engine_client_audio_set", reinterpret_cast<void*>(&EngineFrustHost::clientAudioSet));
     runtime.registerHostFunction("engine_client_audio_bus", reinterpret_cast<void*>(&EngineFrustHost::clientAudioBus));
     runtime.registerHostFunction("engine_client_audio_voices", reinterpret_cast<void*>(&EngineFrustHost::clientAudioVoices));
-    runtime.registerHostFunction("engine_client_sequence_play", reinterpret_cast<void*>(&EngineFrustHost::clientSequencePlay));
+    runtime.registerHostFunction("engine_client_sequence_play", Traced<&EngineFrustHost::clientSequencePlay>::Register("engine_client_sequence_play"));
     runtime.registerHostFunction("engine_client_sequence_stop", reinterpret_cast<void*>(&EngineFrustHost::clientSequenceStop));
     runtime.registerHostFunction("engine_client_sequence_playing", reinterpret_cast<void*>(&EngineFrustHost::clientSequencePlaying));
     runtime.registerHostFunction("engine_client_sequence_poll", reinterpret_cast<void*>(&EngineFrustHost::clientSequencePoll));
-    runtime.registerHostFunction("engine_object_spawn", reinterpret_cast<void*>(&EngineFrustHost::spawnObject));
+    runtime.registerHostFunction("engine_object_spawn", Traced<&EngineFrustHost::spawnObject>::Register("engine_object_spawn"));
     runtime.registerHostFunction("engine_object_definition_count", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionCount));
     runtime.registerHostFunction("engine_object_definition_id", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionId));
     runtime.registerHostFunction("engine_player_count", reinterpret_cast<void*>(&EngineFrustHost::playerCount));
     runtime.registerHostFunction("engine_player_id", reinterpret_cast<void*>(&EngineFrustHost::playerId));
     runtime.registerHostFunction("engine_player_entity", reinterpret_cast<void*>(&EngineFrustHost::playerEntity));
     runtime.registerHostFunction("engine_player_online", reinterpret_cast<void*>(&EngineFrustHost::playerOnline));
-    runtime.registerHostFunction("engine_player_place", reinterpret_cast<void*>(&EngineFrustHost::playerPlace));
-    runtime.registerHostFunction("engine_player_flag", reinterpret_cast<void*>(&EngineFrustHost::playerFlag));
+    runtime.registerHostFunction("engine_player_place", Traced<&EngineFrustHost::playerPlace>::Register("engine_player_place"));
+    runtime.registerHostFunction("engine_player_flag", Traced<&EngineFrustHost::playerFlag>::Register("engine_player_flag"));
     runtime.registerHostFunction("engine_player_suspicion", reinterpret_cast<void*>(&EngineFrustHost::playerSuspicion));
-    runtime.registerHostFunction("engine_player_remove", reinterpret_cast<void*>(&EngineFrustHost::playerRemove));
+    runtime.registerHostFunction("engine_player_remove", Traced<&EngineFrustHost::playerRemove>::Register("engine_player_remove"));
     runtime.registerHostFunction("engine_gameplay_scope_player", reinterpret_cast<void*>(&EngineFrustHost::scopePlayer));
     runtime.registerHostFunction("engine_entity_list", reinterpret_cast<void*>(&EngineFrustHost::entityList));
-    runtime.registerHostFunction("engine_entity_set_transform", reinterpret_cast<void*>(&EngineFrustHost::entitySetTransform));
+    runtime.registerHostFunction("engine_entity_set_transform", Traced<&EngineFrustHost::entitySetTransform>::Register("engine_entity_set_transform"));
     runtime.registerHostFunction("engine_entity_transform", reinterpret_cast<void*>(&EngineFrustHost::entityTransform));
     runtime.registerHostFunction("engine_entity_instance_id", reinterpret_cast<void*>(&EngineFrustHost::entityInstanceId));
     runtime.registerHostFunction("engine_physics_overlap", reinterpret_cast<void*>(&EngineFrustHost::physicsOverlap));
     runtime.registerHostFunction("engine_physics_contents", reinterpret_cast<void*>(&EngineFrustHost::physicsContents));
     runtime.registerHostFunction("engine_physics_contains", reinterpret_cast<void*>(&EngineFrustHost::physicsContains));
-    runtime.registerHostFunction("engine_entity_attach", reinterpret_cast<void*>(&EngineFrustHost::entityAttach));
-    runtime.registerHostFunction("engine_entity_detach", reinterpret_cast<void*>(&EngineFrustHost::entityDetach));
-    runtime.registerHostFunction("engine_joint_create", reinterpret_cast<void*>(&EngineFrustHost::jointCreate));
-    runtime.registerHostFunction("engine_joint_destroy", reinterpret_cast<void*>(&EngineFrustHost::jointDestroy));
+    runtime.registerHostFunction("engine_entity_attach", Traced<&EngineFrustHost::entityAttach>::Register("engine_entity_attach"));
+    runtime.registerHostFunction("engine_entity_detach", Traced<&EngineFrustHost::entityDetach>::Register("engine_entity_detach"));
+    runtime.registerHostFunction("engine_joint_create", Traced<&EngineFrustHost::jointCreate>::Register("engine_joint_create"));
+    runtime.registerHostFunction("engine_joint_destroy", Traced<&EngineFrustHost::jointDestroy>::Register("engine_joint_destroy"));
     runtime.registerHostFunction("engine_joint_motor", reinterpret_cast<void*>(&EngineFrustHost::jointMotor));
     runtime.registerHostFunction("engine_joint_servo", reinterpret_cast<void*>(&EngineFrustHost::jointServo));
     runtime.registerHostFunction("engine_joint_at_goal", reinterpret_cast<void*>(&EngineFrustHost::jointAtGoal));
@@ -505,7 +606,12 @@ void EngineFrustHost::callPluginHook(const char* hook, std::int64_t recipient, s
         if (fn == nullptr) continue;
         CallbackScope scope(*this, recipient);
         scope.module = key;
-        if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)fn(tick); })) disableFaultedModule(key, *fault);
+        scope.hook = hook;
+        const auto started = diagnostics::Profiler::Clock::now();
+        const auto fault = creation::frust::RunGuarded(key, [&] { (void)fn(tick); });
+        if (profiler_ != nullptr)
+            profiler_->Add(profileSection(key), std::chrono::duration<double, std::milli>(diagnostics::Profiler::Clock::now() - started).count());
+        if (fault) disableFaultedModule(key, *fault);
     }
 }
 
@@ -2965,10 +3071,14 @@ void EngineFrustHost::invokeObjectHook(std::int64_t entityId, const std::string&
 
     CallbackScope scope(*this, entityId);
     scope.module = key;
+    scope.hook = hookName;
+    const auto started = diagnostics::Profiler::Clock::now();
     const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, hookName));
     const auto fault = hook != nullptr
         ? creation::frust::RunGuarded(key, [&] { (void)hook(tick); })
         : creation::frust::RunGuarded(key, [&] { (void)runtime.callEvent(key, static_cast<std::int64_t>(fallbackEvent), tick); });
+    if (profiler_ != nullptr)
+        profiler_->Add(profileSection(key), std::chrono::duration<double, std::milli>(diagnostics::Profiler::Clock::now() - started).count());
     if (fault) disableFaultedModule(key, *fault);
 }
 } // namespace ce::frust

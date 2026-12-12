@@ -44,6 +44,12 @@ constexpr juce::CommandID kSaveCommand = 0x1006;
 constexpr juce::CommandID kImportCommand = 0x1007;
 constexpr juce::CommandID kNewProjectCommand = 0x1008;
 constexpr juce::CommandID kOpenProjectBrowserCommand = 0x1009;
+// Editor views (docs/EDITOR_VIEWS.md).
+constexpr juce::CommandID kFrameSelectedCommand = 0x100A;
+constexpr juce::CommandID kViewPerspectiveCommand = 0x100B;
+constexpr juce::CommandID kViewTopCommand = 0x100C;
+constexpr juce::CommandID kViewFrontCommand = 0x100D;
+constexpr juce::CommandID kViewRightCommand = 0x100E;
 
 // menuItemSelected's ids for the View menu's "jump to panel" entries and the
 // Help menu's About box -- plain PopupMenu ids, not routed through the
@@ -77,6 +83,7 @@ constexpr DockPanelMenuEntry kDockPanelMenuEntries[] = {
     { "content-layers", "Content Layers" },
     { "editor-avatar", "Editor Avatar" },
     { "content-browser", "Content Browser" },
+    { "profiler", "Profiler" },
     // "server"/"settings" deliberately not listed here -- both are still
     // non-functional PlaceholderPanel stubs ("coming soon"), which only
     // clutters the dock/menu right now. Not registered below either.
@@ -165,11 +172,22 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
     engineLogVfsWriter_.SetSession(&projectSession_);
 
     commandManager_.registerAllCommandsForTarget(this);
+    // Surface snap rests objects on the terrain too (docs/EDITOR_VIEWS.md).
+    viewport_.surfaceRaycast = [this](juce::Vector3D<float> o, juce::Vector3D<float> d, float maxDistance) -> std::optional<float> {
+        const auto hit = terrainEditor_.Raycast({o.x, o.y, o.z}, {d.x, d.y, d.z}, maxDistance);
+        if (!hit) return std::nullopt;
+        return static_cast<float>(*hit);
+    };
     commandManager_.getKeyMappings()->addKeyPress(
         kRunGameClientCommand,
         juce::KeyPress('G', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::shiftModifier, 0));
     commandManager_.getKeyMappings()->addKeyPress(kUndoInteractionCommand, juce::KeyPress('Z', juce::ModifierKeys::ctrlModifier, 0));
     commandManager_.getKeyMappings()->addKeyPress(kRedoInteractionCommand, juce::KeyPress('Y', juce::ModifierKeys::ctrlModifier, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kFrameSelectedCommand, juce::KeyPress('F', 0, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kViewPerspectiveCommand, juce::KeyPress('1', juce::ModifierKeys::altModifier, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kViewTopCommand, juce::KeyPress('2', juce::ModifierKeys::altModifier, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kViewFrontCommand, juce::KeyPress('3', juce::ModifierKeys::altModifier, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kViewRightCommand, juce::KeyPress('4', juce::ModifierKeys::altModifier, 0));
     addKeyListener(commandManager_.getKeyMappings());
 
     // Keep the GL host outside the dock tree so switching tabs never tears
@@ -516,6 +534,11 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID>& commands)
     commands.add(kImportCommand);
     commands.add(kNewProjectCommand);
     commands.add(kOpenProjectBrowserCommand);
+    commands.add(kFrameSelectedCommand);
+    commands.add(kViewPerspectiveCommand);
+    commands.add(kViewTopCommand);
+    commands.add(kViewFrontCommand);
+    commands.add(kViewRightCommand);
 }
 
 void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationCommandInfo& result)
@@ -553,6 +576,21 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
         result.setInfo("New Project...", "Create a new Suite project for Djehuti Engine", "Project", {});
     if (commandID == kOpenProjectBrowserCommand)
         result.setInfo("Open Project Browser...", "Browse and switch Suite projects", "Project", {});
+    if (commandID == kFrameSelectedCommand) {
+        result.setInfo("Frame Selected", "Move the view to frame the selected object", "View", {});
+        result.addDefaultKeypress('F', 0);
+        result.setActive(interactions_.selected() != entt::null);
+    }
+    const auto viewCommand = [&](juce::CommandID id, const char* name, const char* description, char key, ce::EditorViewMode mode) {
+        if (commandID != id) return;
+        result.setInfo(name, description, "View", {});
+        result.addDefaultKeypress(key, juce::ModifierKeys::altModifier);
+        result.setTicked(viewport_.GetEditorViewMode() == mode);
+    };
+    viewCommand(kViewPerspectiveCommand, "Perspective View", "The fly camera", '1', ce::EditorViewMode::perspective);
+    viewCommand(kViewTopCommand, "Top View", "A parallel view straight down", '2', ce::EditorViewMode::top);
+    viewCommand(kViewFrontCommand, "Front View", "A parallel view along -Z", '3', ce::EditorViewMode::front);
+    viewCommand(kViewRightCommand, "Right View", "A parallel view along -X", '4', ce::EditorViewMode::right);
 }
 
 bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo& info)
@@ -581,6 +619,11 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
     }
     if (info.commandID == kNewProjectCommand) { createNewProject(); return true; }
     if (info.commandID == kOpenProjectBrowserCommand) { suiteShellController_.showProjectBrowser(); return true; }
+    if (info.commandID == kFrameSelectedCommand) return viewport_.FrameEntity();
+    if (info.commandID == kViewPerspectiveCommand) { viewport_.SetEditorViewMode(ce::EditorViewMode::perspective); return true; }
+    if (info.commandID == kViewTopCommand) { viewport_.SetEditorViewMode(ce::EditorViewMode::top); return true; }
+    if (info.commandID == kViewFrontCommand) { viewport_.SetEditorViewMode(ce::EditorViewMode::front); return true; }
+    if (info.commandID == kViewRightCommand) { viewport_.SetEditorViewMode(ce::EditorViewMode::right); return true; }
     return false;
 }
 
@@ -620,6 +663,12 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         int itemId = kViewPanelItemIdBase;
         for (const auto& entry : kDockPanelMenuEntries)
             menu.addItem(itemId++, entry.label);
+        menu.addSeparator();
+        menu.addCommandItem(&commandManager_, kFrameSelectedCommand);
+        menu.addCommandItem(&commandManager_, kViewPerspectiveCommand);
+        menu.addCommandItem(&commandManager_, kViewTopCommand);
+        menu.addCommandItem(&commandManager_, kViewFrontCommand);
+        menu.addCommandItem(&commandManager_, kViewRightCommand);
         menu.addSeparator();
         menu.addItem(kViewVREditorItemId, "Enable VR Editor", true, viewport_.IsVREditorEnabled());
         menu.addItem(kViewResetLayoutItemId, "Reset Layout");
@@ -687,6 +736,7 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
             else if (id == "databases") EnsureDatabasePanelOpen();
             else if (id == "steam") EnsureSteamPanelOpen();
             else if (id == "content-layers") EnsureContentLayersPanelOpen();
+            else if (id == "profiler") EnsureProfilerPanelOpen();
             else dockManager_->activatePanel(id);
         }
         return;
@@ -996,6 +1046,34 @@ void MainComponent::EnsureSteamPanelOpen() {
         steamPanel_->Refresh();
     }
     dockManager_->activatePanel("steam");
+}
+
+void MainComponent::EnsureProfilerPanelOpen() {
+    if (dockManager_ == nullptr) return;
+    if (!dockManager_->isRegistered("profiler")) {
+        profilerPanel_ = std::make_unique<ce::views::ProfilerPanel>([this] { return DescribeProfile(40); });
+        auto* panel = dockManager_->registerPanel("profiler", "Profiler", std::make_unique<NonOwningPanelHost>(*profilerPanel_),
+                                                   CreationDock::DockTargetZone::Bottom);
+        panel->onCloseRequested = [this](CreationDock::DockPanel*) {
+            juce::MessageManager::callAsync([this] {
+                if (dockManager_ != nullptr) dockManager_->unregisterPanel("profiler");
+                profilerPanel_.reset();
+            });
+        };
+    }
+    dockManager_->activatePanel("profiler");
+}
+
+juce::var MainComponent::DescribeProfile(int traceLimit, const std::string& function, std::int64_t entity) {
+    using ce::developer::Object;
+    const auto frame = viewport_.FrameTimes();
+    const bool running = runtimeWorldRunner_.IsPlaying();
+    return Object({{"frame", Object({{"fps", frame.fps}, {"frameMsAverage", frame.frameMsAverage}, {"frameMsP99", frame.frameMsP99},
+                                     {"frameMsMax", frame.frameMsMax}, {"renderCpuMsAverage", frame.cpuMsAverage}})},
+                   {"render", viewport_.DescribeRenderProfile()},
+                   {"tick", running ? runtimeWorldRunner_.DescribeProfile() : juce::var()},
+                   {"running", running},
+                   {"trace", runtimeWorldRunner_.DescribeTrace(traceLimit, function, entity)}});
 }
 
 void MainComponent::EnsureContentLayersPanelOpen() {

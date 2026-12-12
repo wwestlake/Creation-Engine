@@ -552,6 +552,10 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Diagnostics/JuceLoggerBridge.cpp
     Source/Diagnostics/EngineLogVfsWriter.h
     Source/Diagnostics/EngineLogVfsWriter.cpp
+    Source/Diagnostics/Profiler.h
+    Source/Diagnostics/Profiler.cpp
+    Source/Views/ProfilerPanel.h
+    Source/Views/ProfilerPanel.cpp
     Source/Views/BehaviorAttachmentPanel.h
     Source/Views/BehaviorAttachmentPanel.cpp
     Source/Views/InputBindingsPanel.h
@@ -747,6 +751,7 @@ target_link_libraries(CreationEngineEditor PRIVATE
 add_executable(CreationEngineFrustPluginSmoke
     tests/EngineFrustPluginSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
+    Source/Diagnostics/Profiler.cpp
     Source/Scene/ParticleControl.cpp
     Source/Input/InputActionSystem.cpp
     Source/Input/InputBindingDocumentStore.cpp
@@ -794,6 +799,7 @@ add_test(NAME creation_engine_multi_plugin_runtime_smoke COMMAND CreationEngineM
 add_executable(CreationEngineObjectBehaviorSmoke
     tests/EngineObjectBehaviorSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
+    Source/Diagnostics/Profiler.cpp
     Source/Scene/ParticleControl.cpp
     Source/Input/InputActionSystem.cpp
     Source/Input/InputBindingDocumentStore.cpp
@@ -1221,6 +1227,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Scene/GeneratedGeometry.cpp
     Source/Scene/FieldGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
+    Source/Diagnostics/Profiler.cpp
     Source/Scene/ParticleControl.cpp
     Source/Frust/PodCatalog.cpp
     Source/Frust/PodCompiler.cpp
@@ -1308,7 +1315,7 @@ if(WIN32)
     set(player_only_sources ${player_sources})
     list(REMOVE_ITEM player_only_sources ${shared_runtime_sources})
     target_sources(CreationEnginePlayer PRIVATE Source/Deployment/PlayerMain.cpp Source/Project/EngineGameDocument.cpp
-        Source/Diagnostics/EngineLog.cpp ${player_only_sources})
+        Source/Diagnostics/EngineLog.cpp Source/Diagnostics/Profiler.cpp ${player_only_sources})
     target_include_directories(CreationEnginePlayer PRIVATE Source third_party)
     target_compile_definitions(CreationEnginePlayer PRIVATE
         CE_STANDALONE_RUNTIME=1 CE_HAS_OPENXR=${CREATION_ENGINE_HAS_OPENXR}

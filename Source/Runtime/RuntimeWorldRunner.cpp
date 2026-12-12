@@ -104,6 +104,7 @@ RuntimeWorldRunner::RuntimeWorldRunner(engine::World& world, physics::PhysicsWor
     : world_(world), physics_(physics), frust_(frust),
       stepSeconds_(std::isfinite(stepSeconds) && stepSeconds >= 0.0f ? stepSeconds : defaultStepSeconds)
 {
+    frust_.setProfiler(&profiler_);
     frust_.setPhysicsWorld(&physics_);
     // Attachments and joints name entities by instance id so they persist and stream; the physics layer knows no scene types.
     physics_.SetEntityIdentity({
@@ -249,6 +250,7 @@ bool RuntimeWorldRunner::LoadBehaviors()
             error_ = "Behavior " + juce::String(id) + ": " + juce::String(error);
             return false;
         }
+        NoteGraphNodes(id, *entry);
     }
     if (preloadAllBehaviors_) {
         for (const auto& name : catalog.Names(frust::PodKind::Behavior)) {
@@ -259,6 +261,8 @@ bool RuntimeWorldRunner::LoadBehaviors()
             if (entry == nullptr || !frust::CompilePodSource(id, *entry, entry->graph, frust_.nodeLibraries(), source, error)
                 || !frust_.loadObjectBehaviorSource(id, source, source_.readModule, error))
                 juce::Logger::writeToLog("Behavior " + name + " was not preloaded: " + juce::String(error));
+            else
+                NoteGraphNodes(id, *entry);
         }
     }
     return true;
@@ -338,7 +342,9 @@ RuntimeWorldRunner::PatchReport RuntimeWorldRunner::Patch()
                     count(Outcome::failed, "behavior " + name, message);
                     continue;
                 }
-                count(frust_.patchObjectBehaviorSource(id, source, source_.readModule, tick, message), "behavior " + name, message);
+                const auto outcome = frust_.patchObjectBehaviorSource(id, source, source_.readModule, tick, message);
+                if (outcome == frust::EngineFrustHost::PatchOutcome::patched) NoteGraphNodes(id, *entry);
+                count(outcome, "behavior " + name, message);
             }
         }
     }
@@ -438,20 +444,84 @@ void RuntimeWorldRunner::Tick(const Hooks& hooks)
     if (!playing_)
         return;
 
+    // Each stretch of the tick is a profiler section; scripts inside the FRust phases are also charged per module
+    // ("FRust pod X", "FRust plugin Y", EngineFrustHost), so those phases include them.
+    diagnostics::Profiler::Laps laps(profiler_);
     engine::Simulation::Step(world_, stepSeconds_);
+    laps.Lap("simulation step", "simulation");
     engine::FoundationGameplay::Step(world_, {}, stepSeconds_);
+    laps.Lap("foundation gameplay", "simulation");
     frust_.prePhysicsTick(static_cast<std::int64_t>(world_.CurrentTick()));
+    laps.Lap("scripts before physics", "scripts");
 
     const float physicsAlpha = physics_.Advance(world_, stepSeconds_);
+    laps.Lap("physics", "physics");
     {
         std::lock_guard lock(world_.RegistryMutex());
         physics_.InterpolateTransforms(world_, physicsAlpha);
     }
+    laps.Lap("physics interpolation", "physics");
     if (hooks.afterPhysics)
         hooks.afterPhysics(stepSeconds_);
+    laps.Lap("host after physics", "host");
 
     frust_.postPhysicsTick(static_cast<std::int64_t>(world_.CurrentTick()));
+    laps.Lap("scripts after physics", "scripts");
     ApplyTransition(hooks);
+    laps.Lap("scene transition", "simulation");
+    profiler_.EndUnit(laps.Elapsed());
+}
+
+void RuntimeWorldRunner::NoteGraphNodes(const std::string& id, const frust::PodEntry& entry)
+{
+    std::map<std::string, std::vector<std::pair<std::int64_t, std::string>>> nodes;
+    if (entry.authoringMode == frust::PodAuthoringMode::Graph) {
+        for (const auto& [nodeId, node] : entry.graph.Nodes()) {
+            if (node == nullptr) continue;
+            const auto* type = frust_.nodeLibraries().FindNodeType(node->TypeName());
+            if (type == nullptr || !type->isHostExtern || type->frustEntryPoint.empty()) continue;
+            nodes[type->frustEntryPoint].emplace_back(static_cast<std::int64_t>(nodeId),
+                                                      type->displayName.empty() ? node->TypeName() : type->displayName);
+        }
+    }
+    frust_.setModuleNodes(id, std::move(nodes));
+}
+
+juce::var RuntimeWorldRunner::DescribeTrace(int limit, const std::string& function, std::int64_t entity) const
+{
+    juce::Array<juce::var> rows;
+    for (const auto& effect : frust_.recentEffects(static_cast<std::size_t>(juce::jlimit(1, 512, limit)), function, entity)) {
+        auto* row = new juce::DynamicObject();
+        row->setProperty("sequence", static_cast<juce::int64>(effect.sequence));
+        row->setProperty("tick", static_cast<juce::int64>(effect.tick));
+        row->setProperty("module", juce::String(effect.module));
+        row->setProperty("hook", juce::String(effect.hook));
+        row->setProperty("entity", static_cast<juce::int64>(effect.entity));
+        if (effect.entity >= 0) {
+            std::lock_guard lock(world_.RegistryMutex());
+            const auto e = static_cast<entt::entity>(effect.entity);
+            if (world_.Registry().valid(e))
+                if (const auto* name = world_.Registry().try_get<const scene::Name>(e)) row->setProperty("entityName", name->value);
+        }
+        row->setProperty("function", juce::String(effect.function));
+        row->setProperty("arguments", juce::String(effect.detail));
+        juce::Array<juce::var> nodes;
+        for (const auto& [nodeId, title] : effect.nodes)
+            nodes.add(juce::var(new juce::DynamicObject()));
+        for (int i = 0; i < nodes.size(); ++i) {
+            nodes.getReference(i).getDynamicObject()->setProperty("node", static_cast<juce::int64>(effect.nodes[static_cast<std::size_t>(i)].first));
+            nodes.getReference(i).getDynamicObject()->setProperty("title", juce::String(effect.nodes[static_cast<std::size_t>(i)].second));
+        }
+        if (!nodes.isEmpty()) {
+            row->setProperty("nodes", nodes);
+            row->setProperty("exact", nodes.size() == 1);
+        }
+        rows.add(juce::var(row));
+    }
+    auto* result = new juce::DynamicObject();
+    result->setProperty("recorded", static_cast<juce::int64>(frust_.effectCount()));
+    result->setProperty("effects", rows);
+    return juce::var(result);
 }
 
 } // namespace ce::runtime

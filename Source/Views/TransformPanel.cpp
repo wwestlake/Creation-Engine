@@ -52,6 +52,11 @@ TransformPanel::TransformPanel(engine::World& world, interaction::EditorInteract
     gridSnapSlider_.onValueChange = [this] { PushSnapSettings(); };
     addAndMakeVisible(gridSnapSlider_);
 
+    surfaceSnapToggle_.setColour(juce::ToggleButton::textColourId, juce::Colours::lightgrey);
+    surfaceSnapToggle_.setToggleState(interactions_.snapSettings().surface, juce::dontSendNotification);
+    surfaceSnapToggle_.onClick = [this] { PushSnapSettings(); };
+    addAndMakeVisible(surfaceSnapToggle_);
+
     angleSnapToggle_.setColour(juce::ToggleButton::textColourId, juce::Colours::lightgrey);
     angleSnapToggle_.setToggleState(interactions_.angleSnapSettings().enabled, juce::dontSendNotification);
     angleSnapToggle_.onClick = [this] { PushSnapSettings(); };
@@ -119,6 +124,16 @@ bool TransformPanel::AnySliderBeingDragged() const {
 }
 
 void TransformPanel::Refresh() {
+    // Snap settings can also change through the Developer API (editor.snap.set).
+    {
+        const auto& snap = interactions_.snapSettings();
+        const auto& angle = interactions_.angleSnapSettings();
+        if (gridSnapToggle_.getToggleState() != snap.enabled) gridSnapToggle_.setToggleState(snap.enabled, juce::dontSendNotification);
+        if (surfaceSnapToggle_.getToggleState() != snap.surface) surfaceSnapToggle_.setToggleState(snap.surface, juce::dontSendNotification);
+        if (angleSnapToggle_.getToggleState() != angle.enabled) angleSnapToggle_.setToggleState(angle.enabled, juce::dontSendNotification);
+        if (!gridSnapSlider_.isMouseButtonDown() && std::abs(gridSnapSlider_.getValue() - snap.translationMeters * 100.0) > 1.0e-3)
+            gridSnapSlider_.setValue(snap.translationMeters * 100.0, juce::dontSendNotification);
+    }
     if (selectedEntity_ == entt::null) {
         SetEditorsVisible(false);
         SetAnimationControlsVisible(false);
@@ -246,6 +261,7 @@ void TransformPanel::PushSnapSettings() {
     auto& snap = interactions_.snapSettings();
     snap.enabled = gridSnapToggle_.getToggleState();
     snap.translationMeters = static_cast<float>(gridSnapSlider_.getValue()) / 100.0f;
+    snap.surface = surfaceSnapToggle_.getToggleState();
 
     auto& angleSnap = interactions_.angleSnapSettings();
     angleSnap.enabled = angleSnapToggle_.getToggleState();
@@ -395,6 +411,9 @@ void TransformPanel::resized() {
     angleSnapSlider_.setBounds(angleSnapRow);
     bounds.removeFromTop(kRowGap);
 
+    surfaceSnapToggle_.setBounds(bounds.removeFromTop(kSliderHeight));
+    bounds.removeFromTop(kRowGap);
+
     // Every row below is conditional on hasSelection_/hasAnimator_/
     // hasBehaviors_ -- skip reserving its space entirely when hidden,
     // not just skip painting it. This is what PreferredHeight() below
@@ -444,7 +463,7 @@ void TransformPanel::resized() {
 int TransformPanel::PreferredHeight() const {
     // Header rows: title + mode row + gap + grid snap + gap + angle snap
     // + gap -- always shown, matches resized() above exactly.
-    int height = 20 + (kSliderHeight + 4) + kRowGap + kSliderHeight + kRowGap + kSliderHeight + kRowGap;
+    int height = 20 + (kSliderHeight + 4) + kRowGap + kSliderHeight + kRowGap + kSliderHeight + kRowGap + kSliderHeight + kRowGap;
 
     if (!hasSelection_) {
         return height + kLabelHeight; // just noSelectionLabel_.

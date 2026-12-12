@@ -8,10 +8,11 @@
 #include "Plugins/GamePlugins.h"
 #include "Project/EngineGameDocument.h"
 #include "Content/ContentLayers.h"
+#include "Diagnostics/Profiler.h"
 
 namespace ce::assets { struct GameResources; }
 namespace ce::physics { class PhysicsWorld; }
-namespace ce::frust { class EngineFrustHost; class PodCatalog; }
+namespace ce::frust { class EngineFrustHost; class PodCatalog; struct PodEntry; }
 namespace ce::scene { class ObjectDefinitionCatalog; }
 
 namespace ce::runtime
@@ -126,8 +127,13 @@ public:
     // material with an unresolvable texture is reported here and in the log, and the rest of the world runs.
     [[nodiscard]] const material::MaterialLibrary& Materials() const noexcept { return materials_; }
     [[nodiscard]] juce::var MaterialDiagnostics() const { return materials_.Describe(); }
+    // Per-system cost of a simulation tick (docs/PROFILER.md) and the graph trace of what scripts did.
+    [[nodiscard]] juce::var DescribeProfile() const { return profiler_.Describe(); }
+    [[nodiscard]] juce::var DescribeTrace(int limit, const std::string& function = {}, std::int64_t entity = -1) const;
 
 private:
+    // Records which nodes of a graph Pod call each host function, for the graph trace.
+    void NoteGraphNodes(const std::string& id, const frust::PodEntry& entry);
     bool LoadBehaviors();
     bool LoadPlugins();
     void LoadMaterials();
@@ -140,6 +146,7 @@ private:
     engine::World& world_;
     physics::PhysicsWorld& physics_;
     frust::EngineFrustHost& frust_;
+    diagnostics::Profiler profiler_{ "tick" };
     const float stepSeconds_;
     const juce::String contextId_ = juce::Uuid().toString();
     RuntimeGameSource source_;

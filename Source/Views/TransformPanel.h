@@ -97,6 +97,7 @@ private:
     juce::Slider gridSnapSlider_{ juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
     juce::ToggleButton angleSnapToggle_{ "Angle snap (deg)" };
     juce::Slider angleSnapSlider_{ juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
+    juce::ToggleButton surfaceSnapToggle_{ "Surface snap (free move rests on what is under the pointer)" };
 
     juce::Label positionLabel_{ {}, "Position (X / Y / Z)" };
     juce::Slider positionXSlider_{ juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };
