@@ -20,7 +20,9 @@ namespace ce::runtime
 RuntimeGameSource FromProject(creation::assets::ProjectSession session,project::GameDocumentInfo game,const juce::String& layersOption)
 {
     const auto base=assets::ProjectResources(std::move(session));
-    return FromStack(content::ProjectStack(base,game,layersOption),std::move(game));
+    // Composed before `game` is moved into the source (argument evaluation order is unspecified).
+    const auto stack=content::ProjectStack(base,game,layersOption);
+    return FromStack(stack,std::move(game));
 }
 
 RuntimeGameSource FromStack(const content::Stack& stack,project::GameDocumentInfo game)
