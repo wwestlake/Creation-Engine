@@ -74,6 +74,16 @@ remain (`ANIMATION_MODEL.md`).
 weight, target, tip and error (metres; for look-at, how far the facing line passes from the target), hit boxes in world
 space, events fired and the most recent, hit queries and the last hit, and problems.
 
+## Verified (Step 7, 2026-12-11)
+
+In the game client opened from the editor, Engine Feature Demos, Demo_Robot (the Humanoid_Robot): the FRust state machine
+`examples/animation-state-machine.frust` ran Locomotion (blend tree idle, walk, run), the masked upper body, the left-hand
+reach (IK error 0.000 m at full weight), Jump to its `complete` event, and Crouch, with look-at at the player, footstep
+events playing a sound and the head-height ray hitting `head` (or `chest` while the robot rises from a crouch).
+Jump, crouch, reach, run with upper body idle:
+
+![states](images/step7-animation-states.png)
+
 ## Not done
 
 - Hit boxes exist only where the entity is drawn (clients, editor). The server does not pose skeletons, so server-side hit

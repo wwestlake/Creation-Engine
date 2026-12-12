@@ -1349,9 +1349,11 @@ void EngineFrustHost::registerEventFunctions()
         const auto entity = animation::AnimatedEntity(registry, static_cast<entt::entity>(entityId));
         auto* animator = entity != entt::null ? registry.try_get<scene::Animator>(entity) : nullptr;
         if (animator == nullptr || animator->clips == nullptr) return false;
-        const auto previous = animator->activeClip;
+        // Already in it (playing, or crossfading into it): calling this every frame must not restart the clip or the fade.
+        if (animator->activeClip >= 0 && static_cast<std::size_t>(animator->activeClip) < animator->clips->size()
+            && (*animator->clips)[static_cast<std::size_t>(animator->activeClip)].name == juce::String(clip) && animator->playing)
+            return true;
         if (!scene::CrossfadeAnimatorTo(*animator, clip, static_cast<int>(std::clamp(blendSeconds, 0.0, 10.0) * 1000.0))) return false;
-        if (animator->activeClip == previous && animator->playing) return true;   // already in it
         animator->time = 0.0f;
         animator->loop = loop;
         animator->playing = true;
