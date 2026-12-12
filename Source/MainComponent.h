@@ -42,6 +42,7 @@
 #include "Steam/EditorSteamService.h"
 #include "Runtime/GameClientWindow.h"
 #include "Runtime/CameraDirector.h"
+#include "Assets/TextureDerivatives.h"
 #include "Runtime/PossessionService.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "DeveloperApi/DeveloperApi.h"
@@ -446,6 +447,8 @@ private:
     std::unique_ptr<juce::DocumentWindow> uiDesigner_;
     juce::String uiDesignerGame_;
     int nextClientNumber_ = 1;
+    // Compressed forms of the project's textures (docs/ASSET_PIPELINE.md), built in the background as textures arrive or change.
+    std::unique_ptr<ce::assets::GpuTextureBuilder> textureBuilder_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

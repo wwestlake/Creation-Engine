@@ -126,4 +126,10 @@ struct MaterialLibrary
 // The bytes of a resolved texture asset.
 [[nodiscard]] bool ReadTexture(const assets::GameResources& resources, const ResolvedReference& reference, juce::MemoryBlock& bytes,
                                std::string& error);
+
+// What to upload for a resolved texture asset: its compressed form (docs/ASSET_PIPELINE.md) when the project or package has one
+// made from this revision of the image, else the image itself. `compressed` names the compressed asset that was read, or is
+// empty. A compressed form that cannot be read or is stale falls back to the image, never to nothing.
+[[nodiscard]] bool ReadTextureForGpu(const assets::GameResources& resources, const ResolvedReference& reference, juce::MemoryBlock& bytes,
+                                     std::string& error, std::optional<creation::assets::AssetDescriptor>* compressed = nullptr);
 } // namespace ce::material

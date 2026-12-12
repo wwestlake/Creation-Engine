@@ -1,5 +1,9 @@
 #include "Render/GL/Texture2D.h"
 
+#include "Material/GpuTexture.h"
+
+#include <algorithm>
+#include <cstring>
 #include <iostream>
 
 #define STB_IMAGE_IMPLEMENTATION
@@ -8,6 +12,46 @@
 using namespace juce::gl;
 
 namespace ce::gl {
+
+namespace {
+constexpr GLenum kBc1 = 0x83F0;   // GL_COMPRESSED_RGB_S3TC_DXT1_EXT
+constexpr GLenum kBc3 = 0x83F3;   // GL_COMPRESSED_RGBA_S3TC_DXT5_EXT
+constexpr GLenum kBc4 = 0x8DBB;   // GL_COMPRESSED_RED_RGTC1 (core since OpenGL 3.0)
+
+// S3TC is an extension (universal on desktop drivers, but not core): look once per process, on the GL thread.
+bool HasS3tc() {
+    static const bool has = [] {
+        GLint count = 0;
+        glGetIntegerv(GL_NUM_EXTENSIONS, &count);
+        for (GLint i = 0; i < count; ++i) {
+            const auto* name = reinterpret_cast<const char*>(glGetStringi(GL_EXTENSIONS, static_cast<GLuint>(i)));
+            if (name != nullptr && (std::strcmp(name, "GL_EXT_texture_compression_s3tc") == 0 || std::strcmp(name, "GL_NV_texture_compression_s3tc") == 0))
+                return true;
+        }
+        std::cout << "[texture] the GPU driver has no S3TC: compressed colour textures are decoded on the CPU" << std::endl;
+        return false;
+    }();
+    return has;
+}
+} // namespace
+
+std::shared_ptr<CompressedLevels> SliceCompressed(const void* payload, std::size_t size, int firstLevel) {
+    const auto header = material::ParseGpuTexture(payload, size);
+    if (!header) return nullptr;
+    auto out = std::make_shared<CompressedLevels>();
+    out->format = static_cast<std::uint32_t>(header->format);
+    out->fullWidth = header->width;
+    out->fullHeight = header->height;
+    out->totalLevels = static_cast<int>(header->levels.size());
+    out->firstLevel = std::clamp(firstLevel, 0, out->totalLevels - 1);
+    const auto* bytes = static_cast<const std::uint8_t*>(payload);
+    for (int level = out->firstLevel; level < out->totalLevels; ++level) {
+        const auto& entry = header->levels[static_cast<std::size_t>(level)];
+        out->levels.emplace_back(bytes + entry.offset, bytes + entry.offset + entry.size);
+        out->sizes.emplace_back(entry.width, entry.height);
+    }
+    return out;
+}
 
 Texture2D::~Texture2D() {
     Release();
@@ -65,6 +109,15 @@ bool Texture2D::LoadFromFile(const juce::File& file, bool generateMipmaps) {
 
 bool Texture2D::LoadFromMemory(const void* data, std::size_t sizeBytes, const juce::String& debugName,
                                 bool generateMipmaps) {
+    if (material::IsGpuTexturePayload(data, sizeBytes)) {
+        const auto levels = SliceCompressed(data, sizeBytes, 0);
+        if (levels == nullptr) {
+            std::cout << "[texture] " << (debugName.isNotEmpty() ? debugName : juce::String("<memory>")) << ": damaged compressed texture" << std::endl;
+            return false;
+        }
+        UploadCompressed(*levels);
+        return id_ != 0;
+    }
     int width = 0;
     int height = 0;
     int channelsInFile = 0;
@@ -116,6 +169,13 @@ void Texture2D::UploadCurrent(int width, int height, int channels, const std::ui
     glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), width, height, 0, format, GL_UNSIGNED_BYTE, pixels);
     width_ = width;
     height_ = height;
+    compressedFormat_ = 0;
+    residentLevel_ = 0;
+    residentLevels_ = 1;
+    {
+        const auto base = static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * static_cast<std::size_t>(channels);
+        gpuBytes_ = generateMipmaps ? base * 4 / 3 : base;
+    }
 
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
@@ -164,8 +224,73 @@ void Texture2D::UploadDeferred() const {
     const_cast<Texture2D*>(this)->UploadCurrent(width, height, channels, pixels.data(), mipmaps);
 }
 
+void Texture2D::UploadCompressed(const CompressedLevels& levels) {
+    if (levels.levels.empty()) return;
+    const auto format = static_cast<material::GpuTextureFormat>(levels.format);
+    const bool native = format == material::GpuTextureFormat::bc4 || HasS3tc();
+    // A new texture object each time: redefining fewer, smaller levels in place would keep the old ones' memory.
+    Release();
+    glGenTextures(1, &id_);
+    glBindTexture(GL_TEXTURE_2D, id_);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    std::size_t bytes = 0;
+    const GLenum internal = format == material::GpuTextureFormat::bc1 ? kBc1 : format == material::GpuTextureFormat::bc3 ? kBc3 : kBc4;
+    for (std::size_t i = 0; i < levels.levels.size(); ++i) {
+        const auto [w, h] = levels.sizes[i];
+        const auto& data = levels.levels[i];
+        if (native) {
+            glCompressedTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(i), internal, w, h, 0, static_cast<GLsizei>(data.size()), data.data());
+            bytes += data.size();
+        } else {
+            material::GpuTextureHeader header;
+            header.format = format;
+            header.width = w;
+            header.height = h;
+            header.levels.push_back({ w, h, 0, static_cast<std::uint32_t>(data.size()) });
+            const auto rgba = material::DecodeLevel(header, data.data(), data.size(), 0);
+            glTexImage2D(GL_TEXTURE_2D, static_cast<GLint>(i), GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+            bytes += rgba.size();
+        }
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(levels.levels.size()) - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glBindTexture(GL_TEXTURE_2D, 0);
+    width_ = levels.fullWidth;
+    height_ = levels.fullHeight;
+    compressedFormat_ = native ? levels.format : 0;
+    residentLevel_ = levels.firstLevel;
+    residentLevels_ = static_cast<int>(levels.levels.size());
+    gpuBytes_ = bytes;
+}
+
+void Texture2D::SetCompressedDeferred(std::shared_ptr<const CompressedLevels> levels) {
+    if (levels == nullptr || levels->levels.empty()) return;
+    const std::lock_guard<std::mutex> lock(pendingMutex_);
+    pendingCompressed_ = std::move(levels);
+    pendingWaiting_ = true;
+}
+
+void Texture2D::RequestScreenSize(float pixels) const {
+    float seen = requestedPixels_.load();
+    while (pixels > seen && !requestedPixels_.compare_exchange_weak(seen, pixels)) {}
+}
+
 void Texture2D::Bind(unsigned int textureUnit) const {
     UploadDeferred();
+    if (pendingWaiting_.load()) {
+        std::shared_ptr<const CompressedLevels> levels;
+        {
+            const std::lock_guard<std::mutex> lock(pendingMutex_);
+            levels = std::move(pendingCompressed_);
+            pendingCompressed_.reset();
+            pendingWaiting_ = false;
+        }
+        if (levels) const_cast<Texture2D*>(this)->UploadCompressed(*levels);
+    }
     glActiveTexture(GL_TEXTURE0 + textureUnit);
     glBindTexture(GL_TEXTURE_2D, id_);
 }

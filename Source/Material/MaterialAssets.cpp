@@ -1,4 +1,5 @@
 #include "Material/MaterialAssets.h"
+#include "Material/GpuTexture.h"
 
 #include <algorithm>
 #include <cctype>
@@ -90,7 +91,8 @@ bool IsMaterialGraphAsset(const creation::assets::AssetDescriptor& descriptor)
 
 bool IsImageTextureAsset(const creation::assets::AssetDescriptor& descriptor)
 {
-    return descriptor.kind == creation::assets::AssetKind::texture && descriptor.mediaType != textureSetMediaType;
+    return descriptor.kind == creation::assets::AssetKind::texture && descriptor.mediaType != textureSetMediaType
+        && descriptor.mediaType != gpuTextureMediaType;
 }
 
 bool IsAssetReference(const std::string& text) { return text.rfind(assetReferencePrefix, 0) == 0; }
@@ -325,5 +327,24 @@ bool ReadTexture(const assets::GameResources& resources, const ResolvedReference
         return false;
     }
     return true;
+}
+
+bool ReadTextureForGpu(const assets::GameResources& resources, const ResolvedReference& reference, juce::MemoryBlock& bytes, std::string& error,
+                       std::optional<creation::assets::AssetDescriptor>* compressed)
+{
+    if (compressed) compressed->reset();
+    if (reference.ok() && reference.asset && resources.catalog && resources.read)
+        if (const auto* derived = FindGpuTexture(*resources.catalog, *reference.asset)) {
+            juce::MemoryBlock candidate;
+            if (resources.read(derived->logicalPath, candidate)) {
+                const auto header = ParseGpuTexture(candidate.getData(), candidate.getSize());
+                if (header && header->sourceRevision == static_cast<std::uint32_t>(std::max(0, reference.asset->revision))) {
+                    bytes = std::move(candidate);
+                    if (compressed) *compressed = *derived;
+                    return true;
+                }
+            }
+        }
+    return ReadTexture(resources, reference, bytes, error);
 }
 } // namespace ce::material

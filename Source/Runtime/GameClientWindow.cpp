@@ -157,6 +157,8 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"animation",viewport_.DescribeAnimation());
         developer::Put(result,"impactMarks",viewport_.ImpactMarkCount());
         developer::Put(result,"runtimeTextures",viewport_.DescribeRuntimeTextures());
+        developer::Put(result,"textureStreaming",viewport_.DescribeTextureStreaming());
+        developer::Put(result,"assetMemory",viewport_.DescribeAssetMemory());
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
     }

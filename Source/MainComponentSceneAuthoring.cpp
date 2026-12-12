@@ -1,5 +1,6 @@
 // The Developer API's scene commands (DeveloperApi/SceneCommands.h), executed on the message thread through the editor's own
 // authoring code: the same cores its menus, drops, panels and Save use, and the shared entity layer (Scene/SceneAuthoring.h).
+#include "Assets/AssetReport.h"
 #include "MainComponent.h"
 #include "Scene/ParticleControl.h"
 
@@ -68,6 +69,7 @@ bool ReadOnly(SceneAction action)
         case SceneAction::list: case SceneAction::assets: case SceneAction::entities: case SceneAction::entityGet:
         case SceneAction::components: case SceneAction::materials: case SceneAction::presentationGet:
         case SceneAction::capture: case SceneAction::textures: case SceneAction::textureSet: return true;   // presentation, not the scene
+        case SceneAction::assetReport: case SceneAction::texturesCompress: return true;   // project assets, not the scene
         default: return false;
     }
 }
@@ -91,7 +93,8 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
     const bool needsScene = action != SceneAction::list && action != SceneAction::open && action != SceneAction::create &&
                             action != SceneAction::assets && action != SceneAction::components && action != SceneAction::materials &&
                             action != SceneAction::materialAssign && action != SceneAction::presentationGet &&
-                            action != SceneAction::presentationSet;
+                            action != SceneAction::presentationSet && action != SceneAction::assetReport &&
+                            action != SceneAction::texturesCompress;
     if (needsScene && activeScene_.id.isEmpty()) Fail("unavailable", "No scene is open. scene.open or scene.create opens one.", 409);
 
     const auto changed = [this] {
@@ -493,6 +496,49 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
 
     case SceneAction::textures:
         return Object({{"textures", viewport_.DescribeRuntimeTextures()}});
+
+    case SceneAction::assetReport: {
+        ce::assets::AssetReportOptions options;
+        options.kind = Get(arguments, "kind").toString();
+        options.search = Get(arguments, "search").toString();
+        if (Has(arguments, "limit")) options.limit = static_cast<int>(Get(arguments, "limit"));
+        {
+            // Pack assets the open scene places: the catalog of the project does not list them.
+            std::map<juce::String, ce::assets::PackUse> uses;
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            for (auto [entity, reference] : world_.Registry().view<const ce::scene::MeshAssetReference>().each()) {
+                if (reference.packId.isEmpty()) continue;
+                auto& use = uses[reference.packId + "@" + reference.packVersion + "/" + reference.assetId];
+                use.packId = reference.packId;
+                use.packVersion = reference.packVersion;
+                use.assetId = reference.assetId;
+                ++use.instances;
+            }
+            for (auto& [key, use] : uses) options.packUses.push_back(use);
+        }
+        auto report = ce::assets::BuildAssetReport(projectSession_, options);
+        Put(report, "editorMemory", viewport_.DescribeAssetMemory());
+        Put(report, "editorTextureStreaming", viewport_.DescribeTextureStreaming());
+        if (textureBuilder_) Put(report, "textureBuilder", textureBuilder_->Describe());
+        return report;
+    }
+
+    case SceneAction::texturesCompress: {
+        const bool everything = Has(arguments, "everything") && static_cast<bool>(Get(arguments, "everything"));
+        if (Has(arguments, "wait") && static_cast<bool>(Get(arguments, "wait"))) {
+            juce::StringArray problems;
+            const auto started = juce::Time::getMillisecondCounterHiRes();
+            const int built = ce::assets::BuildGpuTexturesNow(projectSession_, everything, problems);
+            juce::Array<juce::var> list;
+            for (const auto& p : problems) list.add(p);
+            return Object({{"built", built}, {"problems", list}, {"milliseconds", juce::Time::getMillisecondCounterHiRes() - started},
+                           {"projectRevision", projectSession_.getManifest().revision}});
+        }
+        const int queued = textureBuilder_ ? textureBuilder_->Scan(everything) : 0;
+        auto state = textureBuilder_ ? textureBuilder_->Describe() : juce::var(new juce::DynamicObject());
+        Put(state, "newlyQueued", queued);
+        return state;
+    }
 
     case SceneAction::textureSet: {
         const auto name = Get(arguments, "name").toString().toStdString();

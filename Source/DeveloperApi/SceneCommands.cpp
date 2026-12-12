@@ -84,6 +84,10 @@ Value SceneCommands::Parameters(SceneAction action)
                            {"height", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 256}})},
                            {"pixels", Object({{"type", "array"}, {"items", Kind("number")}, {"maxItems", 262144}})},
                            {"data", Kind("boolean")}}, {"name"});
+        case SceneAction::assetReport:
+            return Fields({{"kind", AnyStr()}, {"search", AnyStr()}, {"limit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 5000}})}}, {});
+        case SceneAction::texturesCompress:
+            return Fields({{"everything", Kind("boolean")}, {"wait", Kind("boolean")}}, {});
         default: return Fields({}, {});
     }
 }
@@ -113,6 +117,8 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::textures: return "The editor viewport's runtime textures (runtime:<name>): size, revision, source, state and timing.";
         case SceneAction::textureSet: return "Makes the runtime texture name: from graph (an Image Graph asset, asset:<id>) with params and output, or from width x height linear RGBA pixels (data = not colour). Graphs run on a worker thread; poll scene.textures.";
         case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
+        case SceneAction::assetReport: return "Size, memory and dependency report of the project's assets: stored and compressed bytes, what each depends on and what uses it, unused and missing assets, totals by kind, and what the editor view holds in video memory.";
+        case SceneAction::texturesCompress: return "Builds the compressed (BC1/BC3/BC4, full mip chain) form of every texture asset that lacks an up-to-date one (everything: all of them). wait: build now on the editor thread and return the results; otherwise queue for the background builder and return its state.";
         case SceneAction::undo: return "Undoes the last transform edit, as Undo in the editor does.";
         case SceneAction::redo: return "Redoes the last undone transform edit.";
         case SceneAction::remove: return "Deletes a scene (of the open game, or of gameId), as Delete in the Content Browser does; a game keeps at least one scene.";

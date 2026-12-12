@@ -406,6 +406,7 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
 
     setSize(1400, 900);
     startTimerHz(30);
+    textureBuilder_ = std::make_unique<ce::assets::GpuTextureBuilder>([this] { return &projectSession_; });
 
     if (StartDeveloperApi()) {
         FinishStartupProgress("Djehuti Engine is ready for developer automation.");
@@ -660,6 +661,11 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
     if (menuItemID==kGameExportItemId) {
         if (projectSession_.isValid() && activeGame_.id.isNotEmpty()) {
             saveSessionToDisk(false);
+            // A shipped game uploads compressed textures: make any that are missing or stale before the package is read.
+            juce::StringArray problems;
+            if (const int built=ce::assets::BuildGpuTexturesNow(projectSession_,false,problems); built>0)
+                juce::Logger::writeToLog("Export: compressed "+juce::String(built)+" texture(s) first.");
+            for (const auto& problem : problems) juce::Logger::writeToLog("Export: texture compression: "+problem);
             ce::deployment::ShowExportDialog(projectSession_,activeGame_);
         }
         return;

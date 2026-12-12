@@ -241,6 +241,9 @@ public:
                                  std::string& error);
     bool RequestRuntimeTexture(const std::string& name, render::TextureGraphRequest request, std::string& error);
     [[nodiscard]] juce::var DescribeRuntimeTextures() const;
+    // Texture streaming state (docs/ASSET_PIPELINE.md) and what this view holds in video memory, by asset.
+    [[nodiscard]] juce::var DescribeTextureStreaming() const { return assetCatalog_.Streamer().Describe(); }
+    [[nodiscard]] juce::var DescribeAssetMemory() const { return assetCatalog_.DescribeMemory(); }
     [[nodiscard]] std::int64_t RuntimeTextureGenerated(const std::string& name) const;   // finished images; -1 when the last failed
     // Connects a client presentation's engine_client_texture_* calls to this viewport.
     template <typename Presentation> void ConnectRuntimeTextures(Presentation& presentation)

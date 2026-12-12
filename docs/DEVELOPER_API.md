@@ -177,6 +177,8 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | scene.capture | Control | Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path. |
 | scene.textures | Read | The editor viewport's runtime textures (`runtime:<name>`): size, revision, source, state, count and timing. See docs/RUNTIME_TEXTURES.md. |
 | scene.texture.set | Control | name, plus graph (Image Graph asset), optional output and params; or width, height, pixels (linear RGBA, up to 256 x 256) and optional data. Makes a runtime texture; allowed while the runtime plays. |
+| assets.report | Read | Optional kind, search, limit. The project's size, memory and dependency report: every asset's stored bytes, versions, what it depends on and what uses it, compressed-texture state, unused assets, references that name nothing, totals by kind, the pack assets the open scene places, and what the editor view holds in video memory. See docs/ASSET_PIPELINE.md. |
+| assets.textures.compress | Control | Optional everything, wait. Builds the compressed form of texture assets that lack an up-to-date one (all with everything). With wait it builds on the editor thread and returns the results; otherwise it queues them for the background builder. |
 
 ## Game clients (editor)
 
@@ -187,7 +189,7 @@ operator's mouse or keyboard, so a change can be checked in the running game whi
 | --- | --- | --- | --- |
 | `game.client.open` | control | `vr` (boolean) | Opens a client for the editor's open game and scene, as the Game menu does. The game's catalog is read again from the project first. |
 | `game.client.close` | control | | Closes every game client. |
-| `game.client.inspect` | read | | The newest client's diagnostics plus `phase`, `camera` (`position`, `forward`, `mode`) and `player` (`handle`, `position`, `yaw`). |
+| `game.client.inspect` | read | | The newest client's diagnostics plus `phase`, `camera` (`position`, `forward`, `mode`) and `player` (`handle`, `position`, `yaw`). `textureStreaming` and `assetMemory` give the client's streamed textures and video memory by asset (docs/ASSET_PIPELINE.md). |
 | `game.client.input` | control | `actions` (`{name: perMille}`), `lookX`, `lookY` | Holds the named input actions until the next call that sends `actions` (`{}` releases all); adds mouse-look counts. Works without the window having the keyboard. |
 | `game.client.capture` | control | | Writes the next drawn frame of the newest client to `logs/captures/*.png` beside the executable and returns its `path` (the file appears when the frame is drawn). |
 | `game.client.audio.capture` | control | `seconds` (0.1..30) | Records the next `seconds` of the newest client's sound mix to `logs/captures/client-N-audio-*.wav` and returns its `path` (the file appears when complete). Needs an open sound device. See [AUDIO.md](AUDIO.md). |

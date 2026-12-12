@@ -118,6 +118,8 @@ constexpr Command commands[] = {
     {"scene.capture", Access::control, SceneAction::capture},
     {"scene.textures", Access::read, SceneAction::textures},
     {"scene.texture.set", Access::control, SceneAction::textureSet},
+    {"assets.report", Access::read, SceneAction::assetReport},
+    {"assets.textures.compress", Access::control, SceneAction::texturesCompress},
 };
 
 // Runtime control and scene authoring change the editor's own world: they run on its message thread, not the worker.

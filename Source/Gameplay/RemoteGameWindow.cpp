@@ -170,6 +170,8 @@ private:
             Put(snapshot, "animation", viewport_.DescribeAnimation());
             Put(snapshot, "impactMarks", viewport_.ImpactMarkCount());
             Put(snapshot, "runtimeTextures", viewport_.DescribeRuntimeTextures());
+            Put(snapshot, "textureStreaming", viewport_.DescribeTextureStreaming());
+            Put(snapshot, "assetMemory", viewport_.DescribeAssetMemory());
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());
