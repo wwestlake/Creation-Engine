@@ -92,6 +92,13 @@ Value SceneCommands::Parameters(SceneAction action)
             return Fields({{"kind", AnyStr()}, {"search", AnyStr()}, {"limit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 5000}})}}, {});
         case SceneAction::texturesCompress:
             return Fields({{"everything", Kind("boolean")}, {"wait", Kind("boolean")}}, {});
+        case SceneAction::contentLayersSet:
+            return Fields({{"enabled", Object({{"type", "array"}, {"items", Kind("string")}, {"maxItems", 256}})}}, {"enabled"});
+        case SceneAction::contentLayerWrite:
+            return Fields({{"layer", Str(64)}, {"path", Str(400)},
+                           {"text", Object({{"type", "string"}, {"maxLength", 1048576}})},
+                           {"base64", Object({{"type", "string"}, {"maxLength", 1400000}})}}, {"layer", "path"});
+        case SceneAction::contentLayerRemove: return Fields({{"layer", Str(64)}, {"path", AnyStr()}}, {"layer"});
         default: return Fields({}, {});
     }
 }
@@ -124,6 +131,10 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
         case SceneAction::assetReport: return "Size, memory and dependency report of the project's assets: stored and compressed bytes, what each depends on and what uses it, unused and missing assets, totals by kind, and what the editor view holds in video memory.";
         case SceneAction::texturesCompress: return "Builds the compressed (BC1/BC3/BC4, full mip chain) form of every texture asset that lacks an up-to-date one (everything: all of them). wait: build now on the editor thread and return the results; otherwise queue for the background builder and return its state.";
+        case SceneAction::contentLayers: return "The open game's content layers (engine/games/<game>/layers/<id>/: layer.json and files/<logical path>): every layer found, the saved load order (lowest priority first), conflicts (paths two enabled layers provide, with the winner), base resources replaced, resources added, problems (any refuses the stack) and the content identity the network check uses.";
+        case SceneAction::contentLayersSet: return "Saves the open game's load order (enabled layer ids, lowest priority first) after composing it: an order with an unknown, invalid or out-of-order layer is refused with its problems. Takes effect at the next play or client start; nothing is rebuilt.";
+        case SceneAction::contentLayerWrite: return "Writes one file of a content layer: path is layer.json or files/<logical path> (the game resource it replaces or adds), as text or base64. Returns the composed report.";
+        case SceneAction::contentLayerRemove: return "Removes one file of a content layer (path), or the whole layer (no path). Returns the composed report.";
         case SceneAction::undo: return "Undoes the last transform edit, as Undo in the editor does.";
         case SceneAction::redo: return "Redoes the last undone transform edit.";
         case SceneAction::remove: return "Deletes a scene (of the open game, or of gameId), as Delete in the Content Browser does; a game keeps at least one scene.";

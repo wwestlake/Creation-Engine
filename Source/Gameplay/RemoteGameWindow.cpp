@@ -75,7 +75,9 @@ public:
         // The game's client plugins (presentation scripting) come from the same content the world is read from.
         {
             juce::String pluginError;
-            const auto resources = deployment_ ? deployment_.package->resources : assets::ProjectResources(project_);
+            // An authored game presents its project's content layers in the saved load order, as its server runs them.
+            const auto resources = deployment_ ? deployment_.package->resources
+                : content::ProjectStack(assets::ProjectResources(project_), game).resources;
             if (resources && !presentation_.Start(runtime::FromResources(resources, game), pluginError)) {
                 error_ = pluginError;
                 juce::Logger::writeToLog(pluginError);
@@ -343,7 +345,7 @@ std::unique_ptr<juce::Component> MakePackagedRemote(ClientSettings client,deploy
                                                      bool requestVr,gameui::Session::ApplicationBridge bridge)
 {
     const auto game=deploy.package->game;
-    client.game={deploy.package->profile.applicationId,deploy.package->profile.version,deploy.package->contentId};
+    client.game={deploy.package->profile.applicationId,deploy.package->profile.version,deploy.package->content,deploy.package->layers};
     const auto simulated=deploy.simulated;
     return std::make_unique<Content>(std::move(client),creation::assets::ProjectSession{},creation::suite::SuiteSettings{},
         game,std::move(output),false,requestVr || simulated,simulated,std::move(deploy),std::move(bridge));
@@ -374,6 +376,10 @@ std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& a
         });
         if (found == games.end()) { error = "The authored game was not found."; return {}; }
         game = *found;
+        // A --project server admits only clients with the same content layers (Content/ContentLayers.h).
+        const auto stack = content::ProjectStack(assets::ProjectResources(projectSession), game);
+        if (!stack.ok()) { error = stack.Error(); return {}; }
+        client.game = AuthoredCompatibility(id, game.id, stack.content, stack.identities);
     }
     const auto diagnostic = Option(arguments, "--client-output");
     const auto output = diagnostic.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(diagnostic);

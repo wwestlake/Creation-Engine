@@ -195,6 +195,11 @@ private:
         if (const auto* values=extra.getArray())
             for (const auto& value : *values) config.extraArguments.add(value.toString());
         config.sessionParameters=Get(argument,"parameters");
+        // The hosted server runs this client's content layers: the player's mods folder, in this client's load order.
+        StringArray layerIds;
+        for (const auto& identity : launch_.package->layers) layerIds.add(identity.upToFirstOccurrenceOf("@",false,false));
+        config.extraArguments.addArray({"--layer-dir",launch_.data.getChildFile("layers").getFullPathName(),
+                                        "--layers",layerIds.isEmpty() ? String("none") : layerIds.joinIntoString(",")});
         if (!host.Launch(config,error)) return respond(false,host.Status());
         hosting::LocalServerStatus status;
         const auto wait=static_cast<int>(Get(argument,"waitMs"));
@@ -522,6 +527,10 @@ public:
         if (args.containsOption("--validate-package")) { Result(args,0,{}); quit(); return; }
         const auto data=ResolveDataDirectory(*package,Option(args,"--data-dir"),error);
         if (data==juce::File{}) { Fail(error,args); return; }
+        // Content layers: shipped patches/DLC beside the game, the player's mods in the data directory; --layers a,b|none
+        // tries a combination for one run. A refused stack does not start.
+        package=WithLayers(std::move(package),data,Option(args,"--layers"),error);
+        if (!package) { Fail(error,args); return; }
         if (package->profile.logging!="quiet") {
             const auto logs=data.getChildFile("logs");
             if (logs.createDirectory()) {

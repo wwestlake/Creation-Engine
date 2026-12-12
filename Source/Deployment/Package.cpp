@@ -1,5 +1,6 @@
 #include "Package.h"
 #include "Gameplay/GameplayProtocol.h"
+#include "Content/ContentLayers.h"
 #include <map>
 #include <mutex>
 #include <set>
@@ -52,6 +53,7 @@ std::shared_ptr<const Package> Package::Open(const juce::File& directory,juce::S
     result->role=ReadString(manifest,"role");
     if (result->role!="client" && result->role!="server") return fail("Invalid package role.");
     result->contentId=ReadString(manifest,"contentId");
+    result->content=result->contentId;
     const auto archiveHash=ReadString(manifest,"archiveSha256");
     const auto file=directory.getChildFile(contentName);
     if (!Digest(result->contentId) || !Digest(archiveHash) || HashFile(file)!=archiveHash)
@@ -139,6 +141,25 @@ juce::String Option(const juce::ArgumentList& args,const char* key)
 {
     const auto i=args.indexOfOption(key);
     return i>=0 && i+1<args.size() ? args[i+1].text : juce::String{};
+}
+
+std::shared_ptr<const Package> WithLayers(std::shared_ptr<const Package> package,const juce::File& data,const juce::String& option,
+                                          juce::String& error,const juce::Array<juce::File>& extraRoots)
+{
+    if (!package) return {};
+    juce::Array<juce::File> roots{package->directory.getChildFile("layers")};
+    if (data!=juce::File{}) roots.add(data.getChildFile("layers"));
+    roots.addArray(extraRoots);
+    const auto stack=content::InstalledStack(package->resources,package->contentId,roots,option);
+    juce::Logger::writeToLog(stack.Summary());
+    if (!stack.ok()) { error=stack.Error(); return {}; }
+    auto layered=std::make_shared<Package>(*package);
+    layered->resources=stack.resources;
+    layered->content=stack.content;
+    layered->layers=stack.identities;
+    layered->layerReport=stack.Report();
+    layered->layerSummary=stack.Summary();
+    return layered;
 }
 
 juce::File ResolveDataDirectory(const Package& package,const juce::String& overridePath,juce::String& error)

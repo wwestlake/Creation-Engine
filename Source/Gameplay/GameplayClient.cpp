@@ -117,7 +117,8 @@ void GameplayClient::Receive(Lane lane, const Message& message)
                 return;
             }
             if (settings_.game && !settings_.game.Matches(Get(message,"game"))) {
-                Reject("The server runs a different application, version, or content build.");
+                // Names the patch or mod that differs (missing here = the server has it), before anything is exchanged.
+                Reject("The server's game content does not match this client. "+settings_.game.Mismatch(Get(message,"game")));
                 return;
             }
             auto hello=Object({{"type","hello"},{"version",protocolVersion},{"player",settings_.player},

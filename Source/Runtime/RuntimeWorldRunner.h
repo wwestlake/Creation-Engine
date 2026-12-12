@@ -7,6 +7,7 @@
 #include "Material/MaterialAssets.h"
 #include "Plugins/GamePlugins.h"
 #include "Project/EngineGameDocument.h"
+#include "Content/ContentLayers.h"
 
 namespace ce::assets { struct GameResources; }
 namespace ce::physics { class PhysicsWorld; }
@@ -42,10 +43,21 @@ struct RuntimeGameSource
     std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio;
     // A cinematic sequence document (cinematics/<name>.sequence.json under the code root), as JSON text. Optional.
     std::function<bool(const std::string&, std::string&)> readSequence;
+    // The content layers this source was composed from (Content/ContentLayers.h, docs/CONTENT_LAYERS.md). A non-empty
+    // contentError refuses the start: a stack with an unknown, invalid or out-of-order layer never runs. contentLayers is the
+    // report shown to the author and in inspection; the identity and layer identities go into the network compatibility check.
+    juce::String contentError, contentSummary, contentIdentity;
+    juce::StringArray contentLayerIdentities;
+    juce::var contentLayers;
 };
 
 RuntimeGameSource FromResources(assets::GameResources,project::GameDocumentInfo);
-RuntimeGameSource FromProject(creation::assets::ProjectSession session, project::GameDocumentInfo game);
+// An authored game with the project's content layers in its saved load order; `layersOption` ("a,b" or "none") overrides the
+// order for one run, so a combination can be tried without changing the project.
+RuntimeGameSource FromProject(creation::assets::ProjectSession session, project::GameDocumentInfo game,
+                              const juce::String& layersOption = {});
+// A composed layer stack and its report.
+RuntimeGameSource FromStack(const content::Stack& stack, project::GameDocumentInfo game);
 
 class RuntimeWorldRunner final
 {

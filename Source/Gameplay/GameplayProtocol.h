@@ -30,12 +30,26 @@ constexpr int spatialSyncSeconds(int parts) { return 8 + parts / 60; }
 
 using Message = juce::var;
 
+// What a client and server must share before a session starts: the application, its version, the content identity (the base
+// content id combined with every enabled content layer), and the enabled layers themselves (id@version#digest, in load order),
+// so a mismatched patch or mod is refused at connect with a sentence that names it (docs/CONTENT_LAYERS.md).
 struct Compatibility {
     juce::String application, version, content;
+    juce::StringArray layers;
     explicit operator bool() const { return application.isNotEmpty(); }
     Message Encode() const;
     bool Matches(const Message&) const;
+    // Why `other` does not match, in words: which side lacks which layer version, or which identity differs. Empty when it matches.
+    juce::String Mismatch(const Message& other) const;
 };
+
+// The identity of an authored game run from the project (the editor's --join client, a --project server): no package, so the
+// project and game stand for the application, and the composed layers for the content.
+inline Compatibility AuthoredCompatibility(const juce::String& project, const juce::String& game, const juce::String& content,
+                                           const juce::StringArray& layers)
+{
+    return {"project:" + project + "/" + game, "authoring", content, layers};
+}
 
 Message Object(std::initializer_list<std::pair<const char*, Message>> fields = {});
 // Content hash of a spatial region cell (FNV-1a, 64 bit) and its wire form (16 hex digits).

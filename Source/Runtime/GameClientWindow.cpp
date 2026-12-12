@@ -158,6 +158,7 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"impactMarks",viewport_.ImpactMarkCount());
         developer::Put(result,"runtimeTextures",viewport_.DescribeRuntimeTextures());
         developer::Put(result,"textureStreaming",viewport_.DescribeTextureStreaming());
+        developer::Put(result,"contentLayers",contentLayers_);
         developer::Put(result,"assetMemory",viewport_.DescribeAssetMemory());
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
@@ -194,6 +195,7 @@ bool GameClientContent::Start(developer::Source requested)
     fixture_=requested==developer::Source::fixture && !deployment_;
     auto scene=scene_;
     auto source=fixture_ ? DeveloperFixture() : deployment_ ? FromResources(deployment_.package->resources,game_) : FromProject(projectSession_,game_);
+    contentLayers_=deployment_ ? deployment_.package->layerReport : source.contentLayers;
     if (fixture_ && !source.game.scenes.isEmpty())
         scene = source.game.scenes.getFirst();
     const auto prepare = [this](juce::String&) { PrepareScene(); return true; };

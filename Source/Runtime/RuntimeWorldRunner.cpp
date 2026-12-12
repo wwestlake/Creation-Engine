@@ -17,9 +17,23 @@
 namespace ce::runtime
 {
 
-RuntimeGameSource FromProject(creation::assets::ProjectSession session,project::GameDocumentInfo game)
+RuntimeGameSource FromProject(creation::assets::ProjectSession session,project::GameDocumentInfo game,const juce::String& layersOption)
 {
-    return FromResources(assets::ProjectResources(std::move(session)),std::move(game));
+    const auto base=assets::ProjectResources(std::move(session));
+    // Composed before `game` is moved into the source (argument evaluation order is unspecified).
+    const auto stack=content::ProjectStack(base,game,layersOption);
+    return FromStack(stack,std::move(game));
+}
+
+RuntimeGameSource FromStack(const content::Stack& stack,project::GameDocumentInfo game)
+{
+    auto source=FromResources(stack.resources,std::move(game));
+    source.contentError=stack.Error();
+    source.contentSummary=stack.Summary();
+    source.contentIdentity=stack.content;
+    source.contentLayerIdentities=stack.identities;
+    source.contentLayers=stack.Report();
+    return source;
 }
 
 RuntimeGameSource FromResources(assets::GameResources resources,project::GameDocumentInfo game)
@@ -134,6 +148,10 @@ bool RuntimeWorldRunner::Start(RuntimeGameSource source, project::SceneDocumentI
     if ((!frust_.isLoaded() && !frust_.loadBundled(nativeError))
         || !frust_.RefreshComboEventNodes(source_.comboNames, nativeError))
         error_ = juce::String(nativeError);
+    if (error_.isEmpty() && source_.contentError.isNotEmpty())
+        error_ = source_.contentError;
+    if (source_.contentSummary.isNotEmpty())
+        juce::Logger::writeToLog(source_.contentSummary);
 
     if (error_.isEmpty() && !state.isValid()) {
         if (source_.readScene) {
