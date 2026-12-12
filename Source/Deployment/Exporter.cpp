@@ -1,5 +1,6 @@
 #include "Exporter.h"
 #include "GameUi/GameUi.h"
+#include "Material/GpuTexture.h"
 #include "Material/MaterialAssets.h"
 #include "Gameplay/GameplayProtocol.h"
 #include "Gameplay/SpatialWorld.h"
@@ -91,6 +92,9 @@ struct Discovery {
             if (!linked) { error="Missing dependency "+dependency.assetId+" required by "+descriptor->displayName+"."; return false; }
             if (!asset(linked,error)) return false;
         }
+        // A texture travels with its compressed form (docs/ASSET_PIPELINE.md) when the project has one, so the game uploads that.
+        if (material::IsImageTextureAsset(*descriptor) && resources.catalog)
+            if (const auto* compressed=material::FindGpuTexture(*resources.catalog,*descriptor); compressed && !asset(compressed,error)) return false;
         if (descriptor->logicalPath.endsWithIgnoreCase(".gltf") || descriptor->logicalPath.endsWithIgnoreCase(".obj")) {
             const auto folder=descriptor->logicalPath.upToLastOccurrenceOf("/",true,false);
             if (descriptor->logicalPath.endsWithIgnoreCase(".gltf")) {

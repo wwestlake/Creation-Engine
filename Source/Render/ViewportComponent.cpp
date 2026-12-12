@@ -682,7 +682,8 @@ void ViewportComponent::resolveParticleAssets(const assets::GameResources& resou
         const auto resolved = material::ResolveTextureReference(resources, reference.toStdString());
         juce::MemoryBlock bytes;
         std::string error = resolved.problem;
-        if (!resolved.ok() || !material::ReadTexture(resources, resolved, bytes, error)) {
+        // The compressed form when there is one (all of its levels: sprites and decals do not stream).
+        if (!resolved.ok() || !material::ReadTextureForGpu(resources, resolved, bytes, error)) {
             diagnostics::EngineLog::Error("Render", "Particle emitter texture \"" + reference + "\": " + juce::String(error));
             continue;
         }
@@ -2788,6 +2789,11 @@ void ViewportComponent::renderOpenGL() {
 
     auto drawMeshes = [&](const Camera& eyeCamera, const juce::Vector3D<float>& eyePosition) {
     if (frameSnapshot == nullptr) return; // Nothing published yet (first frame at startup).
+    // Texture streaming: half the target's height in pixels times the projection's focal scale turns an object's size over its
+    // distance into the pixels it covers.
+    GLint viewportBox[4] = { 0, 0, 0, 0 };
+    glGetIntegerv(GL_VIEWPORT, viewportBox);
+    const float pixelsPerUnitAtOne = 0.5f * static_cast<float>(viewportBox[3]) * eyeCamera.ProjectionMatrix().mat[5];
     const auto passStart = std::chrono::steady_clock::now();
     int drawCalls = 0, instancedDraws = 0, drawnObjects = 0;
     // One draw of a renderable, alone or instanced over `matrices` (16 floats each): shared by the opaque and blended passes
@@ -2890,8 +2896,22 @@ void ViewportComponent::renderOpenGL() {
         // a texture (unit 0) for the FIXED path, returning early as a
         // no-op for a compiled material, so this never collides with it.
         int materialTextureUnit = 0;
+        float screenPixels = 0.0f;
+        if (!renderable.material->textureBindings.empty()) {
+            const float* m = instanced && matrices != nullptr ? matrices : model.mat;
+            const auto& b = mesh->bounds();
+            const juce::Vector3D<float> c = (b.minimum + b.maximum) * 0.5f;
+            const juce::Vector3D<float> centre(m[0] * c.x + m[4] * c.y + m[8] * c.z + m[12], m[1] * c.x + m[5] * c.y + m[9] * c.z + m[13],
+                                               m[2] * c.x + m[6] * c.y + m[10] * c.z + m[14]);
+            const float scaleOf = std::max({ juce::Vector3D<float>(m[0], m[1], m[2]).length(), juce::Vector3D<float>(m[4], m[5], m[6]).length(),
+                                             juce::Vector3D<float>(m[8], m[9], m[10]).length() });
+            const float extent = (b.maximum - b.minimum).length() * scaleOf;
+            const float distance = std::max(0.05f, (centre - eyePosition).length() - extent * 0.5f);
+            screenPixels = extent / distance * pixelsPerUnitAtOne;
+        }
         for (const auto& [uniformName, texture] : renderable.material->textureBindings) {
             if (texture == nullptr) continue;
+            texture->RequestScreenSize(screenPixels);
             texture->Bind(static_cast<unsigned int>(materialTextureUnit));
             program->setUniform(uniformName.c_str(), materialTextureUnit);
             ++materialTextureUnit;
@@ -3145,6 +3165,7 @@ void ViewportComponent::renderOpenGL() {
         submitTime=us(submitStart);
     }
     publish(submitTime,gpuMicros,vrFrameActive);
+    assetCatalog_.Streamer().Update();   // texture streaming: what this frame's draws asked for
     if (openXRProvider_ && state==engine::vr::SessionState::lost) {
         openXRProvider_->shutdown();
         openXRProvider_.reset();

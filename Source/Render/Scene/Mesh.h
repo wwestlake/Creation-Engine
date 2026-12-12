@@ -29,6 +29,10 @@ public:
     // CPU-side bounds are retained after upload so placement systems can
     // anchor a visual asset to a physical convention without rereading it.
     [[nodiscard]] const Bounds& bounds() const noexcept { return bounds_; }
+    // Vertex and index bytes uploaded (for memory reports), and the counts.
+    [[nodiscard]] std::size_t GpuBytes() const noexcept { return gpuBytes_; }
+    [[nodiscard]] std::size_t VertexCount() const noexcept { return vertexCount_; }
+    [[nodiscard]] std::size_t IndexCount() const noexcept { return static_cast<std::size_t>(indexCount_); }
 
 private:
     gl::Buffer vertexBuffer_;
@@ -37,6 +41,8 @@ private:
     gl::VertexArray vertexArray_;
     GLsizei indexCount_ = 0;
     Bounds bounds_{};
+    std::size_t gpuBytes_ = 0;
+    std::size_t vertexCount_ = 0;
 };
 
 } // namespace ce

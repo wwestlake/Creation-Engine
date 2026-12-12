@@ -19,6 +19,7 @@
 #include "Assets/AssetPackStore.h"
 #include "Assets/GameResources.h"
 #include "Material/MaterialAssets.h"
+#include "Render/TextureStreamer.h"
 
 namespace creation::assets { class VirtualFileSystem; }
 namespace ce {
@@ -256,6 +257,12 @@ public:
     struct RuntimeTextureInfo { std::string name; int width = 0; int height = 0; std::uint64_t revision = 0; };
     std::vector<RuntimeTextureInfo> RuntimeTextures() const;
 
+    // Compressed textures stream by need (Render/TextureStreamer.h). Update once a frame on the GL thread.
+    [[nodiscard]] render::TextureStreamer& Streamer() noexcept { return streamer_; }
+    [[nodiscard]] const render::TextureStreamer& Streamer() const noexcept { return streamer_; }
+    // What the catalog holds in video memory: meshes (vertex and index bytes) and textures, each by asset, with totals.
+    [[nodiscard]] juce::var DescribeMemory() const;
+
 private:
     void AddProcedural(const juce::String& name, const std::vector<Vertex>& vertices,
                         const std::vector<GLuint>& indices, juce::Vector3D<float> albedo);
@@ -281,6 +288,7 @@ private:
     std::unordered_map<std::string, std::shared_ptr<gl::Texture2DArray>> loadedLayerSets_;
     struct RuntimeEntry { std::shared_ptr<gl::Texture2D> texture; int width = 1; int height = 1; };
     std::map<std::string, RuntimeEntry> runtimeTextures_;
+    render::TextureStreamer streamer_;
 };
 
 } // namespace ce::scene

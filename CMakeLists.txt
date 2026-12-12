@@ -354,7 +354,7 @@ target_link_libraries(engine_deployment_common PRIVATE engine_core creation_suit
 
 # Named material graphs as project assets (docs/MATERIAL_GRAPH_ASSETS.md). No GL: the editor, the Player and the headless
 # Server all read, compile and resolve materials through this one library.
-add_library(engine_material_assets STATIC Source/Material/MaterialAssets.cpp Source/Terrain/TerrainAsset.cpp)
+add_library(engine_material_assets STATIC Source/Material/MaterialAssets.cpp Source/Material/GpuTexture.cpp Source/Terrain/TerrainAsset.cpp)
 target_include_directories(engine_material_assets PUBLIC Source)
 target_compile_definitions(engine_material_assets PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
 target_link_libraries(engine_material_assets PUBLIC creation_suite_material_system creation_suite_asset_system node_system ZLIB::ZLIB juce::juce_core)
@@ -439,6 +439,10 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Assets/AssetPackStore.cpp
     Source/Assets/ProjectContentAssetStore.h
     Source/Assets/ProjectContentAssetStore.cpp
+    Source/Assets/TextureDerivatives.h
+    Source/Assets/TextureDerivatives.cpp
+    Source/Assets/AssetReport.h
+    Source/Assets/AssetReport.cpp
     Source/Frust/PodCatalog.h
     Source/Frust/PodCatalog.cpp
     Source/Frust/PodCompiler.cpp
@@ -466,6 +470,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Render/GL/VertexArray.cpp
     Source/Render/GL/Texture2D.h
     Source/Render/GL/Texture2D.cpp
+    Source/Render/TextureStreamer.h
+    Source/Render/TextureStreamer.cpp
     Source/Render/GL/Texture2DArray.cpp
     Source/Render/Scene/Camera.h
     Source/Render/Scene/Camera.cpp
@@ -954,6 +960,11 @@ target_compile_definitions(CreationEngineMaterialAssetsSmoke PRIVATE JUCE_USE_CU
 target_link_libraries(CreationEngineMaterialAssetsSmoke PRIVATE engine_material_assets)
 add_test(NAME creation_engine_material_assets_smoke COMMAND CreationEngineMaterialAssetsSmoke)
 
+add_executable(CreationEngineGpuTextureSmoke tests/GpuTextureSmoke.cpp)
+target_compile_definitions(CreationEngineGpuTextureSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineGpuTextureSmoke PRIVATE engine_material_assets)
+add_test(NAME creation_engine_gpu_texture_smoke COMMAND CreationEngineGpuTextureSmoke)
+
 add_executable(CreationEngineInstancingSmoke tests/InstancingSmoke.cpp)
 target_link_libraries(CreationEngineInstancingSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_instancing_smoke COMMAND CreationEngineInstancingSmoke)
@@ -1083,7 +1094,7 @@ target_compile_definitions(CreationEngineInstancedRenderSmoke PRIVATE
     JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0 JUCE_MODAL_LOOPS_PERMITTED=1
     CE_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Source/Render/Shaders")
 target_link_libraries(CreationEngineInstancedRenderSmoke PRIVATE
-    creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
+    engine_material_assets creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
     juce::juce_gui_basics juce::juce_opengl
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 creation_engine_stage_package_dlls(CreationEngineInstancedRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")

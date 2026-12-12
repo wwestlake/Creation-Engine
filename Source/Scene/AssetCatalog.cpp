@@ -1,6 +1,7 @@
 #include "Scene/AssetCatalog.h"
 
 #include <algorithm>
+#include <set>
 #include <iostream>
 
 #include <creation/material/material_compiler.h>
@@ -536,14 +537,20 @@ bool AssetCatalog::InstallMaterial(const material::LoadedMaterial& loaded, const
         for (const auto& resolved : loaded.references) if (resolved.reference == reference) return &resolved;
         return nullptr;
     };
-    const auto textureOf = [&](const std::string& reference, juce::MemoryBlock& bytes, juce::String& version) {
+    // `gpu`: read the compressed form when there is one (single textures); layer sets take the images themselves.
+    std::optional<creation::assets::AssetDescriptor> compressed;
+    const auto textureOf = [&](const std::string& reference, juce::MemoryBlock& bytes, juce::String& version, bool gpu) {
         const auto* resolved = resolutionOf(reference);
         std::string error;
-        if (resolved == nullptr || !material::ReadTexture(resources, *resolved, bytes, error)) {
+        compressed.reset();
+        const bool read = resolved != nullptr && (gpu ? material::ReadTextureForGpu(resources, *resolved, bytes, error, &compressed)
+                                                      : material::ReadTexture(resources, *resolved, bytes, error));
+        if (!read) {
             fail(resolved == nullptr ? "the texture reference \"" + reference + "\" was not resolved." : error);
             return false;
         }
         version = (resolved->asset->versionId.isEmpty() ? resolved->asset->id : resolved->asset->versionId) + "#" + juce::String(resolved->asset->revision); // a re-saved texture keeps its version id
+        if (compressed) version += "+gpu";
         return true;
     };
 
@@ -556,14 +563,22 @@ bool AssetCatalog::InstallMaterial(const material::LoadedMaterial& loaded, const
         }
         juce::MemoryBlock bytes;
         juce::String version;
-        if (!textureOf(slot.path, bytes, version)) { complete = false; continue; }
+        if (!textureOf(slot.path, bytes, version, true)) { complete = false; continue; }
         const std::string key = "asset:" + version.toStdString();
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (const auto it = loadedTextures_.find(key); it != loadedTextures_.end()) { target->textureBindings[slot.uniformName] = it->second; continue; }
         }
-        auto texture = std::make_shared<gl::Texture2D>();
-        if (!texture->LoadFromMemory(bytes.getData(), bytes.getSize(), juce::String(slot.path))) {
+        std::shared_ptr<gl::Texture2D> texture;
+        if (compressed) {
+            // Compressed: starts with its small levels and streams finer ones as objects using it come close.
+            texture = streamer_.Create(key + " " + compressed->displayName.toStdString(), bytes,
+                                       [resources, path = compressed->logicalPath](juce::MemoryBlock& out) { return resources.read && resources.read(path, out); });
+        } else {
+            texture = std::make_shared<gl::Texture2D>();
+            if (!texture->LoadFromMemory(bytes.getData(), bytes.getSize(), juce::String(slot.path))) texture.reset();
+        }
+        if (texture == nullptr) {
             fail("the image of " + slot.path + " could not be decoded.");
             complete = false;
             continue;
@@ -586,7 +601,7 @@ bool AssetCatalog::InstallMaterial(const material::LoadedMaterial& loaded, const
             }
             juce::MemoryBlock bytes;
             juce::String version;
-            if (!textureOf(reference, bytes, version)) { ready = false; continue; }
+            if (!textureOf(reference, bytes, version, false)) { ready = false; continue; }
             images.push_back(std::move(bytes));
             names.push_back(juce::String(reference));
             key += version.toStdString() + "\n";
@@ -655,4 +670,49 @@ bool AssetCatalog::AssignMaterial(const juce::String& meshAssetName, const juce:
     return true;
 }
 
+} // namespace ce::scene
+
+namespace ce::scene {
+juce::var AssetCatalog::DescribeMemory() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    juce::Array<juce::var> meshes, textures;
+    std::size_t meshBytes = 0, textureBytes = 0;
+    std::set<const Mesh*> countedMeshes;
+    for (const auto& name : names_) {
+        const auto it = assets_.find(name.toStdString());
+        if (it == assets_.end() || it->second.mesh == nullptr) continue;
+        const auto* mesh = it->second.mesh.get();
+        if (!countedMeshes.insert(mesh).second) continue;   // two names for one mesh count once
+        auto* row = new juce::DynamicObject();
+        row->setProperty("name", name);
+        row->setProperty("asset", it->second.assetId);
+        row->setProperty("vertices", static_cast<juce::int64>(mesh->VertexCount()));
+        row->setProperty("indices", static_cast<juce::int64>(mesh->IndexCount()));
+        row->setProperty("bytes", static_cast<juce::int64>(mesh->GpuBytes()));
+        meshes.add(juce::var(row));
+        meshBytes += mesh->GpuBytes();
+    }
+    const auto addTexture = [&](const std::string& key, const gl::Texture2D& texture, const char* kind) {
+        auto* row = new juce::DynamicObject();
+        row->setProperty("key", juce::String(key));
+        row->setProperty("kind", kind);
+        row->setProperty("width", texture.Width());
+        row->setProperty("height", texture.Height());
+        row->setProperty("compressed", texture.CompressedFormat() != 0);
+        row->setProperty("residentLevel", texture.ResidentLevel());
+        row->setProperty("bytes", static_cast<juce::int64>(texture.GpuBytes()));
+        textures.add(juce::var(row));
+        textureBytes += texture.GpuBytes();
+    };
+    for (const auto& [key, texture] : loadedTextures_) if (texture) addTexture(key, *texture, "material");
+    for (const auto& [key, texture] : ownedTextures_) if (texture) addTexture(key, *texture, "model");
+    for (const auto& [key, entry] : runtimeTextures_) if (entry.texture) addTexture("runtime:" + key, *entry.texture, "runtime");
+    auto* object = new juce::DynamicObject();
+    object->setProperty("meshes", meshes);
+    object->setProperty("textures", textures);
+    object->setProperty("meshBytes", static_cast<juce::int64>(meshBytes));
+    object->setProperty("textureBytes", static_cast<juce::int64>(textureBytes));
+    object->setProperty("totalBytes", static_cast<juce::int64>(meshBytes + textureBytes));
+    return juce::var(object);
+}
 } // namespace ce::scene

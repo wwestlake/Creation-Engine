@@ -9,6 +9,8 @@ namespace ce {
 void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices) {
     vertexBuffer_.Upload(GL_ARRAY_BUFFER, vertices.data(), vertices.size() * sizeof(Vertex));
     indexBuffer_.Upload(GL_ELEMENT_ARRAY_BUFFER, indices.data(), indices.size() * sizeof(GLuint));
+    gpuBytes_ = vertices.size() * sizeof(Vertex) + indices.size() * sizeof(GLuint);
+    vertexCount_ = vertices.size();
 
     vertexArray_.Bind();
     vertexBuffer_.Bind(GL_ARRAY_BUFFER);
