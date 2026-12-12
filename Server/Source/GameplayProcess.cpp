@@ -114,6 +114,7 @@ bool ReadClientOptions(const juce::ArgumentList& arguments, gameplay::ClientSett
     settings.world = GameplayOption(arguments, "--world");
     settings.player = GameplayOption(arguments, "--player");
     settings.secret = juce::SystemStats::getEnvironmentVariable("DJEHUTI_GAMEPLAY_SECRET", {});
+    settings.simulatedLatencyMs = std::clamp(GameplayOption(arguments, "--simulate-latency").getIntValue(), 0, 1000);
     // A server installed from a game package admits only clients that name the same application, version and content build
     // (the Player reads them from its own package; the console client is told them).
     settings.game = {GameplayOption(arguments, "--game-application"), GameplayOption(arguments, "--game-version"), GameplayOption(arguments, "--game-content")};
@@ -230,6 +231,7 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
     if (const auto check = GameplayOption(arguments, "--protocol-check"); check.isNotEmpty())
         return CheckWire(settings, check);
     gameplay::GameplayClient client(std::move(settings));
+    client.SetPrediction(!arguments.containsOption("--no-prediction"));
     // Optional client presentation: the fixture's client and shared plugins run against what the server replicates, in a world
     // of their own (the probe has no renderer; decorative objects are counted instead of drawn).
     engine::World presentationWorld;
@@ -251,7 +253,7 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
     const auto commands = ExplicitFile(arguments, "--commands");
     const auto output = ExplicitFile(arguments, "--client-output");
     InstallGameplaySignalHandlers();
-    int lastRequest = 0, lastResync = 0;
+    int lastRequest = 0, lastResync = 0, lastRaw = 0;
     using State = gameplay::GameplayClient::State;
     while (!GameplayStopping()) {
         client.Pump();
@@ -278,10 +280,22 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
                     lastRequest = next;
                 }
             }
+            // "raw": a test sends `message` on `lane` ("state" or "control") `repeat` times (1..400) as a misbehaving client.
+            const auto raw = static_cast<int>(gameplay::Get(command, "raw"));
+            if (raw > lastRaw) {
+                lastRaw = raw;
+                const auto lane = gameplay::Get(command, "lane").toString() == "control" ? gameplay::Lane::control : gameplay::Lane::state;
+                const auto repeat = std::clamp(static_cast<int>(gameplay::Get(command, "repeat")), 1, 400);
+                for (int i = 0; i < repeat; ++i) client.SendUnchecked(lane, gameplay::Get(command, "message"));
+            }
             const auto sync = static_cast<int>(gameplay::Get(command, "resync"));
             if (sync > lastResync) { client.Resynchronize(); lastResync = sync; }
         }
+        // What a presenting client would show for its own player this frame (predicted and smoothly corrected).
+        const auto shown = client.PredictedPoses();
         auto snapshot = client.Inspect();
+        if (const auto own = shown.find(client.Entity()); own != shown.end())
+            gameplay::Put(snapshot, "shown", juce::Array<juce::var>{own->second.position.x, own->second.position.y, own->second.position.z});
         if (client.ConnectionState() == State::active && presentation.Active()) {
             if (client.Baseline() != presentedBaseline) {
                 presentedBaseline = client.Baseline();

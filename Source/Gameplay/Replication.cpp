@@ -313,7 +313,8 @@ void WorldSession::Publish(bool initialOnly)
                 : Send(id, Lane::control, Object({{"type", "keyframe"},
                     {"base", Message(static_cast<juce::int64>(baseline))}, {"tick", wireTick},
                     {"scene", runner_.Scene().id}, {"entity", controlled}, {"origin", EncodeOrigin(client.frameOrigin)},
-                    {"document", visible.toXmlString()}, {"poses", EncodePoses(relevant)}, {"application", app}}));
+                    {"document", visible.toXmlString()}, {"poses", EncodePoses(relevant)}, {"application", app},
+                    {"ack", Message(static_cast<juce::int64>(client.inputSequence))}}));
             if (!started) {
                 ++syncFailures_;
                 Deny(id, client, "synchronization_failed");
@@ -333,7 +334,9 @@ void WorldSession::Publish(bool initialOnly)
         for (const auto& [entity, pose] : relevant)
             if (!(pose == client.baselinePoses.at(entity))) changed.emplace(entity, pose);
         Send(id, Lane::state, Object({{"type", "frame"}, {"base", Message(static_cast<juce::int64>(client.baseline))},
-            {"tick", wireTick}, {"poses", EncodePoses(changed)}, {"application", app}}));
+            {"tick", wireTick}, {"poses", EncodePoses(changed)}, {"application", app},
+            // The newest input this player sent that the tick applied: the client predicts from the inputs after it.
+            {"ack", Message(static_cast<juce::int64>(client.inputSequence))}}));
     }
 }
 } // namespace ce::gameplay

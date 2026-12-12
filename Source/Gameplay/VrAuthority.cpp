@@ -33,6 +33,8 @@ bool WorldSession::ReadVrInput(ConnectionId connection,Client& client,Lane lane,
         if (lane!=Lane::state || !ExactFields(message,{"type","seq","tracking"}) || !sequence
             || !DecodeTracking(Get(message,"tracking"),tracking) || vr_.presentation==v::Presentation::desktop) {
             ++rejected_;
+            // Hands beyond arm's length of the head, or tracking sent to a desktop world, cannot come from a real headset.
+            Flag(client,vr_.presentation==v::Presentation::desktop ? "vr_not_enabled" : "vr_tracking_invalid",10);
             return true;
         }
         if (*sequence>client.trackingSeq) {
@@ -50,12 +52,14 @@ bool WorldSession::ReadVrInput(ConnectionId connection,Client& client,Lane lane,
     if (lane!=Lane::control || !ExactFields(message,{"type","action","seq","hand","tracking"}) || !sequence || !hand ||
         !kind || !DecodeTracking(Get(message,"tracking"),tracking)) {
         ++rejected_;
+        Flag(client,"vr_request_invalid",10);
         return true;
     }
     if (*sequence<=client.vrSequence) return true;
     client.vrSequence=*sequence;
     if (client.vrRequests.size()>=maximumRequestsPerTick) {
         ++rejected_;
+        Flag(client,"vr_request_flood",5);
         Send(connection,Lane::control,Object({{"type","vr_result"},{"seq",static_cast<juce::int64>(*sequence)},{"ok",false},{"target",""}}));
     } else client.vrRequests.push_back({*kind,static_cast<int>(*hand),*sequence,tracking,Clock::now()});
     return true;

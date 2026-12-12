@@ -306,6 +306,17 @@ int main(int argc, char* argv[]) {
                 return 2;
             }
         }
+        // Implausible-behaviour hook: --integrity-limit SCORE (0 never removes a player) and --integrity-decay PER_SECOND.
+        for (const auto& [option, target] : {std::pair{"--integrity-limit", &policy.integrity.limit},
+                                             std::pair{"--integrity-decay", &policy.integrity.decayPerSecond}}) {
+            const auto value = GameplayOption(args, option);
+            if (value.isEmpty()) continue;
+            if (!value.containsOnly("0123456789.") || value.getDoubleValue() > 1.0e6) {
+                std::cerr << "[server] Invalid " << option << "." << std::endl;
+                return 2;
+            }
+            *target = value.getDoubleValue();
+        }
         const auto setting=[&](const char* key,const juce::String& fallback) {
             const auto value=GameplayOption(args,key);
             return value.isEmpty() ? fallback : value;

@@ -194,7 +194,7 @@ operator's mouse or keyboard, so a change can be checked in the running game whi
 | --- | --- | --- | --- |
 | `game.client.open` | control | `vr` (boolean) | Opens a client for the editor's open game and scene, as the Game menu does. The game's catalog is read again from the project first. |
 | `game.client.close` | control | | Closes every game client. |
-| `game.client.inspect` | read | | The newest client's diagnostics plus `phase`, `camera` (`position`, `forward`, `mode`) and `player` (`handle`, `position`, `yaw`). `textureStreaming` and `assetMemory` give the client's streamed textures and video memory by asset (docs/ASSET_PIPELINE.md). |
+| `game.client.inspect` | read | | The newest client's diagnostics plus `phase`, `camera` (`position`, `forward`, `mode`) and `player` (`handle`, `position`, `yaw`). `textureStreaming` and `assetMemory` give the client's streamed textures and video memory by asset (docs/ASSET_PIPELINE.md). `gameplay.integrity` is the implausible-behaviour record (docs/AUTHORITATIVE_GAMEPLAY.md). |
 | `game.client.input` | control | `actions` (`{name: perMille}`), `lookX`, `lookY` | Holds the named input actions until the next call that sends `actions` (`{}` releases all); adds mouse-look counts. Works without the window having the keyboard. |
 | `game.client.capture` | control | | Writes the next drawn frame of the newest client to `logs/captures/*.png` beside the executable and returns its `path` (the file appears when the frame is drawn). |
 | `game.client.audio.capture` | control | `seconds` (0.1..30) | Records the next `seconds` of the newest client's sound mix to `logs/captures/client-N-audio-*.wav` and returns its `path` (the file appears when complete). Needs an open sound device. See [AUDIO.md](AUDIO.md). |

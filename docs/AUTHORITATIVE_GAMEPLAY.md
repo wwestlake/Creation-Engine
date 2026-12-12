@@ -18,7 +18,7 @@ A normal local Run Client session defaults to memory. Set `DJEHUTI_LOCAL_PROVIDE
 
 ENet v1.3.18 provides independent sequenced channels, connection liveness, fragmentation and bounded queue configuration. It is MIT licensed and checksum pinned. GameNetworkingSockets provides similar channel features and encryption with additional dependencies. IXWebSocket is already used by the asset watcher and provides reliable stream delivery. ENet supplies both required delivery types in one small dependency. [ENet design](https://raw.githubusercontent.com/lsalzman/enet/v1.3.18/docs/design.dox) · [GameNetworkingSockets](https://github.com/ValveSoftware/GameNetworkingSockets) · [IXWebSocket](https://github.com/machinezone/IXWebSocket)
 
-Reliable messages carry admission, control requests, acknowledgments and keyframes. Frequent movement signals and absolute state differences from the latest reliable keyframe use the unreliable sequenced channel. A lost frame can be replaced by the next frame without replaying each omission. Periodic keyframes and explicit resynchronization repair a missing baseline. A change in the relevant entity set sends a new keyframe. Clients interpolate the presented poses. Client packets carry neither a position to install nor a player identity after admission.
+Reliable messages carry admission, control requests, acknowledgments and keyframes. Frequent movement signals and absolute state differences from the latest reliable keyframe use the unreliable sequenced channel. A lost frame can be replaced by the next frame without replaying each omission. Periodic keyframes and explicit resynchronization repair a missing baseline. A change in the relevant entity set sends a new keyframe. Clients interpolate the presented poses and predict their own player (see Client prediction). Client packets carry neither a position to install nor a player identity after admission.
 
 The engine caps connections, inbound packet and queue sizes, packets handled per pump, per-peer inbound rate, requests per tick and entities per synchronization. The default scope replicates visible transforms, rotations, velocities and supported scene presentation components. Private object state and behavior references are removed from wire keyframes. A relevance callback can narrow a specific player's entity set. The wire protocol reports an oversized keyframe as a synchronization failure. A conventional scene keyframe must fit in a 64 KiB message. Spatial sessions segment each player's interest view into bounded cell messages.
 
@@ -140,6 +140,56 @@ Private player state: keyed arrays are stored per player (the requester's, or an
 fields in all) is replicated to that player alone and never to anyone else; other keys stay on the server. The client UI reads
 arrays as `published.<key>.<index>` and `published.<key>.length`. UI nodes with `dragPayload` can be dropped on nodes with
 `dropTarget`; the target's `drop` handler receives `{source, payload}`.
+
+## Implausible behaviour (anti-cheat hook)
+
+The server already refuses what a client may not do: it moves players itself from direction inputs, checks request names,
+arguments, reach and interest, limits message rates and sizes, and refuses VR tracking with hands beyond arm's length. The
+integrity monitor (`Source/Gameplay/Integrity.h`) keeps a record of who keeps trying. Every refusal of an admitted player is an
+incident with a weight, and the player's suspicion score is the sum of the weights, falling by `decayPerSecond` each second.
+
+| Kind | Weight | When |
+|---|---|---|
+| `request_out_of_reach`, `request_out_of_interest`, `request_unknown_target`, `request_not_relevant` | 2 | a request the player sent was refused (not one a plugin submitted for them) |
+| `request_flood`, `resync_flood`, `vr_request_flood` | 5 | more requests in a tick than allowed, resynchronization more than once a second |
+| `input_invalid`, `input_not_permitted`, `request_invalid`, `request_not_permitted`, `vr_tracking_invalid`, `vr_request_invalid`, `vr_not_enabled` | 10 | a malformed or out-of-range input, request or tracking message |
+| `message_flood`, `message_oversized`, `malformed`, `invalid_message` | 25 | the player is also disconnected at once (as before) |
+
+The game decides what to do with them. A server plugin's `on_implausible(tick)` hook runs once per incident during the next tick:
+`engine_gameplay_player_id()` is the player, `engine_gameplay_request_name()` the kind, `engine_gameplay_target_id()` the detail,
+and `engine_gameplay_arg_int(0)` / `engine_gameplay_arg_int(1)` the weight and the player's score after it. Server plugins can also
+raise incidents for their own rules, read a score and remove a player:
+
+- `engine_player_flag(player, kind, weight, detail) -> bool` (kind is an identifier, weight 0..1000; false for an unknown player)
+- `engine_player_suspicion(player) -> i64`
+- `engine_player_remove(player, reason) -> bool` (a remote player only; the reason is sent to the client as its rejection reason)
+
+A flag raised inside `on_implausible` is recorded and scored but does not start another `on_implausible`. When a remote player's
+score reaches `limit` the session removes them with the reason `implausible_behaviour`; the host's own player (an editor or
+Player run) is recorded but never removed. Defaults: limit 100, decay 5 per second (`SessionPolicy::integrity`; on the server
+`--integrity-limit SCORE`, 0 never removes, and `--integrity-decay PER_SECOND`). The record is in the gameplay diagnostics under
+`integrity` (Developer API `runtime.inspect` on a server, `game.client.inspect` in the editor): limit, decay, incident and removal
+counts, and per player the score, peak, counts per kind, the last 8 incidents and any removal reason. It is bounded: 256 player
+records (the quietest is forgotten first), 256 incidents waiting for the game, kinds at 48 and details at 160 characters.
+
+## Client prediction
+
+A remote client moves its own player at once instead of waiting a round trip. The server's welcome names the walking speed, and
+every frame carries `ack`, the newest input sequence the tick applied. The client keeps the inputs it sent (at most 512) and shows
+its own player at the authoritative position plus the inputs after `ack`, each held from when it was sent until the next, at the
+server's speed and normalisation, scaled by the server's pace (simulation seconds per wall-clock second, measured from the
+ticks frames carry, so a server running behind real time is not out-run; the welcome also names the step length). Only horizontal movement is predicted; falling, jumping and collisions stay the server's. When a
+frame arrives, the difference between what was shown and the new prediction is the correction; it is blended away with a 0.1 s
+time constant (most of it is gone within a quarter of a second), and an error over 3 m (a teleport or respawn) is cut to at once.
+Other players and objects are interpolated between frames as before.
+
+`GameplayClient::PredictedPoses()` is what the game window draws; `Inspect()` reports `prediction` (enabled, speed, corrections,
+snaps, pace, last, mean and largest correction, largest per-frame step of the shown pose, acknowledged and unacknowledged inputs).
+Developer options on the console client (`CreationEngineServer --join`) and the editor's `--join` window: `--simulate-latency MS`
+(0..1000) holds every server message that long to show prediction under delay on one machine, `--no-prediction` shows the server's
+poses only, and the window's `--commands FILE` drives movement from a file (`{"x": -1000..1000, "z": ..., "jump": false}`). The
+console client's command file also takes `{"raw": n, "lane": "state"|"control", "message": {...}, "repeat": 1..400}`, which sends
+any message as a misbehaving client would, for integrity tests.
 
 ## Game-defined data
 
