@@ -1,6 +1,8 @@
 // The Developer API's scene commands (DeveloperApi/SceneCommands.h), executed on the message thread through the editor's own
 // authoring code: the same cores its menus, drops, panels and Save use, and the shared entity layer (Scene/SceneAuthoring.h).
 #include "Assets/AssetReport.h"
+#include "Content/ContentLayers.h"
+#include "Deployment/ExportProfile.h"
 #include "MainComponent.h"
 #include "Material/MaterialAssets.h"
 #include "Scene/ParticleControl.h"
@@ -72,6 +74,8 @@ bool ReadOnly(SceneAction action)
         case SceneAction::capture: case SceneAction::textures: case SceneAction::textureSet: return true;   // presentation, not the scene
         case SceneAction::assetReport: case SceneAction::texturesCompress:
         case SceneAction::materialSave: return true;   // project assets, not the scene
+        case SceneAction::contentLayers: case SceneAction::contentLayersSet: case SceneAction::contentLayerWrite:
+        case SceneAction::contentLayerRemove: return true;   // project content layers, not the scene
         default: return false;
     }
 }
@@ -96,7 +100,9 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                             action != SceneAction::assets && action != SceneAction::components && action != SceneAction::materials &&
                             action != SceneAction::materialAssign && action != SceneAction::presentationGet &&
                             action != SceneAction::presentationSet && action != SceneAction::assetReport &&
-                            action != SceneAction::texturesCompress && action != SceneAction::materialSave;
+                            action != SceneAction::texturesCompress && action != SceneAction::materialSave &&
+                            action != SceneAction::contentLayers && action != SceneAction::contentLayersSet &&
+                            action != SceneAction::contentLayerWrite && action != SceneAction::contentLayerRemove;
     if (needsScene && activeScene_.id.isEmpty()) Fail("unavailable", "No scene is open. scene.open or scene.create opens one.", 409);
 
     const auto changed = [this] {
@@ -691,6 +697,49 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         viewport_.MarkFrameSnapshotDirty();   // the stopped editor publishes a snapshot only when something changed
         // A preview control: playing state is a component value (saved like an edit); bursts, restarts and spawns are not.
         return Object({{"done", true}, {"action", Get(arguments, "action")}});
+    }
+
+    case SceneAction::contentLayers: case SceneAction::contentLayersSet: case SceneAction::contentLayerWrite:
+    case SceneAction::contentLayerRemove: {
+        if (activeGame_.id.isEmpty()) Fail("unavailable", "No game is open: content layers belong to a game.", 409);
+        const auto root = ce::content::ProjectLayerRoot(activeGame_);
+        const auto report = [this] {
+            if (contentLayersPanel_) contentLayersPanel_->Refresh();
+            return ContentLayerReport(nullptr);
+        };
+        if (action == SceneAction::contentLayers) return ContentLayerReport(nullptr);
+        if (action == SceneAction::contentLayersSet) {
+            juce::StringArray order;
+            for (const auto& id : *Get(arguments, "enabled").getArray()) order.add(id.toString());
+            if (const auto why = SaveContentLoadOrder(order); why.isNotEmpty()) Fail("invalid_arguments", why, 400);
+            return report();
+        }
+        const auto layer = Get(arguments, "layer").toString();
+        if (!ce::deployment::Token(layer, 64)) Fail("invalid_arguments", "layer must be a portable identifier (letters, digits, '-', '_', '.').", 400);
+        const auto path = Get(arguments, "path").toString();
+        const bool validPath = path == ce::content::layerManifestName ||
+                               (path.startsWith("files/") && ce::deployment::PortablePath(path.substring(6)));
+        if (action == SceneAction::contentLayerWrite) {
+            if (!validPath) Fail("invalid_arguments", "path must be layer.json or files/<logical path of the game resource>.", 400);
+            if (Has(arguments, "text") == Has(arguments, "base64")) Fail("invalid_arguments", "Give either text or base64.", 400);
+            juce::MemoryBlock bytes;
+            if (Has(arguments, "text")) {
+                const auto text = Get(arguments, "text").toString();
+                bytes.append(text.toRawUTF8(), text.getNumBytesAsUTF8());
+            } else if (!bytes.fromBase64Encoding(Get(arguments, "base64").toString())) Fail("invalid_arguments", "base64 is not valid.", 400);
+            if (!projectSession_.writeEntry(root + layer + "/" + path, bytes)) Fail("storage_failure", projectSession_.getLastWriteError(), 500);
+            return report();
+        }
+        if (path.isNotEmpty()) {
+            if (!validPath || !projectSession_.containsEntry(root + layer + "/" + path) || !projectSession_.removeEntry(root + layer + "/" + path))
+                Fail("not_found", "That layer file does not exist or could not be removed.", 404);
+        } else {
+            int removed = 0;
+            for (const auto& entry : projectSession_.listEntryPaths())
+                if (entry.startsWith(root + layer + "/") && projectSession_.removeEntry(entry)) ++removed;
+            if (removed == 0) Fail("not_found", "No layer " + layer + " in the open game.", 404);
+        }
+        return report();
     }
 
     case SceneAction::undo:

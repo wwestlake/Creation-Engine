@@ -14,7 +14,8 @@ enum class SceneAction {
     list, open, create, save, assets,
     entities, entityGet, entityCreate, entityInstantiate, entityDuplicate, entityRemove, entitySet,
     components, materials, materialAssign, presentationGet, presentationSet, select, undo, redo, remove, particles, capture,
-    textures, textureSet, assetReport, texturesCompress, materialSave
+    textures, textureSet, assetReport, texturesCompress, materialSave,
+    contentLayers, contentLayersSet, contentLayerWrite, contentLayerRemove
 };
 
 // Executes one action with validated arguments and returns its result. Throws Failure (Reject) with a sentence on failure.

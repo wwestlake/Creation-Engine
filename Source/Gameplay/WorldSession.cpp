@@ -497,6 +497,7 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
             return;
         }
         if (policy_.game && !policy_.game.Matches(Get(message,"game"))) {
+            juce::Logger::writeToLog("Refused a client: "+policy_.game.Mismatch(Get(message,"game")));
             Deny(id,client,"incompatible_game_content");
             return;
         }

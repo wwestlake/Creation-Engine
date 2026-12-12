@@ -347,7 +347,8 @@ juce_generate_juce_header(CreationEngineEditor)
 
 add_library(engine_deployment_common STATIC
     Source/Deployment/ExportProfile.cpp
-    Source/Deployment/Package.cpp)
+    Source/Deployment/Package.cpp
+    Source/Content/ContentLayers.cpp)
 target_include_directories(engine_deployment_common PUBLIC Source)
 target_compile_definitions(engine_deployment_common PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
 target_link_libraries(engine_deployment_common PRIVATE engine_core creation_suite_asset_system ZLIB::ZLIB juce::juce_core juce::juce_cryptography)
@@ -404,6 +405,12 @@ add_executable(CreationEngineGameUiSmoke tests/GameUiSmoke.cpp ${creation_engine
 target_include_directories(CreationEngineGameUiSmoke PRIVATE Source)
 target_link_libraries(CreationEngineGameUiSmoke PRIVATE juce::juce_core ZLIB::ZLIB)
 add_test(NAME creation_engine_game_ui_smoke COMMAND CreationEngineGameUiSmoke)
+add_executable(CreationEngineContentLayersSmoke tests/ContentLayersSmoke.cpp Source/Gameplay/GameplayProtocol.cpp)
+target_include_directories(CreationEngineContentLayersSmoke PRIVATE Source)
+target_compile_definitions(CreationEngineContentLayersSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineContentLayersSmoke PRIVATE engine_deployment_common engine_core creation_suite_asset_system
+    juce::juce_core juce::juce_cryptography ZLIB::ZLIB)
+add_test(NAME creation_engine_content_layers COMMAND CreationEngineContentLayersSmoke)
 add_executable(CreationEngineVrGameplaySmoke tests/VrGameplaySmoke.cpp)
 target_link_libraries(CreationEngineVrGameplaySmoke PRIVATE engine_core)
 add_test(NAME creation_engine_vr_gameplay_smoke COMMAND CreationEngineVrGameplaySmoke)
@@ -542,6 +549,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Views/InputBindingsPanel.cpp
     Source/Views/DatabasePanel.cpp
     Source/Views/SteamPanel.cpp
+    Source/Views/ContentLayersPanel.h
+    Source/Views/ContentLayersPanel.cpp
     Source/Steam/EditorSteamService.cpp
     Source/Runtime/GameClientWindow.h
     Source/Runtime/GameClientWindow.cpp
