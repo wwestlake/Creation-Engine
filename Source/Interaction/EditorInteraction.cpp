@@ -1,6 +1,7 @@
 #include "Interaction/EditorInteraction.h"
 
 #include <algorithm>
+#include <utility>
 #include <cmath>
 
 namespace ce::interaction {
@@ -89,8 +90,7 @@ void EditorInteraction::endGrab()
                            a.eulerRotationRadians.z == b.eulerRotationRadians.z &&
                            a.scale.x == b.scale.x && a.scale.y == b.scale.y && a.scale.z == b.scale.z;
     if (unchanged) return;
-    undoStack_.push_back(edit);
-    redoStack_.clear();
+    editFinished_ = true;
     pendingTransformChange_ = edit.entity;
 }
 
@@ -265,40 +265,18 @@ void EditorInteraction::updateTranslation(const engine::Vec3& controllerWorldPos
     activeGrab_->after = transform;
 }
 
-void EditorInteraction::recordTransformEdit(entt::entity entity, const scene::Transform& before, const scene::Transform& after)
+bool EditorInteraction::takeEditFinished()
 {
     std::lock_guard<std::mutex> lock(stateMutex_);
-    undoStack_.push_back(TransformEdit{ entity, before, after });
-    redoStack_.clear();
+    return std::exchange(editFinished_, false);
+}
+
+void EditorInteraction::noteRestored(entt::entity entity)
+{
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    selected_ = entity;
+    pendingSelection_ = entity;
     pendingTransformChange_ = entity;
-}
-
-bool EditorInteraction::undo()
-{
-    std::lock_guard<std::mutex> lock(stateMutex_);
-    if (undoStack_.empty()) return false;
-    const auto edit = undoStack_.back();
-    if (!apply(edit, false)) return false;
-    undoStack_.pop_back();
-    redoStack_.push_back(edit);
-    selected_ = edit.entity;
-    pendingSelection_ = edit.entity;
-    pendingTransformChange_ = edit.entity;
-    return true;
-}
-
-bool EditorInteraction::redo()
-{
-    std::lock_guard<std::mutex> lock(stateMutex_);
-    if (redoStack_.empty()) return false;
-    const auto edit = redoStack_.back();
-    if (!apply(edit, true)) return false;
-    redoStack_.pop_back();
-    undoStack_.push_back(edit);
-    selected_ = edit.entity;
-    pendingSelection_ = edit.entity;
-    pendingTransformChange_ = edit.entity;
-    return true;
 }
 
 engine::Vec3 EditorInteraction::snapped(const engine::Vec3& position) const
@@ -313,15 +291,6 @@ float EditorInteraction::snappedAngle(float radians) const
     if (!angleSnapSettings_.enabled || angleSnapSettings_.degrees <= 0.0f) return radians;
     const float snapRadians = angleSnapSettings_.degrees * (kPi / 180.0f);
     return std::round(radians / snapRadians) * snapRadians;
-}
-
-bool EditorInteraction::apply(const TransformEdit& edit, bool useAfter)
-{
-    std::lock_guard<std::mutex> lock(world_.RegistryMutex());
-    auto& registry = world_.Registry();
-    if (!registry.valid(edit.entity) || !registry.all_of<scene::Transform>(edit.entity)) return false;
-    registry.get<scene::Transform>(edit.entity) = useAfter ? edit.after : edit.before;
-    return true;
 }
 
 } // namespace ce::interaction

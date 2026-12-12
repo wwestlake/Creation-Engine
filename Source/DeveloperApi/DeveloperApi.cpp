@@ -42,6 +42,7 @@ constexpr Command commands[] = {
     {"vr.inspect", Access::read, RuntimeAction::vrInspect},
     {"vr.input", Access::control, RuntimeAction::vrInput},
     {"ui.input", Access::control, RuntimeAction::uiInput},
+    {"runtime.patch", Access::control, RuntimeAction::patch},
     {"game.client.open", Access::control, RuntimeAction::clientOpen},
     {"game.client.close", Access::control, RuntimeAction::clientClose},
     {"game.client.inspect", Access::read, RuntimeAction::clientInspect},
@@ -115,6 +116,14 @@ constexpr Command commands[] = {
     {"scene.select", Access::control, SceneAction::select},
     {"scene.undo", Access::control, SceneAction::undo},
     {"scene.redo", Access::control, SceneAction::redo},
+    {"editor.history", Access::read, SceneAction::history},
+    {"editor.graph.inspect", Access::read, SceneAction::graphInspect},
+    {"editor.graph.replace", Access::control, SceneAction::graphReplace},
+    {"editor.graph.undo", Access::control, SceneAction::graphUndo},
+    {"editor.graph.redo", Access::control, SceneAction::graphRedo},
+    {"editor.pod.open", Access::control, SceneAction::podOpen},
+    {"editor.pod.source", Access::control, SceneAction::podSource},
+    {"editor.pod.save", Access::control, SceneAction::podSave},
     {"scene.particles", Access::control, SceneAction::particles},
     {"scene.capture", Access::control, SceneAction::capture},
     {"scene.textures", Access::read, SceneAction::textures},
@@ -281,7 +290,8 @@ Value Parameters(const Command& command, const Settings& settings)
 
 Value ResultSchema(const Command& command)
 {
-    if (command.action == Action{RuntimeAction::uiInspect} || command.action == Action{RuntimeAction::vrInspect}) return Type("object");
+    if (command.action == Action{RuntimeAction::uiInspect} || command.action == Action{RuntimeAction::vrInspect}
+        || command.action == Action{RuntimeAction::patch}) return Type("object");
     if (command.action == Action{RuntimeAction::uiInput} || command.action == Action{RuntimeAction::vrInput}) return Struct({{"handled",Type("boolean")}},{"handled"});
     if (const auto* client=std::get_if<RuntimeAction>(&command.action); client && *client>=RuntimeAction::clientOpen) return Type("object");
     if (std::holds_alternative<RuntimeAction>(command.action)) {
@@ -525,6 +535,8 @@ struct DeveloperApi::Impl {
             return runtime.SupportsUi();
         if (command.action==Action{RuntimeAction::vrInspect} || command.action==Action{RuntimeAction::vrInput})
             return runtime.SupportsVr();
+        if (command.action==Action{RuntimeAction::patch})
+            return runtime.SupportsPatch();
         if (const auto* client=std::get_if<RuntimeAction>(&command.action); client && *client>=RuntimeAction::clientOpen)
             return runtime.SupportsClients();
         return !storage || persistence.Supports(*storage);
@@ -630,6 +642,7 @@ struct DeveloperApi::Impl {
                 else if (*command==RuntimeAction::uiInput) result=Object({{"handled",runtime.InjectUi(job.arguments)}});
                 else if (*command==RuntimeAction::vrInspect) result=runtime.InspectVr();
                 else if (*command==RuntimeAction::vrInput) result=Object({{"handled",runtime.InjectVr(job.arguments)}});
+                else if (*command==RuntimeAction::patch) result=runtime.Patch();
                 else if (*command>=RuntimeAction::clientOpen) result=runtime.Client(*command,job.arguments);
                 else {
                     result = runtime.Execute(*command, source, static_cast<int>(Get(job.arguments, "ticks")));

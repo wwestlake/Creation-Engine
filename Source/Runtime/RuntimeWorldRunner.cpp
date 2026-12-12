@@ -284,6 +284,108 @@ bool RuntimeWorldRunner::LoadPlugins()
     return true;
 }
 
+juce::var RuntimeWorldRunner::PatchReport::Describe() const
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("running", running);
+    object->setProperty("patched", patched);
+    object->setProperty("unchanged", unchanged);
+    object->setProperty("failed", failed);
+    object->setProperty("added", added);
+    object->setProperty("removed", removed);
+    object->setProperty("milliseconds", milliseconds);
+    object->setProperty("tick", static_cast<juce::int64>(tick));
+    juce::Array<juce::var> list;
+    for (const auto& module : modules) list.add(module);
+    object->setProperty("modules", list);
+    return juce::var(object);
+}
+
+RuntimeWorldRunner::PatchReport RuntimeWorldRunner::Patch()
+{
+    using Outcome = frust::EngineFrustHost::PatchOutcome;
+    PatchReport report;
+    report.running = playing_;
+    report.tick = world_.CurrentTick();
+    if (!playing_) return report;
+    const auto started = juce::Time::getMillisecondCounterHiRes();
+    const auto tick = static_cast<std::int64_t>(world_.CurrentTick());
+    // At most this many module lines are kept in a report; the counts stay exact.
+    constexpr int maximumLines = 64;
+    const auto note = [&report](const juce::String& line) { if (report.modules.size() < maximumLines) report.modules.add(line.substring(0, 400)); };
+    const auto count = [&](Outcome outcome, const juce::String& what, const std::string& error) {
+        switch (outcome) {
+            case Outcome::patched: ++report.patched; note(what + ": patched"); break;
+            case Outcome::unchanged: ++report.unchanged; break;
+            case Outcome::failed: ++report.failed; note(what + ": failed: " + juce::String(error)); break;
+            case Outcome::notLoaded: break;
+        }
+    };
+
+    if (source_.readPods) {
+        frust::PodCatalog catalog;
+        juce::String error;
+        if (!source_.readPods(catalog, error)) {
+            ++report.failed;
+            note("behaviors: " + error);
+        } else {
+            for (const auto& name : catalog.Names(frust::PodKind::Behavior)) {
+                const auto id = name.toStdString();
+                if (!frust_.isObjectBehaviorLoaded(id)) continue;
+                auto* entry = catalog.FindEntry(name);
+                std::string source, message;
+                if (entry == nullptr || !frust::CompilePodSource(id, *entry, entry->graph, frust_.nodeLibraries(), source, message)) {
+                    count(Outcome::failed, "behavior " + name, message);
+                    continue;
+                }
+                count(frust_.patchObjectBehaviorSource(id, source, source_.readModule, tick, message), "behavior " + name, message);
+            }
+        }
+    }
+
+    if (source_.readPlugins) {
+        plugins::Catalog catalog;
+        juce::String error;
+        if (!source_.readPlugins(catalog, error)) {
+            ++report.failed;
+            note("plugins: " + error);
+        } else {
+            const auto readSibling = [this](const std::string& name, std::string& text) {
+                return source_.readModule && source_.readModule("plugins/" + name, text);
+            };
+            std::vector<std::string> declared;
+            for (const auto* plugin : catalog.LoadOrder(true)) {
+                declared.push_back(plugin->name);
+                std::string message;
+                const auto& loaded = frust_.gamePlugins();
+                if (std::find(loaded.begin(), loaded.end(), plugin->name) != loaded.end()) {
+                    count(frust_.patchGamePlugin(plugin->name, plugin->source, readSibling, tick, message), "plugin " + juce::String(plugin->name), message);
+                } else if (frust_.loadGamePlugin(plugin->name, plugin->source, readSibling, message)) {
+                    ++report.added;
+                    note("plugin " + juce::String(plugin->name) + ": added");
+                } else {
+                    count(Outcome::failed, "plugin " + juce::String(plugin->name), message);
+                }
+            }
+            const auto loaded = frust_.gamePlugins();
+            for (const auto& name : loaded) {
+                if (std::find(declared.begin(), declared.end(), name) != declared.end()) continue;
+                frust_.unloadGamePlugin(name);
+                ++report.removed;
+                note("plugin " + juce::String(name) + ": removed");
+            }
+        }
+    }
+    report.milliseconds = juce::Time::getMillisecondCounterHiRes() - started;
+    lastPatch_ = report;
+    ++patchRuns_;
+    if (report.patched + report.failed + report.added + report.removed > 0)
+        juce::Logger::writeToLog("Djehuti Engine live patch: " + juce::String(report.patched) + " patched, " + juce::String(report.failed)
+                                 + " failed, " + juce::String(report.added) + " added, " + juce::String(report.removed) + " removed in "
+                                 + juce::String(report.milliseconds, 1) + " ms");
+    return report;
+}
+
 bool RuntimeWorldRunner::PrepareAddedEntities()
 {
     if (!LoadBehaviors()) return false;

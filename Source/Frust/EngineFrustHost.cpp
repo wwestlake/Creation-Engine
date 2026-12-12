@@ -344,52 +344,163 @@ bool EngineFrustHost::loadObjectBehavior(const std::string& podId, const std::st
     return false;
 }
 
-bool EngineFrustHost::loadObjectBehaviorSource(const std::string& podId, const std::string& source,
-                                                const ReadModule& readModule, std::string& error)
+namespace
 {
-    const CallbackScope scope(*this);
+using SiblingRecord = std::shared_ptr<std::map<std::string, std::string>>;
+
+// The compile request for a behavior Pod's generated source. Every sibling module the compiler reads is recorded, so a live
+// patch can tell whether anything the running build was made from has changed.
+::frust::CompileRequest BehaviorRequest(const std::string& podId, const std::string& source,
+                                        const EngineFrustHost::ReadModule& readModule, const SiblingRecord& record)
+{
     ::frust::CompileRequest request;
     request.sources.push_back({ podId + ".frust", source });
-    request.siblingFiles = [&readModule](const std::string& name, std::string& contents) {
+    request.siblingFiles = [readModule, record](const std::string& name, std::string& contents) {
         const auto module = juce::String(name).replaceCharacter('\\', '/').fromLastOccurrenceOf("/", false, false);
         if (!module.endsWith(".frust") || module.containsAnyOf(":") || module.startsWith("."))
             return false;
+        bool found = false;
         // The built-in library is the same module used by the graph editor.
-        if (module != "CoreNodesLibrary.frust")
-            return readModule && readModule(module.toStdString(), contents);
-        const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-        const auto file = executable.getSiblingFile("plugins").getChildFile(module);
-        if (!file.existsAsFile())
-            return false;
-        contents = file.loadFileAsString().toStdString();
-        return true;
+        if (module != "CoreNodesLibrary.frust") {
+            found = readModule && readModule(module.toStdString(), contents);
+        } else {
+            const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+            const auto file = executable.getSiblingFile("plugins").getChildFile(module);
+            found = file.existsAsFile();
+            if (found) contents = file.loadFileAsString().toStdString();
+        }
+        if (found && record) (*record)[name] = contents;
+        return found;
     };
-    return runtime.loadSource(behaviorKey(podId), request, error);
+    return request;
 }
 
-bool EngineFrustHost::loadGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule, std::string& error)
+::frust::CompileRequest PluginRequest(const std::string& name, const std::string& source,
+                                      const EngineFrustHost::ReadModule& readModule, const SiblingRecord& record)
 {
-    const CallbackScope scope(*this);
     ::frust::CompileRequest request;
     // Every FRust plugin carries a manifest; a game plugin's is its descriptor, so a module need not repeat it.
     const auto manifest = source.find("manifest \"") == std::string::npos
         ? "manifest \"{\\\"name\\\":\\\"" + name + "\\\",\\\"version\\\":\\\"1.0.0\\\",\\\"intendedApplications\\\":[\\\"creation-engine\\\"]}\";\n"
         : std::string{};
     request.sources.push_back({ name + ".frust", manifest + source });
-    request.siblingFiles = [&readModule](const std::string& file, std::string& contents) {
+    request.siblingFiles = [readModule, record](const std::string& file, std::string& contents) {
         const auto module = juce::String(file).replaceCharacter('\\', '/').fromLastOccurrenceOf("/", false, false);
-        return module.endsWith(".frust") && !module.containsAnyOf(":") && !module.startsWith(".") && readModule && readModule(module.toStdString(), contents);
+        const bool found = module.endsWith(".frust") && !module.containsAnyOf(":") && !module.startsWith(".") && readModule
+                           && readModule(module.toStdString(), contents);
+        if (found && record) (*record)[file] = contents;
+        return found;
     };
-    const auto key = "game-plugin:" + name;
-    if (!runtime.loadSource(key, request, error)) return false;
+    return request;
+}
+} // namespace
+
+bool EngineFrustHost::loadObjectBehaviorSource(const std::string& podId, const std::string& source,
+                                                const ReadModule& readModule, std::string& error)
+{
+    const CallbackScope scope(*this);
+    const auto record = std::make_shared<std::map<std::string, std::string>>();
+    const auto logical = "object-behavior:" + podId;
+    if (!runtime.loadSource(runtimeKey(logical), BehaviorRequest(podId, source, readModule, record), error)) return false;
+    moduleBuilds_[logical] = ModuleBuild{ source, *record };
+    return true;
+}
+
+bool EngineFrustHost::loadGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule, std::string& error)
+{
+    const CallbackScope scope(*this);
+    const auto record = std::make_shared<std::map<std::string, std::string>>();
+    const auto logical = "game-plugin:" + name;
+    if (!runtime.loadSource(runtimeKey(logical), PluginRequest(name, source, readModule, record), error)) return false;
+    moduleBuilds_[logical] = ModuleBuild{ source, *record };
     gamePlugins_.push_back(name);
     return true;
+}
+
+std::string EngineFrustHost::runtimeKey(const std::string& logical) const
+{
+    const auto found = activeKeys_.find(logical);
+    return found != activeKeys_.end() ? found->second : logical;
+}
+
+EngineFrustHost::PatchOutcome EngineFrustHost::patchModule(const std::string& logical, const std::string& source,
+                                                           ::frust::CompileRequest request,
+                                                           const std::shared_ptr<std::map<std::string, std::string>>& record,
+                                                           std::string& error)
+{
+    const auto found = moduleBuilds_.find(logical);
+    if (found == moduleBuilds_.end()) return PatchOutcome::notLoaded;
+    const auto oldKey = runtimeKey(logical);
+    // Unchanged: the same source, and every sibling module the running build read still reads the same. A module a panic
+    // disabled is rebuilt even from the same source.
+    bool same = found->second.source == source && runtime.isLoaded(oldKey);
+    for (auto sibling = found->second.siblings.begin(); same && sibling != found->second.siblings.end(); ++sibling) {
+        std::string now;
+        same = request.siblingFiles && request.siblingFiles(sibling->first, now) && now == sibling->second;
+    }
+    if (same) return PatchOutcome::unchanged;
+
+    // The new build loads beside the old one; only when it compiled and loaded does it replace it.
+    record->clear();
+    const auto newKey = logical + "#" + std::to_string(++patchGeneration_);
+    if (!runtime.loadSource(newKey, request, error)) return PatchOutcome::failed;
+    unloadModule(oldKey);
+    activeKeys_[logical] = newKey;
+    found->second = ModuleBuild{ source, *record };
+    ++patchCount_;
+    return PatchOutcome::patched;
+}
+
+EngineFrustHost::PatchOutcome EngineFrustHost::patchObjectBehaviorSource(const std::string& podId, const std::string& source,
+                                                                         const ReadModule& readModule, std::int64_t tick,
+                                                                         std::string& error)
+{
+    const CallbackScope scope(*this);
+    const auto record = std::make_shared<std::map<std::string, std::string>>();
+    const auto outcome = patchModule("object-behavior:" + podId, source, BehaviorRequest(podId, source, readModule, record), record, error);
+    if (outcome != PatchOutcome::patched) return outcome;
+    const auto key = behaviorKey(podId);
+    const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, "on_reload"));
+    if (hook == nullptr) return outcome;
+    for (const auto& [entityId, pod] : attachedObjectBehaviors()) {
+        if (pod != podId || !runtime.isLoaded(key)) continue;
+        CallbackScope objectScope(*this, entityId);
+        objectScope.module = key;
+        if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)hook(tick); })) disableFaultedModule(key, *fault);
+    }
+    return outcome;
+}
+
+EngineFrustHost::PatchOutcome EngineFrustHost::patchGamePlugin(const std::string& name, const std::string& source,
+                                                               const ReadModule& readModule, std::int64_t tick, std::string& error)
+{
+    const CallbackScope scope(*this);
+    const auto record = std::make_shared<std::map<std::string, std::string>>();
+    const auto outcome = patchModule("game-plugin:" + name, source, PluginRequest(name, source, readModule, record), record, error);
+    if (outcome != PatchOutcome::patched) return outcome;
+    const auto key = runtimeKey("game-plugin:" + name);
+    if (const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, "on_reload"))) {
+        CallbackScope pluginScope(*this);
+        pluginScope.module = key;
+        if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)hook(tick); })) disableFaultedModule(key, *fault);
+    }
+    return outcome;
+}
+
+void EngineFrustHost::unloadGamePlugin(const std::string& name)
+{
+    const CallbackScope scope(*this);
+    const auto logical = "game-plugin:" + name;
+    unloadModule(runtimeKey(logical));
+    activeKeys_.erase(logical);
+    moduleBuilds_.erase(logical);
+    gamePlugins_.erase(std::remove(gamePlugins_.begin(), gamePlugins_.end(), name), gamePlugins_.end());
 }
 
 void EngineFrustHost::callPluginHook(const char* hook, std::int64_t recipient, std::int64_t tick)
 {
     for (const auto& name : gamePlugins_) {
-        const auto key = "game-plugin:" + name;
+        const auto key = runtimeKey("game-plugin:" + name);
         const auto fn = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, hook));
         if (fn == nullptr) continue;
         CallbackScope scope(*this, recipient);
@@ -807,6 +918,8 @@ void EngineFrustHost::unloadObjectBehaviors()
             unloadModule(key);
     }
     gamePlugins_.clear();
+    activeKeys_.clear();
+    moduleBuilds_.clear();
 }
 
 std::vector<std::string> EngineFrustHost::behaviorIds() const
@@ -2795,9 +2908,9 @@ const char* EngineFrustHost::activeSceneId()
     return value.c_str();
 }
 
-std::string EngineFrustHost::behaviorKey(const std::string& podId)
+std::string EngineFrustHost::behaviorKey(const std::string& podId) const
 {
-    return "object-behavior:" + podId;
+    return runtimeKey("object-behavior:" + podId);
 }
 
 bool EngineFrustHost::isBehaviorPaused(std::int64_t entityId) const

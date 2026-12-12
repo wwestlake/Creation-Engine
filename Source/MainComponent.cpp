@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "DeveloperApi/ProjectFileCommands.h"
 #include "Content/ContentLayers.h"
 #include "GameUi/GameUiDesigner.h"
 #include "VR/PresentationConfig.h"
@@ -108,6 +109,27 @@ private:
 };
 
 }
+
+class MainComponent::EditInputWatcher final : public juce::MouseListener, public juce::FocusChangeListener
+{
+public:
+    explicit EditInputWatcher(MainComponent& owner) : owner_(owner)
+    {
+        juce::Desktop::getInstance().addGlobalMouseListener(this);
+        juce::Desktop::getInstance().addFocusChangeListener(this);
+    }
+    ~EditInputWatcher() override
+    {
+        juce::Desktop::getInstance().removeFocusChangeListener(this);
+        juce::Desktop::getInstance().removeGlobalMouseListener(this);
+    }
+    void mouseUp(const juce::MouseEvent&) override { owner_.ScheduleSceneCheckpoint(150); }
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override { owner_.ScheduleSceneCheckpoint(400); }
+    void globalFocusChanged(juce::Component*) override { owner_.ScheduleSceneCheckpoint(0); }
+
+private:
+    MainComponent& owner_;
+};
 
 MainComponent::MainComponent()
     : MainComponent(StartupProgressCallback{})
@@ -407,6 +429,7 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
     SetPlaying(false);
 
     setSize(1400, 900);
+    editInputWatcher_ = std::make_unique<EditInputWatcher>(*this);
     startTimerHz(30);
     textureBuilder_ = std::make_unique<ce::assets::GpuTextureBuilder>([this] { return &projectSession_; });
 
@@ -427,6 +450,7 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
 }
 
 MainComponent::~MainComponent() {
+    editInputWatcher_.reset();
     removeKeyListener(commandManager_.getKeyMappings());
     stopTimer();
     developerFixtureClientApi_.reset();
@@ -503,12 +527,12 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
     }
     if (commandID == kUndoInteractionCommand)
     {
-        result.setInfo("Undo", "Undo the last scene interaction", "Edit", {});
+        result.setInfo("Undo", "Undo the last scene or graph edit", "Edit", {});
         result.addDefaultKeypress('Z', juce::ModifierKeys::ctrlModifier);
     }
     if (commandID == kRedoInteractionCommand)
     {
-        result.setInfo("Redo", "Redo the last scene interaction", "Edit", {});
+        result.setInfo("Redo", "Redo the last undone scene or graph edit", "Edit", {});
         result.addDefaultKeypress('Y', juce::ModifierKeys::ctrlModifier);
     }
     if (commandID == kNewGameCommand)
@@ -538,8 +562,14 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         openGameClient();
         return true;
     }
-    if (info.commandID == kUndoInteractionCommand) return interactions_.undo();
-    if (info.commandID == kRedoInteractionCommand) return interactions_.redo();
+    if (info.commandID == kUndoInteractionCommand) {
+        if (auto* graph = FocusedGraphPanel()) return graph->UndoGraphEdit();
+        return UndoSceneEdit();
+    }
+    if (info.commandID == kRedoInteractionCommand) {
+        if (auto* graph = FocusedGraphPanel()) return graph->RedoGraphEdit();
+        return RedoSceneEdit();
+    }
     if (info.commandID == kNewGameCommand) { createGame(); return true; }
     if (info.commandID == kNewSceneCommand) { createScene(); return true; }
     if (info.commandID == kSaveCommand) { saveSessionToDisk(true); return true; }
@@ -892,6 +922,8 @@ void MainComponent::OpenPodEditor(const juce::String& podName) {
         // the node inspector itself, PodInfoPanel does.
         entry.editor->onOpenPodChanged = [info = entry.info.get()](const juce::String& name) { info->SetOpenPod(name); };
         entry.editor->onSelectedNodeChanged = [info = entry.info.get()](ce::node_system::NodeId id) { info->SetSelectedNode(id); };
+        entry.editor->onSaved = [this](const juce::String&) { RequestLivePatch(); };
+        entry.info->onGraphValueChanged = [editor = entry.editor.get()] { editor->NoteGraphEdited(); };
         entry.editor->OpenPod(podName);
 
         auto* editorPanel = dockManager_->registerPanel(editorId, podName, std::make_unique<NonOwningPanelHost>(*entry.editor),
@@ -1226,6 +1258,23 @@ void MainComponent::RefreshGameData()
         previous = std::move(gameData_);
         projectFiles_ = (projectSession_.isValid() && activeGame_.id.isNotEmpty())
             ? ce::runtime::MakeProjectCodeFiles(projectSession_, activeGame_.codeRoot()) : nullptr;
+        // A code file written or removed while the game runs is patched into it (docs/LIVE_PATCHING.md).
+        if (projectFiles_) {
+            const auto safe = juce::Component::SafePointer<MainComponent>(this);
+            const auto patchLater = [safe] {
+                juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->RequestLivePatch(); });
+            };
+            projectFiles_->write = [write = projectFiles_->write, patchLater](const std::string& path, const std::string& text, std::string& error) {
+                const bool written = write(path, text, error);
+                if (written) patchLater();
+                return written;
+            };
+            projectFiles_->remove = [remove = projectFiles_->remove, patchLater](const std::string& path) {
+                const bool removed = remove(path);
+                if (removed) patchLater();
+                return removed;
+            };
+        }
     }
     if (previous) previous->Close();   // flushes unsaved edits to the project first
     {
@@ -1384,8 +1433,92 @@ ce::developer::RuntimeOperations MainComponent::RuntimeOperations()
         [this](const ce::developer::Value& arguments) {
             if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
             return gameClients_.back()->Content().CaptureAudio(static_cast<double>(Get(arguments, "seconds")));
-        }
+        },
+        [this] { return PatchRunningGame(); }
     };
+}
+
+ce::developer::Value MainComponent::PatchRunningGame()
+{
+    using namespace ce::developer;
+    livePatchQueued_ = false;
+    auto result = Object({{"editor", runtimeWorldRunner_.IsPlaying() ? runtimeWorldRunner_.Patch().Describe() : juce::var()}});
+    juce::Array<juce::var> clients;
+    for (auto& client : gameClients_)
+        if (client->isVisible()) clients.add(client->Content().Patch());
+    Put(result, "clients", clients);
+    return result;
+}
+
+void MainComponent::RequestLivePatch()
+{
+    if (livePatchQueued_) return;
+    livePatchQueued_ = true;
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)] {
+        if (safe != nullptr && safe->livePatchQueued_) (void)safe->PatchRunningGame();
+    });
+}
+
+void MainComponent::ScheduleSceneCheckpoint(int delayMs)
+{
+    const auto due = juce::Time::getMillisecondCounterHiRes() + delayMs;
+    if (sceneCheckpointDueMs_ <= 0.0 || due < sceneCheckpointDueMs_ || delayMs > 0) sceneCheckpointDueMs_ = due;
+}
+
+void MainComponent::CheckpointScene(const juce::String& label)
+{
+    sceneCheckpointDueMs_ = 0.0;
+    if (RuntimePhase() != ce::developer::Phase::stopped || isPlaying_ || !projectSession_.isValid() || activeScene_.id.isEmpty()) return;
+    (void)sceneHistory_.Checkpoint(label);
+}
+
+bool MainComponent::UndoSceneEdit()
+{
+    if (RuntimePhase() != ce::developer::Phase::stopped || isPlaying_) return false;
+    CheckpointScene("Edit");   // an edit not yet recorded becomes its own step first
+    entt::entity touched = entt::null;
+    if (!sceneHistory_.Undo(touched)) return false;
+    interactions_.noteRestored(touched);
+    if (projectSession_.isValid()) viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
+    sceneGraphPanel_.Refresh();
+    propertiesPanel_.Refresh();
+    viewport_.RefreshDesktopGizmo();
+    viewport_.MarkFrameSnapshotDirty();
+    headerBar_.setStatusText("Undo" + (sceneHistory_.RedoLabel().isEmpty() ? juce::String() : ": " + sceneHistory_.RedoLabel()));
+    return true;
+}
+
+bool MainComponent::RedoSceneEdit()
+{
+    if (RuntimePhase() != ce::developer::Phase::stopped || isPlaying_) return false;
+    CheckpointScene("Edit");   // a new edit since the undo ends the redo history
+    entt::entity touched = entt::null;
+    if (!sceneHistory_.Redo(touched)) return false;
+    interactions_.noteRestored(touched);
+    if (projectSession_.isValid()) viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
+    sceneGraphPanel_.Refresh();
+    propertiesPanel_.Refresh();
+    viewport_.RefreshDesktopGizmo();
+    viewport_.MarkFrameSnapshotDirty();
+    headerBar_.setStatusText("Redo" + (sceneHistory_.UndoLabel().isEmpty() ? juce::String() : ": " + sceneHistory_.UndoLabel()));
+    return true;
+}
+
+ce::interaction::GraphUndoTarget* MainComponent::FocusedGraphPanel() const
+{
+    for (auto* component = juce::Component::getCurrentlyFocusedComponent(); component != nullptr; component = component->getParentComponent())
+        if (auto* target = dynamic_cast<ce::interaction::GraphUndoTarget*>(component)) return target;
+    return nullptr;
+}
+
+ce::interaction::GraphUndoTarget* MainComponent::GraphPanel(const juce::String& panel, const juce::String& pod)
+{
+    if (panel == "material") return &materialsPanel_;
+    if (pod.isNotEmpty()) {
+        const auto found = openPodEditors_.find(pod);
+        return found != openPodEditors_.end() ? found->second.editor.get() : nullptr;
+    }
+    return openPodEditors_.empty() ? nullptr : openPodEditors_.rbegin()->second.editor.get();
 }
 
 void MainComponent::SetPlaybackStatus(const juce::String& text)
@@ -1411,6 +1544,8 @@ bool MainComponent::StopRuntime()
     frustHost_.prepareLevel(static_cast<std::int64_t>(world_.CurrentTick()));
     sceneGraphPanel_.Refresh();
     propertiesPanel_.Refresh();
+    // The authored scene is back as it was before Play: the history continues from it.
+    sceneHistory_.Rebase();
     SetPlaybackStatus("Stopped");
     return true;
 }
@@ -1422,6 +1557,8 @@ void MainComponent::SetPlaying(bool playing) {
 
     if (playing) {
         const bool newSession = !playModeSceneSnapshot_.isValid();
+        // Edits made just before Play are recorded before the world becomes the running game.
+        if (newSession && projectSession_.isValid() && activeScene_.id.isNotEmpty()) (void)sceneHistory_.Checkpoint("Edit");
         juce::String error;
         bool ready = false;
         if (newSession) {
@@ -1519,6 +1656,21 @@ void MainComponent::timerCallback() {
         propertiesPanel_.Refresh();
         viewport_.RefreshDesktopGizmo();
         viewport_.MarkFrameSnapshotDirty();
+    }
+    // Scene undo checkpoints (docs/EDITOR_UNDO.md): a gizmo drag that ended (mouse or VR controller), a release or focus change
+    // somewhere in the editor (EditInputWatcher), and once a second while a text field is being typed into.
+    if (interactions_.takeEditFinished()) ScheduleSceneCheckpoint(0);
+    {
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        if (sceneCheckpointDueMs_ > 0.0 && now >= sceneCheckpointDueMs_ && !juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+            CheckpointScene("Edit");
+        if (now - lastTypingCheckpointMs_ >= 1000.0) {
+            lastTypingCheckpointMs_ = now;
+            if (dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr) {
+                if (auto* graph = FocusedGraphPanel()) (void)graph;   // graph panels record their own edits
+                else CheckpointScene("Edit");
+            }
+        }
     }
     if (developerFixtureClientApi_)
         developerFixtureClientApi_->PumpOwner();
@@ -1843,6 +1995,7 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
         activeScene_ = {};
         interactions_.select(entt::null);
         propertiesPanel_.SetSelectedEntity(entt::null);
+        sceneHistory_.Reset();
         sceneGraphPanel_.Refresh();
         headerBar_.setProjectLabel("Project: " + projectSession_.getManifest().projectName + " | " + activeGame_.name);
         saveAppSettings();
@@ -1858,6 +2011,7 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
     frustHost_.prepareLevel(static_cast<std::int64_t>(world_.CurrentTick()));
     interactions_.select(entt::null);
     propertiesPanel_.SetSelectedEntity(entt::null);
+    sceneHistory_.Reset();
     sceneGraphPanel_.Refresh();
     propertiesPanel_.Refresh();
     headerBar_.setProjectLabel("Project: " + projectSession_.getManifest().projectName + " | " + activeGame_.name + " / " + activeScene_.name);

@@ -12,6 +12,8 @@
 #include "node_system/graph.h"
 #include "node_system/type_registry.h"
 
+#include "Interaction/GraphHistory.h"
+
 namespace ce { class ViewportComponent; }
 
 namespace ce::views
@@ -47,7 +49,7 @@ namespace ce::views
 // the viewport's catalog as the named material. "Open" reloads any saved material graph, so a graph survives closing the
 // editor. Textures are chosen from the project's own texture assets and referenced as `asset:<id>`; the panel never opens a
 // file dialog and a file path in a texture slot is reported, not loaded. See docs/MATERIAL_GRAPH_ASSETS.md.
-class MaterialGraphPanel final : public juce::Component, public juce::DragAndDropContainer
+class MaterialGraphPanel final : public juce::Component, public juce::DragAndDropContainer, public interaction::GraphUndoTarget
 {
 public:
     // What the panel needs from the editor: the open project (null or invalid when none) and the active game's asset root,
@@ -66,8 +68,17 @@ public:
 
     void resized() override;
     void paint(juce::Graphics& g) override;
+    void mouseUp(const juce::MouseEvent& event) override;
+
+    // Undo/redo of graph edits (Interaction/GraphHistory): wiring, nodes added, removed or moved, inspector values.
+    bool UndoGraphEdit() override;
+    bool RedoGraphEdit() override;
+    juce::var DescribeGraph() const override;
+    bool ReplaceGraph(const std::string& frgraph, juce::String& error) override;
 
 private:
+    void graphEdited();
+    void graphRestored(const juce::String& what);
     void buildDefaultGraph();
     void compileAndSave();
     void assignToMesh();
@@ -89,6 +100,7 @@ private:
     juce::TextButton useTextureButton_ { "Use texture" };
     node_system::NodeTypeRegistry registry_;
     node_system::Graph graph_ { "Material", node_system::GraphTarget::Material };
+    interaction::GraphHistory history_;
 
     juce::Label title_ { {}, "Materials" };
     juce::Label hint_ { {}, "Drag nodes from the palette, wire them to Material Output, then compile." };

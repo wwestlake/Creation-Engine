@@ -135,7 +135,12 @@ PodEditorPanel::PodEditorPanel(frust::EngineFrustHost& frustHost, frust::PodCata
     graphView_.onSelectionChanged = [this](node_system::NodeId id) {
         if (onSelectedNodeChanged) onSelectedNodeChanged(id);
     };
-    graphView_.onGraphChanged = [this] { status_.setText("Graph edited", juce::dontSendNotification); };
+    graphView_.onGraphChanged = [this] {
+        status_.setText("Graph edited", juce::dontSendNotification);
+        NoteGraphEdited();
+    };
+    // A node moved by dragging changes no wiring, so the drag's end is checked too.
+    graphView_.addMouseListener(this, true);
     addChildComponent(palette_);
     addChildComponent(graphView_);
 
@@ -150,6 +155,65 @@ PodEditorPanel::PodEditorPanel(frust::EngineFrustHost& frustHost, frust::PodCata
     addChildComponent(snippetCombo_);
     insertSnippetButton_.onClick = [this] { InsertSnippet(); };
     addChildComponent(insertSnippetButton_);
+}
+
+void PodEditorPanel::NoteGraphEdited()
+{
+    if (graphView_.isVisible()) (void)history_.Checkpoint(graph_);
+}
+
+void PodEditorPanel::mouseUp(const juce::MouseEvent&) { NoteGraphEdited(); }
+
+bool PodEditorPanel::SetSourceText(const juce::String& text)
+{
+    if (sourceEditor_ == nullptr || !sourceEditor_->isVisible()) return false;
+    sourceCodeDocument_.replaceAllContent(text);
+    return true;
+}
+
+void PodEditorPanel::graphRestored(const juce::String& what)
+{
+    graphView_.GraphReplaced();
+    if (onSelectedNodeChanged) onSelectedNodeChanged(0);
+    status_.setText(what, juce::dontSendNotification);
+}
+
+bool PodEditorPanel::UndoGraphEdit()
+{
+    if (!graphView_.isVisible() || !history_.Undo(graph_)) return false;
+    graphRestored("Undo");
+    return true;
+}
+
+bool PodEditorPanel::RedoGraphEdit()
+{
+    if (!graphView_.isVisible() || !history_.Redo(graph_)) return false;
+    graphRestored("Redo");
+    return true;
+}
+
+juce::var PodEditorPanel::DescribeGraph() const
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("panel", "behavior");
+    object->setProperty("name", openName_);
+    object->setProperty("graph", juce::String(node_system::SerializeGraph(graph_)));
+    object->setProperty("history", history_.Describe());
+    return juce::var(object);
+}
+
+bool PodEditorPanel::ReplaceGraph(const std::string& frgraph, juce::String& error)
+{
+    if (!graphView_.isVisible()) { error = "The open Pod is not a graph Pod."; return false; }
+    std::string message;
+    auto replaced = node_system::DeserializeGraph(frgraph, message);
+    if (!replaced) { error = juce::String(message); return false; }
+    const auto target = graph_.Target();
+    graph_ = std::move(*replaced);
+    graph_.SetTarget(target);
+    graphRestored("Graph replaced");
+    NoteGraphEdited();
+    return true;
 }
 
 void PodEditorPanel::OpenPod(const juce::String& name) {
@@ -180,6 +244,7 @@ void PodEditorPanel::OpenPod(const juce::String& name) {
         }
         graph_ = std::move(*copy);
         graphView_.GraphReplaced();
+        history_.Reset(graph_);
         status_.setText(juce::String(static_cast<int>(registry_.Types().size())) + " FRust nodes available", juce::dontSendNotification);
     }
 
@@ -224,6 +289,7 @@ void PodEditorPanel::SaveContent() {
     }
     status_.setText("Saved \"" + openName_ + "\"", juce::dontSendNotification);
     status_.setColour(juce::Label::textColourId, juce::Colour(0xff67e8a5));
+    if (onSaved) onSaved(openName_);
 }
 
 void PodEditorPanel::CompileAndLoad() {

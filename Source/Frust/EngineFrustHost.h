@@ -71,6 +71,21 @@ public:
     // simulation tick, and its own lifecycle hooks. Plugins load in the order given and unload with the behaviors.
     bool loadGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule, std::string& error);
     [[nodiscard]] const std::vector<std::string>& gamePlugins() const noexcept { return gamePlugins_; }
+    // Live patching (docs/LIVE_PATCHING.md). A loaded behavior or game plugin is replaced by a new build of its source while
+    // the world runs: the new build is compiled and loaded beside the old one first, so a source that does not compile leaves
+    // the running module untouched (failed, with the compiler's message). Only then is the old build unloaded (its on_unload
+    // runs, its game jobs are released) and the new one takes its place in every hook. Entity state (components, ObjectState)
+    // is the world's and carries over; the module's own globals start fresh, and an optional on_reload(tick) hook (per object
+    // for a behavior, once for a plugin) lets the new build rebuild them. Lifecycle hooks already run (on_spawn, on_begin_play)
+    // are not run again. unchanged: the source and every sibling module it reads are the same as the running build's.
+    enum class PatchOutcome { unchanged, patched, failed, notLoaded };
+    PatchOutcome patchObjectBehaviorSource(const std::string& podId, const std::string& source, const ReadModule& readModule,
+                                           std::int64_t tick, std::string& error);
+    PatchOutcome patchGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule,
+                                 std::int64_t tick, std::string& error);
+    // A game plugin taken out of the running game (a patch that no longer lists it).
+    void unloadGamePlugin(const std::string& name);
+    [[nodiscard]] std::uint64_t patchCount() const noexcept { return patchCount_; }
     std::int64_t dispatch(EngineFrustEvent event, std::int64_t argument = 0);
     void prepareLevel(std::int64_t tick);
     void releaseLevel(std::int64_t tick);
@@ -613,7 +628,17 @@ private:
     static bool jointAtGoal(std::int64_t a, std::int64_t id, double tolerance);
     static double jointPosition(std::int64_t a, std::int64_t id);
     static bool jointLive(std::int64_t a, std::int64_t id);
-    [[nodiscard]] static std::string behaviorKey(const std::string& podId);
+    // The runtime key a module's current build is loaded under: its logical key ("object-behavior:<pod>", "game-plugin:<name>")
+    // until a live patch loads a new build as "<logical>#<generation>".
+    [[nodiscard]] std::string runtimeKey(const std::string& logical) const;
+    [[nodiscard]] std::string behaviorKey(const std::string& podId) const;
+    // What a module was built from: its source, and every sibling module the compiler read for it, as read.
+    struct ModuleBuild {
+        std::string source;
+        std::map<std::string, std::string> siblings;
+    };
+    PatchOutcome patchModule(const std::string& logical, const std::string& source, ::frust::CompileRequest request,
+                             const std::shared_ptr<std::map<std::string, std::string>>& record, std::string& error);
     [[nodiscard]] bool isBehaviorPaused(std::int64_t entityId) const;
     [[nodiscard]] std::vector<std::pair<std::int64_t, std::string>> attachedObjectBehaviors() const;
     void ensureObjectLifecycle(std::int64_t entityId, const std::string& podId, std::int64_t tick);
@@ -633,6 +658,10 @@ private:
 
     engine::World& world;
     creation::frust::PluginRuntime runtime { "creation-engine" };
+    std::map<std::string, std::string> activeKeys_;    // logical key -> runtime key, for patched modules only
+    std::map<std::string, ModuleBuild> moduleBuilds_;  // logical key -> what its running build was compiled from
+    std::uint64_t patchGeneration_ = 0;
+    std::uint64_t patchCount_ = 0;
     node_system::NodeLibraryRegistry nodeLibraries_;
     bool playActive = false;
     std::function<void(const std::string&)> sceneTransitionRequestHandler;
