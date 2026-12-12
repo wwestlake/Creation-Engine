@@ -180,6 +180,11 @@ public:
         std::function<std::int64_t(const std::string&)> entity;        // a player's body, or -1
         std::function<bool(const std::string&)> online;
         std::function<bool(const std::string&, double, double, double)> place; // stand a player's body at these feet, if clear
+        // Implausible-behaviour hook: raise an incident (kind, weight 0..1000, detail) against a player, read a player's
+        // suspicion score, and remove a remote player with a reason. The session owns scoring, decay and removal.
+        std::function<bool(const std::string&, const std::string&, std::int64_t, const std::string&)> flag;
+        std::function<std::int64_t(const std::string&)> suspicion;
+        std::function<bool(const std::string&, const std::string&)> remove;
     };
     void setPlayerBindings(PlayerBindings bindings) { players_ = std::move(bindings); }
     void setObjectBindings(ObjectBindings bindings) { objects_ = std::move(bindings); }
@@ -578,6 +583,9 @@ private:
     static std::int64_t playerEntity(const char* player);
     static bool playerOnline(const char* player);
     static bool playerPlace(const char* player, double x, double y, double z);
+    static bool playerFlag(const char* player, const char* kind, std::int64_t weight, const char* detail);
+    static std::int64_t playerSuspicion(const char* player);
+    static bool playerRemove(const char* player, const char* reason);
     // Act as this player ("" for the world) for the rest of the request: keyed and integer state then reads and writes theirs.
     static bool scopePlayer(const char* player);
     // Lists entities: writes up to `capacity` handles starting at `offset` and returns how many entities exist in all.

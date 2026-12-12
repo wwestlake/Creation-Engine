@@ -411,6 +411,11 @@ target_compile_definitions(CreationEngineContentLayersSmoke PRIVATE JUCE_USE_CUR
 target_link_libraries(CreationEngineContentLayersSmoke PRIVATE engine_deployment_common engine_core creation_suite_asset_system
     juce::juce_core juce::juce_cryptography ZLIB::ZLIB)
 add_test(NAME creation_engine_content_layers COMMAND CreationEngineContentLayersSmoke)
+add_executable(CreationEngineIntegritySmoke tests/IntegritySmoke.cpp Source/Gameplay/Integrity.cpp)
+target_include_directories(CreationEngineIntegritySmoke PRIVATE Source)
+target_compile_definitions(CreationEngineIntegritySmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineIntegritySmoke PRIVATE juce::juce_core ZLIB::ZLIB)
+add_test(NAME creation_engine_integrity COMMAND CreationEngineIntegritySmoke)
 add_executable(CreationEngineVrGameplaySmoke tests/VrGameplaySmoke.cpp)
 target_link_libraries(CreationEngineVrGameplaySmoke PRIVATE engine_core)
 add_test(NAME creation_engine_vr_gameplay_smoke COMMAND CreationEngineVrGameplaySmoke)
@@ -1153,6 +1158,7 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayStore.cpp
     Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
+    Source/Gameplay/Integrity.cpp
     Source/Water/WaterScene.cpp
     Source/Environment/EnvironmentVolumes.cpp
     Source/Environment/EnvironmentScene.cpp

@@ -73,7 +73,19 @@ void GameplayClient::Disconnect()
 void GameplayClient::Pump()
 {
     if (!transport_) return;
-    transport_->Pump([this](const auto& event) { Event(event); });
+    if (settings_.simulatedLatencyMs <= 0) transport_->Pump([this](const auto& event) { Event(event); });
+    else {
+        const auto due = Clock::now() + std::chrono::milliseconds(settings_.simulatedLatencyMs);
+        // The transport's bytes are only valid during its callback: a held message keeps its own copy.
+        transport_->Pump([&](const auto& event) {
+            if (delayed_.size() < 4096) delayed_.push_back({due, event.kind, event.connection, event.lane, std::string(event.bytes)});
+        });
+        while (!delayed_.empty() && delayed_.front().due <= Clock::now()) {
+            const auto held = std::move(delayed_.front());
+            delayed_.pop_front();
+            Event(Transport::Event{held.kind, held.connection, held.lane, held.bytes});
+        }
+    }
     const auto now = Clock::now();
     if (now >= connectDeadline_ && (state_ == State::connecting || state_ == State::synchronizing))
         Reject("The server did not complete admission and synchronization.");
@@ -133,6 +145,11 @@ void GameplayClient::Receive(Lane lane, const Message& message)
                 Reject("The server confirmed an unexpected identity.");
                 return;
             }
+            // The server names how fast its players walk, which is what the client needs to predict its own movement.
+            const auto speed = Number(Get(message, "speed"), 1000.0);
+            speed_ = speed && *speed > 0.0 ? static_cast<float>(*speed) : 0.0f;
+            const auto step = Number(Get(message, "step"), 1.0);
+            step_ = step && *step > 0.0 ? static_cast<float>(*step) : 0.0f;
             state_ = State::synchronizing;
             return;
         }
@@ -196,8 +213,12 @@ void GameplayClient::Receive(Lane lane, const Message& message)
 
 bool GameplayClient::Synchronize(const Message& message, std::size_t limit)
 {
-    if (!ExactFields(message, {"type", "base", "tick", "scene", "entity", "origin", "document", "poses", "application"}))
+    // A conventional keyframe also carries `ack` (the newest input applied); a spatial synchronization does not.
+    const bool acknowledges = ExactFields(message, {"type", "base", "tick", "scene", "entity", "origin", "document", "poses", "application", "ack"});
+    if (!acknowledges && !ExactFields(message, {"type", "base", "tick", "scene", "entity", "origin", "document", "poses", "application"}))
         return false;
+    const auto acknowledged = acknowledges ? Integer(Get(message, "ack"), 0, maximumValue) : std::optional<std::int64_t>(0);
+    if (!acknowledged) return false;
     engine::DVec3 origin;
     if (!DecodeOrigin(Get(message, "origin"), origin)) return false;
     const auto base = Integer(Get(message, "base"), 1, maximumValue);
@@ -225,12 +246,18 @@ bool GameplayClient::Synchronize(const Message& message, std::size_t limit)
     poses_ = std::move(observed);
     lastFrame_ = Clock::now();
     state_ = State::active;
+    if (*acknowledged > prediction_.acknowledged) prediction_.acknowledged = *acknowledged;
+    while (!sentInputs_.empty() && sentInputs_.front().sequence < prediction_.acknowledged) sentInputs_.pop_front();
+    if (entity_.isEmpty() || *entity != entity_) shown_.reset();
+    Correct();
     return true;
 }
 
 bool GameplayClient::Update(const Message& message)
 {
-    if (!ExactFields(message, {"type", "base", "tick", "poses", "application"})) return false;
+    if (!ExactFields(message, {"type", "base", "tick", "poses", "application", "ack"})) return false;
+    const auto acknowledged = Integer(Get(message, "ack"), 0, maximumValue);
+    if (!acknowledged) return false;
     const auto base = Integer(Get(message, "base"), 1, maximumValue);
     const auto tick = Integer(Get(message, "tick"), 0, maximumValue);
     if (!base || !tick) return false;
@@ -248,7 +275,84 @@ bool GameplayClient::Update(const Message& message)
     poses_ = std::move(latest);
     tick_ = *tick;
     lastFrame_ = Clock::now();
+    if (*acknowledged > prediction_.acknowledged) prediction_.acknowledged = *acknowledged;
+    while (!sentInputs_.empty() && sentInputs_.front().sequence < prediction_.acknowledged) sentInputs_.pop_front();
+    if (step_ > 0.0f) {
+        if (paceTick_ < 0 || *tick < paceTick_) { paceTick_ = *tick; paceAt_ = lastFrame_; }
+        const auto wall = std::chrono::duration<float>(lastFrame_ - paceAt_).count();
+        if (wall >= 0.5f) {
+            const auto measured = std::clamp(static_cast<float>(*tick - paceTick_) * step_ / wall, 0.0f, 1.25f);
+            pace_ += 0.5f * (measured - pace_);
+            prediction_.pace = pace_;
+            paceTick_ = *tick;
+            paceAt_ = lastFrame_;
+        }
+    }
+    Correct();
     return true;
+}
+
+std::optional<engine::Vec3> GameplayClient::Predict(Clock::time_point now) const
+{
+    const auto own = poses_.find(entity_);
+    if (own == poses_.end()) return std::nullopt;
+    auto position = own->second.position;
+    // Inputs the server has not applied yet, each held from when it was sent until the next one (or now), at the server's
+    // speed, normalised the way the server normalises them.
+    for (std::size_t i = 0; i < sentInputs_.size(); ++i) {
+        const auto& sent = sentInputs_[i];
+        if (sent.sequence <= prediction_.acknowledged) continue;
+        const auto until = i + 1 < sentInputs_.size() ? sentInputs_[i + 1].at : now;
+        const auto held = std::chrono::duration<float>(until - sent.at).count();
+        if (held <= 0.0f) continue;
+        const float length = std::max(1000.0f, std::hypot(static_cast<float>(sent.input.x), static_cast<float>(sent.input.z)));
+        position.x += speed_ * pace_ * static_cast<float>(sent.input.x) / length * held;
+        position.z += speed_ * pace_ * static_cast<float>(sent.input.z) / length * held;
+    }
+    return position;
+}
+
+void GameplayClient::Correct()
+{
+    if (!Predicting() || !shown_) return;
+    const auto now = Clock::now();
+    // Measured where the new authoritative pose puts the player at the moment the shown pose was drawn.
+    const auto predicted = Predict(shownAt_);
+    if (!predicted) return;
+    // What was on screen minus where the new authoritative pose puts the player: blended away over a few frames, unless it is
+    // so large (a teleport, a respawn) that blending would look worse than a cut.
+    const engine::Vec3 error{shown_->x - predicted->x, shown_->y - predicted->y, shown_->z - predicted->z};
+    const double size = std::sqrt(static_cast<double>(error.x * error.x + error.y * error.y + error.z * error.z));
+    ++prediction_.corrections;
+    prediction_.lastCorrection = size;
+    prediction_.maxCorrection = std::max(prediction_.maxCorrection, size);
+    prediction_.totalCorrection += size;
+    if (size > 3.0) { ++prediction_.snaps; correction_ = {}; shown_.reset(); }
+    else correction_ = error;
+    correctionAt_ = now;
+}
+
+Poses GameplayClient::PredictedPoses()
+{
+    auto poses = InterpolatedPoses();
+    prediction_.unacknowledged = static_cast<std::size_t>(std::count_if(sentInputs_.begin(), sentInputs_.end(),
+        [&](const auto& sent) { return sent.sequence > prediction_.acknowledged; }));
+    const auto own = poses.find(entity_);
+    if (!Predicting() || own == poses.end()) { shown_.reset(); return poses; }
+    const auto now = Clock::now();
+    const auto predicted = Predict(now);
+    if (!predicted) return poses;
+    // The correction decays with a 0.1 s time constant: most of an error is gone within a quarter of a second.
+    const auto fade = std::exp(-10.0f * std::chrono::duration<float>(now - correctionAt_).count());
+    engine::Vec3 shown{predicted->x + correction_.x * fade, own->second.position.y, predicted->z + correction_.z * fade};
+    if (shown_) {
+        const double dx = shown.x - shown_->x, dy = shown.y - shown_->y, dz = shown.z - shown_->z;
+        prediction_.maxFrameStep = std::max(prediction_.maxFrameStep, std::sqrt(dx * dx + dy * dy + dz * dz));
+    }
+    shown_ = shown;
+    shownAt_ = now;
+    own->second.position = shown;
+    return poses;
 }
 
 bool GameplayClient::ReadApplication(const Message& value)
@@ -279,7 +383,11 @@ void GameplayClient::RequestSynchronization()
 bool GameplayClient::Submit(Input input)
 {
     if (state_ != State::active || sequence_ >= std::numeric_limits<std::int32_t>::max()) return false;
-    return Send(Lane::state, Object({{"type", "input"}, {"seq", Wire(++sequence_)}, {"x", input.x}, {"z", input.z}, {"jump", input.jump}}));
+    if (!Send(Lane::state, Object({{"type", "input"}, {"seq", Wire(++sequence_)}, {"x", input.x}, {"z", input.z}, {"jump", input.jump}})))
+        return false;
+    sentInputs_.push_back({sequence_, input, Clock::now()});
+    while (sentInputs_.size() > maximumSentInputs) sentInputs_.pop_front();
+    return true;
 }
 
 bool GameplayClient::Request(const juce::String& name, const juce::String& target, const Arguments& arguments)
@@ -371,6 +479,13 @@ Message GameplayClient::Inspect() const
     return Object({{"state", states[static_cast<int>(state_)]}, {"reason", reason_}, {"player", settings_.player},
         {"world", settings_.world}, {"scene", scene_}, {"entity", entity_}, {"base", Wire(baseline_)},
         {"tick", Wire(tick_)}, {"origin", EncodeOrigin(origin_)}, {"poses", EncodePoses(poses_)}, {"application", application_}, {"resultSeq", Wire(resultSequence_)},
-        {"resultOk", requestAccepted_},{"vrResult",vrResult_},{"vrPlayers",ObservedVrPlayers()}, {"eventsReceived", Wire(static_cast<std::int64_t>(eventsReceived_))}, {"eventsDropped", Wire(static_cast<std::int64_t>(eventsDropped_))}, {"spatialParts", lastSpatialParts_}, {"keptCells", lastKeptCells_}, {"surfaces", Message(std::move(surfaces))}});
+        {"resultOk", requestAccepted_},{"vrResult",vrResult_},{"vrPlayers",ObservedVrPlayers()}, {"eventsReceived", Wire(static_cast<std::int64_t>(eventsReceived_))}, {"eventsDropped", Wire(static_cast<std::int64_t>(eventsDropped_))}, {"spatialParts", lastSpatialParts_}, {"keptCells", lastKeptCells_}, {"surfaces", Message(std::move(surfaces))},
+        {"prediction", Object({{"enabled", Predicting()}, {"speed", static_cast<double>(speed_)}, {"pace", prediction_.pace},
+            {"latencyMs", settings_.simulatedLatencyMs}, {"corrections", Wire(static_cast<std::int64_t>(prediction_.corrections))},
+            {"snaps", Wire(static_cast<std::int64_t>(prediction_.snaps))}, {"lastCorrection", prediction_.lastCorrection},
+            {"maxCorrection", prediction_.maxCorrection},
+            {"meanCorrection", prediction_.corrections == 0 ? 0.0 : prediction_.totalCorrection / static_cast<double>(prediction_.corrections)},
+            {"maxFrameStep", prediction_.maxFrameStep}, {"acknowledged", Wire(prediction_.acknowledged)},
+            {"unacknowledged", static_cast<int>(prediction_.unacknowledged)}, {"sentInputs", static_cast<int>(sentInputs_.size())}})}});
 }
 } // namespace ce::gameplay

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameplayStore.h"
+#include "Integrity.h"
 #include "GameplayTransport.h"
 #include "VrProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
@@ -56,6 +57,8 @@ struct SessionPolicy {
     int geometryRequestsPerTick = 8;
     int geometryRetryTicks = 120;
     double geometryHoldRadius = 32.0;
+    // Implausible-behaviour hook (docs/AUTHORITATIVE_GAMEPLAY.md, "Implausible behaviour"): the suspicion score limit and decay.
+    IntegrityPolicy integrity;
 };
 
 struct Input {
@@ -111,7 +114,7 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
-    struct Request { juce::String name, target; std::int64_t sequence; Arguments arguments; };
+    struct Request { juce::String name, target; std::int64_t sequence; Arguments arguments; bool fromClient = false; };
     struct CharacterInput { std::int64_t handle; float x, z, jump; };
     struct Client {
         juce::String challenge;
@@ -151,6 +154,13 @@ private:
     void Event(const Transport::Event& event);
     void Receive(ConnectionId id, Client& client, Lane lane, const Message& message);
     void Deny(ConnectionId id, Client& client, const char* reason);
+    // Records an implausible action of a connected player (an incident with a weight, see Integrity.h). The game hears of it
+    // (on_implausible) during the next tick; a remote player whose score reaches the limit is removed then.
+    void Flag(const Client& client, const char* kind, int weight, const juce::String& detail = {});
+    bool FlagPlayer(const juce::String& player, const juce::String& kind, int weight, const juce::String& detail);
+    bool RemovePlayer(const juce::String& player, const juce::String& reason);
+    void ProcessIntegrity();
+    [[nodiscard]] double Seconds() const;
     // `admitted` runs once the player is in, before on_player_joined: a remote client's welcome goes there, so anything
     // the game sends a joining player (events, impact marks) reaches it after the welcome.
     bool Admit(Client& client, Identity identity, const std::function<void()>& admitted = {});
@@ -162,7 +172,8 @@ private:
     bool ApplyVrRequest(Client&,const VrRequest&,juce::String& target);
     void PublishTracking(ConnectionId,const Poses&);
     void CreateController(Client& client);
-    bool ApplyRequest(const Client& client, const Request& request);
+    // False with `reason` set when the request is refused (out of reach, out of interest, unknown target, not permitted).
+    bool ApplyRequest(const Client& client, const Request& request, const char*& reason);
     void Publish(bool initialOnly = false);
     bool Send(ConnectionId id, Lane lane, const Message& message);
     void DrainSpatialReplication();
@@ -260,6 +271,10 @@ private:
     std::deque<TransientEvent> localEvents_;
     std::int64_t eventSequence_ = 0;
     std::uint64_t eventsSent_ = 0, eventsRefused_ = 0, eventsDropped_ = 0;
+    IntegrityMonitor integrity_;
+    std::map<juce::String, juce::String> removals_;   // player -> reason, carried out by the next ProcessIntegrity
+    bool reportingIncidents_ = false;                 // on_implausible is running: its own flags are recorded, not re-dispatched
+    Clock::time_point epoch_ = Clock::now();
     juce::ValueTree fetchedScene_;
     std::int64_t nextBaseline_ = 1;
     std::uint64_t lastCheckpointTick_ = 0, rejected_ = 0, syncFailures_ = 0, checkpoints_ = 0;

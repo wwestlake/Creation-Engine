@@ -232,6 +232,9 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_player_entity", reinterpret_cast<void*>(&EngineFrustHost::playerEntity));
     runtime.registerHostFunction("engine_player_online", reinterpret_cast<void*>(&EngineFrustHost::playerOnline));
     runtime.registerHostFunction("engine_player_place", reinterpret_cast<void*>(&EngineFrustHost::playerPlace));
+    runtime.registerHostFunction("engine_player_flag", reinterpret_cast<void*>(&EngineFrustHost::playerFlag));
+    runtime.registerHostFunction("engine_player_suspicion", reinterpret_cast<void*>(&EngineFrustHost::playerSuspicion));
+    runtime.registerHostFunction("engine_player_remove", reinterpret_cast<void*>(&EngineFrustHost::playerRemove));
     runtime.registerHostFunction("engine_gameplay_scope_player", reinterpret_cast<void*>(&EngineFrustHost::scopePlayer));
     runtime.registerHostFunction("engine_entity_list", reinterpret_cast<void*>(&EngineFrustHost::entityList));
     runtime.registerHostFunction("engine_entity_set_transform", reinterpret_cast<void*>(&EngineFrustHost::entitySetTransform));
@@ -2402,6 +2405,24 @@ bool EngineFrustHost::playerOnline(const char* player)
 {
     auto* const host = callbackHost();
     return host && player && host->players_.online && host->players_.online(player);
+}
+
+bool EngineFrustHost::playerFlag(const char* player, const char* kind, std::int64_t weight, const char* detail)
+{
+    auto* const host = callbackHost();
+    return host && player && kind && host->players_.flag && host->players_.flag(player, kind, weight, detail ? detail : "");
+}
+
+std::int64_t EngineFrustHost::playerSuspicion(const char* player)
+{
+    auto* const host = callbackHost();
+    return host && player && host->players_.suspicion ? host->players_.suspicion(player) : 0;
+}
+
+bool EngineFrustHost::playerRemove(const char* player, const char* reason)
+{
+    auto* const host = callbackHost();
+    return host && player && host->players_.remove && host->players_.remove(player, reason ? reason : "");
 }
 
 bool EngineFrustHost::playerPlace(const char* player, double x, double y, double z)

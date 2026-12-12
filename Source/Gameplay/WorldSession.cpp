@@ -100,6 +100,9 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
     policy_.capacity = std::clamp(policy_.capacity, 1, maximumConnections);
     physics_.SetWaterSource(&water::CollectWaterBodies);
     policy_.maximumRequestBytes = std::min(policy_.maximumRequestBytes, maximumPacketBytes);
+    policy_.integrity.limit = std::max(0.0, policy_.integrity.limit);
+    policy_.integrity.decayPerSecond = std::max(0.0, policy_.integrity.decayPerSecond);
+    integrity_ = IntegrityMonitor(policy_.integrity);
     {
         auto limits = zones_.Limits();
         limits.rebaseZoneZero = true; // every player's zone, including the first, follows them
@@ -189,7 +192,15 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
             }
             return body >= 0 && physics_.TeleportWithClearance(world_, body,
                 {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)});
-        }
+        },
+        [this](const std::string& player, const std::string& kind, std::int64_t weight, const std::string& detail) {
+            return FlagPlayer(juce::String(player), juce::String(kind), static_cast<int>(std::clamp<std::int64_t>(weight, 0, IntegrityMonitor::maximumWeight)),
+                              juce::String::fromUTF8(detail.c_str()));
+        },
+        [this](const std::string& player) -> std::int64_t {
+            return static_cast<std::int64_t>(std::lround(integrity_.Score(juce::String(player), Seconds())));
+        },
+        [this](const std::string& player, const std::string& reason) { return RemovePlayer(juce::String(player), juce::String(reason)); }
     });
     frust_.setKeyedBindings({
         [this](const auto& key, auto kind, auto&& bytes, auto publish) { return WriteKeyed(juce::String(key), kind, std::move(bytes), publish); },
@@ -468,16 +479,18 @@ void WorldSession::Event(const Transport::Event& event)
     // Every message is small except a request, whose typed arguments may use the configured request size.
     constexpr std::size_t ordinaryMessageBytes = 2048;
     if (++client.budget > 100 || event.bytes.size() > std::max(ordinaryMessageBytes, policy_.maximumRequestBytes)) {
+        Flag(client, "message_flood", 25, juce::String(static_cast<int>(event.bytes.size())) + " bytes, message " + juce::String(client.budget) + " this second");
         Deny(event.connection, client, "message_budget");
         return;
     }
     const auto message = Decode(event.bytes);
     if (event.bytes.size() > ordinaryMessageBytes
         && !(message && event.lane == Lane::control && Get(*message, "type") == juce::var("request"))) {
+        Flag(client, "message_oversized", 25, juce::String(static_cast<int>(event.bytes.size())) + " bytes");
         Deny(event.connection, client, "message_budget");
         return;
     }
-    if (!message) { Deny(event.connection, client, "malformed"); return; }
+    if (!message) { Flag(client, "malformed", 25); Deny(event.connection, client, "malformed"); return; }
     Receive(event.connection, client, event.lane, *message);
 }
 
@@ -510,7 +523,8 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
         if (!identity || !Identifier(identity->playerId)) { Deny(id, client, "invalid_identity"); return; }
         const auto welcome = [&] {
             Send(id, Lane::control, Object({{"type", "welcome"}, {"version", protocolVersion},
-                {"player", client.identity.playerId}, {"world", store_.Settings().worldId}}));
+                {"player", client.identity.playerId}, {"world", store_.Settings().worldId},
+                {"speed", static_cast<double>(policy_.movementSpeed)}, {"step", static_cast<double>(runner_.StepSeconds())}}));
         };
         if (!Admit(client, *identity, welcome)) { Deny(id, client, "admission_rejected"); return; }
         return;
@@ -522,7 +536,11 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
         const auto seq = Integer(Get(message, "seq"), 1, maximumSequence);
         const auto x = Integer(Get(message, "x"), -1000, 1000), z = Integer(Get(message, "z"), -1000, 1000);
         const auto jump = Get(message, "jump");
-        if (!seq || !x || !z || !jump.isBool() || !client.identity.mayMove) { ++rejected_; return; }
+        if (!seq || !x || !z || !jump.isBool() || !client.identity.mayMove) {
+            ++rejected_;
+            Flag(client, client.identity.mayMove ? "input_invalid" : "input_not_permitted", 10);
+            return;
+        }
         if (*seq <= client.inputSequence) return;
         client.inputSequence = *seq;
         client.lastInput = Clock::now();
@@ -541,10 +559,12 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
         if (!seq || !name || !target || !Identifier(*name) || !Identifier(*target, 128) || !arguments
             || !client.identity.mayRequest || client.requests.size() >= maximumRequestsPerTick) {
             ++rejected_;
+            if (client.requests.size() >= maximumRequestsPerTick) Flag(client, "request_flood", 5, name.value_or(juce::String{}));
+            else Flag(client, client.identity.mayRequest ? "request_invalid" : "request_not_permitted", 10, name.value_or(juce::String{}));
             if (seq) Send(id, Lane::control, Object({{"type", "result"}, {"seq", juce::var(static_cast<juce::int64>(*seq))}, {"ok", false}}));
             return;
         }
-        client.requests.push_back({*name, *target, *seq, std::move(*arguments)});
+        client.requests.push_back({*name, *target, *seq, std::move(*arguments), true});
         return;
     }
     if (type == "resync" && lane == Lane::control && ExactFields(message, {"type"})) {
@@ -554,6 +574,7 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
             client.synchronize = true;
         } else {
             ++rejected_;
+            Flag(client, "resync_flood", 5);
         }
         return;
     }
@@ -563,7 +584,63 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
         transport_.Disconnect(id);
         return;
     }
+    Flag(client, "invalid_message", 25, type.substring(0, 32));
     Deny(id, client, "invalid_message");
+}
+
+double WorldSession::Seconds() const
+{
+    return std::chrono::duration<double>(Clock::now() - epoch_).count();
+}
+
+void WorldSession::Flag(const Client& client, const char* kind, int weight, const juce::String& detail)
+{
+    integrity_.Record(client.identity.playerId, kind, weight, detail, world_.CurrentTick(), Seconds(), !reportingIncidents_);
+}
+
+bool WorldSession::FlagPlayer(const juce::String& player, const juce::String& kind, int weight, const juce::String& detail)
+{
+    if (!players_.contains(player) || !Identifier(kind, 48)) return false;
+    integrity_.Record(player, kind, weight, detail, world_.CurrentTick(), Seconds(), !reportingIncidents_);
+    return true;
+}
+
+bool WorldSession::RemovePlayer(const juce::String& player, const juce::String& reason)
+{
+    const bool online = std::any_of(clients_.begin(), clients_.end(), [&](const auto& entry) {
+        return entry.first != 0 && !entry.second.closeRequested && entry.second.identity.playerId == player;
+    });
+    if (!online) return false;   // the host's own player (connection 0) is never removed
+    removals_[player] = Identifier(reason, 64) ? reason : juce::String("removed_by_game");
+    return true;
+}
+
+void WorldSession::ProcessIntegrity()
+{
+    const auto now = Seconds();
+    // The game hears of each incident once (on_implausible): the player, the kind (engine_gameplay_request_name), the detail
+    // (engine_gameplay_target_id), and arguments 0 the weight and 1 the player's score after it.
+    if (const auto incidents = integrity_.TakePending(); !incidents.empty()) {
+        const juce::ScopedValueSetter reporting(reportingIncidents_, true);
+        for (const auto& incident : incidents) {
+            const auto player = players_.find(incident.player);
+            const Arguments arguments{Argument::Integer(incident.weight), Argument::Integer(std::llround(incident.score))};
+            Dispatch("on_implausible", incident.player, player == players_.end() ? juce::String{} : player->second.entityId,
+                     incident.kind, incident.detail, &arguments);
+        }
+    }
+    for (const auto& [id, client] : clients_)
+        if (id != 0 && !client.closeRequested && client.identity.playerId.isNotEmpty() && !removals_.contains(client.identity.playerId)
+            && integrity_.OverLimit(client.identity.playerId, now))
+            removals_[client.identity.playerId] = "implausible_behaviour";
+    for (const auto& [player, reason] : std::exchange(removals_, {}))
+        for (auto& [id, client] : clients_) {
+            if (id == 0 || client.closeRequested || client.identity.playerId != player) continue;
+            integrity_.NoteRemoved(player, reason, now);
+            juce::Logger::writeToLog("Removed player " + player + " (" + reason + ", suspicion "
+                                     + juce::String(integrity_.Score(player, now), 1) + ").");
+            Deny(id, client, reason.toRawUTF8());
+        }
 }
 
 void WorldSession::Deny(ConnectionId id, Client& client, const char* reason)
@@ -665,7 +742,7 @@ bool WorldSession::SubmitLocalRequest(const juce::String& name, const juce::Stri
     if (found == clients_.end() || !Identifier(name) || !Identifier(entity, 128)
         || found->second.requests.size() >= maximumRequestsPerTick
         || (!arguments.empty() && !DecodeArguments(EncodeArguments(arguments), policy_.arguments))) return false;
-    found->second.requests.push_back({name, entity, 0, std::move(arguments)});
+    found->second.requests.push_back({name, entity, 0, std::move(arguments), true});
     return true;
 }
 
@@ -837,23 +914,33 @@ void WorldSession::ApplyRequests()
         if (client.identity.playerId.isEmpty()) continue;
         auto requests = std::exchange(client.requests, {});
         for (const auto& request : requests) {
-            const bool ok = ApplyRequest(client, request);
-            if (!ok) ++rejected_;
+            const char* reason = "";
+            const bool ok = ApplyRequest(client, request, reason);
+            if (!ok) {
+                ++rejected_;
+                // A refused request a player sent (not one a plugin submitted for them) is a mild incident: reaching for what is
+                // out of reach now and then is normal, doing it all the time is not.
+                if (request.fromClient) Flag(client, reason, 2, request.name + " " + request.target);
+            }
             if (id != 0 && request.sequence > 0)
                 Send(id, Lane::control, Object({{"type", "result"}, {"seq", juce::var(static_cast<juce::int64>(request.sequence))}, {"ok", ok}}));
         }
     }
 }
 
-bool WorldSession::ApplyRequest(const Client& client, const Request& request)
+bool WorldSession::ApplyRequest(const Client& client, const Request& request, const char*& reason)
 {
-    if (!client.identity.mayRequest
-        || (policy_.relevant && !policy_.relevant(client.identity.playerId, request.target))) return false;
+    reason = "request_not_permitted";
+    if (!client.identity.mayRequest) return false;
+    reason = "request_not_relevant";
+    if (policy_.relevant && !policy_.relevant(client.identity.playerId, request.target)) return false;
     const auto& player = players_.at(client.identity.playerId);
+    reason = "request_out_of_interest";
     if (spatial_) {
         const auto where = spatial_->EntityRegion(request.target);
         if (where && !spatial_->Interest(PlayerAbsolute(player.entityId)).contains(*where)) return false;
     }
+    reason = "request_unknown_target";
     {
         std::lock_guard lock(world_.RegistryMutex());
         const auto& registry = world_.Registry();
@@ -865,8 +952,10 @@ bool WorldSession::ApplyRequest(const Client& client, const Request& request)
         const auto dx = origin->position.x - destination->position.x;
         const auto dy = origin->position.y - destination->position.y;
         const auto dz = origin->position.z - destination->position.z;
+        reason = "request_out_of_reach";
         if (dx * dx + dy * dy + dz * dz > policy_.requestDistance * policy_.requestDistance) return false;
     }
+    reason = "";
     Dispatch("on_gameplay_request", client.identity.playerId, request.target, request.name, request.target, &request.arguments);
     return true;
 }
@@ -1055,6 +1144,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         PublishRenderView();
         ApplyRequests();
         ApplyVrRequests();
+        ProcessIntegrity();
         if (hooks.afterPhysics) hooks.afterPhysics(dt);
     }, [&] {
         if (hooks.beforeSceneChange) hooks.beforeSceneChange();
@@ -1209,6 +1299,7 @@ Message WorldSession::Diagnostics() const
             Put(phases, names[i], Object({{"max", count(phaseMaxMicros_[i])}, {"mean", count(tickCount_ == 0 ? 0 : phaseTotalMicros_[i] / tickCount_)}}));
         Put(diagnostics, "tickPhasesMicros", phases);
     }
+    Put(diagnostics, "integrity", integrity_.Report(Seconds()));
     const auto game = frust_.jobStats();
     Put(diagnostics, "gameJobs", Object({{"submitted", count(game.submitted)}, {"delivered", count(game.delivered)},
         {"refused", count(game.refused)}, {"faulted", count(game.faulted)}, {"cancelled", count(game.cancelled)},

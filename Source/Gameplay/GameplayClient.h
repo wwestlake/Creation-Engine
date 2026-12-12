@@ -11,6 +11,21 @@ struct ClientSettings {
     int port = 0;
     juce::String world, player, secret;
     Compatibility game;
+    // Developer testing only: hold every message from the server this long before handling it, to see the client (and its
+    // prediction) under network delay on one machine. 0 handles messages as they arrive.
+    int simulatedLatencyMs = 0;
+};
+
+// Client prediction with smooth correction (docs/AUTHORITATIVE_GAMEPLAY.md, "Client prediction"). The server stays
+// authoritative; the client moves its own player at once with the inputs the server has not applied yet, and blends away the
+// difference when the authoritative pose arrives instead of jumping to it.
+struct PredictionStats {
+    std::uint64_t corrections = 0, snaps = 0;
+    double lastCorrection = 0.0, maxCorrection = 0.0, totalCorrection = 0.0;
+    double maxFrameStep = 0.0;         // the largest move of the shown own pose between two frames
+    std::int64_t acknowledged = 0;     // the newest input the server reported applying
+    double pace = 1.0;                 // server simulation seconds per wall-clock second
+    std::size_t unacknowledged = 0;    // inputs sent since then
 };
 
 class GameplayClient final
@@ -30,6 +45,9 @@ public:
     // For protocol conformance tests only: sends `arguments` (a wire `args` value) without checking it, so the server's own
     // validation can be exercised.
     bool RequestUnchecked(const juce::String& name, const juce::String& target, const Message& arguments);
+    // For conformance and integrity tests only: sends any message on a lane once admitted, so a test can play a misbehaving
+    // client (out-of-range input, floods, unknown messages) against the server's checks.
+    bool SendUnchecked(Lane lane, const Message& message) { return state_ == State::active && Send(lane, message); }
     bool SubmitTracking(const engine::vr::Tracking&);
     bool RequestVr(engine::vr::Command,int hand,const engine::vr::Tracking&);
     const Message& VrResult() const { return vrResult_; }
@@ -47,6 +65,12 @@ public:
     [[nodiscard]] std::int64_t Tick() const noexcept { return tick_; }
     [[nodiscard]] const Poses& AuthoritativePoses() const noexcept { return poses_; }
     [[nodiscard]] Poses InterpolatedPoses() const;
+    // InterpolatedPoses with this client's own player predicted from its unacknowledged inputs and corrected smoothly. Call it
+    // once per presented frame. Without prediction (disabled, or the server named no movement speed) it is InterpolatedPoses.
+    Poses PredictedPoses();
+    void SetPrediction(bool enabled) noexcept { predict_ = enabled; }
+    [[nodiscard]] bool Predicting() const noexcept { return predict_ && speed_ > 0.0f; }
+    [[nodiscard]] const PredictionStats& Prediction() const noexcept { return prediction_; }
     [[nodiscard]] Message Inspect() const;
     [[nodiscard]] Message PublishedApplication() const { return application_; }
     // Transient events received since the last call, oldest first (at most maximumPendingTransientEvents are held).
@@ -66,6 +90,10 @@ private:
     bool Send(Lane lane, const Message& message);
     bool SendRequest(const juce::String& name, const juce::String& target, const Message& arguments);
     void Reject(const juce::String& reason);
+    // The own player's position predicted at `now` from the newest authoritative pose and the inputs sent since the one the
+    // server acknowledged (horizontal only: falling, jumping and collisions stay the server's).
+    [[nodiscard]] std::optional<engine::Vec3> Predict(Clock::time_point now) const;
+    void Correct();
 
     ClientSettings settings_;
     std::unique_ptr<Transport> transport_;
@@ -101,5 +129,25 @@ private:
     int lastKeptCells_ = 0;
     std::optional<Assembly> spatialAssembly_;
     int lastSpatialParts_ = 0;
+    // Prediction: inputs sent and when (bounded), the server's movement speed and acknowledged input, and the correction
+    // offset still being blended away.
+    struct SentInput { std::int64_t sequence; Input input; Clock::time_point at; };
+    static constexpr std::size_t maximumSentInputs = 512;
+    std::deque<SentInput> sentInputs_;
+    float speed_ = 0.0f, step_ = 0.0f;
+    // How fast the server's simulation runs against the wall clock (1 = real time), from the ticks frames carry: a server that
+    // falls behind moves its players less per second, and the prediction follows it.
+    float pace_ = 1.0f;
+    std::int64_t paceTick_ = -1;
+    Clock::time_point paceAt_{};
+    bool predict_ = true;
+    engine::Vec3 correction_{};
+    Clock::time_point correctionAt_{};
+    std::optional<engine::Vec3> shown_;
+    Clock::time_point shownAt_{};
+    PredictionStats prediction_;
+    // Simulated latency: messages from the server waiting to be handled.
+    struct Delayed { Clock::time_point due; Transport::Event::Kind kind; ConnectionId connection; Lane lane; std::string bytes; };
+    std::deque<Delayed> delayed_;
 };
 } // namespace ce::gameplay

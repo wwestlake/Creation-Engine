@@ -229,7 +229,7 @@ private:
             presentation_.Baseline(static_cast<std::int64_t>(client_.Tick()), sceneChanged);
         }
 
-        const auto poses = client_.InterpolatedPoses();
+        const auto poses = client_.PredictedPoses();
         {
             std::lock_guard lock(world_.RegistryMutex());
             const auto view = world_.Registry().view<const scene::InstanceId, engine::Transform>();
@@ -279,7 +279,15 @@ private:
         };
         const int x = level("MoveRight", 'D') - level("MoveLeft", 'A');
         const int z = level("MoveBackward", 'S') - level("MoveForward", 'W');
-        client_.Submit(immersive.value_or(Input{x, z, input_.IsActionActive("Jump")}));
+        Input desktop{x, z, input_.IsActionActive("Jump")};
+        // Developer drive (--commands): movement read from a file each frame instead of the keyboard, so a test can walk the
+        // player without anyone's hands on this machine.
+        if (commandsFile_ != juce::File{} && commandsFile_.existsAsFile() && commandsFile_.getSize() < 4096)
+            if (const auto command = Decode(commandsFile_.loadFileAsString().toStdString(), 4096)) {
+                const auto cx = Integer(Get(*command, "x"), -1000, 1000), cz = Integer(Get(*command, "z"), -1000, 1000);
+                desktop = {cx ? static_cast<int>(*cx) : 0, cz ? static_cast<int>(*cz) : 0, static_cast<bool>(Get(*command, "jump"))};
+            }
+        client_.Submit(immersive.value_or(desktop));
         if (!immersive && input_.WasActionPressed("Interact")) {
             juce::String target;
             {
@@ -302,6 +310,10 @@ private:
     creation::suite::SuiteSettings suite_;
     juce::String error_;
     juce::File diagnosticFile_;
+    juce::File commandsFile_;
+public:
+    void SetDeveloperDrive(juce::File commands, bool predict) { commandsFile_ = std::move(commands); client_.SetPrediction(predict); }
+private:
     unsigned diagnosticFrame_ = 0;
     engine::World world_;
     interaction::EditorInteraction interactions_{world_};
@@ -384,10 +396,16 @@ std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& a
     const auto diagnostic = Option(arguments, "--client-output");
     const auto output = diagnostic.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(diagnostic);
     const bool simulated=arguments.containsOption("--vr-sim") && vr::SimulationEnabled();
-    return std::make_unique<Window>(
-        std::make_unique<Content>(std::move(client),std::move(projectSession),std::move(suite),game,output,
+    // Developer testing: --simulate-latency MS delays what the server sends, --no-prediction shows the server's poses only,
+    // --commands FILE drives movement from a file ({"x": -1000..1000, "z": ..., "jump": bool}).
+    client.simulatedLatencyMs = std::clamp(Option(arguments, "--simulate-latency").getIntValue(), 0, 1000);
+    auto content = std::make_unique<Content>(std::move(client),std::move(projectSession),std::move(suite),game,output,
             arguments.containsOption("--ui-fixture")
                 && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_GAME_UI_FIXTURE",{})=="1",
-            simulated || arguments.containsOption("--vr"),simulated));
+            simulated || arguments.containsOption("--vr"),simulated);
+    const auto commands = Option(arguments, "--commands");
+    content->SetDeveloperDrive(commands.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(commands),
+                               !arguments.containsOption("--no-prediction"));
+    return std::make_unique<Window>(std::move(content));
 }
 } // namespace ce::gameplay
