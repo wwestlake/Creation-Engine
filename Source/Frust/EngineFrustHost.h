@@ -20,6 +20,7 @@
 #include "engine/terrain_lod.h"
 #include "node_system/node_library.h"
 #include "Frust/DataBridge.h"
+#include "Diagnostics/Profiler.h"
 #include "Frust/SteamBridge.h"
 
 namespace ce { struct Vertex; }
@@ -86,6 +87,24 @@ public:
     // A game plugin taken out of the running game (a patch that no longer lists it).
     void unloadGamePlugin(const std::string& name);
     [[nodiscard]] std::uint64_t patchCount() const noexcept { return patchCount_; }
+
+    // Profiling and tracing (docs/PROFILER.md). Each hook call's time is charged to "FRust <module>" in `profiler`.
+    void setProfiler(diagnostics::Profiler* profiler) noexcept { profiler_ = profiler; }
+    // Graph trace (O-8-c): every call a script makes that changes the world or emits something is recorded with the
+    // module, hook, entity and tick it came from, and for a graph Pod the node(s) that make that call (setModuleNodes).
+    struct TracedEffect {
+        std::int64_t tick = 0, entity = -1;
+        std::string module, hook, function, detail;
+        std::vector<std::pair<std::int64_t, std::string>> nodes;   // node id, display name (several when the call is ambiguous)
+        std::uint64_t sequence = 0;
+    };
+    // For a behaviour Pod built from a graph: which nodes call each host function (from its graph's host-extern nodes).
+    void setModuleNodes(const std::string& podId, std::map<std::string, std::vector<std::pair<std::int64_t, std::string>>> nodes);
+    // The newest effects first, at most `limit`, matching a function substring and an entity (-1: any).
+    [[nodiscard]] std::vector<TracedEffect> recentEffects(std::size_t limit, const std::string& function = {}, std::int64_t entity = -1) const;
+    [[nodiscard]] std::uint64_t effectCount() const noexcept { return effectSequence_.load(std::memory_order_relaxed); }
+    // Called by the traced host functions (EngineFrustHost.cpp) with the function name and its arguments as text.
+    static void RecordHostEffect(const char* function, std::string detail);
     std::int64_t dispatch(EngineFrustEvent event, std::int64_t argument = 0);
     void prepareLevel(std::int64_t tick);
     void releaseLevel(std::int64_t tick);
@@ -662,6 +681,14 @@ private:
     std::map<std::string, ModuleBuild> moduleBuilds_;  // logical key -> what its running build was compiled from
     std::uint64_t patchGeneration_ = 0;
     std::uint64_t patchCount_ = 0;
+    diagnostics::Profiler* profiler_ = nullptr;
+    std::unordered_map<std::string, int> profileSections_;   // runtime key -> profiler section
+    int profileSection(const std::string& key);
+    static constexpr std::size_t kTracedEffects = 512;
+    mutable std::mutex traceMutex_;
+    std::deque<TracedEffect> traced_;
+    std::atomic<std::uint64_t> effectSequence_{ 0 };
+    std::map<std::string, std::map<std::string, std::vector<std::pair<std::int64_t, std::string>>>> moduleNodes_;   // pod id -> function -> nodes
     node_system::NodeLibraryRegistry nodeLibraries_;
     bool playActive = false;
     std::function<void(const std::string&)> sceneTransitionRequestHandler;

@@ -182,6 +182,12 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | editor.pod.open | Control | pod, optional create (`graph` or `source`). Opens a Behavior Pod in the Pod editor, making it first when create is given and the project has none. |
 | editor.pod.source | Control | pod, source. Replaces an open Source Pod's FRust text in its editor, as typing does. |
 | editor.pod.save | Control | pod. The Pod editor's Save: persists the Pod, and a running game takes it as a live patch. Returns the editor's status line. |
+| editor.view | Read | The editor camera: mode (perspective, top, front, right), position, forward, up, halfHeight (parallel views), focusing, the snap settings and the last surface snap. See docs/EDITOR_VIEWS.md. |
+| editor.view.set | Read | Optional mode, position {x,y,z}, target {x,y,z}, halfHeight. Switches the view (Alt+1..4) and/or places the camera. |
+| editor.view.focus | Read | entity. Frames the entity's bounds (F, View > Frame Selected): a 0.3 s glide; parallel views also fit their height. |
+| editor.snap.set | Read | Optional grid, gridMeters, surface, angle, angleDegrees. The Transform panel's snap settings. |
+| editor.pointer | Control | x, y (viewport pixels) or world {x,y,z}; down true/false. Moves the mouse pointer over the viewport as the user would, so picking, gizmo drags and surface snap run on the real path. |
+| editor.profile | Read | Optional traceLimit (1-512, default 40), function, entity, open. Frame times, the cost of each pass of a drawn frame and of each stretch of a simulation tick with every script module's own cost, and the graph trace. open true also opens View > Profiler. See docs/PROFILER.md. |
 | scene.particles | Control | entity, action (play, stop, burst, restart, spawn, rate), optional count, position, value. Controls a particle emitter in the editor's live preview; see docs/PARTICLES.md. Play, stop and rate change the component (saved like an edit); burst, restart and spawn do not. |
 | scene.capture | Control | Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path. |
 | scene.textures | Read | The editor viewport's runtime textures (`runtime:<name>`): size, revision, source, state, count and timing. See docs/RUNTIME_TEXTURES.md. |

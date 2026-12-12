@@ -1,13 +1,28 @@
 #pragma once
 
 #include <atomic>
+#include <cstdint>
 #include <mutex>
+#include <optional>
 
 #include <JuceHeader.h>
 
 #include "Input/RawMouseInput.h"
 
 namespace ce {
+
+// The editor's views: the fly camera, or a parallel (orthographic) view straight down or along an axis.
+enum class EditorViewMode : int { perspective = 0, top, front, right };
+
+// What the renderer draws from this frame (FreeCamera::CurrentView, render thread).
+struct EditorView {
+    EditorViewMode mode = EditorViewMode::perspective;
+    juce::Vector3D<float> position;        // the eye (perspective) or the view centre (orthographic)
+    juce::Vector3D<float> forward{ 0.0f, 0.0f, -1.0f };
+    juce::Vector3D<float> up{ 0.0f, 1.0f, 0.0f };
+    float halfHeight = 10.0f;              // orthographic: metres from the centre to the top edge
+    [[nodiscard]] bool orthographic() const noexcept { return mode != EditorViewMode::perspective; }
+};
 
 // Fly camera: hold the right mouse button over the viewport to look
 // around (mouse delta -> yaw/pitch) and use WASD to move, Q/E for
@@ -70,12 +85,35 @@ public:
     juce::Vector3D<float> Position() const { return position_; }
     juce::Vector3D<float> Target() const { return position_ + Forward(); }
 
+    // Editor views (message thread or Developer API; taken by the next Update). A parallel view looks straight down (top)
+    // or along -Z (front) or -X (right) at what the fly camera was looking at; right-drag and WASD pan it, Q/E and the
+    // mouse wheel zoom. Switching back to perspective returns the fly camera where it was. Ignored while a game directs or
+    // possesses the camera.
+    void SetViewMode(EditorViewMode mode);
+    [[nodiscard]] EditorViewMode ViewMode() const noexcept { return static_cast<EditorViewMode>(viewMode_.load(std::memory_order_relaxed)); }
+    // Frames a sphere: glides over 0.3 s to where it fills the view (perspective keeps the look direction; a parallel view
+    // centres on it and zooms to fit).
+    void FocusOn(juce::Vector3D<float> centre, float radius);
+    // Places the view directly (Developer API): the perspective eye and look target, or a parallel view's centre and size.
+    void SetView(juce::Vector3D<float> position, std::optional<juce::Vector3D<float>> target, std::optional<float> halfHeight);
+    // The view of the last Update (render thread), and a copy safe to read from any thread.
+    [[nodiscard]] EditorView CurrentView() const;
+    [[nodiscard]] EditorView LastView() const { std::lock_guard<std::mutex> lock(viewMutex_); return lastView_; }
+    // True while a focus glide runs, and while a view request has not yet been applied and published (render thread).
+    [[nodiscard]] bool IsFocusing() const noexcept {
+        return focusing_.load(std::memory_order_relaxed)
+            || publishedSeq_.load(std::memory_order_acquire) != requestSeq_.load(std::memory_order_acquire);
+    }
+
 private:
     void mouseDown(const juce::MouseEvent& event) override;
     void mouseUp(const juce::MouseEvent& event) override;
 
     juce::Vector3D<float> Forward() const;
     juce::Vector3D<float> FlatForward() const;
+    void ApplyViewRequests(float deltaSeconds);
+    void UpdateOrthographic(float deltaSeconds, bool panning);
+    void PublishView();
 
     juce::Component& viewport_;
 
@@ -102,6 +140,34 @@ private:
     std::mutex directedPoseMutex_;
     juce::Vector3D<float> directedPosition_{};
     juce::Vector3D<float> directedTarget_{ 0.0f, 0.0f, -1.0f };
+
+    // Editor views. Requests are written under requestMutex_ and applied by Update (render thread).
+    std::atomic<int> viewMode_{ 0 };
+    int appliedViewMode_ = 0;
+    std::mutex requestMutex_;
+    std::optional<std::pair<juce::Vector3D<float>, float>> focusRequest_;
+    struct PlaceRequest { juce::Vector3D<float> position; std::optional<juce::Vector3D<float>> target; std::optional<float> halfHeight; };
+    std::optional<PlaceRequest> placeRequest_;
+    std::atomic<bool> requestPending_{ false };
+    std::atomic<std::uint64_t> requestSeq_{ 0 }, publishedSeq_{ 0 };
+    std::uint64_t handledSeq_ = 0;   // render thread
+    bool requestsApplied_ = false;   // render thread: ApplyViewRequests ran in this Update
+    void NoteRequest() noexcept { requestSeq_.fetch_add(1, std::memory_order_acq_rel); requestPending_.store(true, std::memory_order_release); }
+    float zoomRequest_ = 1.0f;             // parallel-view zoom factor from the mouse wheel, under requestMutex_
+    juce::Vector3D<float> orthoCentre_{};
+    float orthoHalfHeight_ = 10.0f;
+    float pivotDistance_ = 8.0f;            // how far ahead the fly camera's look point is (set by focusing)
+    juce::Vector3D<float> savedPerspectivePosition_{};
+    float savedYaw_ = 0.0f, savedPitch_ = -0.25f;
+    bool hasSavedPerspective_ = false;
+    // Focus glide: from -> to over focusSeconds_.
+    std::atomic<bool> focusing_{ false };
+    float focusElapsed_ = 0.0f;
+    juce::Vector3D<float> focusFrom_{}, focusTo_{};
+    float focusFromHalfHeight_ = 10.0f, focusToHalfHeight_ = 10.0f;
+    static constexpr float focusSeconds_ = 0.3f;
+    mutable std::mutex viewMutex_;
+    EditorView lastView_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FreeCamera)
 };

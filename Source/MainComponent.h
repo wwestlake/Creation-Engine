@@ -23,6 +23,7 @@
 #include "Views/EditorAvatarPanel.h"
 #include "Views/InputBindingsPanel.h"
 #include "Views/LogPanel.h"
+#include "Views/ProfilerPanel.h"
 #include "Import/DjehutiImportWatcher.h"
 #include "Views/ImportPanel.h"
 #include "Views/ObjectDefinitionEditorPanel.h"
@@ -163,6 +164,10 @@ private:
     void EnsureDatabasePanelOpen();
     void EnsureSteamPanelOpen();
     std::unique_ptr<ce::views::SteamPanel> steamPanel_;
+    // The Profiler window (docs/PROFILER.md), opened from View > Profiler; DescribeProfile is also editor.profile.
+    void EnsureProfilerPanelOpen();
+    std::unique_ptr<ce::views::ProfilerPanel> profilerPanel_;
+    juce::var DescribeProfile(int traceLimit, const std::string& function = {}, std::int64_t entity = -1);
     // Content layers of the open game (docs/CONTENT_LAYERS.md): the panel and the content.layers Developer API commands share
     // these. The report composes `order` (the saved load order when null); saving composes first and refuses a broken order.
     void EnsureContentLayersPanelOpen();

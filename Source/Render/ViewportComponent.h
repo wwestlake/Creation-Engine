@@ -2,6 +2,7 @@
 
 #include "Environment/EnvironmentVolumes.h"
 #include "Render/FrameTiming.h"
+#include "Diagnostics/Profiler.h"
 
 #include <array>
 #include <atomic>
@@ -212,6 +213,8 @@ public:
 
     // Rolling frame-time statistics of this view (Render/FrameTiming.h): fps, frame interval average/p99/max, render CPU.
     [[nodiscard]] FrameTiming::Summary FrameTimes() const { return frameTiming_.Summarise(); }
+    // Per-pass cost of a drawn frame (docs/PROFILER.md): preparation, shadows, meshes, post-processing, the rest.
+    [[nodiscard]] juce::var DescribeRenderProfile() const { return renderProfiler_.Describe(); }
 
     // Authoring is event-driven. Selection and transform/material changes
     // request one new immutable render snapshot instead of rebuilding the
@@ -313,6 +316,42 @@ public:
     // (forwardYawRadians = atan2(forward.x, -forward.z), independent of
     // pitch since cos(pitch) cancels in that ratio).
     juce::Vector3D<float> CameraForward() const { const juce::ScopedLock lock(stateLock_); return lastCameraForward_; }
+
+    // Editor views (O-3.1-b, docs/EDITOR_VIEWS.md): the fly camera or a parallel view (top, front, right), and Frame
+    // Selected. The view applies from the next drawn frame.
+    void SetEditorViewMode(EditorViewMode mode) { freeCamera_.SetViewMode(mode); }
+    [[nodiscard]] EditorViewMode GetEditorViewMode() const { return freeCamera_.ViewMode(); }
+    [[nodiscard]] EditorView CurrentEditorView() const { return freeCamera_.LastView(); }
+    void PlaceEditorView(juce::Vector3D<float> position, std::optional<juce::Vector3D<float>> target, std::optional<float> halfHeight)
+    { freeCamera_.SetView(position, target, halfHeight); }
+    [[nodiscard]] bool IsEditorViewMoving() const { return freeCamera_.IsFocusing(); }
+    // The world bounding sphere of what an entity draws, itself and everything under it (its position, radius 0.5, when it
+    // draws nothing). False when the entity is not in the world.
+    bool EntityBounds(entt::entity entity, juce::Vector3D<float>& centre, float& radius) const;
+    // Frame Selected: glides the view to frame `entity` (the selection when null). False when there is nothing to frame.
+    bool FrameEntity(entt::entity entity = entt::null);
+    // The world axis-aligned box of what an entity draws, itself and everything under it.
+    bool EntityBox(entt::entity entity, juce::Vector3D<float>& low, juce::Vector3D<float>& high) const;
+    // Surface snap: the nearest surface along a ray -- the terrain (surfaceRaycast) or a drawn mesh's oriented bounding box --
+    // skipping `exclude` and everything under it.
+    struct SurfaceHit { bool hit = false; juce::Vector3D<float> point, normal{ 0.0f, 1.0f, 0.0f }; float distance = 0.0f; entt::entity entity = entt::null; };
+    SurfaceHit SurfaceUnder(juce::Vector3D<float> origin, juce::Vector3D<float> direction, entt::entity exclude) const;
+    // Set by the editor: distance along a ray to the terrain, if it hits within maxDistance.
+    std::function<std::optional<float>(juce::Vector3D<float> origin, juce::Vector3D<float> direction, float maxDistance)> surfaceRaycast;
+    // Developer automation: a desktop mouse press, drag or release at a point in the view, through the same handling as
+    // the mouse (selection, gizmo handles, snapping). Message thread.
+    void InjectPointer(juce::Point<float> position, bool down) { handleDesktopPointer(position, down); }
+    // What a click at `position` would pick (the whole object), and the ray it casts; false when no ray can be made.
+    bool PickAt(juce::Point<float> position, entt::entity& picked, juce::Vector3D<float>& origin, juce::Vector3D<float>& direction) const {
+        float distance = 0.0f;
+        if (!desktopRay(position, origin, direction)) return false;
+        picked = desktopPick(origin, direction, distance);
+        return true;
+    }
+    [[nodiscard]] bool HasToolPointer() const { return static_cast<bool>(onToolPointer); }
+    // Where a world point is drawn in this view, in component pixels (false when behind the camera).
+    bool ProjectToView(juce::Vector3D<float> world, juce::Point<float>& screen) const;
+    [[nodiscard]] juce::var DescribeLastSurfaceSnap() const;
 
     // Mirrors MainComponent::isPlaying_ -- editor-only entities
     // (SceneFlags::editorOnly, e.g. the VR edit-mode cart) are skipped by
@@ -531,6 +570,9 @@ private:
     bool desktopMouseWasDown_ = false;
     bool desktopTransformDrag_ = false;
     float desktopDragDistance_ = 0.0f;
+    bool desktopDragFree_ = false;   // the drag started on the free-move handle (surface snap applies)
+    SurfaceHit lastSurfaceSnap_;     // message thread
+    int surfaceSnaps_ = 0;
     int desktopRotationAxisIndex_ = -1;
     juce::CriticalSection desktopGizmoLock_;
     VRTransformGizmo desktopTransformGizmo_{};
@@ -541,6 +583,9 @@ private:
     std::vector<PointLight> pointLights_{ PointLight{} };
     juce::Vector3D<float> lastCameraPosition_;
     juce::Vector3D<float> lastCameraForward_{ 0.0f, 0.0f, -1.0f };
+    EditorView lastDrawnView_;   // under stateLock_: what desktopRay casts through (parallel or perspective)
+    static constexpr float kParallelDepth = 5000.0f;     // a parallel view draws this far in front of and behind its centre
+    static constexpr float kParallelRayBack = 5000.0f;   // where its picking rays start, behind the centre
 
     Camera camera_;
     FreeCamera freeCamera_;
@@ -592,6 +637,7 @@ private:
     std::unordered_map<std::uint64_t, VegetationScatter> vegetationScatter_;
     std::atomic<int> particleCount_{0}, particleEmitters_{0}, particleColliders_{0};   // lights used by the last frame, and the scene light entities it had   // blended objects drawn in the last sorted pass
     FrameTiming frameTiming_;
+    diagnostics::Profiler renderProfiler_{ "frame" };
     std::shared_ptr<const std::vector<gameui::WorldPanel>> gameUiPanels_;
     gameui::PlaneRenderer gameUiRenderer_;
     std::atomic<int> gameUiTextureCount_{0};

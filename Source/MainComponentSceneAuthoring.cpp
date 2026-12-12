@@ -79,6 +79,9 @@ bool ReadOnly(SceneAction action)
         case SceneAction::history: case SceneAction::graphInspect: case SceneAction::graphReplace: case SceneAction::graphUndo:
         case SceneAction::graphRedo: case SceneAction::podOpen: case SceneAction::podSource: case SceneAction::podSave:
             return true;   // editor histories, graph panels and Pods, not the scene
+        case SceneAction::viewGet: case SceneAction::viewSet: case SceneAction::viewFocus: case SceneAction::snapSet:
+        case SceneAction::profile:
+            return true;   // the editor's view and snapping, not the scene (editor.pointer edits it, as the mouse does)
         default: return false;
     }
 }
@@ -102,7 +105,9 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                             action != SceneAction::contentLayerWrite && action != SceneAction::contentLayerRemove &&
                             action != SceneAction::history && action != SceneAction::graphInspect &&
                             action != SceneAction::graphReplace && action != SceneAction::graphUndo && action != SceneAction::graphRedo &&
-                            action != SceneAction::podOpen && action != SceneAction::podSource && action != SceneAction::podSave;
+                            action != SceneAction::podOpen && action != SceneAction::podSource && action != SceneAction::podSave &&
+                            action != SceneAction::viewGet && action != SceneAction::viewSet && action != SceneAction::snapSet &&
+                            action != SceneAction::profile;
     if (needsScene && activeScene_.id.isEmpty()) Fail("unavailable", "No scene is open. scene.open or scene.create opens one.", 409);
 
     // A command that changed the scene is one undo step, recorded when it returns (a command that failed records what it
@@ -113,7 +118,9 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         ~CheckpointWhenDone() { if (active && std::uncaught_exceptions() == 0) owner.CheckpointScene("Developer API edit"); }
     } checkpointWhenDone{ *this, !ReadOnly(action) && action != SceneAction::undo && action != SceneAction::redo &&
                                      action != SceneAction::open && action != SceneAction::create && action != SceneAction::save &&
-                                     action != SceneAction::remove && action != SceneAction::select };
+                                     action != SceneAction::remove && action != SceneAction::select &&
+                                     // a pointer drag is one step, recorded at its release, as with the mouse
+                                     !(action == SceneAction::pointer && static_cast<bool>(Get(arguments, "down"))) };
 
     const auto changed = [this] {
         sceneGraphPanel_.Refresh();
@@ -761,6 +768,87 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         for (const auto& [name, entry] : openPodEditors_) graphs.add(entry.editor->DescribeGraph());
         for (auto& graph : graphs) if (auto* object = graph.getDynamicObject()) object->removeProperty("graph");
         return Object({{"scene", sceneHistory_.Describe()}, {"graphs", graphs}});
+    }
+    case SceneAction::viewGet: case SceneAction::viewSet: case SceneAction::viewFocus: case SceneAction::snapSet: {
+        static const char* modeNames[] = { "perspective", "top", "front", "right" };
+        juce::var framed;
+        if (action == SceneAction::viewSet) {
+            const auto mode = Get(arguments, "mode").toString();
+            for (int m = 0; m < 4; ++m)
+                if (mode == modeNames[m]) viewport_.SetEditorViewMode(static_cast<ce::EditorViewMode>(m));
+            if (Has(arguments, "position") || Has(arguments, "halfHeight")) {
+                const auto current = viewport_.CurrentEditorView();
+                std::optional<juce::Vector3D<float>> target;
+                if (Has(arguments, "target")) target = Vec3D(Get(arguments, "target"), current.position + current.forward);
+                std::optional<float> halfHeight;
+                if (Has(arguments, "halfHeight")) halfHeight = static_cast<float>(static_cast<double>(Get(arguments, "halfHeight")));
+                viewport_.PlaceEditorView(Vec3D(Get(arguments, "position"), current.position), target, halfHeight);
+            }
+        }
+        if (action == SceneAction::viewFocus) {
+            const auto reference = Get(arguments, "entity").toString();
+            const auto entity = reference.isEmpty() ? interactions_.selected() : findEntity(reference);
+            juce::Vector3D<float> centre;
+            float radius = 0.0f;
+            if (entity == entt::null || !viewport_.EntityBounds(entity, centre, radius))
+                Fail("not_found", reference.isEmpty() ? "Nothing is selected to frame." : "No entity \"" + reference + "\" in the open scene.", 404);
+            viewport_.FrameEntity(entity);
+            framed = Object({{"centre", Triple(centre)}, {"radius", radius}});
+        }
+        if (action == SceneAction::snapSet) {
+            auto& snap = interactions_.snapSettings();
+            auto& angle = interactions_.angleSnapSettings();
+            if (Has(arguments, "grid")) snap.enabled = static_cast<bool>(Get(arguments, "grid"));
+            if (Has(arguments, "gridMeters")) snap.translationMeters = static_cast<float>(static_cast<double>(Get(arguments, "gridMeters")));
+            if (Has(arguments, "surface")) snap.surface = static_cast<bool>(Get(arguments, "surface"));
+            if (Has(arguments, "angle")) angle.enabled = static_cast<bool>(Get(arguments, "angle"));
+            if (Has(arguments, "angleDegrees")) angle.degrees = static_cast<float>(static_cast<double>(Get(arguments, "angleDegrees")));
+        }
+        const auto view = viewport_.CurrentEditorView();
+        const auto& snap = interactions_.snapSettings();
+        const auto& angle = interactions_.angleSnapSettings();
+        auto result = Object({{"mode", modeNames[static_cast<int>(view.mode) & 3]},
+                              {"requestedMode", modeNames[static_cast<int>(viewport_.GetEditorViewMode()) & 3]},
+                              {"position", Triple(view.position)}, {"forward", Triple(view.forward)}, {"up", Triple(view.up)},
+                              {"halfHeight", view.halfHeight}, {"moving", viewport_.IsEditorViewMoving()},
+                              {"viewport", juce::Array<juce::var>{ viewport_.getWidth(), viewport_.getHeight() }},
+                              {"snap", Object({{"grid", snap.enabled}, {"gridMeters", snap.translationMeters}, {"surface", snap.surface},
+                                               {"angle", angle.enabled}, {"angleDegrees", angle.degrees}})},
+                              {"lastSurfaceSnap", viewport_.DescribeLastSurfaceSnap()}});
+        if (!framed.isVoid()) Put(result, "framed", framed);
+        return result;
+    }
+    case SceneAction::profile: {
+        if (static_cast<bool>(Get(arguments, "open"))) EnsureProfilerPanelOpen();
+        std::int64_t entity = -1;
+        if (const auto reference = Get(arguments, "entity").toString(); reference.isNotEmpty())
+            entity = static_cast<std::int64_t>(static_cast<std::uint32_t>(findEntity(reference)));
+        return DescribeProfile(Has(arguments, "traceLimit") ? static_cast<int>(Get(arguments, "traceLimit")) : 40,
+                               Get(arguments, "function").toString().toStdString(), entity);
+    }
+    case SceneAction::pointer: {
+        juce::Point<float> at{ static_cast<float>(static_cast<double>(Get(arguments, "x"))), static_cast<float>(static_cast<double>(Get(arguments, "y"))) };
+        if (Has(arguments, "world") && !viewport_.ProjectToView(Vec3D(Get(arguments, "world"), {}), at))
+            Fail("conflict", "That point is behind the camera.", 409);
+        const bool down = static_cast<bool>(Get(arguments, "down"));
+        entt::entity under = entt::null;
+        juce::Vector3D<float> rayOrigin, rayDirection;
+        const bool hasRay = viewport_.PickAt(at, under, rayOrigin, rayDirection);
+        viewport_.InjectPointer(at, down);
+        const auto selected = interactions_.selected();
+        juce::var reference;
+        if (selected != entt::null) {
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            reference = ce::scene::authoring::Reference(world_.Registry(), selected);
+        }
+        juce::var underReference;
+        if (under != entt::null) {
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            underReference = ce::scene::authoring::Reference(world_.Registry(), under);
+        }
+        return Object({{"x", at.x}, {"y", at.y}, {"down", down}, {"selected", reference}, {"under", underReference},
+                       {"ray", hasRay ? juce::var(Object({{"origin", Triple(rayOrigin)}, {"direction", Triple(rayDirection)}})) : juce::var()},
+                       {"toolActive", viewport_.HasToolPointer()}, {"lastSurfaceSnap", viewport_.DescribeLastSurfaceSnap()}});
     }
     case SceneAction::podOpen: case SceneAction::podSource: case SceneAction::podSave: {
         const auto pod = Get(arguments, "pod").toString();

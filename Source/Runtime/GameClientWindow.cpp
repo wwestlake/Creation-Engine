@@ -183,6 +183,8 @@ juce::var GameClientContent::Inspect() const
         developer::Put(performance,"privateMB",static_cast<double>(memory.privateBytes)/1048576.0);
         developer::Put(performance,"peakWorkingSetMB",static_cast<double>(memory.peakWorkingSetBytes)/1048576.0);
         developer::Put(result,"performance",performance);
+        // Per-system cost (docs/PROFILER.md): this window's drawn frame; the tick and trace come with RuntimeDiagnostics.
+        developer::Put(result,"renderProfile",viewport_.DescribeRenderProfile());
     }
     if (authority_) {
         developer::Put(result,"gameplay",authority_->Diagnostics());
