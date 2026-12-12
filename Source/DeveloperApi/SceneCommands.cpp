@@ -71,6 +71,10 @@ Value SceneCommands::Parameters(SceneAction action)
             return Fields({{"entity", Str()}, {"attributes", Free()}, {"components", Free()}, {"parent", Any()},
                            {"position", Vector3()}, {"rotationDegrees", Vector3()}, {"scale", Vector3()}}, {"entity"});
         case SceneAction::materialAssign: return Fields({{"meshAsset", Str()}, {"material", Str()}}, {"meshAsset", "material"});
+        case SceneAction::materialSave:
+            return Fields({{"name", Str(64)}, {"graph", Object({{"type", "string"}, {"minLength", 1}, {"maxLength", 1048576}})},
+                           {"nodes", Object({{"type", "array"}, {"items", Free()}, {"minItems", 1}, {"maxItems", 256}})},
+                           {"links", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 1024}})}}, {"name"});
         case SceneAction::presentationSet:
             return Fields({{"sun", Free()}, {"pointLights", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 16}})},
                            {"environment", Free()}, {"shadows", Free()}, {"post", Free()}}, {});
@@ -110,6 +114,7 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::components: return "Every persisted component and attribute with defaults and enumerations: what entity.set accepts.";
         case SceneAction::materials: return "The materials the editor has installed and the project's material library diagnostics.";
         case SceneAction::materialAssign: return "Points a mesh asset's material slot at a named material, as the Material Graph panel's Assign does.";
+        case SceneAction::materialSave: return "Saves a named material graph asset into the open game's project (materials/<name>.material) and installs it, as the Material Graph panel's Compile and Save does: the graph must compile and its textures (asset:<id>) resolve. Give graph (the shared .frgraph text) or nodes [{id, type, values: {pin: number | bool | string | [r, g, b]}}] with links [{from: \"node.outputPin\", to: \"node.inputPin\"}]. Set an entity's materialName attribute to use it.";
         case SceneAction::presentationGet: return "The editor's presentation state: sun, point lights, outdoor environment and the editor camera.";
         case SceneAction::presentationSet: return "Sets the editor's sun, point lights, outdoor environment, shadows and post-processing.";
         case SceneAction::capture: return "Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path, as game.client.capture does for a client.";

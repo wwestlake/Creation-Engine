@@ -109,6 +109,7 @@ constexpr Command commands[] = {
     {"scene.components", Access::read, SceneAction::components},
     {"scene.materials", Access::read, SceneAction::materials},
     {"scene.material.assign", Access::control, SceneAction::materialAssign},
+    {"scene.material.save", Access::control, SceneAction::materialSave},
     {"scene.presentation.get", Access::read, SceneAction::presentationGet},
     {"scene.presentation.set", Access::control, SceneAction::presentationSet},
     {"scene.select", Access::control, SceneAction::select},
