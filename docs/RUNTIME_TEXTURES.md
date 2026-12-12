@@ -35,7 +35,7 @@ There are two sources. Both replace the image the next time it is drawn. The upl
 |---|---|
 | `engine_client_texture_pixels(name, width, height, values: Vec<f32>, data: bool) -> bool` | Replaces the image now. Width and height are 1 to 512, and `values` holds width × height × 4 entries. |
 | `engine_client_texture_param(name, key, value: f64) -> bool` | Stages a graph param for the next graph request of `name`. |
-| `engine_client_texture_graph(name, graph, output) -> bool` | Queues the Image Graph `graph` (`asset:<id or version id>`; Texture's own ids make that `asset:asset:<id>`). Its output is chosen by `output`; empty means the first. |
+| `engine_client_texture_graph(name, graph, output) -> bool` | Queues the Image Graph `graph` (`asset:<id or version id>`; a Suite id that already starts with `asset:` is its own reference, and a doubled `asset:asset:` is refused). Its output is chosen by `output`; empty means the first. |
 | `engine_client_texture_generated(name) -> i64` | Counts the finished images. It is -1 when the last request failed. |
 
 These are presentation calls. Each player's client makes its own textures, and nothing is replicated. To give every

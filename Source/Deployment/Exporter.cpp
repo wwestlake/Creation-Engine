@@ -129,11 +129,8 @@ struct Discovery {
     bool uiResource(const String& value,String& error)
     {
         if (value.isEmpty()) return true;
-        if (value.startsWith("asset:")) {
-            const auto id=value.substring(6);
-            const auto* descriptor=resources.catalog ? resources.catalog->findByVersionId(id) : nullptr;
-            return asset(descriptor ? descriptor : resources.find(id),error);
-        }
+        if (value.startsWith(assets::assetReferencePrefix))
+            return asset(assets::FindReferencedAsset(resources.catalog.get(),value),error);
         if (value.startsWith("pack/")) {
             const auto parts=juce::StringArray::fromTokens(value,"/","");
             if (parts.size()<4) { error="Invalid pack resource "+value+"."; return false; }
@@ -352,10 +349,8 @@ struct Discovery {
         for (const auto& key : {gameRoot+"ui/interfaces.json",gameRoot+request.profile.startup})
             if (items.contains("project/"+key) && !inspectUi(key,error)) return false;
         for (const auto& rule : request.profile.include) {
-            if (rule.startsWith("asset:")) {
-                const auto id=rule.substring(6);
-                const auto* found=resources.catalog ? resources.catalog->findByVersionId(id) : nullptr;
-                if (!asset(found ? found : resources.find(id),error)) return false;
+            if (rule.startsWith(assets::assetReferencePrefix)) {
+                if (!asset(assets::FindReferencedAsset(resources.catalog.get(),rule),error)) return false;
                 continue;
             }
             if (!rule.endsWithChar('/')) {

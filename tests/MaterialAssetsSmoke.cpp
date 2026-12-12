@@ -185,9 +185,31 @@ int main()
         expect(description.contains("\"usable\": 1") && description.contains("Material \\\"M_Missing\\\": No asset"), "the description names the material and the problem");
         expect(!ResolveTextureReference(p.View(), "").ok() && ResolveTextureReference(p.View(), "").problem.find("empty") != std::string::npos, "an empty slot is reported");
         expect(!ResolveTextureReference(p.View(), "asset:").ok(), "an empty id is reported");
+
         juce::MemoryBlock image;
         std::string error;
         expect(!ReadTexture(p.View(), find("M_Missing").references[0], image, error) && !error.empty(), "reading an unresolved texture fails with the reason");
+    }
+
+    // Suite catalog ids already carry "asset:": such an id is its own reference, never prefixed twice (Step 9).
+    {
+        Project p;
+        p.AddAsset("asset:9f3c", AssetKind::texture, "Games/lab/textures/wall.png", Bytes("w"));
+        p.catalog->assets.getReference(0).versionId = "asset:9f3c@1";
+        p.AddAsset("bare", AssetKind::texture, "Games/lab/textures/bare.png", Bytes("b"));
+        expect(MakeAssetReference("asset:9f3c") == "asset:9f3c" && MakeAssetReference("asset:9f3c@1") == "asset:9f3c@1"
+                   && MakeAssetReference("bare") == "asset:bare", "a prefixed id is not prefixed again");
+        const auto byId = ResolveTextureReference(p.View(), "asset:9f3c");
+        const auto byVersion = ResolveTextureReference(p.View(), "asset:9f3c@1");
+        const auto bare = ResolveTextureReference(p.View(), "asset:bare");
+        expect(byId.ok() && byId.asset && byId.asset->id == "asset:9f3c", "a prefixed id resolves as its own reference");
+        expect(byVersion.ok() && byVersion.asset && byVersion.asset->versionId == "asset:9f3c@1", "a prefixed version id resolves");
+        expect(bare.ok() && bare.asset && bare.asset->id == "bare", "an unprefixed id still resolves after one prefix");
+        const auto doubled = ResolveTextureReference(p.View(), "asset:asset:9f3c");
+        expect(!doubled.ok() && doubled.problem.find("repeats the asset: prefix") != std::string::npos
+                   && doubled.problem.find("(asset:9f3c)") != std::string::npos, "a doubled prefix is refused and the fix is named");
+        expect(ce::assets::FindReferencedAsset(p.catalog.get(), "asset:asset:9f3c") == nullptr
+                   && ce::assets::FindReferencedAsset(p.catalog.get(), "asset:9f3c") != nullptr, "one lookup rule for every asset kind");
     }
 
     // An empty project and an absent view are fine.

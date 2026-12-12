@@ -54,11 +54,12 @@ juce::var BuildAssetReport(const creation::assets::ProjectSession& session, cons
         if (d.versionId.isNotEmpty()) identity[d.versionId] = d.id;
     }
     const auto lookup = [&](juce::String token) -> juce::String {
-        for (int strip = 0; strip < 3; ++strip) {
-            if (const auto it = identity.find(token); it != identity.end()) return it->second;
-            if (!token.startsWith("asset:")) break;
-            token = token.substring(6);
-        }
+        // The same rule as FindReferencedAsset: the token as the catalog keeps it, else the text after one "asset:".
+        // A doubled prefix names nothing, so a document still holding one is listed under missing.
+        if (IsDoublePrefixedAssetReference(token)) return {};
+        if (const auto it = identity.find(token); it != identity.end()) return it->second;
+        if (token.startsWith(assetReferencePrefix))
+            if (const auto it = identity.find(token.substring(6)); it != identity.end()) return it->second;
         return {};
     };
 

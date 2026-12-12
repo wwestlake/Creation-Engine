@@ -28,12 +28,44 @@ struct GameResources {
     }
 };
 
-inline constexpr const char* audioAssetReferencePrefix="asset:";
+// Asset references. One rule for every kind (texture, material, audio, UI image, export include):
+// a reference is `asset:<id or version id>`. Catalog ids written by the Suite already start with "asset:"
+// (`asset:<hex>`, version `asset:<hex>@1`), so such an id is its own reference and is never prefixed again.
+inline constexpr const char* assetReferencePrefix="asset:";
+
+inline bool IsAssetReferenceText(const juce::String& text)
+{
+    return text.startsWith(assetReferencePrefix) && text.length()>juce::String(assetReferencePrefix).length();
+}
+
+// The reference for a catalog id or version id: the id itself when it already carries the prefix.
+inline juce::String AssetReferenceFor(const juce::String& idOrVersionId)
+{
+    return idOrVersionId.startsWith(assetReferencePrefix) ? idOrVersionId : juce::String(assetReferencePrefix)+idOrVersionId;
+}
+
+// A reference whose id is prefixed twice (`asset:asset:<hex>`). Never valid: such a reference names nothing.
+inline bool IsDoublePrefixedAssetReference(const juce::String& reference)
+{
+    return reference.startsWith(juce::String(assetReferencePrefix)+assetReferencePrefix);
+}
+
+// The catalog entry a reference names, or nullptr: the reference as the catalog keeps it (an id that carries the prefix),
+// else the text after the prefix (an id that does not). Version ids are tried before asset ids. A doubled prefix names nothing.
+inline const creation::assets::AssetDescriptor* FindReferencedAsset(const creation::assets::AssetCatalog* catalog,const juce::String& reference)
+{
+    if (catalog==nullptr || !IsAssetReferenceText(reference) || IsDoublePrefixedAssetReference(reference)) return nullptr;
+    for (const auto& id : {reference,reference.substring(juce::String(assetReferencePrefix).length())}) {
+        if (const auto* d=catalog->findByVersionId(id)) return d;
+        if (const auto* d=catalog->findById(id)) return d;
+    }
+    return nullptr;
+}
 
 // `asset:<id or version id>`: a reference to a registered asset by its stable catalog identity.
 inline bool IsAudioAssetReference(const std::string& reference)
 {
-    return reference.rfind(audioAssetReferencePrefix,0)==0 && reference.size()>std::string(audioAssetReferencePrefix).size();
+    return IsAssetReferenceText(juce::String(reference));
 }
 
 // The registered audio asset (AssetKind::audio) a reference names, or nullptr. Its payload lives at its logical path, wherever
@@ -41,10 +73,7 @@ inline bool IsAudioAssetReference(const std::string& reference)
 // directory layout.
 inline const creation::assets::AssetDescriptor* FindAudioAsset(const GameResources& resources,const std::string& reference)
 {
-    if (!IsAudioAssetReference(reference)) return nullptr;
-    const auto id=juce::String(reference.substr(std::string(audioAssetReferencePrefix).size()));
-    const auto* descriptor=resources.catalog ? resources.catalog->findByVersionId(id) : nullptr;
-    if (descriptor==nullptr) descriptor=resources.find(id);
+    const auto* descriptor=FindReferencedAsset(resources.catalog.get(),juce::String(reference));
     return descriptor!=nullptr && descriptor->kind==creation::assets::AssetKind::audio ? descriptor : nullptr;
 }
 

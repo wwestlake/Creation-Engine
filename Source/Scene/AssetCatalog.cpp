@@ -11,6 +11,7 @@
 #include <node_system/type_registry.h>
 
 #include "Assets/AssetPackStore.h"
+#include "Assets/GameResources.h"
 #include "Render/Import/GltfLoader.h"
 #include "Render/Scene/ProceduralMesh.h"
 
@@ -564,7 +565,7 @@ bool AssetCatalog::InstallMaterial(const material::LoadedMaterial& loaded, const
         juce::MemoryBlock bytes;
         juce::String version;
         if (!textureOf(slot.path, bytes, version, true)) { complete = false; continue; }
-        const std::string key = "asset:" + version.toStdString();
+        const std::string key = ce::assets::AssetReferenceFor(version).toStdString();
         {
             const std::lock_guard<std::mutex> lock(mutex_);
             if (const auto it = loadedTextures_.find(key); it != loadedTextures_.end()) { target->textureBindings[slot.uniformName] = it->second; continue; }
