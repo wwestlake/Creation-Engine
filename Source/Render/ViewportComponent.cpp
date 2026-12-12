@@ -22,6 +22,7 @@
 #include "Render/Import/GltfLoader.h"
 #include "Render/Scene/Animation.h"
 #include "Scene/AnimationSampler.h"
+#include "Animation/AnimationRig.h"
 #include "Scene/Components.h"
 #include "Scene/ParticleControl.h"
 #include "Physics/PhysicsComponents.h"
@@ -1672,6 +1673,12 @@ void ViewportComponent::PublishFrameSnapshot() {
             } else {
                 world_.Registry().emplace<scene::MeshRenderer>(entity, scene::MeshRenderer{ asset.mesh, material });
             }
+            // A skinned model loaded with a scene (or into a game client) gets its own joint hierarchy and clips here, as
+            // placing it in the editor does (Scene/AssetPlacement.cpp); without them it would never animate.
+            if (asset.skeleton != nullptr && !world_.Registry().all_of<scene::Skeleton>(entity))
+                world_.Registry().emplace<scene::Skeleton>(entity, *asset.skeleton);
+            if (asset.animationClips != nullptr && !asset.animationClips->empty() && !world_.Registry().all_of<scene::Animator>(entity))
+                world_.Registry().emplace<scene::Animator>(entity, scene::Animator{ asset.animationClips, 0, 0.0f, false, true });
 
             if (reference.nodeIndex >= 0) {
                 auto hierarchy = assetCatalog_.FindModelHierarchy(sourceAssetKey);
@@ -1786,76 +1793,13 @@ void ViewportComponent::PublishFrameSnapshot() {
         // however often the display happens to repaint.
         if (const auto* skeleton = world_.Registry().try_get<const scene::Skeleton>(entity)) {
             if (!skeleton->joints.empty()) {
-                std::vector<juce::Matrix3D<float>> localTransforms;
+                // The base clip and its crossfade, then the entity's AnimationRig, if any: layers, events, IK, hit boxes
+                // (Animation/AnimationRig.h, docs/ANIMATION_RIG.md).
                 auto* animator = world_.Registry().try_get<scene::Animator>(entity);
-                const AnimationClip* activeClip = nullptr;
-                if (animator != nullptr && animator->clips != nullptr && animator->activeClip >= 0 &&
-                    static_cast<std::size_t>(animator->activeClip) < animator->clips->size()) {
-                    activeClip = &(*animator->clips)[static_cast<std::size_t>(animator->activeClip)];
-                }
-
-                if (activeClip != nullptr) {
-                    if (animator->playing) {
-                        animator->time += deltaSeconds * animator->playbackSpeed;
-                        if (activeClip->duration > 0.0f) {
-                            if (animator->loop) {
-                                animator->time = std::fmod(animator->time, activeClip->duration);
-                                if (animator->time < 0.0f) {
-                                    animator->time += activeClip->duration;
-                                }
-                            } else if (animator->time > activeClip->duration) {
-                                animator->time = activeClip->duration;
-                                animator->playing = false;
-                            }
-                        }
-                    }
-
-                    // AI7 crossfade: while blendFromClip names a valid clip,
-                    // blend it (advancing from blendFromTime) against activeClip
-                    // (the target, still advancing normally above) by
-                    // blendTime/blendDuration. This advances independently of
-                    // playbackSpeed/playing -- a crossfade is a fixed real-
-                    // time transition, not clip content -- and self-clears
-                    // once the weight reaches 1, collapsing back to plain
-                    // single-clip sampling on the next tick.
-                    const AnimationClip* blendFromClipData = nullptr;
-                    if (animator->blendFromClip >= 0 && animator->clips != nullptr &&
-                        static_cast<std::size_t>(animator->blendFromClip) < animator->clips->size()) {
-                        blendFromClipData = &(*animator->clips)[static_cast<std::size_t>(animator->blendFromClip)];
-                    }
-
-                    if (blendFromClipData != nullptr) {
-                        // A transition is two clips playing concurrently. A
-                        // frozen source visibly drags a character back toward
-                        // one pose during every crossfade.
-                        if (animator->playing && blendFromClipData->duration > 0.0f) {
-                            animator->blendFromTime += deltaSeconds * animator->playbackSpeed;
-                            animator->blendFromTime = std::fmod(animator->blendFromTime, blendFromClipData->duration);
-                            if (animator->blendFromTime < 0.0f)
-                                animator->blendFromTime += blendFromClipData->duration;
-                        }
-                        animator->blendTime += deltaSeconds;
-                        const float weight = animator->blendDuration > 0.0f
-                                                  ? juce::jlimit(0.0f, 1.0f, animator->blendTime / animator->blendDuration)
-                                                  : 1.0f;
-                        localTransforms = scene::SampleBlendedLocalTransforms(
-                            *blendFromClipData, animator->blendFromTime, *activeClip, animator->time, weight, *skeleton);
-                        if (weight >= 1.0f) {
-                            animator->blendFromClip = -1;
-                            animator->blendFromTime = 0.0f;
-                            animator->blendTime = 0.0f;
-                            animator->blendDuration = 0.0f;
-                        }
-                    } else {
-                        localTransforms = scene::SampleLocalTransforms(*activeClip, animator->time, *skeleton);
-                    }
-                } else {
-                    localTransforms.reserve(skeleton->joints.size());
-                    for (const auto& joint : skeleton->joints) {
-                        localTransforms.push_back(joint.localBindTransform);
-                    }
-                }
-
+                auto* rig = world_.Registry().try_get<scene::AnimationRig>(entity);
+                const auto localTransforms = animation::EvaluateEntityAnimation(
+                    world_.Registry(), entity, *skeleton, animator, rig, deltaSeconds, renderable.worldTransform,
+                    scene::WorldModelMatrix(world_.Registry(), entity));
                 renderable.boneMatrices = scene::ComputeSkinningMatrices(*skeleton, localTransforms);
             }
         }
@@ -3308,4 +3252,10 @@ ce::ProcessMemory ce::ReadProcessMemory()
     }
 #endif
     return result;
+}
+
+juce::var ce::ViewportComponent::DescribeAnimation() const
+{
+    const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    return ce::animation::Describe(world_.Registry());
 }

@@ -120,6 +120,13 @@ mapping at all**: clips are addressed by plain name against
 clip vocabulary and calls the nodes above with the right names. Ordinary
 per-armature-family authoring, not a new mechanism.
 
+## Layers, events, IK: the AnimationRig component
+
+What a state machine drives lives in the `AnimationRig` component (`ANIMATION_RIG.md`): layers with bone masks and 1D blend
+trees, additive layers, animation events, IK chains, look-at and hit boxes. It is data plus evaluation, not a second
+decision system: which state a character is in, and when to fade a layer or take an event, is still a Pod's or client
+plugin's FRust, through `engine_anim_*` (those take `f64`; the client-plugin host path is verified for floats).
+
 ## Deferred, named so it isn't re-explained from scratch later
 
 - **Joint Role Mapping** -- a future per-`Skeleton` authored table mapping

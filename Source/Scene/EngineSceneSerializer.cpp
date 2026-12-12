@@ -176,6 +176,60 @@ void VisitEnvironmentVolumeFields(EnvironmentVolume& v, Visitor&& visit)
 }
 
 template <typename Visitor>
+void VisitAnimationRigFields(AnimationRig& r, Visitor&& visit)
+{
+    visit.flag("playing", r.playing);
+    visit.text("baseClip", r.baseClip);
+}
+
+template <typename Visitor>
+void VisitAnimationLayerFields(AnimationRig::Layer& l, Visitor&& visit)
+{
+    visit.text("name", l.name);
+    visit.text("clip", l.clip);
+    visit.text("blend", l.blend);
+    visit.number("parameter", l.parameter);
+    visit.text("mask", l.mask);
+    visit.number("weight", l.weight);
+    visit.flag("additive", l.additive);
+    visit.number("speed", l.speed);
+    visit.flag("loop", l.loop);
+}
+
+template <typename Visitor>
+void VisitAnimationEventFields(AnimationRig::Event& e, Visitor&& visit)
+{
+    visit.text("clip", e.clip);
+    visit.number("at", e.at);
+    visit.text("name", e.name);
+}
+
+template <typename Visitor>
+void VisitAnimationIkFields(AnimationRig::Ik& k, Visitor&& visit)
+{
+    visit.text("name", k.name);
+    visit.flag("lookAt", k.lookAt);
+    visit.text("root", k.root);
+    visit.text("tip", k.tip);
+    visit.text("target", k.target);
+    visit.vector("offset", k.offset);
+    visit.vector("pole", k.pole);
+    visit.vector("forward", k.forward);
+    visit.number("maxAngle", k.maxAngle);
+    visit.number("weight", k.weight);
+    visit.integer("iterations", k.iterations);
+}
+
+template <typename Visitor>
+void VisitAnimationHitBoxFields(AnimationRig::HitBox& h, Visitor&& visit)
+{
+    visit.text("name", h.name);
+    visit.text("joint", h.joint);
+    visit.text("to", h.to);
+    visit.number("radius", h.radius);
+}
+
+template <typename Visitor>
 void VisitVegetationFields(Vegetation& v, Visitor&& visit)
 {
     visit.text("model", v.model);
@@ -429,6 +483,19 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         WaterBody water;
         VisitWaterBodyFields(water, ParticleFieldReader{ waterNode });
         reg.emplace<WaterBody>(entity, std::move(water));
+    }
+    if (const auto rigNode = entityNode.getChildWithName("AnimationRig"); rigNode.isValid())
+    {
+        AnimationRig rig;
+        VisitAnimationRigFields(rig, ParticleFieldReader{ rigNode });
+        for (const auto item : rigNode)
+        {
+            if (item.hasType("Layer") && rig.layers.size() < 16) { AnimationRig::Layer l; VisitAnimationLayerFields(l, ParticleFieldReader{ item }); rig.layers.push_back(std::move(l)); }
+            else if (item.hasType("Event") && rig.events.size() < 128) { AnimationRig::Event e; VisitAnimationEventFields(e, ParticleFieldReader{ item }); rig.events.push_back(std::move(e)); }
+            else if (item.hasType("Ik") && rig.iks.size() < 16) { AnimationRig::Ik k; VisitAnimationIkFields(k, ParticleFieldReader{ item }); rig.iks.push_back(std::move(k)); }
+            else if (item.hasType("HitBox") && rig.hitBoxes.size() < 64) { AnimationRig::HitBox h; VisitAnimationHitBoxFields(h, ParticleFieldReader{ item }); rig.hitBoxes.push_back(std::move(h)); }
+        }
+        reg.emplace<AnimationRig>(entity, std::move(rig));
     }
     if (const auto volumeNode = entityNode.getChildWithName("EnvironmentVolume"); volumeNode.isValid())
     {
@@ -793,6 +860,22 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         entityNode.addChild(waterNode, -1, nullptr);
     }
 
+    if (auto* rig = reg.try_get<AnimationRig>(entity))
+    {
+        juce::ValueTree rigNode("AnimationRig");
+        VisitAnimationRigFields(*rig, ParticleFieldWriter{ rigNode });
+        const auto add = [&rigNode](const char* type, auto& item, auto visit) {
+            juce::ValueTree node(type);
+            visit(item, ParticleFieldWriter{ node });
+            rigNode.addChild(node, -1, nullptr);
+        };
+        for (auto& l : rig->layers) add("Layer", l, [](auto& v, auto&& w) { VisitAnimationLayerFields(v, w); });
+        for (auto& e : rig->events) add("Event", e, [](auto& v, auto&& w) { VisitAnimationEventFields(v, w); });
+        for (auto& k : rig->iks) add("Ik", k, [](auto& v, auto&& w) { VisitAnimationIkFields(v, w); });
+        for (auto& h : rig->hitBoxes) add("HitBox", h, [](auto& v, auto&& w) { VisitAnimationHitBoxFields(v, w); });
+        entityNode.addChild(rigNode, -1, nullptr);
+    }
+
     if (auto* volume = reg.try_get<EnvironmentVolume>(entity))
     {
         juce::ValueTree volumeNode("EnvironmentVolume");
@@ -961,7 +1044,7 @@ bool EngineSceneSerializer::applyEntity(entt::registry& reg, entt::entity entity
         old != nullptr && (old->assetId != meshAssetId || old->versionId != entityNode.getProperty("meshAssetVersionId").toString()))
         reg.remove<MeshRenderer>(entity);
     reg.remove<GeneratedSurface, GeneratedCollider, RuntimeCreated, ReconstructibleGeometry, Name, InstanceId, Folder, SceneFlags, Transform, MeshAssetReference,
-               engine::Tint, LightSource, ParticleEmitter, Decal, ImpactResponse, AudioEmitter, AudioZone, Vegetation, WaterBody, EnvironmentVolume, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
+               engine::Tint, LightSource, ParticleEmitter, Decal, ImpactResponse, AudioEmitter, AudioZone, Vegetation, WaterBody, EnvironmentVolume, AnimationRig, ObjectDefinitionRef, CharacterInstanceRef, PossessionSpawn, SceneBuiltIn, Spawner, PlayerSpawn>(entity);
     reg.remove<physics::RigidBodyComponent, physics::ColliderComponent, physics::AttachedComponent, physics::JointComponent,
                BehaviorAttachments, ObjectState, Parent>(entity);
     ApplyContent(reg, entity, entityNode, prepared);

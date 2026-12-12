@@ -44,7 +44,7 @@ juce::var ComponentJson(const juce::ValueTree& node)
 // Node types a scene save writes as an entity's children. Generated geometry is produced by tools, never typed in.
 bool KnownComponent(const juce::String& name)
 {
-    static const juce::StringArray known{ "Transform", "Material", "Tint", "Light", "ParticleEmitter", "Decal", "ImpactResponse", "AudioEmitter", "AudioZone", "Vegetation", "WaterBody", "EnvironmentVolume", "CharacterInstance", "Spawner", "RigidBody", "Collider",
+    static const juce::StringArray known{ "Transform", "Material", "Tint", "Light", "ParticleEmitter", "Decal", "ImpactResponse", "AudioEmitter", "AudioZone", "Vegetation", "WaterBody", "EnvironmentVolume", "AnimationRig", "CharacterInstance", "Spawner", "RigidBody", "Collider",
                                           "Attached", "Joints", "Behaviors", "ObjectState" };
     return known.contains(name);
 }
@@ -323,6 +323,12 @@ void EmplaceEveryComponent(entt::registry& registry, entt::entity entity)
     registry.emplace<Vegetation>(entity);
     registry.emplace<WaterBody>(entity);
     registry.emplace<EnvironmentVolume>(entity);
+    AnimationRig rig;
+    rig.layers.emplace_back();
+    rig.events.emplace_back();
+    rig.iks.emplace_back();
+    rig.hitBoxes.emplace_back();
+    registry.emplace<AnimationRig>(entity, std::move(rig));
     registry.emplace<PlayerSpawn>(entity);
     registry.emplace<physics::RigidBodyComponent>(entity);
     registry.emplace<physics::ColliderComponent>(entity);
@@ -404,6 +410,7 @@ juce::var Catalog()
         "Transform rotations are radians (rotX, rotY, rotZ, Euler); positions are metres, local to the parent.",
         "Material applies to an entity without a mesh asset; an entity with meshAssetId draws its asset's shared material, or the installed material graph named by its materialName attribute.",
         "Behaviors items are { type: \"Behavior\", podId }, Joints items are { type: \"Joint\", ... }; ObjectState and CharacterInstance take any further named values.",
+        "AnimationRig items are { type: \"Layer\" | \"Event\" | \"Ik\" | \"HitBox\", ... } (docs/ANIMATION_RIG.md).",
         "Generated geometry (GeneratedSurface, GeneratedCollider) is produced by tools and is read-only here." });
     return json;
 }

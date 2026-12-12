@@ -540,4 +540,55 @@ struct Animator {
     float blendDuration = 0.0f;
 };
 
+struct AnimationRigState;
+
+// An animation rig (docs/ANIMATION_RIG.md) on a skinned entity: what is played on top of the Animator's base clip and how
+// the pose is corrected afterwards. Layers (a clip or a 1D blend tree, a bone mask, override or additive, a weight that can
+// fade), animation events (named moments in clips), IK chains and look-at, and hit boxes that follow the bones. Decisions
+// (which state the character is in, when to fade a layer) belong to FRust: a state machine is a Pod or client plugin that
+// calls engine_anim_*. Presentation: evaluated where the entity is drawn.
+struct AnimationRig {
+    struct Layer {
+        juce::String name;
+        juce::String clip;      // one clip, or empty when `blend` is set
+        juce::String blend;     // 1D blend tree: "Idle@0 Walk@1.4 Run@4", clips at parameter values, phase-synchronised
+        float parameter = 0.0f; // the blend tree's input
+        juce::String mask;      // joint names whose subtrees the layer affects ("spine,neck"); empty = every joint
+        float weight = 1.0f;
+        bool additive = false;  // adds the clip's motion relative to its first frame, instead of replacing the pose
+        float speed = 1.0f;
+        bool loop = true;
+    };
+    struct Event {
+        juce::String clip;
+        float at = 0.0f;        // seconds into the clip
+        juce::String name;      // e.g. footstep_l, hit
+    };
+    struct Ik {
+        juce::String name;
+        bool lookAt = false;    // false: a chain from `root` to `tip` reaches the target; true: `root`..`tip` turn to face it
+        juce::String root, tip; // joint names (tip only = a single joint)
+        juce::String target;    // an entity name or instance id; its position plus `offset`. Empty: `offset` in this entity's space
+        engine::Vec3 offset{};
+        engine::Vec3 pole{ 0.0f, 0.0f, 1.0f };     // chain: the direction the middle joint bends toward (entity space)
+        engine::Vec3 forward{ 0.0f, 0.0f, 1.0f };  // look-at: the direction the tip faces in the bind pose (entity space)
+        float maxAngle = 75.0f; // look-at limit, degrees
+        float weight = 1.0f;
+        int iterations = 10;
+    };
+    struct HitBox {
+        juce::String name;
+        juce::String joint;     // a capsule from this joint toward `to` (or a sphere at the joint when `to` is empty)
+        juce::String to;
+        float radius = 0.1f;
+    };
+    bool playing = true;
+    juce::String baseClip;      // the Animator's clip when the rig starts
+    std::vector<Layer> layers;
+    std::vector<Event> events;
+    std::vector<Ik> iks;
+    std::vector<HitBox> hitBoxes;
+    std::shared_ptr<AnimationRigState> state; // runtime only (Animation/AnimationRig.h), made on first evaluation
+};
+
 } // namespace ce::scene

@@ -1,4 +1,5 @@
 #include "Frust/EngineFrustHost.h"
+#include "Animation/AnimationRig.h"
 #include "Scene/ParticleControl.h"
 #include "Frust/HostBuffers.h"
 #include "Frust/SteamBridge.h"
@@ -49,7 +50,7 @@ public:
 
     EngineFrustHost& host;
     const std::int64_t entity;
-    std::string variableValue, animationClip, gameId, sceneId;
+    std::string variableValue, animationClip, gameId, sceneId, animationText;
     std::array<std::string, 5> gameplayText;
     std::string address, membership, newEntity, instance, playerText, definitionText, dataText, sessionText;
     std::deque<std::string> keyedIds; // every keyed id returned in this callback stays valid until it returns
@@ -1273,6 +1274,97 @@ void EngineFrustHost::registerEventFunctions()
     add("engine_client_volume_inside", +[](const char* name) -> std::int64_t {
         auto* host = callbackHost();
         return host != nullptr && host->client_.volumeInside ? host->client_.volumeInside(str(name)) : 0;
+    });
+
+    // Animation rigs (docs/ANIMATION_RIG.md): what a FRust state machine changes on an entity's AnimationRig. The entity may be
+    // a placed object's root: its animated mesh part is used. Where the rig is drawn (every game client, the editor).
+    static const auto withRig = [](std::int64_t entityId, auto&& fn) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& registry = host->world.Registry();
+        const auto entity = animation::AnimatedEntity(registry, static_cast<entt::entity>(entityId));
+        auto* rig = entity != entt::null ? registry.try_get<scene::AnimationRig>(entity) : nullptr;
+        return rig != nullptr && fn(*rig, registry, entity);
+    };
+    add("engine_anim_layer_weight", +[](std::int64_t entity, const char* layer, double weight, double seconds) -> bool {
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) {
+            return animation::SetLayerWeight(rig, juce::String(str(layer)), static_cast<float>(weight), static_cast<float>(seconds));
+        });
+    });
+    add("engine_anim_layer_param", +[](std::int64_t entity, const char* layer, double value) -> bool {
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) {
+            return animation::SetLayerParameter(rig, juce::String(str(layer)), static_cast<float>(value));
+        });
+    });
+    add("engine_anim_layer_get", +[](std::int64_t entity, const char* layer) -> double {
+        double value = -1.0;
+        withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) { value = animation::LayerWeight(rig, juce::String(str(layer))); return true; });
+        return value;
+    });
+    add("engine_anim_ik_weight", +[](std::int64_t entity, const char* ik, double weight, double seconds) -> bool {
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) {
+            return animation::SetIkWeight(rig, juce::String(str(ik)), static_cast<float>(weight), static_cast<float>(seconds));
+        });
+    });
+    add("engine_anim_ik_target", +[](std::int64_t entity, const char* ik, double x, double y, double z) -> bool {
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) {
+            return animation::SetIkTarget(rig, juce::String(str(ik)), engine::Vec3{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) });
+        });
+    });
+    add("engine_anim_ik_target_clear", +[](std::int64_t entity, const char* ik) -> bool {
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) { return animation::SetIkTarget(rig, juce::String(str(ik)), std::nullopt); });
+    });
+    add("engine_anim_event_next", +[](std::int64_t entity) -> const char* {
+        if (CallbackScope::current == nullptr) return "";
+        auto& text = CallbackScope::current->animationText;
+        text.clear();
+        withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) { text = animation::TakeEvent(rig); return true; });
+        return text.c_str();
+    });
+    add("engine_anim_event_take", +[](std::int64_t entity, const char* name) -> std::int64_t {
+        int count = 0;
+        withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) { count = animation::TakeEvents(rig, str(name)); return true; });
+        return count;
+    });
+    add("engine_anim_set_loop", +[](std::int64_t entityId, bool loop) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& registry = host->world.Registry();
+        const auto entity = animation::AnimatedEntity(registry, static_cast<entt::entity>(entityId));
+        auto* animator = entity != entt::null ? registry.try_get<scene::Animator>(entity) : nullptr;
+        if (animator == nullptr) return false;
+        animator->loop = loop;
+        if (loop) animator->playing = true;
+        return true;
+    });
+    add("engine_anim_play", +[](std::int64_t entityId, const char* clip, double blendSeconds, bool loop) -> bool {
+        // Crossfades the base clip and restarts it (playing, looping or once): the state machine's "enter state".
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0 || clip == nullptr) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& registry = host->world.Registry();
+        const auto entity = animation::AnimatedEntity(registry, static_cast<entt::entity>(entityId));
+        auto* animator = entity != entt::null ? registry.try_get<scene::Animator>(entity) : nullptr;
+        if (animator == nullptr || animator->clips == nullptr) return false;
+        const auto previous = animator->activeClip;
+        if (!scene::CrossfadeAnimatorTo(*animator, clip, static_cast<int>(std::clamp(blendSeconds, 0.0, 10.0) * 1000.0))) return false;
+        if (animator->activeClip == previous && animator->playing) return true;   // already in it
+        animator->time = 0.0f;
+        animator->loop = loop;
+        animator->playing = true;
+        return true;
+    });
+    add("engine_anim_hit_ray", +[](double ox, double oy, double oz, double dx, double dy, double dz, double maxDistance) -> const char* {
+        auto* host = callbackHost();
+        if (host == nullptr || CallbackScope::current == nullptr) return "";
+        auto& text = CallbackScope::current->animationText;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        text = animation::HitRay(host->world.Registry(), { static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(oz) },
+                                 { static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz) }, static_cast<float>(maxDistance));
+        return text.c_str();
     });
 
     // The client side reads the event being handled with the same accessors a request handler uses for its arguments.

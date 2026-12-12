@@ -167,6 +167,7 @@ private:
             Put(snapshot, "waterSurfaces", draw.waterSurfaces);
             Put(snapshot, "underwater", draw.underwater);
             Put(snapshot, "volumes", viewport_.DescribeVolumes());
+            Put(snapshot, "animation", viewport_.DescribeAnimation());
             Put(snapshot, "impactMarks", viewport_.ImpactMarkCount());
             Put(snapshot, "runtimeTextures", viewport_.DescribeRuntimeTextures());
             Put(snapshot, "drawnObjects", draw.objects);

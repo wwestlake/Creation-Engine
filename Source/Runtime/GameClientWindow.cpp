@@ -154,6 +154,7 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"waterSurfaces",draw.waterSurfaces);
         developer::Put(result,"underwater",draw.underwater);
         developer::Put(result,"volumes",viewport_.DescribeVolumes());
+        developer::Put(result,"animation",viewport_.DescribeAnimation());
         developer::Put(result,"impactMarks",viewport_.ImpactMarkCount());
         developer::Put(result,"runtimeTextures",viewport_.DescribeRuntimeTextures());
         developer::Put(result,"drawnObjects",draw.objects);

@@ -261,6 +261,8 @@ public:
     {
         runtimeVolumes_ = [&presentation] { return presentation.RuntimeVolumes(); };
     }
+    // Every animation rig in the scene: layers, events, IK results and hit boxes (Animation/AnimationRig.h).
+    [[nodiscard]] juce::var DescribeAnimation() const;
     // The volumes the camera is in, entries and exits so far, and whether it is under water: for inspection.
     [[nodiscard]] juce::var DescribeVolumes() const
     {

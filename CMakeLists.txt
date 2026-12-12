@@ -602,6 +602,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Scene/AssetPlacement.cpp
     Source/Scene/AnimationSampler.h
     Source/Scene/AnimationSampler.cpp
+    Source/Animation/AnimationRig.h
+    Source/Animation/AnimationRig.cpp
     Source/Animation/ProceduralLocomotion.h
     Source/Animation/ProceduralLocomotion.cpp
     Source/Scene/AnimatorControl.h
@@ -824,6 +826,23 @@ target_link_libraries(CreationEngineObjectDefinitionSmoke PRIVATE
     juce::juce_opengl
 )
 add_test(NAME creation_engine_object_definition_smoke COMMAND CreationEngineObjectDefinitionSmoke)
+
+add_executable(CreationEngineAnimationRigSmoke
+    tests/AnimationRigSmoke.cpp
+    Source/Animation/AnimationRig.cpp
+    Source/Scene/AnimationSampler.cpp
+    Source/Animation/ProceduralLocomotion.cpp
+)
+target_include_directories(CreationEngineAnimationRigSmoke PRIVATE Source)
+target_link_libraries(CreationEngineAnimationRigSmoke PRIVATE
+    engine_core
+    creation_suite_asset_system
+    ZLIB::ZLIB
+    juce::juce_core
+    juce::juce_graphics
+    juce::juce_opengl
+)
+add_test(NAME creation_engine_animation_rig_smoke COMMAND CreationEngineAnimationRigSmoke)
 
 add_executable(CreationEngineFrustGraphSmoke
     tests/FrustGraphSmoke.cpp
@@ -1533,6 +1552,7 @@ set_target_properties(CreationEngineNodeLibraryLoaderSmoke PROPERTIES OUTPUT_NAM
 set_target_properties(creation_engine_ufbx PROPERTIES OUTPUT_NAME "djehuti_engine_ufbx")
 set_target_properties(CreationEngineF64FfiCheckSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineF64FfiCheckSmoke")
 set_target_properties(CreationEngineObjectDefinitionSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineObjectDefinitionSmoke")
+set_target_properties(CreationEngineAnimationRigSmoke PROPERTIES OUTPUT_NAME "DjehutiEngineAnimationRigSmoke")
 
 # The VFS service is a suite service: every build of these programs brings it up to date and stages it beside the program.
 include("${CREATION_ENGINE_SUITE_DIR}/shared/CMake/CreationSuiteBuildSettings.cmake")
