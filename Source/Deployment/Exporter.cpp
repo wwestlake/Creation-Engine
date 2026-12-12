@@ -131,7 +131,6 @@ struct Discovery {
         if (value.isEmpty()) return true;
         if (value.startsWith(assets::assetReferencePrefix))
             return asset(assets::FindReferencedAsset(resources.catalog.get(),value),error);
-        }
         if (value.startsWith("pack/")) {
             const auto parts=juce::StringArray::fromTokens(value,"/","");
             if (parts.size()<4) { error="Invalid pack resource "+value+"."; return false; }
