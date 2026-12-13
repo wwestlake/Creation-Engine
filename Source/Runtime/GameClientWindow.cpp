@@ -1,17 +1,22 @@
 #include "GameClientWindow.h"
+#include "Scene/ParticleControl.h"
+#include <creation/suite/SuiteStoragePaths.h>
 
 #if !CE_STANDALONE_RUNTIME
 #include <creation/ui/CreationSuiteLogos.h>
 #endif
 #include <juce_cryptography/juce_cryptography.h>
+#include <juce_audio_formats/juce_audio_formats.h>
 
 #include "Character/CharacterMotion.h"
 #include "Character/CharacterSpawn.h"
 #include "Scene/EngineSceneSerializer.h"
+#include "Steam/SteamBridgeImpl.h"
 #include "Scene/Components.h"
 
 #include <cmath>
 #include <mutex>
+#include <unordered_map>
 
 namespace ce::runtime
 {
@@ -27,6 +32,8 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
     physicsWorld_.AttachToWorld(world_);
     frustHost_.setInputActionSystem(&inputActionSystem_);
     if (deployment_) {
+        if (deployment_.gameData) sharedGameData_=deployment_.gameData;
+        frustHost_.setSessionParameters(deployment_.sessionParameters); // validated by whoever started the session
         game_.vr=deployment::Presentation(deployment_.package->profile,game_.vr);
         const auto& package=*deployment_.package;
         viewport_.UsePackageAssets(package.resources,deployment_.data.getChildFile("cache").getChildFile(package.contentId.substring(0,16)));
@@ -85,7 +92,9 @@ developer::RuntimeOperations GameClientContent::RuntimeOperations()
         [this] { return gameUi_.inspect(); },
         [this](const auto& command) { return gameUi_.inject(command); },
         [this] { return gameplayVr_.inspect(); },
-        [this](const auto& command) { return gameplayVr_.inject(command); }
+        [this](const auto& command) { return gameplayVr_.inject(command); },
+        {}, {}, {}, {}, {}, {},
+        [this] { return Patch(); }
     };
 }
 
@@ -118,14 +127,77 @@ juce::var GameClientContent::Inspect() const
     developer::Put(result,"gameUi",gameUi_.inspect());
     developer::Put(result,"vr",gameplayVr_.inspect());
     developer::Put(result,"tick",static_cast<juce::int64>(world_.CurrentTick()));
+    developer::Put(result,"presentation",presentation_.Inspect());
     developer::Put(result,"generatedMeshes",viewport_.GeneratedMeshCount());
     developer::Put(result,"installedMaterials",viewport_.MaterialDiagnostics());
     {
         const auto draw=viewport_.LastDrawStats();
         developer::Put(result,"drawCalls",draw.drawCalls);
         developer::Put(result,"instancedDraws",draw.instancedDraws);
+        developer::Put(result,"blendedDraws",draw.blendedDraws);
+        developer::Put(result,"lights",draw.lights);
+        developer::Put(result,"sceneLights",draw.sceneLights);
+        developer::Put(result,"sunShadows",draw.sunShadows);
+        developer::Put(result,"spotShadows",draw.spotShadows);
+        developer::Put(result,"shadowCasterDraws",draw.shadowCasterDraws);
+        developer::Put(result,"shadowMs",draw.shadowMicros/1000.0);
+        developer::Put(result,"post",draw.postMicros>=0);
+        developer::Put(result,"postMs",draw.postMicros>=0 ? draw.postMicros/1000.0 : 0.0);
+        developer::Put(result,"postAmbientOcclusion",draw.postAmbientOcclusion!=0);
+        developer::Put(result,"postBloomLevels",draw.postBloomLevels);
+        developer::Put(result,"particles",draw.particles);
+        developer::Put(result,"particleEmitters",draw.particleEmitters);
+        developer::Put(result,"particleColliders",draw.particleColliders);
+        developer::Put(result,"decals",draw.decals);
+        developer::Put(result,"vegetationNear",draw.vegetationNear);
+        developer::Put(result,"vegetationFar",draw.vegetationFar);
+        developer::Put(result,"vegetationCulled",draw.vegetationCulled);
+        developer::Put(result,"vegetationProblems",draw.vegetationProblems);
+        developer::Put(result,"waterSurfaces",draw.waterSurfaces);
+        developer::Put(result,"underwater",draw.underwater);
+        developer::Put(result,"volumes",viewport_.DescribeVolumes());
+        developer::Put(result,"animation",viewport_.DescribeAnimation());
+        developer::Put(result,"impactMarks",viewport_.ImpactMarkCount());
+        developer::Put(result,"runtimeTextures",viewport_.DescribeRuntimeTextures());
+        developer::Put(result,"textureStreaming",viewport_.DescribeTextureStreaming());
+        developer::Put(result,"contentLayers",contentLayers_);
+        developer::Put(result,"assetMemory",viewport_.DescribeAssetMemory());
         developer::Put(result,"drawnObjects",draw.objects);
         developer::Put(result,"meshPassMicros",draw.meshPassMicros);
+    }
+    {
+        // Performance readout for measurement (C-10, O-8-b first slice): frame times of this view and the process's memory.
+        const auto frame=viewport_.FrameTimes();
+        const auto memory=ReadProcessMemory();
+        auto performance=developer::Object();
+        developer::Put(performance,"fps",frame.fps);
+        developer::Put(performance,"frameMsAverage",frame.frameMsAverage);
+        developer::Put(performance,"frameMsP99",frame.frameMsP99);
+        developer::Put(performance,"frameMsMax",frame.frameMsMax);
+        developer::Put(performance,"renderCpuMsAverage",frame.cpuMsAverage);
+        developer::Put(performance,"renderCpuMsMax",frame.cpuMsMax);
+        developer::Put(performance,"samples",frame.samples);
+        developer::Put(performance,"frames",static_cast<juce::int64>(frame.frames));
+        developer::Put(performance,"simulationMsAverage",tickMsAverage_.load());
+        developer::Put(performance,"workingSetMB",static_cast<double>(memory.workingSetBytes)/1048576.0);
+        developer::Put(performance,"privateMB",static_cast<double>(memory.privateBytes)/1048576.0);
+        developer::Put(performance,"peakWorkingSetMB",static_cast<double>(memory.peakWorkingSetBytes)/1048576.0);
+        developer::Put(result,"performance",performance);
+        // Per-system cost (docs/PROFILER.md): this window's drawn frame; the tick and trace come with RuntimeDiagnostics.
+        developer::Put(result,"renderProfile",viewport_.DescribeRenderProfile());
+        // The gamepad this client reads (docs/GAMEPAD.md): connected, its XInput slot, and what it reports this tick.
+        {
+            const auto& pad=inputActionSystem_.Controller();
+            auto gamepad=developer::Object();
+            developer::Put(gamepad,"connected",pad.IsConnected());
+            if(const auto* xinput=dynamic_cast<const input::XInputControllerBackend*>(&pad)) developer::Put(gamepad,"slot",xinput->Slot());
+            juce::Array<juce::var> buttons, axes;
+            for(int i=0;i<input::XInputControllerBackend::kButtons;++i) if(pad.Button(i)) buttons.add(input::ControllerButtonName(i));
+            for(int i=0;i<input::XInputControllerBackend::kAxes;++i) if(pad.AxisPerMille(i)>0) axes.add(input::ControllerAxisName(i)+" "+juce::String(pad.AxisPerMille(i)));
+            developer::Put(gamepad,"buttons",buttons);
+            developer::Put(gamepad,"axes",axes);
+            developer::Put(result,"gamepad",gamepad);
+        }
     }
     if (authority_) {
         developer::Put(result,"gameplay",authority_->Diagnostics());
@@ -140,6 +212,7 @@ bool GameClientContent::Start(developer::Source requested)
     fixture_=requested==developer::Source::fixture && !deployment_;
     auto scene=scene_;
     auto source=fixture_ ? DeveloperFixture() : deployment_ ? FromResources(deployment_.package->resources,game_) : FromProject(projectSession_,game_);
+    contentLayers_=deployment_ ? deployment_.package->layerReport : source.contentLayers;
     if (fixture_ && !source.game.scenes.isEmpty())
         scene = source.game.scenes.getFirst();
     const auto prepare = [this](juce::String&) { PrepareScene(); return true; };
@@ -166,8 +239,30 @@ bool GameClientContent::Start(developer::Source requested)
                 if (provider!="memory" && !deployment::CheckWorldVersion(*deployment_.package,store,worldId,launchError_)) return false;
                 storePath=store.getFullPathName();
             }
-            gameplayStore_=std::make_unique<gameplay::GameplayStore>(
-                gameplay::StoreSettings{std::move(worldId),std::move(provider),std::move(storePath),30});
+            gameplay::StoreSettings storage{std::move(worldId),provider,std::move(storePath),30};
+            if (sharedGameData_) {
+                // The editor owns the host; this world only attaches its runtime databases to it.
+                gameData_.host=sharedGameData_;
+                const auto schemas=sharedGameData_->Schemas(gamedata::Scope::runtime);
+                if (!schemas.empty()) gameData_.runtime=std::make_shared<gamedata::RuntimeGameData>(schemas);
+                if (gameData_.runtime) sharedGameData_->AttachRuntime(gameData_.runtime);
+                const std::weak_ptr<gamedata::GameDataHost> weak=sharedGameData_;
+                gameData_.bridge=std::make_shared<gamedata::FrustDataBridge>([weak]{return weak.lock();},false);
+            } else {
+                const auto root=deployment_ ? deployment_.data.getChildFile("gamedata")
+                    : creation::suite::getCacheDirectory(suiteSettings_).getChildFile("EngineData")
+                          .getChildFile(projectSession_.getProjectId()).getChildFile(game_.id);
+                auto resources=deployment_ ? deployment_.package->resources : assets::ProjectResources(projectSession_);
+                juce::String dataError;
+                gameData_=OpenGameData(std::make_shared<ResourcesGameDataVfs>(std::move(resources)),
+                    deployment_ ? juce::String(profile->applicationId) : projectSession_.getProjectId(),game_,
+                    root.getFullPathName(),provider,false,dataError);
+                if (!gameData_) { launchError_=dataError; ShowSceneStatus(); return false; }
+            }
+            storage.gameData=gameData_.runtime;
+            frustHost_.setDataBridge(gameData_.bridge);
+            frustHost_.setSteamBridge(steam::MakeSteamBridge());
+            gameplayStore_=std::make_unique<gameplay::GameplayStore>(std::move(storage));
             gameplay::SessionPolicy policy;
             // The client drives its characters exactly as Play in Editor does (Character/CharacterMotion.h): the same
             // speeds, the same jump, the same turn-to-heading and animation.
@@ -189,17 +284,86 @@ bool GameClientContent::Start(developer::Source requested)
             authority_ = std::make_unique<gameplay::WorldSession>(world_, physicsWorld_, frustHost_,
                 runtimeWorldRunner_, *gameplayStore_, std::move(policy));
         }
+        const auto presentationSource = source;
+        presentationSource_ = source;
         if (!authority_->Start(std::move(source), std::move(scene), initialState_, prepare) || !authority_->AdmitLocal()) {
             authority_->Stop();
             ShowSceneStatus();
             return false;
         }
+        {
+            // The client and shared plugins run exactly as in a remote client; a plugin that cannot load stops the start,
+            // as a server plugin does.
+            juce::String pluginError;
+            // A game with the steam plugin: the plugin runs Steamworks here exactly as in a remote client; the exported
+            // player reports its Steam state beside its data so a development launch can read it.
+            auto steamStatus = juce::SystemStats::getEnvironmentVariable("DJEHUTI_STEAM_STATUS", {});
+            if (steamStatus.isEmpty() && deployment_) steamStatus = deployment_.data.getChildFile("steam-status.json").getFullPathName();
+            presentation_.SetSteamStatusFile(steamStatus.toStdString());
+            if (!presentation_.Start(presentationSource, pluginError)) {
+                authority_->Stop();
+                launchError_ = pluginError;
+                juce::Logger::writeToLog(pluginError);
+                ShowSceneStatus();
+                return false;
+            }
+            presentation_.SetEnvironmentSink([this](const std::string& key, double value) { viewport_.SetPresentationValue(key, value); });
+            presentation_.SetMarkSink([this](std::int64_t id, const std::string& decal, const std::array<float, 3>& point,
+                                             const std::array<float, 3>& normal, float size, float lifetime) {
+                viewport_.AddImpactMark(id, juce::String(decal), point, normal, size, lifetime);
+            });
+            presentation_.SetMarkClearSink([this] { viewport_.ClearImpactMarks(); });
+            viewport_.ConnectRuntimeTextures(presentation_); viewport_.ConnectMeshBounds(presentation_); viewport_.ConnectEnvironment(presentation_);
+            presentation_.SetHapticSink([this](int hand, float amplitude, float seconds) { return viewport_.QueueGameplayHaptic(hand, amplitude, seconds); });
+            presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
+                const auto parsed = scene::ParticleActionFromName(action);
+                if (!parsed) return;
+                std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+                const auto entity = scene::FindEntityByNameOrInstanceId(world_.Registry(), juce::String(emitter));
+                if (entity != entt::null)   // "rate" carries its value in the position slot
+                scene::ControlParticles(world_.Registry(), entity, *parsed, count, position, *parsed == scene::ParticleAction::rate ? position[0] : 0.0);
+            });
+            presentation_.SetCameraSink([this](engine::Vec3 position, engine::Vec3 forward, bool active) {
+                if (!active) return;
+                const juce::Vector3D<float> eye(position.x, position.y, position.z);
+                viewport_.SetDirectedCameraPose(eye, eye + juce::Vector3D<float>(forward.x, forward.y, forward.z));
+            });
+            // An in-world Exit closes the window that holds this game, as its close button would (the Player then quits).
+            presentation_.SetLeaveSink([safe = juce::Component::SafePointer<juce::Component>(this)] {
+                if (safe == nullptr) return;
+                if (auto* window = dynamic_cast<juce::DocumentWindow*>(safe->getTopLevelComponent())) window->closeButtonPressed();
+            });
+            presentation_.Baseline(static_cast<std::int64_t>(world_.CurrentTick()));
+        }
     }
     phase_ = developer::Phase::running;
     viewport_.SetPlaying(true);
     auto settings=game_.vr;
-    const bool simulated=(fixture_ && vr::SimulationEnabled()) || (deployment_ && deployment_.simulated);
+    // A developer run of the editor (DJEHUTI_DEV_VR_FIXTURE=1) simulates the headset for the fixture and for the authored
+    // game alike, so the VR input path (rig, session, physics) can be driven and measured without a headset.
+    const bool simulated=(!deployment_ && requestVr_ && vr::SimulationEnabled()) || (fixture_ && vr::SimulationEnabled())
+        || (deployment_ && deployment_.simulated);
     if (simulated) settings.presentation=engine::vr::Presentation::both;
+    // The player's own VR control choices (system menu > Settings): beside the installed game's writable data, or in
+    // the project beside the game while running from the editor.
+    if (deployment_) {
+        const auto file=deployment_.data.getChildFile("player").getChildFile("vr-controls.xml");
+        gameplayVr_.setPreferences({[file]{return file.existsAsFile() ? file.loadFileAsString() : juce::String{};},
+            [file](const juce::String& text){
+                if (text.isEmpty()) { file.deleteFile(); return; }
+                if (file.getParentDirectory().createDirectory()) file.replaceWithText(text);
+            }});
+    } else {
+        const auto entry="engine/games/"+game_.id+"/player/vr-controls.xml";
+        gameplayVr_.setPreferences({[this,entry]{
+                juce::MemoryBlock data;
+                return projectSession_.containsEntry(entry) && projectSession_.readEntry(entry,data) ? data.toString() : juce::String{};
+            },
+            [this,entry](const juce::String& text) {
+                if (text.isEmpty()) { projectSession_.removeEntry(entry); return; }
+                projectSession_.writeEntry(entry,juce::MemoryBlock(text.toRawUTF8(),text.getNumBytesAsUTF8()));
+            }});
+    }
     gameplayVr_.start(settings,requestVr_ || simulated || settings.presentation==engine::vr::Presentation::immersive,simulated);
     auto assets=deployment_ ? std::make_shared<gameui::ProjectUi>(deployment_.package->resources,game_)
         : std::make_shared<gameui::ProjectUi>(projectSession_,game_);
@@ -215,19 +379,52 @@ bool GameClientContent::Start(developer::Source requested)
                 if (canvas.mode=="world") canvas.anchor="ui-anchor";
         }
     }
-    if (demo || assets->load(ui,uiError)) {
+    const bool loaded=demo || assets->load(ui,uiError);
+    if (!loaded) juce::Logger::writeToLog(uiError);
+    // Every VR session gets the Engine's system menu, with or without the game's own interfaces.
+    if (gameplayVr_.wantsSystemMenu()) {
+        if (!loaded) ui=gameui::Definition{};
+        vr::SystemMenu::AddTo(ui);
+    }
+    gameUi_.useStrings(*assets);
+    if (demo && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_STRINGS_FIXTURE",{})=="1") {
+        gameui::localizeDemonstration(ui);
+        gameUi_.localizer().SetTable(gameui::demonstrationStrings());
+    }
+    if (loaded || gameplayVr_.wantsSystemMenu()) {
         if (!gameUi_.open(std::move(ui),[assets](const auto& ref,auto& data){return assets->resolve(ref,data);},demo,uiError))
             juce::Logger::writeToLog(uiError);
-    } else juce::Logger::writeToLog(uiError);
+    }
     ShowSceneStatus();
     return true;
 }
 
+juce::var GameClientContent::Patch()
+{
+    const auto report = runtimeWorldRunner_.Patch();
+    auto result = report.Describe();
+    if (phase_ != developer::Phase::stopped) {
+        const auto counts = presentation_.Patch(presentationSource_, static_cast<std::int64_t>(world_.CurrentTick()));
+        auto* object = result.getDynamicObject();
+        object->setProperty("clientPatched", counts.patched);
+        object->setProperty("clientUnchanged", counts.unchanged);
+        object->setProperty("clientFailed", counts.failed);
+        juce::Array<juce::var> lines;
+        for (const auto& line : counts.modules) lines.add(line);
+        object->setProperty("clientModules", lines);
+    }
+    return result;
+}
+
 bool GameClientContent::Stop()
 {
+    presentation_.Stop();
+    presentationSource_ = {};
     cameraDirector_.detach();
     cameraTarget_ = -1;
     viewport_.ClearDirectedCameraPose();
+    viewport_.SetGameLook(false);
+    viewport_.SetSelfEntity(-1);
     viewport_.ExitPossessedMode();
     viewport_.SetPlaying(false);
     if (authority_ && !fixture_) {
@@ -320,6 +517,11 @@ void GameClientContent::timerCallback()
 
 void GameClientContent::Tick()
 {
+    const auto tickStart=std::chrono::steady_clock::now();
+    const juce::ScopeGuard tickTimer{[this,tickStart]{
+        const auto ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-tickStart).count();
+        tickMsAverage_.store(tickMsAverage_.load()*0.95+ms*0.05);   // smoothed simulation-frame cost
+    }};
     if (!fixture_)
         inputActionSystem_.PollOncePerFrame(!gameUi_.surface().blocksGameplay() &&
             juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent());
@@ -331,7 +533,13 @@ void GameClientContent::Tick()
             viewport_.ClearDirectedCameraPose();
             viewport_.ExitPossessedMode();
         },
-        [this] { PrepareScene(); ShowSceneStatus(); },
+        [this] {
+            PrepareScene();
+            ShowSceneStatus();
+            gameplayVr_.recenter();   // a VR player faces the way the new scene placed them
+            // The scene replaced the world's contents: the client plugins rebuild what they made, as after a baseline.
+            presentation_.Baseline(static_cast<std::int64_t>(world_.CurrentTick()));
+        },
         {}
     };
     if (!authority_ || fixture_) {
@@ -386,18 +594,40 @@ void GameClientContent::Tick()
     }
     authority_->Tick(hooks);
     gameUi_.runtime().setPublished(authority_->PublishedApplication());
+    // Drained every frame. Engine events (effects, impact marks, sounds, haptics) are handled with or without client
+    // plugins; the plugins' own hooks run only when there are some.
+    presentation_.Events(authority_->TakeLocalEvents());
+    if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();   // the sound device is claimed only once something plays
+    const auto look = viewport_.CameraForward();
+    // The listener is where the view is (the camera's eye), so what is heard matches what is seen: zones, walls, volumes.
+    const auto ear = viewport_.CameraPosition();
+    presentation_.Listener({ear.x, ear.y, ear.z}, {look.x, look.y, look.z});
+    if (presentation_.Active())
+        presentation_.Frame(static_cast<std::int64_t>(world_.CurrentTick()), authority_->PublishedApplication(), anchor);
 }
 
 void GameClientContent::updatePlayerCamera()
 {
     if (!authority_) return;
+    if (automationCamera_) {
+        const auto& v = *automationCamera_;
+        viewport_.SetDirectedCameraPose({ v[0], v[1], v[2] }, { v[3], v[4], v[5] });
+        return;
+    }
     const auto subject = authority_->LocalHandle();
     if (subject < 0) return;
     if (subject != cameraTarget_) {
         cameraTarget_ = subject;
-        cameraDirector_.setMode(CameraMode::follow);
+        // Desktop play: first person with mouse look by default (the game's desktopCamera setting chooses follow).
+        cameraDirector_.setMode(game_.vr.desktopFirstPerson ? CameraMode::firstPerson : CameraMode::follow);
         cameraDirector_.attach(subject);
         viewport_.EnterPossessedMode();
+        viewport_.SetGameLook(true, game_.vr.lookSensitivity);
+    }
+    {
+        // First person and VR look out of the player's own eyes: their own body is not drawn.
+        const bool eyes = cameraDirector_.mode() == CameraMode::firstPerson || viewport_.GameplayVRFrame().state == engine::vr::SessionState::running;
+        viewport_.SetSelfEntity(eyes ? subject : -1);
     }
     if (inputActionSystem_.WasActionPressed("CameraMode")) cameraDirector_.cycleMode();
 
@@ -410,7 +640,7 @@ void GameClientContent::updatePlayerCamera()
     }
     juce::Vector3D<float> position, target;
     if (cameraDirector_.update(world_, physicsWorld_, viewport_.CameraForward(), position, target))
-        viewport_.SetDirectedCameraPose(position, target);
+        viewport_.SetDirectedCameraPose(position, target, cameraDirector_.mode() != CameraMode::firstPerson);
 }
 
 GameClientWindow::GameClientWindow(int clientNumber, juce::ValueTree sceneState,
@@ -443,3 +673,121 @@ void GameClientWindow::closeButtonPressed()
 }
 
 } // namespace ce::runtime
+
+namespace ce::runtime
+{
+void GameClientWindow::SetGameDataHost(std::shared_ptr<gamedata::GameDataHost> host)
+{
+    static_cast<GameClientContent&>(*getContentComponent()).SetGameDataHost(std::move(host));
+}
+GameClientContent& GameClientWindow::Content()
+{
+    return static_cast<GameClientContent&>(*getContentComponent());
+}
+
+bool GameClientContent::InjectDesktop(const juce::var& command)
+{
+    std::unordered_map<juce::String, int> held;
+    if (const auto* actions = command.getProperty("actions", {}).getDynamicObject())
+        for (const auto& [name, value] : actions->getProperties())
+            held[name.toString()] = juce::jlimit(0, 1000, static_cast<int>(value));
+    if (command.hasProperty("actions")) inputActionSystem_.SetInjectedActions(std::move(held));
+    const float lookX = static_cast<float>(static_cast<double>(command.getProperty("lookX", 0.0)));
+    const float lookY = static_cast<float>(static_cast<double>(command.getProperty("lookY", 0.0)));
+    if (lookX != 0.0f || lookY != 0.0f) viewport_.InjectLook(lookX, lookY);
+    // Automation camera: [x, y, z, targetX, targetY, targetZ] holds the view there (over any possessed camera) until an
+    // empty array releases it, so a check can move the eye through the world without a character.
+    if (command.hasProperty("camera")) {
+        const auto* values = command.getProperty("camera", {}).getArray();
+        if (values != nullptr && values->size() == 6) {
+            float v[6];
+            for (int i = 0; i < 6; ++i) v[i] = static_cast<float>(static_cast<double>((*values)[i]));
+            automationCamera_ = std::array<float, 6>{ v[0], v[1], v[2], v[3], v[4], v[5] };
+            viewport_.SetDirectedCameraPose({ v[0], v[1], v[2] }, { v[3], v[4], v[5] });
+        } else if (automationCamera_) {
+            automationCamera_.reset();
+            viewport_.ClearDirectedCameraPose();
+        }
+    }
+    return phase_ == developer::Phase::running;
+}
+
+juce::var GameClientContent::InspectClient() const
+{
+    auto result = Inspect();
+    const auto vector = [](auto v) { return juce::var(juce::Array<juce::var>{ v.x, v.y, v.z }); };
+    auto camera = developer::Object();
+    developer::Put(camera, "position", vector(viewport_.CameraPosition()));
+    developer::Put(camera, "forward", vector(viewport_.CameraForward()));
+    static constexpr const char* modes[] = { "firstPerson", "follow", "topDown", "detachedFly" };
+    developer::Put(camera, "mode", modes[static_cast<int>(cameraDirector_.mode())]);
+    developer::Put(camera, "target", static_cast<juce::int64>(cameraTarget_));
+    developer::Put(result, "camera", camera);
+    if (authority_) {
+        const auto handle = authority_->LocalHandle();
+        auto player = developer::Object();
+        developer::Put(player, "handle", static_cast<juce::int64>(handle));
+        std::lock_guard lock(const_cast<engine::World&>(world_).RegistryMutex());
+        const auto& registry = const_cast<engine::World&>(world_).Registry();
+        if (handle >= 0 && registry.valid(static_cast<entt::entity>(handle)))
+            if (const auto* transform = registry.try_get<engine::Transform>(static_cast<entt::entity>(handle))) {
+                developer::Put(player, "position", juce::var(juce::Array<juce::var>{ transform->position.x, transform->position.y, transform->position.z }));
+                developer::Put(player, "yaw", transform->eulerRotationRadians.y);
+            }
+        developer::Put(result, "player", player);
+    }
+    developer::Put(result, "phase", phase_ == developer::Phase::running ? "running" : phase_ == developer::Phase::paused ? "paused" : "stopped");
+    return result;
+}
+
+juce::var GameClientContent::Capture()
+{
+    const auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("logs").getChildFile("captures");
+    folder.createDirectory();
+    const auto file = folder.getChildFile("client-" + juce::String(clientNumber_) + "-"
+        + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-" + juce::String(juce::Time::getMillisecondCounter() % 1000) + ".png");
+    viewport_.CaptureFrame([file](juce::Image image) {
+        const auto partial = file.withFileExtension(".partial");
+        {
+            juce::FileOutputStream stream(partial);
+            if (stream.openedOk()) juce::PNGImageFormat().writeImageToStream(image, stream);
+        }
+        partial.moveFileTo(file);
+    });
+    return developer::Object({ { "path", file.getFullPathName() } });
+}
+
+juce::var GameClientContent::CaptureAudio(double seconds)
+{
+    if (!(seconds >= 0.1 && seconds <= 30.0)) developer::Reject("invalid_argument", "seconds must be 0.1 to 30.", 400);
+    if (!audioOutput_.IsOpen()) developer::Reject("no_audio", "This client has no open sound device (nothing has played yet, or the machine has none).", 409);
+    auto& mixer = presentation_.Mixer();
+    if (mixer.Capturing()) developer::Reject("busy", "An audio capture is already running.", 409);
+    const auto folder = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("logs").getChildFile("captures");
+    folder.createDirectory();
+    const auto file = folder.getChildFile("client-" + juce::String(clientNumber_) + "-audio-"
+        + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + ".wav");
+    mixer.StartCapture(static_cast<float>(seconds));
+    // Collected on the message thread once the device has played that long; the file appears when it is complete.
+    const auto deadline = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(seconds * 1000.0) + 5000u;
+    std::shared_ptr<std::function<void()>> poll = std::make_shared<std::function<void()>>();
+    *poll = [safe = juce::Component::SafePointer<GameClientContent>(this), file, deadline, poll]() {
+        if (safe == nullptr) return;
+        juce::AudioBuffer<float> audio;
+        double rate = 0.0;
+        if (safe->presentation_.Mixer().TakeCapture(audio, rate)) {
+            const auto partial = file.withFileExtension(".partial");
+            {
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(new juce::FileOutputStream(partial), rate, 2, 16, {}, 0));
+                if (writer != nullptr) writer->writeFromAudioSampleBuffer(audio, 0, audio.getNumSamples());
+            }
+            partial.moveFileTo(file);
+            return;
+        }
+        if (juce::Time::getMillisecondCounter() < deadline) juce::Timer::callAfterDelay(100, [poll] { (*poll)(); });
+    };
+    juce::Timer::callAfterDelay(100, [poll] { (*poll)(); });
+    return developer::Object({ { "path", file.getFullPathName() }, { "seconds", seconds } });
+}
+}

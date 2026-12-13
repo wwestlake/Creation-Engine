@@ -1,0 +1,12 @@
+{
+  "format": 1, "name": "catalog", "scope": "authored", "version": 1,
+  "collections": {
+    "rewards": {
+      "fields": {
+        "label": {"type": "string", "required": true},
+        "amount": {"type": "int", "required": true, "min": 0}
+      },
+      "indexes": {"by_amount": {"fields": ["amount"]}}
+    }
+  }
+}

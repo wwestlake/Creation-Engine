@@ -22,6 +22,9 @@ enum class GizmoMode : std::uint8_t { position, scale, rotate };
 struct SnapSettings {
     bool enabled = true;
     float translationMeters = 0.25f;
+    // Surface snap (O-3.2-c): dragging the free-move handle rests the object on the surface under the pointer (the
+    // terrain, or another object's oriented bounding box) instead of moving it in a plane. Axis handles are unaffected.
+    bool surface = false;
 };
 
 struct AngleSnapSettings {
@@ -77,6 +80,10 @@ public:
     bool beginTranslation(entt::entity entity, const engine::Vec3& controllerWorldPosition,
                           TranslationConstraint constraint, std::optional<engine::Vec3> localAxis = std::nullopt);
     void updateTranslation(const engine::Vec3& controllerWorldPosition);
+    // During a translation: puts the grabbed entity's pivot at `worldPosition` (converted into its parent's space), as
+    // surface snap does. False when nothing is grabbed.
+    bool placeGrabbedAt(const engine::Vec3& worldPosition);
+    [[nodiscard]] entt::entity grabbedEntity() const;
 
     // axisIndex: 0/1/2 = X/Y/Z only, -1 = uniform (all three together,
     // the free-move cube's scale-mode equivalent).
@@ -92,15 +99,17 @@ public:
     bool beginRotation(entt::entity entity, int axisIndex, float angleRadians);
     void updateRotation(float angleRadians);
 
-    bool undo();
-    bool redo();
+    // True once after a gizmo drag (mouse or VR controller) ended having changed the transform: the editor then records an
+    // undo step (Interaction/SceneHistory). The history itself lives there, for every kind of scene edit.
+    [[nodiscard]] bool takeEditFinished();
+    // Marks `entity` as the one an undo or redo changed: it becomes the selection and its transform is refreshed.
+    void noteRestored(entt::entity entity);
 
 private:
     struct TransformEdit { entt::entity entity = entt::null; scene::Transform before, after; };
 
     [[nodiscard]] engine::Vec3 snapped(const engine::Vec3& position) const;
     [[nodiscard]] float snappedAngle(float radians) const;
-    bool apply(const TransformEdit& edit, bool useAfter);
 
     engine::World& world_;
     mutable std::mutex stateMutex_;
@@ -124,8 +133,7 @@ private:
     int rotationAxisIndex_ = -1;
     float rotationAngle0_ = 0.0f;
 
-    std::vector<TransformEdit> undoStack_;
-    std::vector<TransformEdit> redoStack_;
+    bool editFinished_ = false;
 };
 
 } // namespace ce::interaction

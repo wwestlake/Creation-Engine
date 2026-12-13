@@ -13,6 +13,7 @@
 #include "Frust/EngineFrustHost.h"
 #include "Frust/PodCatalog.h"
 #include "Input/InputActionSystem.h"
+#include "Input/XInputControllerBackend.h"
 #include "Input/InputBindingDocumentStore.h"
 #include "Interaction/EditorInteraction.h"
 #include "Render/ViewportComponent.h"
@@ -23,10 +24,13 @@
 #include "Views/EditorAvatarPanel.h"
 #include "Views/InputBindingsPanel.h"
 #include "Views/LogPanel.h"
+#include "Views/ProfilerPanel.h"
 #include "Import/DjehutiImportWatcher.h"
 #include "Views/ImportPanel.h"
 #include "Views/ObjectDefinitionEditorPanel.h"
 #include "Views/PodEditorPanel.h"
+#include "Interaction/GraphHistory.h"
+#include "Interaction/SceneHistory.h"
 #include "Views/PodInfoPanel.h"
 #include "Views/LightPanel.h"
 #include "Views/MaterialGraphPanel.h"
@@ -37,8 +41,13 @@
 #include "Views/PlaceholderPanel.h"
 #include "Views/SceneBuiltinsPanel.h"
 #include "Views/SceneGraphPanel.h"
+#include "Views/DatabasePanel.h"
+#include "Views/SteamPanel.h"
+#include "Views/ContentLayersPanel.h"
+#include "Steam/EditorSteamService.h"
 #include "Runtime/GameClientWindow.h"
 #include "Runtime/CameraDirector.h"
+#include "Assets/TextureDerivatives.h"
 #include "Runtime/PossessionService.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "DeveloperApi/DeveloperApi.h"
@@ -122,6 +131,11 @@ private:
     bool StopRuntime();
     ce::developer::Phase RuntimePhase() const;
     ce::developer::RuntimeOperations RuntimeOperations();
+    // Live patching (docs/LIVE_PATCHING.md): the Play world and every game client take the project's current behaviors and
+    // plugins. RequestLivePatch queues one for the next message-loop turn (a code write or a Pod save asks for it).
+    ce::developer::Value PatchRunningGame();
+    void RequestLivePatch();
+    bool livePatchQueued_ = false;
     void SetPlaybackStatus(const juce::String& text);
     bool StartDeveloperApi();
     void initialiseDockingWorkspace();
@@ -148,6 +162,20 @@ private:
     // View menu's "Lighting" entry can't just activatePanel("lighting")
     // since lightPanel_ is no longer eagerly registered at startup.
     void EnsureLightPanelOpen();
+    void EnsureDatabasePanelOpen();
+    void EnsureSteamPanelOpen();
+    std::unique_ptr<ce::views::SteamPanel> steamPanel_;
+    // The Profiler window (docs/PROFILER.md), opened from View > Profiler; DescribeProfile is also editor.profile.
+    void EnsureProfilerPanelOpen();
+    std::unique_ptr<ce::views::ProfilerPanel> profilerPanel_;
+    juce::var DescribeProfile(int traceLimit, const std::string& function = {}, std::int64_t entity = -1);
+    // Content layers of the open game (docs/CONTENT_LAYERS.md): the panel and the content.layers Developer API commands share
+    // these. The report composes `order` (the saved load order when null); saving composes first and refuses a broken order.
+    void EnsureContentLayersPanelOpen();
+    juce::var ContentLayerReport(const juce::StringArray* order) const;
+    juce::String SaveContentLoadOrder(const juce::StringArray& order);
+    std::unique_ptr<ce::views::ContentLayersPanel> contentLayersPanel_;
+    std::unique_ptr<ce::views::DatabasePanel> databasePanel_;
     // Same lazy-registration shape again -- an editor for a specific
     // Material asset has no reason to be open before any Material is
     // being edited (this one was missed when Input Bindings/Lighting
@@ -227,6 +255,17 @@ private:
     // codebase already is).
     void HandleAssetDropped(const juce::String& description, juce::Point<int> localPosition);
     void CreateBuiltIn(ce::scene::BuiltInKind kind);
+    // The non-interactive cores of the editor's authoring actions, shared by its UI and the Developer API's scene commands.
+    entt::entity CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::engine::Vec3 position);
+    // Root of the placed object, or null. `message` holds why it failed, or a note on success (its mesh is still loading).
+    entt::entity PlaceAsset(creation::assets::AssetKind kind, const juce::String& id, const juce::String& versionId,
+                            const juce::String& displayName, ce::engine::Vec3 position, juce::String& message);
+    bool SaveActiveScene(juce::String& error);
+    // Deletes a scene of a game, as the Content Browser's Delete does; an open scene closes to the game's entry scene.
+    bool DeleteScene(const juce::String& gameId, const juce::String& sceneId, juce::String& error);
+    bool CreateAndOpenScene(const juce::String& name, const juce::String& templateSceneId, ce::project::SceneDocumentInfo& scene,
+                            juce::String& error);
+    ce::developer::Value ExecuteSceneCommand(ce::developer::SceneAction action, const ce::developer::Value& arguments);
     // Input Combo Events plan -- re-derives frustHost_'s "input-combos"
     // node library from inputActionSystem_.Bindings().combos. Called
     // whenever the active Game's combo list changes: both game-load call
@@ -257,6 +296,17 @@ private:
     // app's whole lifetime per this class's own contract.
     creation::services::SuiteProcessRegistration suiteProcessRegistration_;
     ce::project::GameDocumentInfo activeGame_;
+    // The active game's databases: authored data in the project, edited through the Developer API and the Database panel.
+    void RefreshGameData();
+    std::shared_ptr<ce::gamedata::GameDataHost> GameDataHost() const;
+    std::shared_ptr<ce::developer::ProjectFiles> ProjectFiles() const;
+    std::shared_ptr<ce::gamedata::GameDataHost> gameData_;
+    std::shared_ptr<ce::developer::ProjectFiles> projectFiles_;   // guarded by gameDataMutex_
+    mutable std::mutex gameDataMutex_;
+    // Steam integration of the open game (panel and steam.* Developer API commands). The snapshot is what API threads see.
+    std::shared_ptr<ce::steam::EditorSteamService> SteamService();
+    std::shared_ptr<ce::steam::EditorSteamService> steamService_;
+    ce::steam::EditorSteamService::Game steamGame_;
     ce::project::SceneDocumentInfo activeScene_;
     juce::Array<ce::project::GameDocumentInfo> games_;
     bool projectDirty_ = false;
@@ -268,8 +318,24 @@ private:
     // plan). AttachToWorld() is called once, in the constructor body.
     ce::physics::PhysicsWorld physicsWorld_;
     ce::interaction::EditorInteraction interactions_ { world_ };
+    // The scene's undo history (Interaction/SceneHistory, docs/EDITOR_UNDO.md): every edit path ends in a checkpoint.
+    ce::interaction::SceneHistory sceneHistory_ { world_ };
+    // Records the scene's changes since the last checkpoint as one undo step (only while the scene is authored, not played).
+    void CheckpointScene(const juce::String& label);
+    // A checkpoint `delayMs` from now, taken once no mouse button is held (a drag is one step).
+    void ScheduleSceneCheckpoint(int delayMs);
+    bool UndoSceneEdit();
+    bool RedoSceneEdit();
+    // The node-graph panel holding the keyboard focus, if any (Edit > Undo goes to it then).
+    ce::interaction::GraphUndoTarget* FocusedGraphPanel() const;
+    ce::interaction::GraphUndoTarget* GraphPanel(const juce::String& panel, const juce::String& pod);
+    double sceneCheckpointDueMs_ = 0.0;
+    double lastTypingCheckpointMs_ = 0.0;
+    // Watches mouse releases and focus changes anywhere in the editor: the moments an edit has been made.
+    class EditInputWatcher;
+    std::unique_ptr<EditInputWatcher> editInputWatcher_;
     ce::frust::EngineFrustHost frustHost_ { world_ };
-    ce::input::InputActionSystem inputActionSystem_;
+    ce::input::InputActionSystem inputActionSystem_{ ce::input::MakePlatformControllerBackend() };   // gamepads: docs/GAMEPAD.md
     ce::runtime::PossessionService possessionService_ { world_, physicsWorld_, inputActionSystem_ };
     ce::runtime::CameraDirector cameraDirector_;
     ce::frust::EngineFrustHost runtimeFrustHost_ { world_ };
@@ -417,6 +483,8 @@ private:
     std::unique_ptr<juce::DocumentWindow> uiDesigner_;
     juce::String uiDesignerGame_;
     int nextClientNumber_ = 1;
+    // Compressed forms of the project's textures (docs/ASSET_PIPELINE.md), built in the background as textures arrive or change.
+    std::unique_ptr<ce::assets::GpuTextureBuilder> textureBuilder_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainComponent)
 };

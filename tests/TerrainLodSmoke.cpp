@@ -34,12 +34,12 @@ std::vector<float> Sample(std::array<int, 3> cells, std::array<double, 3> origin
         values[(static_cast<std::size_t>(z) * sy + y) * s + x] = field(origin[0] + (x - 2) * spacing, origin[1] + (y - 2) * spacing, origin[2] + (z - 2) * spacing);
     return values;
 }
-FieldMesh MeshChunk(std::array<int, 3> cells, std::array<double, 3> origin, float spacing, std::uint8_t skirtFaces = 0, float skirtDepth = 0.0f, FieldFn field = Terrain)
+FieldMesh MeshChunk(std::array<int, 3> cells, std::array<double, 3> origin, float spacing, const LodSeams& seams = {}, FieldFn field = Terrain)
 {
     const auto values = Sample(cells, origin, spacing, field);
     FieldChunk chunk;
     chunk.cells = cells; chunk.spacing = spacing; chunk.origin = origin; chunk.values = values;
-    chunk.skirtFaces = skirtFaces; chunk.skirtDepth = skirtDepth;
+    chunk.faceCoarsening = seams.faces; chunk.lineCoarsening = seams.lines;
     FieldMesh mesh;
     std::string error;
     if (!MeshScalarField(chunk, mesh, error)) { std::cerr << "mesh failed: " << error << '\n'; ++failures; }
@@ -55,6 +55,76 @@ void Append(const FieldMesh& mesh, std::vector<Triangle>& out)
         vertex(mesh.indices[i], t.a); vertex(mesh.indices[i + 1], t.b); vertex(mesh.indices[i + 2], t.c);
         out.push_back(t);
     }
+}
+
+// Open and over-shared edges of a set of chunk meshes, welded by world position (to a micrometre grid). A closed surface uses
+// every edge exactly twice; an edge used once is a crack, one used more than twice a fold.
+struct Closure { std::size_t edges = 0, open = 0, folded = 0; };
+Closure CheckClosure(const std::vector<FieldMesh>& meshes, bool (*ignore)(const double*) = nullptr)
+{
+    std::map<std::array<long long, 3>, std::uint32_t> welded;
+    std::vector<std::array<double, 3>> points;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, int> uses;
+    for (const auto& mesh : meshes) {
+        std::vector<std::uint32_t> ids(mesh.VertexCount());
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            const std::array<double, 3> p{mesh.origin[0] + mesh.positions[i * 3], mesh.origin[1] + mesh.positions[i * 3 + 1], mesh.origin[2] + mesh.positions[i * 3 + 2]};
+            const std::array<long long, 3> key{std::llround(p[0] * 1.0e4), std::llround(p[1] * 1.0e4), std::llround(p[2] * 1.0e4)};
+            const auto [it, added] = welded.try_emplace(key, static_cast<std::uint32_t>(points.size()));
+            if (added) points.push_back(p);
+            ids[i] = it->second;
+        }
+        for (std::size_t i = 0; i + 2 < mesh.indices.size(); i += 3)
+            for (int e = 0; e < 3; ++e) {
+                const auto a = ids[mesh.indices[i + e]], b = ids[mesh.indices[i + (e + 1) % 3]];
+                ++uses[{std::min(a, b), std::max(a, b)}];
+            }
+    }
+    Closure result;
+    for (const auto& [edge, n] : uses) {
+        if (ignore && ignore(points[edge.first].data()) && ignore(points[edge.second].data())) continue;
+        ++result.edges;
+        if (n == 1) ++result.open;
+        if (n > 2) ++result.folded;
+    }
+    return result;
+}
+
+// Meshes a block of chunks of 32 m, each at its own level (level -> 32 >> level cells), with the seams the planner gives it.
+std::vector<FieldMesh> MeshBlock(const std::map<std::array<int, 3>, int>& levels, FieldFn field)
+{
+    std::vector<FieldMesh> meshes;
+    const auto levelAt = [&](int x, int y, int z) { const auto found = levels.find({x, y, z}); return found == levels.end() ? -1 : found->second; };
+    for (const auto& [c, level] : levels) {
+        const LodNeighbours faces{levelAt(c[0] - 1, c[1], c[2]), levelAt(c[0] + 1, c[1], c[2]), levelAt(c[0], c[1] - 1, c[2]),
+                                  levelAt(c[0], c[1] + 1, c[2]), levelAt(c[0], c[1], c[2] - 1), levelAt(c[0], c[1], c[2] + 1)};
+        LodEdgeNeighbours edges;
+        for (int e = 0; e < 12; ++e) {
+            const int axis = e / 4, first = axis == 0 ? 1 : 0, second = axis == 2 ? 1 : 2;
+            std::array<int, 3> at = c;
+            at[first] += (e & 1) ? 1 : -1;
+            at[second] += (e & 2) ? 1 : -1;
+            edges[e] = levelAt(at[0], at[1], at[2]);
+        }
+        const int cells = 32 >> level;
+        meshes.push_back(MeshChunk({cells, cells, cells}, {32.0 * c[0], 32.0 * c[1], 32.0 * c[2]}, static_cast<float>(1 << level),
+                                   LodSeamsFor(level, faces, edges), field));
+    }
+    return meshes;
+}
+// A ball of radius 20 centred on the corner shared by eight chunks, so every face, chunk edge and the corner of a seam is crossed.
+float CornerBall(double x, double y, double z) { return static_cast<float>(std::sqrt((x - 32.0) * (x - 32.0) + (y - 32.0) * (y - 32.0) + (z - 32.0) * (z - 32.0)) - 20.0); }
+// Terrain across the block's outer boundary: edges lying on the block's outer faces are open by construction.
+bool OnBlockBoundary(const double* p)
+{
+    for (int axis = 0; axis < 3; ++axis) if (std::fabs(p[axis]) < 1.0e-3 || std::fabs(p[axis] - 64.0) < 1.0e-3) return true;
+    return false;
+}
+
+bool OnPairBoundary(const double* p)
+{
+    for (int axis = 0; axis < 3; ++axis) if (std::fabs(p[axis]) < 1.0e-3 || std::fabs(p[axis] - (axis == 0 ? 64.0 : 32.0)) < 1.0e-3) return true;
+    return false;
 }
 
 // The height at which a vertical ray, dropped from above through (x, z), first meets the triangles; nullopt if it meets none.
@@ -218,105 +288,82 @@ int main(int argc, char** argv)
         expect(SelectLodLevel(policy, 95.0, 1) == 1, "a chunk at level 1 stays a little inside the boundary");
         expect(SelectLodLevel(policy, 80.0, 1) == 0, "and goes finer well inside it");
         const LodNeighbours mixed{-1, 1, 1, 2, 2, -1};
-        expect(LodSkirtFaces(1, mixed) == 0b011000, "skirts only where a loaded neighbour differs");
-        expect(LodSkirtFaces(1, {-1, -1, -1, -1, -1, -1}) == 0, "an isolated chunk needs none");
-        expect(LodSkirtDepth(1.0, 1, mixed) == 1.5 * 4.0, "skirt depth follows the coarsest differing neighbour");
-        std::printf("lod: level selection, skirt faces and depth verified\n");
+        LodEdgeNeighbours edges; edges.fill(-1);
+        edges[0] = 3; // along x, at low y and low z
+        const auto seams = LodSeamsFor(1, mixed, edges);
+        expect(seams.faces == std::array<std::uint8_t, 6>{0, 0, 0, 1, 1, 0}, "a face is meshed at the coarser of its two chunks' levels");
+        expect(seams.lines[0] == 2, "a chunk edge takes the coarsest of the four chunks around it");
+        expect(seams.lines[1] == 1 && seams.lines[8 + 2] == 1, "a chunk edge is never finer than the faces it bounds");
+        expect(LodSeams::Unpack(seams.Pack()) == seams, "seams survive packing");
+        expect(LodSeamsFor(1, {-1, -1, -1, -1, -1, -1}, edges).faces == std::array<std::uint8_t, 6>{}, "a face with no neighbour keeps the chunk's spacing");
+        std::printf("lod: level selection and seam spacings verified\n");
+    }
+
+    // Seams close: a closed ball across the corner of eight chunks, for several mixes of levels, gives a closed surface (every
+    // welded edge shared by exactly two triangles). The surface is also what collision cooks, so it has no gap to fall through.
+    {
+        const std::vector<std::array<int, 8>> mixes{{0, 0, 0, 0, 0, 0, 0, 0}, {0, 1, 0, 1, 1, 0, 1, 0}, {0, 1, 2, 1, 1, 2, 1, 0},
+                                                    {2, 0, 0, 0, 0, 0, 0, 1}, {0, 2, 2, 2, 2, 2, 2, 2}, {1, 0, 3, 0, 2, 0, 1, 0}};
+        std::size_t open = 0, folded = 0, edges = 0;
+        for (const auto& mix : mixes) {
+            std::map<std::array<int, 3>, int> levels;
+            for (int i = 0; i < 8; ++i) levels[{i & 1, (i >> 1) & 1, (i >> 2) & 1}] = mix[i];
+            const auto closure = CheckClosure(MeshBlock(levels, CornerBall));
+            std::printf("ball across eight chunks, levels %d%d%d%d%d%d%d%d: %zu edges, %zu open, %zu folded\n", mix[0], mix[1], mix[2], mix[3],
+                        mix[4], mix[5], mix[6], mix[7], closure.edges, closure.open, closure.folded);
+            open += closure.open; folded += closure.folded; edges += closure.edges;
+        }
+        expect(edges > 0 && open == 0, "a ball across chunks of mixed levels is watertight");
+        expect(folded == 0, "and every edge is shared by exactly two triangles");
+
+        // Terrain over a 2 x 1 x 2 block of mixed levels: no crack inside the block.
+        std::map<std::array<int, 3>, int> terrain{{{0, 0, 0}, 0}, {{1, 0, 0}, 1}, {{0, 0, 1}, 2}, {{1, 0, 1}, 0}};
+        const auto closure = CheckClosure(MeshBlock(terrain, Terrain), OnBlockBoundary);
+        std::printf("terrain over four chunks of levels 0, 1, 2, 0: %zu edges, %zu open inside the block\n", closure.edges, closure.open);
+        expect(closure.edges > 0 && closure.open == 0, "terrain across chunks of mixed levels has no crack");
     }
 
     // Chunks of two levels side by side: look down through the seam.
     {
-        std::vector<Triangle> plain, skirted;
-        const auto fine = MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f);
-        const auto coarse = MeshChunk({16, 16, 16}, {32, 0, 0}, 2.0f);
-        Append(fine, plain); Append(coarse, plain);
-        const auto fineS = MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, 0b000010, 3.0f);
-        const auto coarseS = MeshChunk({16, 16, 16}, {32, 0, 0}, 2.0f, 0b000001, 3.0f);
-        Append(fineS, skirted); Append(coarseS, skirted);
+        LodSeams fineSide, coarseSide;
+        fineSide.faces[1] = 1; coarseSide.faces[0] = 0;
+        std::vector<Triangle> pair;
+        Append(MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, fineSide), pair);
+        Append(MeshChunk({16, 16, 16}, {32, 0, 0}, 2.0f, coarseSide), pair);
         int samples = 0;
-        const int without = SeamLeaksFromAbove(plain, 32.0, samples);
-        const int with = SeamLeaksFromAbove(skirted, 32.0, samples);
-        {
-            std::vector<Triangle> control;
-            Append(MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f), control);
-            Append(MeshChunk({32, 32, 32}, {32, 0, 0}, 1.0f), control);
-            int controlRays = 0;
-            const int controlLeaks = SeamLeaksFromAbove(control, 32.0, controlRays);
-            std::printf("control, two chunks of the same level: %d of %d view rays leak\n", controlLeaks, controlRays);
-            expect(controlLeaks == 0, "two chunks of the same level leave no view through the seam (the test itself is sound)");
-            for (const auto& [x, n] : leakColumns) std::printf("  control leaks at x=%d: %d\n", x, n);
-            SeamLeaksFromAbove(plain, 32.0, controlRays);
-            for (const auto& [x, n] : leakColumns) std::printf("  plain leaks at x=%d: %d\n", x, n);
-            SeamLeaksFromAbove(skirted, 32.0, controlRays);
-            for (const auto& [x, n] : leakColumns) std::printf("  skirted leaks at x=%d: %d\n", x, n);
-        }
-        std::printf("seam, level 0 against level 1: %d of %d view rays leak without skirts, %d with\n", without, samples, with);
-        expect(with == 0, "with skirts nothing leaks through the seam");
-        expect(without >= with, "skirts never make a seam worse");
-        expect(fineS.surfaceIndexCount == fine.surfaceIndexCount, "skirts leave the fine chunk's surface triangle count as it was");
-        expect(fineS.indices.size() > fineS.surfaceIndexCount && fineS.VertexCount() > fineS.surfaceVertexCount, "skirt triangles and vertices follow the surface");
-        expect(fine.indices.size() == fine.surfaceIndexCount, "a chunk with no skirts has none");
+        const int leaks = SeamLeaksFromAbove(pair, 32.0, samples);
+        std::printf("seam, level 0 against level 1: %d of %d view rays leak\n", leaks, samples);
+        expect(leaks == 0, "nothing shows through the seam");
+        LodSeams quarterSide;
+        quarterSide.faces[1] = 2;
+        // At a ratio of four the coarse chunk's own surface departs from the true terrain by more than the view test allows, so
+        // the seam is checked for closure instead.
+        const std::vector<FieldMesh> quarter{MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, quarterSide), MeshChunk({8, 8, 8}, {32, 0, 0}, 4.0f)};
+        const auto quarterClosure = CheckClosure(quarter, OnPairBoundary);
+        std::printf("seam, level 0 against level 2: %zu edges, %zu open inside the pair\n", quarterClosure.edges, quarterClosure.open);
+        expect(quarterClosure.edges > 0 && quarterClosure.open == 0, "a ratio of four also closes");
 
-        // Level 0 against level 2 (a ratio of four).
-        std::vector<Triangle> quarter;
-        Append(MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, 0b000010, 6.0f), quarter);
-        Append(MeshChunk({8, 8, 8}, {32, 0, 0}, 4.0f, 0b000001, 6.0f), quarter);
-        const int leaks = SeamLeaksFromAbove(quarter, 32.0, samples);
-        std::printf("seam, level 0 against level 2: %d of %d view rays leak with skirts\n", leaks, samples);
-        expect(leaks == 0, "a ratio of four also closes");
-    }
-
-    // The same seam through a closed ball whose surface meets the shared face at every angle.
-    {
-        std::vector<Triangle> control, plain, skirted, quarterPlain, quarterSkirted;
-        Append(MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, 0, 0.0f, Ball), control);
-        Append(MeshChunk({32, 32, 32}, {32, 0, 0}, 1.0f, 0, 0.0f, Ball), control);
-        Append(MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, 0, 0.0f, Ball), plain);
-        Append(MeshChunk({16, 16, 16}, {32, 0, 0}, 2.0f, 0, 0.0f, Ball), plain);
-        Append(MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, 0b000010, 3.0f, Ball), skirted);
-        Append(MeshChunk({16, 16, 16}, {32, 0, 0}, 2.0f, 0b000001, 3.0f, Ball), skirted);
-        Append(MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, 0, 0.0f, Ball), quarterPlain);
-        Append(MeshChunk({8, 8, 8}, {32, 0, 0}, 4.0f, 0, 0.0f, Ball), quarterPlain);
-        Append(MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, 0b000010, 6.0f, Ball), quarterSkirted);
-        Append(MeshChunk({8, 8, 8}, {32, 0, 0}, 4.0f, 0b000001, 6.0f, Ball), quarterSkirted);
-        // The coarse chunk on the low side instead: the gap, where there is one, opens the other way.
-        std::vector<Triangle> reversePlain, reverseSkirted, reverseQuarterPlain, reverseQuarterSkirted;
-        Append(MeshChunk({16, 16, 16}, {0, 0, 0}, 2.0f, 0, 0.0f, Ball), reversePlain);
-        Append(MeshChunk({32, 32, 32}, {32, 0, 0}, 1.0f, 0, 0.0f, Ball), reversePlain);
-        Append(MeshChunk({16, 16, 16}, {0, 0, 0}, 2.0f, 0b000010, 3.0f, Ball), reverseSkirted);
-        Append(MeshChunk({32, 32, 32}, {32, 0, 0}, 1.0f, 0b000001, 3.0f, Ball), reverseSkirted);
-        Append(MeshChunk({8, 8, 8}, {0, 0, 0}, 4.0f, 0, 0.0f, Ball), reverseQuarterPlain);
-        Append(MeshChunk({32, 32, 32}, {32, 0, 0}, 1.0f, 0, 0.0f, Ball), reverseQuarterPlain);
-        Append(MeshChunk({8, 8, 8}, {0, 0, 0}, 4.0f, 0b000010, 6.0f, Ball), reverseQuarterSkirted);
-        Append(MeshChunk({32, 32, 32}, {32, 0, 0}, 1.0f, 0b000001, 6.0f, Ball), reverseQuarterSkirted);
+        std::vector<Triangle> ball;
+        Append(MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, fineSide, Ball), ball);
+        Append(MeshChunk({16, 16, 16}, {32, 0, 0}, 2.0f, {}, Ball), ball);
         int rays = 0;
-        const int controlLeaks = BallSeamLeaks(control, rays);
-        const int plainLeaks = BallSeamLeaks(plain, rays);
-        const int skirtedLeaks = BallSeamLeaks(skirted, rays);
-        const int quarterPlainLeaks = BallSeamLeaks(quarterPlain, rays);
-        const int quarterSkirtedLeaks = BallSeamLeaks(quarterSkirted, rays);
-        std::printf("ball across the seam, %d view rays: same level %d leak; level 0 against 1: %d without skirts, %d with; level 0 against 2: %d without, %d with\n",
-                    rays, controlLeaks, plainLeaks, skirtedLeaks, quarterPlainLeaks, quarterSkirtedLeaks);
-        const int reversePlainLeaks = BallSeamLeaks(reversePlain, rays);
-        const int reverseSkirtedLeaks = BallSeamLeaks(reverseSkirted, rays);
-        const int reverseQuarterPlainLeaks = BallSeamLeaks(reverseQuarterPlain, rays);
-        const int reverseQuarterSkirtedLeaks = BallSeamLeaks(reverseQuarterSkirted, rays);
-        std::printf("coarse chunk on the low side: level 1 against 0: %d without, %d with; level 2 against 0: %d without, %d with\n",
-                    reversePlainLeaks, reverseSkirtedLeaks, reverseQuarterPlainLeaks, reverseQuarterSkirtedLeaks);
-        expect(controlLeaks == 0, "two chunks of the same level close a ball");
-        expect(plainLeaks + quarterPlainLeaks + reversePlainLeaks + reverseQuarterPlainLeaks > 0, "without flanges a ball across a level seam shows holes (the test can see the defect)");
-        expect(skirtedLeaks == 0 && quarterSkirtedLeaks == 0, "with flanges a ball across a seam, coarse chunk on the high side, is closed");
-        expect(reverseSkirtedLeaks == 0 && reverseQuarterSkirtedLeaks == 0, "with flanges it is closed with the coarse chunk on the low side too");
+        const int ballLeaks = BallSeamLeaks(ball, rays);
+        const auto sealed = CheckClosure({MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, fineSide, Ball), MeshChunk({16, 16, 16}, {32, 0, 0}, 2.0f, {}, Ball)});
+        const auto unsealed = CheckClosure({MeshChunk({32, 32, 32}, {0, 0, 0}, 1.0f, {}, Ball), MeshChunk({16, 16, 16}, {32, 0, 0}, 2.0f, {}, Ball)});
+        std::printf("ball across a level seam: %d of %d view rays leak; %zu open edges with seam spacings, %zu without\n", ballLeaks, rays,
+                    sealed.open, unsealed.open);
+        expect(ballLeaks == 0 && sealed.open == 0, "a ball across a level seam is closed");
+        expect(unsealed.open > 0, "without seam spacings it is not (the test can see the defect)");
     }
 
     // The planner: levels follow a viewer 4e9 m from the origin exactly as they do at the origin, and a change of one chunk's
-    // level brings its neighbours' skirts up to date.
+    // level brings its neighbours' seams up to date.
     {
         LodPolicy policy; policy.baseDistance = 64.0; policy.levels = 4; policy.hysteresis = 0.1;
         const double shift = 4.0e9;
         TerrainLodPlanner nearPlanner(policy, 1.0, 32, {0.0, 0.0, 0.0}), farPlanner(policy, 1.0, 32, {shift, 0.0, shift});
         std::map<TerrainLodPlanner::Coord, TerrainLodPlanner::Chunk> applied;
-        std::size_t totalChanges = 0, totalResident = 0, mismatched = 0, staleSkirts = 0, steps = 0;
+        std::size_t totalChanges = 0, totalResident = 0, mismatched = 0, staleSeams = 0, steps = 0;
         int radius = 12;
         for (double travelled = 0.0; travelled <= 400.0; travelled += 7.3, ++steps) {
             const DVec3 viewerNear{20.0 + travelled, 10.0, 16.0 + travelled * 0.4};
@@ -329,21 +376,19 @@ int main(int argc, char** argv)
             const auto farChanges = farPlanner.Update(viewerFar, resident);
             expect(changes.size() == farChanges.size(), "the far planner changes the same chunks");
             for (std::size_t i = 0; i < std::min(changes.size(), farChanges.size()); ++i)
-                if (changes[i].level != farChanges[i].level || changes[i].skirtFaces != farChanges[i].skirtFaces) ++mismatched;
+                if (changes[i].level != farChanges[i].level || !(changes[i].seams == farChanges[i].seams)) ++mismatched;
             for (const auto& c : removed) applied.erase(c);
             for (const auto& c : changes) applied[c.coord] = c;
             totalChanges += changes.size();
             totalResident += resident.size();
             // Everything applied must now agree with what the planner would compute from scratch.
-            for (const auto& [coord, chunk] : applied) {
-                const auto neighbours = nearPlanner.NeighboursOfCurrent(coord);
-                if (chunk.level != nearPlanner.LevelOf(coord) || chunk.skirtFaces != LodSkirtFaces(chunk.level, neighbours)) ++staleSkirts;
-            }
+            for (const auto& [coord, chunk] : applied)
+                if (chunk.level != nearPlanner.LevelOf(coord) || !(chunk.seams == nearPlanner.SeamsOf(coord))) ++staleSeams;
         }
-        std::printf("planner: %zu steps, %zu chunks re-meshed of %zu resident-chunk updates (%.1f%%), %zu mismatches at 4e9 m, %zu stale skirts\n",
-                    steps, totalChanges, totalResident, 100.0 * static_cast<double>(totalChanges) / static_cast<double>(totalResident), mismatched, staleSkirts);
-        expect(mismatched == 0, "levels and skirts at 4e9 m match those at the origin");
-        expect(staleSkirts == 0, "after applying each update every chunk's skirts match its neighbours' levels");
+        std::printf("planner: %zu steps, %zu chunks re-meshed of %zu resident-chunk updates (%.1f%%), %zu mismatches at 4e9 m, %zu stale seams\n",
+                    steps, totalChanges, totalResident, 100.0 * static_cast<double>(totalChanges) / static_cast<double>(totalResident), mismatched, staleSeams);
+        expect(mismatched == 0, "levels and seams at 4e9 m match those at the origin");
+        expect(staleSeams == 0, "after applying each update every chunk's seams match its neighbours' levels");
         expect(totalChanges < totalResident / 4, "a moving viewer re-meshes a small fraction of the resident chunks");
         std::map<int, int> perLevel;
         for (const auto& [coord, chunk] : applied) ++perLevel[chunk.level];
@@ -359,7 +404,7 @@ int main(int argc, char** argv)
             std::size_t triangles = 0;
             const auto start = std::chrono::steady_clock::now();
             const int repeats = 6;
-            for (int r = 0; r < repeats; ++r) triangles = MeshChunk({cells, cells, cells}, {32.0 * r, 0, 0}, spacing).surfaceIndexCount / 3;
+            for (int r = 0; r < repeats; ++r) triangles = MeshChunk({cells, cells, cells}, {32.0 * r, 0, 0}, spacing).indices.size() / 3;
             perLevel[level] = {Milliseconds(start) / repeats, triangles};
             std::printf("level %d: %2d cells, spacing %g, %6zu triangles, %.2f ms per chunk to sample and mesh (Debug)\n", level, cells, spacing, triangles, perLevel[level].first);
         }
@@ -375,6 +420,6 @@ int main(int argc, char** argv)
         expect(lodTriangles < flatTriangles / 3.0, "level of detail cuts the triangle count of a resident set several times over");
     }
 
-    if (failures == 0) std::printf("Terrain level of detail: selection, skirted seams, planner and 4e9 m consistency verified.\n");
+    if (failures == 0) std::printf("Terrain level of detail: selection, watertight seams, planner and 4e9 m consistency verified.\n");
     return failures == 0 ? 0 : 1;
 }

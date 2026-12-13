@@ -190,7 +190,7 @@ void TerrainPanel::RefreshLists()
     if (session == nullptr || !session->isValid()) { materials_.setSelectedId(1, juce::dontSendNotification); return; }
     int id = 2;
     for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::material}))
-        if (descriptor.mediaType == material::mediaType) {
+        if (material::IsMaterialGraphAsset(descriptor)) {
             materials_.addItem(descriptor.displayName, id++);
             if (descriptor.displayName == editor_.Material()) materials_.setSelectedId(id - 1, juce::dontSendNotification);
         }
@@ -353,7 +353,7 @@ juce::String TerrainPanel::StatsText() const
     text << "Chunks: " << number(counts["meshed"]) << " meshed of " << number(counts["chunks"]) << " (" << number(counts["empty"]) << " empty)   per level:";
     if (const auto* levels = counts["chunksPerLevel"].getArray()) for (int i = 0; i < levels->size(); ++i) text << " L" << i << "=" << number((*levels)[i]);
     text << "\n";
-    text << "Triangles: surface " << number(counts["surfaceTriangles"]) << "  flanges " << number(counts["flangeTriangles"]) << "  collision "
+    text << "Triangles: surface " << number(counts["surfaceTriangles"]) << "  collision "
          << number(counts["collisionTriangles"]) << "  vertices " << number(counts["vertices"]) << "\n";
     text << "Build: last mesh " << juce::String(static_cast<double>(timing["lastMeshMicros"]) / 1000.0, 1) << " ms, mean " << juce::String(static_cast<double>(timing["meanMeshMicros"]) / 1000.0, 1)
          << " ms, max " << juce::String(static_cast<double>(timing["maxMeshMicros"]) / 1000.0, 1) << " ms, last cook " << juce::String(static_cast<double>(timing["lastCookMicros"]) / 1000.0, 1) << " ms\n";

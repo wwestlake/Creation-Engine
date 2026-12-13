@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Water/Water.h"
+#include <functional>
 #include "PhysicsComponents.h"
 #include "engine/math.h"
 
@@ -33,6 +35,19 @@ struct CollisionEvent
     Kind kind = Kind::Begin;
     std::int64_t entityA = -1;
     std::int64_t entityB = -1;
+};
+
+// A new contact between two bodies (the first touch of a pair), with what the hook needs to respond to it: where, the
+// surface normal (pointing from B towards A, i.e. out of B), how fast they met along that normal, and the impulse that
+// stopped them (approach speed times the pair's reduced mass; static bodies count as infinitely heavy).
+struct ImpactEvent
+{
+    std::int64_t entityA = -1;
+    std::int64_t entityB = -1;
+    float pointX = 0.0f, pointY = 0.0f, pointZ = 0.0f;
+    float normalX = 0.0f, normalY = 1.0f, normalZ = 0.0f;
+    float speed = 0.0f;
+    float impulse = 0.0f;
 };
 
 // Runtime facts read after CharacterVirtual has resolved its movement. They
@@ -98,6 +113,11 @@ public:
     // entity's PhysicsRenderState double buffer. Returns the leftover
     // accumulator fraction (0..1), the render pass's alpha-interpolation
     // factor between the previous and current physics buffer.
+    // Where the water bodies come from (the scene's WaterBody entities); none set = no water. Called once per fixed step.
+    using WaterSource = std::function<std::vector<water::Body>(const entt::registry&)>;
+    void SetWaterSource(WaterSource source) { waterSource_ = std::move(source); }
+    // Dynamic bodies the water held up or slowed in the last fixed step (docs/WATER.md).
+    [[nodiscard]] int WaterBodiesLastStep() const noexcept { return waterBodies_; }
     float Advance(ce::engine::World& world, float realElapsedSeconds);
 
     // Simulation zones (engine/large_world.h). Every body, character and query belongs to the zone of its entity's
@@ -106,6 +126,14 @@ public:
     // Caller must hold world.RegistryMutex() (the zone manager's created hook does).
     void SetZoneGravity(ce::engine::World& world, std::uint32_t zone, float metersPerSecondSquared);
     [[nodiscard]] float ZoneGravity(std::uint32_t zone) const;
+    // Which way is up at a point of a zone, in the zone's local frame: on a spatial body, away from its centre at that point,
+    // so gravity is radial for every character and dynamic body, not one direction for the whole zone (a zone on a small body
+    // spans a large arc of it). Returns false where up is the zone's +Y. Called on the simulation thread; must not take the
+    // registry lock. Unset: +Y everywhere.
+    using UpField = std::function<bool(std::uint32_t zone, ce::engine::Vec3 local, ce::engine::Vec3& up)>;
+    void SetUpField(UpField field);
+    // Up (unit, zone-local) at a point, and the gravity there: -up times the zone's gravity strength.
+    [[nodiscard]] ce::engine::Vec3 UpAt(std::uint32_t zone, ce::engine::Vec3 local) const;
     // Applies a frame change to everything in a zone in one step: transforms, interpolation buffers, bodies (with
     // velocities) and characters. Absolute positions do not change; only the zone's local coordinates do.
     // Moves an entity's body into another zone: layer, gravity and position (its Transform is already in the new frame).
@@ -127,6 +155,8 @@ public:
     // EngineFrustHost::tick(), same cadence as its existing fired-input-
     // combo drain.
     std::vector<CollisionEvent> DrainCollisionEvents();
+    // The new contacts since the last drain (rigid bodies only; a character controller's touches carry no impact data).
+    std::vector<ImpactEvent> DrainImpactEvents();
 
     // A single, cached raycast query -- RaycastQuery's multiple Schematic
     // output pins (hit/entity/normal/distance) all read this same cached
@@ -218,6 +248,8 @@ public:
 
 private:
     struct Impl;
+    int waterBodies_ = 0;
+    WaterSource waterSource_;
     std::unique_ptr<Impl> impl_;
     ce::engine::World* attachedWorld_ = nullptr;
     entt::scoped_connection rigidBodyDestroyConnection_;

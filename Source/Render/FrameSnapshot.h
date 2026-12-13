@@ -1,6 +1,10 @@
 #pragma once
 
+#include "Render/Scene/Light.h"
 #include "Render/TerrainDebug.h"
+#include "Render/Vegetation.h"
+#include "Water/Water.h"
+#include "Environment/EnvironmentVolumes.h"
 
 #include <memory>
 #include <string>
@@ -9,10 +13,12 @@
 
 #include <JuceHeader.h>
 #include "Scene/GeneratedGeometry.h"
+#include "Scene/Components.h"
 
 namespace ce {
 class Mesh;
 class Material;
+namespace gl { class Texture2D; }
 }
 
 namespace ce::render {
@@ -44,6 +50,7 @@ struct RenderableEntity {
     // resolved into this single color at snapshot-build time -- render
     // itself never needs to know which entity is selected.
     juce::Vector3D<float> tint{ 1.0f, 1.0f, 1.0f };
+    float opacity = 1.0f;   // engine::Tint::opacity; below 1 the object draws blended
     std::unordered_map<std::string, float> parameterScalarOverrides;
     std::unordered_map<std::string, juce::Vector3D<float>> parameterColorOverrides;
     // Empty for a non-skinned entity. Already sampled/blended/skinned this
@@ -57,10 +64,61 @@ struct RenderableEntity {
     int terrainLevel = -1;
     std::uint32_t terrainId = 0;
     bool overlay = false;
+    std::array<float, 3> wave{ 0.0f, 0.0f, 0.0f };   // a water surface's waves: height, length, speed (metres, metres, m/s)
+    bool twoSided = false;                            // drawn from both sides (a water surface, seen from below too)
+};
+
+// A particle emitter as the render thread needs it: settings, where it is, what to draw with, and this tick's requests.
+// The render thread keeps each emitter's particles between snapshots, keyed by id.
+struct ParticleEmitterSnapshot {
+    std::uint32_t id = 0;
+    juce::Matrix3D<float> worldTransform;
+    scene::ParticleEmitter settings;            // runtime request fields cleared
+    int burst = 0;                              // extra particles requested since the last snapshot
+    int restartSerial = 0;
+    std::vector<std::array<float, 4>> spawns;   // one-shot copies: world x, y, z, particle count
+    const gl::Texture2D* texture = nullptr;     // owned by the asset catalog
+    std::shared_ptr<Mesh> mesh;                 // RenderMode::mesh
+    std::shared_ptr<Material> material;
+};
+
+// Collision geometry particles bounce off: an authored collider (placed by position and rotation, as physics places it) or a
+// generated static triangle collider (placed by its full transform). Collected only while an emitter asks for collision.
+struct ParticleColliderSnapshot {
+    enum class Kind { box, sphere, capsule, triangles };
+    Kind kind = Kind::box;
+    juce::Matrix3D<float> world;
+    std::array<float, 3> halfExtents{};
+    float radius = 0.0f, halfHeight = 0.0f;
+    std::shared_ptr<const scene::GeometryData> geometry;   // triangles
+};
+
+// A decal as the render thread needs it: its box (world transform with the decal's size applied) and settings.
+struct DecalSnapshot {
+    juce::Matrix3D<float> worldTransform;
+    scene::Decal settings;
+    const gl::Texture2D* texture = nullptr;   // held by the viewport's effect textures
+};
+
+// A vegetation entity (scene::Vegetation) with its template models resolved at snapshot time.
+struct VegetationSnapshot {
+    std::uint64_t id = 0;
+    Matrix world{};
+    VegetationSettings settings;
+    bool castShadows = true;
+    VegetationModel near, far;
+    std::string problem;   // why it draws nothing (no such template, template has no mesh); empty when fine
 };
 
 struct FrameSnapshot {
     std::vector<RenderableEntity> renderables;
+    std::vector<DecalSnapshot> decals;
+    std::vector<ParticleEmitterSnapshot> emitters;
+    std::vector<ParticleColliderSnapshot> particleColliders;
+    std::vector<VegetationSnapshot> vegetation;
+    std::vector<water::Body> water;   // the scene's water bodies
+    std::vector<environment::Volume> volumes;   // the scene's environmental volumes, water included
+    std::vector<LocalLight> lights;   // the scene's enabled light entities, in world space
     std::shared_ptr<const TerrainDebugState> terrainDebug;
 };
 

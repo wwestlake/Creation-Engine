@@ -1,3 +1,4 @@
+#include "Water/Water.h"
 #include "PhysicsWorld.h"
 #include "Scene/GeneratedGeometry.h"
 
@@ -38,6 +39,7 @@
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/SliderConstraint.h>
+#include <Jolt/Physics/Body/BodyLock.h>
 #include <map>
 
 #include <algorithm>
@@ -204,10 +206,35 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
         return JPH::ValidateResult::AcceptAllContactsForThisBodyPair;
     }
 
-    void OnContactAdded(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold&,
+    void OnContactAdded(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold& manifold,
                         JPH::ContactSettings&) override
     {
         QueueEvent(CollisionEvent::Kind::Begin, body1.GetID(), body2.GetID());
+        if (body1.IsSensor() || body2.IsSensor() || manifold.mRelativeContactPointsOn1.empty()) return;
+        // Bodies are locked for us here: reading their state is allowed.
+        const JPH::RVec3 point = manifold.GetWorldSpaceContactPointOn1(0);
+        const JPH::Vec3 normal = manifold.mWorldSpaceNormal;   // from body 1 towards body 2
+        const JPH::Vec3 relative = body1.GetPointVelocity(point) - body2.GetPointVelocity(point);
+        const float speed = relative.Dot(normal);   // positive while body 1 moves into body 2
+        const auto inverseMass = [](const JPH::Body& b) {
+            return b.IsDynamic() && b.GetMotionPropertiesUnchecked() != nullptr ? b.GetMotionPropertiesUnchecked()->GetInverseMass() : 0.0f;
+        };
+        const float inverse = inverseMass(body1) + inverseMass(body2);
+        ImpactEvent impact;
+        impact.pointX = static_cast<float>(point.GetX());
+        impact.pointY = static_cast<float>(point.GetY());
+        impact.pointZ = static_cast<float>(point.GetZ());
+        impact.normalX = -normal.GetX();
+        impact.normalY = -normal.GetY();
+        impact.normalZ = -normal.GetZ();
+        impact.speed = std::max(0.0f, speed);
+        impact.impulse = inverse > 0.0f ? impact.speed / inverse : 0.0f;
+        std::lock_guard<std::mutex> lock(eventMutex);
+        const auto entity1 = bodyToEntity.find(body1.GetID());
+        const auto entity2 = bodyToEntity.find(body2.GetID());
+        impact.entityA = entity1 != bodyToEntity.end() ? static_cast<std::int64_t>(entt::to_integral(entity1->second)) : -1;
+        impact.entityB = entity2 != bodyToEntity.end() ? static_cast<std::int64_t>(entt::to_integral(entity2->second)) : -1;
+        if (pendingImpacts.size() < 1024) pendingImpacts.push_back(impact);
     }
 
     void OnContactPersisted(const JPH::Body& body1, const JPH::Body& body2, const JPH::ContactManifold&,
@@ -443,6 +470,13 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
     // Gravity strength per zone (m/s^2). The system gravity stays 9.81 down; a zone scales it through each body gravity factor.
     std::unordered_map<std::uint32_t, float> zoneGravity;
     float GravityOf(std::uint32_t zone) const { const auto found = zoneGravity.find(zone); return found == zoneGravity.end() ? 9.81f : found->second; }
+    PhysicsWorld::UpField upField;
+    JPH::Vec3 UpOf(std::uint32_t zone, JPH::Vec3Arg local) const
+    {
+        ce::engine::Vec3 up{0.0f, 1.0f, 0.0f};
+        if (!upField || !upField(zone, {local.GetX(), local.GetY(), local.GetZ()}, up)) return JPH::Vec3::sAxisY();
+        return JPH::Vec3(up.x, up.y, up.z).NormalizedOr(JPH::Vec3::sAxisY());
+    }
     JPH::JobSystemThreadPool jobSystem;
     JPH::TempAllocatorImpl tempAllocator;
     JPH::PhysicsSystem physicsSystem;
@@ -451,6 +485,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
     std::unordered_map<JPH::BodyID, entt::entity> bodyToEntity;
     std::mutex eventMutex;
     std::vector<CollisionEvent> pendingEvents;
+    std::vector<ImpactEvent> pendingImpacts;
 
     // Possessable Designer Character plan, Phase 1 -- deliberately separate
     // from bodyToEntity/RigidBodyComponent above: a character is not a
@@ -746,6 +781,47 @@ float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
             renderState.previousRotZ = renderState.currentRotZ;
         }
 
+        // Jolt applies each zone's gravity along the zone's -Y. Where up differs (a spatial body's surface away from the zone
+        // origin), the difference is added to every awake dynamic body, so the total is radial at the body's own position.
+        if (impl_->upField) {
+            for (const auto entity : dynamicView) {
+                const auto& rigidBody = dynamicView.get<RigidBodyComponent>(entity);
+                if (rigidBody.jphBody.IsInvalid() || rigidBody.motionType != MotionType::Dynamic || !bodyInterface.IsActive(rigidBody.jphBody)) continue;
+                const std::uint32_t zone = ZoneOfEntity(registry, entity);
+                const JPH::Vec3 up = impl_->UpOf(zone, JPH::Vec3(bodyInterface.GetCenterOfMassPosition(rigidBody.jphBody)));
+                const JPH::Vec3 correction = (JPH::Vec3::sAxisY() - up) * (impl_->GravityOf(zone) * kFixedStepSeconds);
+                if (correction.LengthSq() > 1e-12f) bodyInterface.AddLinearVelocity(rigidBody.jphBody, correction);
+            }
+        }
+        // Water (docs/WATER.md): every dynamic body whose centre of mass is in a water body floats or sinks by its physical
+        // material and is slowed by the water's drag (Jolt's buoyancy impulse over the body's submerged part).
+        {
+            water::WaterSampler sampler;
+            if (waterSource_) sampler.SetBodies(waterSource_(registry));
+            waterBodies_ = 0;
+            if (!sampler.Bodies().empty()) {
+                for (const auto entity : dynamicView) {
+                    const auto& rigidBody = dynamicView.get<RigidBodyComponent>(entity);
+                    if (rigidBody.jphBody.IsInvalid() || rigidBody.motionType != MotionType::Dynamic) continue;
+                    const JPH::RVec3 centre = bodyInterface.GetCenterOfMassPosition(rigidBody.jphBody);
+                    // Sampled a little above the centre, so a body resting on the surface still feels it.
+                    const auto sample = sampler.At(static_cast<float>(centre.GetX()), static_cast<float>(centre.GetY()) - 0.5f,
+                                                   static_cast<float>(centre.GetZ()));
+                    if (!sample.inWater) continue;
+                    const auto& body = sampler.Bodies()[static_cast<std::size_t>(sample.body)];
+                    const auto* collider = registry.try_get<const ColliderComponent>(entity);
+                    const float buoyancy = body.buoyancy * water::MaterialBuoyancy(collider ? collider->material : std::string{});
+                    const std::uint32_t zone = ZoneOfEntity(registry, entity);
+                    bodyInterface.ActivateBody(rigidBody.jphBody);
+                    JPH::BodyLockWrite lock(impl_->physicsSystem.GetBodyLockInterface(), rigidBody.jphBody);
+                    if (!lock.Succeeded()) continue;
+                    if (lock.GetBody().ApplyBuoyancyImpulse(JPH::RVec3(centre.GetX(), sample.surface, centre.GetZ()), JPH::Vec3::sAxisY(), buoyancy,
+                                                            body.drag, body.drag * 0.5f, JPH::Vec3::sZero(),
+                                                            JPH::Vec3(0.0f, -impl_->GravityOf(zone), 0.0f), kFixedStepSeconds))
+                        ++waterBodies_;
+                }
+            }
+        }
         impl_->physicsSystem.Update(kFixedStepSeconds, 1, &impl_->tempAllocator, &impl_->jobSystem);
         impl_->accumulatorSeconds -= kFixedStepSeconds;
 
@@ -785,6 +861,14 @@ void PhysicsWorld::InterpolateTransforms(ce::engine::World& world, float alpha) 
         transform.eulerRotationRadians.y = renderState.previousRotY + (renderState.currentRotY - renderState.previousRotY) * alpha;
         transform.eulerRotationRadians.z = renderState.previousRotZ + (renderState.currentRotZ - renderState.previousRotZ) * alpha;
     }
+}
+
+std::vector<ImpactEvent> PhysicsWorld::DrainImpactEvents()
+{
+    std::lock_guard<std::mutex> lock(impl_->eventMutex);
+    std::vector<ImpactEvent> drained;
+    drained.swap(impl_->pendingImpacts);
+    return drained;
 }
 
 std::vector<CollisionEvent> PhysicsWorld::DrainCollisionEvents()
@@ -1008,6 +1092,14 @@ void PhysicsWorld::SetZoneGravity(ce::engine::World& world, std::uint32_t zone, 
 
 float PhysicsWorld::ZoneGravity(std::uint32_t zone) const { return impl_->GravityOf(zone); }
 
+void PhysicsWorld::SetUpField(UpField field) { impl_->upField = std::move(field); }
+
+ce::engine::Vec3 PhysicsWorld::UpAt(std::uint32_t zone, ce::engine::Vec3 local) const
+{
+    const JPH::Vec3 up = impl_->UpOf(zone, JPH::Vec3(local.x, local.y, local.z));
+    return {up.GetX(), up.GetY(), up.GetZ()};
+}
+
 void PhysicsWorld::ShiftEntityFrame(entt::registry& registry, entt::entity entity, const ce::engine::FrameShift& shift)
 {
     using ce::engine::Vec3;
@@ -1145,8 +1237,14 @@ void PhysicsWorld::UpdateCharacter(ce::engine::World& world, std::int64_t entity
         characterZone = ZoneOfEntity(world.Registry(), entityHandle);
     }
 
-    const JPH::Vec3 gravity(0.0f, -impl_->GravityOf(characterZone), 0.0f);
-    const JPH::Vec3 horizontalIntent(desiredHorizontalX, 0.0f, desiredHorizontalZ);
+    // Up at the character itself (radial on a spatial body). The capsule stands along it, gravity pulls against it, and the
+    // walking intent, given in the zone's horizontal plane, is tilted into the plane the character stands on.
+    const JPH::Vec3 up = impl_->UpOf(characterZone, JPH::Vec3(character.GetPosition()));
+    const JPH::Quat tilt = JPH::Quat::sFromTo(JPH::Vec3::sAxisY(), up);
+    character.SetUp(up);
+    character.SetRotation(tilt);
+    const JPH::Vec3 gravity = up * -impl_->GravityOf(characterZone);
+    const JPH::Vec3 horizontalIntent = tilt * JPH::Vec3(desiredHorizontalX, 0.0f, desiredHorizontalZ);
     JPH::Vec3 newVelocity;
     if (character.IsSupported())
     {
@@ -1156,14 +1254,14 @@ void PhysicsWorld::UpdateCharacter(ce::engine::World& world, std::int64_t entity
         // intent plus optional jump plus one tick of gravity.
         newVelocity = character.GetGroundVelocity() + horizontalIntent + dt * gravity;
         if (jumpSpeed > 0.0f)
-            newVelocity += JPH::Vec3(0.0f, jumpSpeed, 0.0f);
+            newVelocity += up * jumpSpeed;
     }
     else
     {
         // Airborne: keep the vertical velocity Jolt is already tracking
         // (falling/jump arc), replace horizontal with fresh player intent.
         const auto currentVelocity = character.GetLinearVelocity();
-        newVelocity = JPH::Vec3(desiredHorizontalX, currentVelocity.GetY(), desiredHorizontalZ) + dt * gravity;
+        newVelocity = horizontalIntent + up * currentVelocity.Dot(up) + dt * gravity;
     }
     character.SetLinearVelocity(newVelocity);
 

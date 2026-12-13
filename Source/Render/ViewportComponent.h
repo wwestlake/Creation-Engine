@@ -1,7 +1,12 @@
 #pragma once
 
+#include "Environment/EnvironmentVolumes.h"
+#include "Render/FrameTiming.h"
+#include "Diagnostics/Profiler.h"
+
 #include <array>
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <limits>
 #include <map>
@@ -12,6 +17,7 @@
 #include <JuceHeader.h>
 #include "Assets/GameResources.h"
 #include "Render/TerrainDebug.h"
+#include "Render/RuntimeTextureGenerator.h"
 
 #include "engine/world.h"
 #include "GameUi/GameUiPlaneRenderer.h"
@@ -20,6 +26,10 @@
 #include "Render/Scene/FreeCamera.h"
 #include "Render/Scene/GridRenderer.h"
 #include "Render/Scene/Light.h"
+#include "Render/ShadowRenderer.h"
+#include "Render/PostProcessor.h"
+#include "Render/Particles/ParticleSystem.h"
+#include "Render/Decals/DecalRenderer.h"
 #include "Render/Scene/Environment.h"
 #include "Render/Scene/Material.h"
 #include "Render/Scene/Mesh.h"
@@ -116,6 +126,17 @@ public:
     // (the default), the viewport is unchanged. Safe from any thread.
     void SetEnvironment(const Environment& environment);
     Environment GetEnvironment() const;
+    // Shadow quality and reach (ShadowRenderer::Settings).
+    void SetShadowSettings(const ShadowRenderer::Settings& settings);
+    ShadowRenderer::Settings GetShadowSettings() const;
+    // The post-processing stack's settings (PostProcessor::Settings).
+    void SetPostSettings(const PostProcessor::Settings& settings);
+    PostProcessor::Settings GetPostSettings() const;
+    // One named presentation value, as a game's client plugins set them (engine_client_env_set): the environment's
+    // enabled, time_of_day, fog_density and overcast; shadows (0 or 1) and shadow_distance (metres); and the
+    // post-processing values post, exposure, tonemapper (0 Reinhard, 1 ACES), bloom, bloom_threshold, contrast,
+    // saturation, tint_r/g/b, vignette, fxaa, ao, ao_radius and ao_intensity. False for an unknown name.
+    bool SetPresentationValue(const std::string& key, double value);
 
     int GetPointLightCount() const;
     PointLight GetPointLight(int index) const;
@@ -135,6 +156,8 @@ public:
     // (edit-mode changes -- moving an object, reassigning a material --
     // still need to reach the viewport). Message-thread only.
     void PublishFrameSnapshot();
+    void SnapshotVegetation(render::FrameSnapshot& snapshot);   // registry locked by the caller
+    void SnapshotWater(render::FrameSnapshot& snapshot);        // registry locked by the caller
     void PublishGameUi(std::vector<gameui::WorldPanel> panels);
     bool GameUiRay(juce::Point<float> position,juce::Vector3D<float>& origin,juce::Vector3D<float>& direction) const
     { return desktopRay(position,origin,direction); }
@@ -167,12 +190,31 @@ public:
     [[nodiscard]] juce::Vector3D<float> CameraPosition() const { return SpawnPosition(0.0f); }
     // What the last drawn frame cost: mesh draws issued, how many of them were instanced, the objects they stood for, and the
     // CPU time of the mesh pass in microseconds (command submission, not GPU time).
-    struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0; };
+    struct DrawStats { int drawCalls = 0, instancedDraws = 0, objects = 0, meshPassMicros = 0, blendedDraws = 0, lights = 0, sceneLights = 0;
+                       int shadowMicros = 0, shadowCasterDraws = 0, spotShadows = 0, sunShadows = 0;
+                       int postMicros = -1, postAmbientOcclusion = 0, postBloomLevels = 0;
+                       int particles = 0, particleEmitters = 0, particleColliders = 0, decals = 0;
+                       int vegetationNear = 0, vegetationFar = 0, vegetationCulled = 0, vegetationProblems = 0, waterSurfaces = 0; bool underwater = false; };
     [[nodiscard]] DrawStats LastDrawStats() const noexcept
     {
         return {drawCalls_.load(std::memory_order_relaxed), instancedDraws_.load(std::memory_order_relaxed),
-                drawnObjects_.load(std::memory_order_relaxed), meshPassMicros_.load(std::memory_order_relaxed)};
+                drawnObjects_.load(std::memory_order_relaxed), meshPassMicros_.load(std::memory_order_relaxed),
+                translucentDraws_.load(std::memory_order_relaxed), drawnLights_.load(std::memory_order_relaxed),
+                sceneLights_.load(std::memory_order_relaxed), shadowMicros_.load(std::memory_order_relaxed),
+                shadowCasterDraws_.load(std::memory_order_relaxed), spotShadows_.load(std::memory_order_relaxed),
+                sunShadows_.load(std::memory_order_relaxed), postMicros_.load(std::memory_order_relaxed),
+                postAmbientOcclusion_.load(std::memory_order_relaxed), postBloomLevels_.load(std::memory_order_relaxed),
+                particleCount_.load(std::memory_order_relaxed), particleEmitters_.load(std::memory_order_relaxed),
+                particleColliders_.load(std::memory_order_relaxed), decalsDrawn_.load(std::memory_order_relaxed),
+                vegetationNear_.load(std::memory_order_relaxed), vegetationFar_.load(std::memory_order_relaxed),
+                vegetationCulled_.load(std::memory_order_relaxed), vegetationProblems_.load(std::memory_order_relaxed),
+                waterSurfaces_.load(std::memory_order_relaxed), underwater_.load(std::memory_order_relaxed)};
     }
+
+    // Rolling frame-time statistics of this view (Render/FrameTiming.h): fps, frame interval average/p99/max, render CPU.
+    [[nodiscard]] FrameTiming::Summary FrameTimes() const { return frameTiming_.Summarise(); }
+    // Per-pass cost of a drawn frame (docs/PROFILER.md): preparation, shadows, meshes, post-processing, the rest.
+    [[nodiscard]] juce::var DescribeRenderProfile() const { return renderProfiler_.Describe(); }
 
     // Authoring is event-driven. Selection and transform/material changes
     // request one new immutable render snapshot instead of rebuilding the
@@ -188,6 +230,72 @@ public:
     void InjectGameplayVR(engine::vr::FrameState);
     vr::GameplayFrame GameplayVRFrame() const;
     bool QueueGameplayHaptic(int hand,float amplitude,float seconds);
+    // Impact marks (engine.decal): a copy of the scene decal `decal` (name or instance id) at `point`, its +Y along `normal`,
+    // its size times `size`, for `lifetime` seconds (fading over the last one; 0 = until replaced). Kept here, not in the
+    // world, so a resynchronised world keeps them; the oldest go past 256. False when the template is not in this world.
+    bool AddImpactMark(std::int64_t id, const juce::String& decal, const std::array<float, 3>& point, const std::array<float, 3>& normal,
+                       float size, float lifetime);
+    void ClearImpactMarks();
+    [[nodiscard]] int ImpactMarkCount() const;
+    // Runtime textures (docs/RUNTIME_TEXTURES.md): `runtime:<name>` in a material slot, decal or particle sprite. Pixels
+    // replace the image at once; a graph request evaluates an Image Graph asset of this viewport's content on a worker
+    // thread. Message thread (a graph request reads the current content source).
+    bool SetRuntimeTexturePixels(const std::string& name, int width, int height, const std::vector<float>& linearRgba, bool data,
+                                 std::string& error);
+    bool RequestRuntimeTexture(const std::string& name, render::TextureGraphRequest request, std::string& error);
+    [[nodiscard]] juce::var DescribeRuntimeTextures() const;
+    // Texture streaming state (docs/ASSET_PIPELINE.md) and what this view holds in video memory, by asset.
+    [[nodiscard]] juce::var DescribeTextureStreaming() const { return assetCatalog_.Streamer().Describe(); }
+    [[nodiscard]] juce::var DescribeAssetMemory() const { return assetCatalog_.DescribeMemory(); }
+    [[nodiscard]] std::int64_t RuntimeTextureGenerated(const std::string& name) const;   // finished images; -1 when the last failed
+    // Connects a client presentation's engine_client_texture_* calls to this viewport.
+    template <typename Presentation> void ConnectRuntimeTextures(Presentation& presentation)
+    {
+        presentation.SetTextureSinks({
+            [this](const std::string& name, int width, int height, const std::vector<float>& rgba, bool data) {
+                std::string error;
+                return SetRuntimeTexturePixels(name, width, height, rgba, data, error);
+            },
+            [this](const std::string& name, const std::string& graph, const std::string& output, const std::map<std::string, double>& params) {
+                std::string error;
+                return RequestRuntimeTexture(name, { graph, output, params }, error);
+            },
+            [this](const std::string& name) { return RuntimeTextureGenerated(name); } });
+    }
+    // Environmental volumes made by a client's FRust (engine_client_volume_*), drawn with the scene's own.
+    template <typename Presentation> void ConnectEnvironment(Presentation& presentation)
+    {
+        runtimeVolumes_ = [&presentation] { return presentation.RuntimeVolumes(); };
+    }
+    // Every animation rig in the scene: layers, events, IK results and hit boxes (Animation/AnimationRig.h).
+    [[nodiscard]] juce::var DescribeAnimation() const;
+    // The volumes the camera is in, entries and exits so far, and whether it is under water: for inspection.
+    [[nodiscard]] juce::var DescribeVolumes() const
+    {
+        const std::lock_guard<std::mutex> lock(volumeStatusMutex_);
+        auto* object = new juce::DynamicObject();
+        juce::Array<juce::var> names;
+        for (const auto& name : cameraVolumeNames_) names.add(juce::String(name));
+        object->setProperty("inside", names);
+        object->setProperty("enters", static_cast<juce::int64>(cameraEnters_));
+        object->setProperty("exits", static_cast<juce::int64>(cameraExits_));
+        object->setProperty("underwater", underwater_.load(std::memory_order_relaxed));
+        object->setProperty("quality", volumetricSteps_.load(std::memory_order_relaxed));
+        object->setProperty("precipitationRate", precipitationRate_.load(std::memory_order_relaxed));
+        object->setProperty("clouds", cloudCover_.load(std::memory_order_relaxed));
+        return juce::var(object);
+    }
+    // Gives a client presentation the bounds of the meshes this viewport draws, for its acoustic geometry.
+    template <typename Presentation> static void ConnectMeshBounds(Presentation& presentation)
+    {
+        presentation.SetMeshBounds([](const scene::MeshRenderer& renderer, std::array<float, 3>& low, std::array<float, 3>& high) {
+            if (!renderer.mesh) return false;
+            const auto& b = renderer.mesh->bounds();
+            low = { b.minimum.x, b.minimum.y, b.minimum.z };
+            high = { b.maximum.x, b.maximum.y, b.maximum.z };
+            return true;
+        });
+    }
 
     // Possessable Designer Character plan, Phase 4 -- thin pass-throughs to
     // freeCamera_'s new possessed mode (see FreeCamera.h). SetPossessedFeetPosition
@@ -196,8 +304,10 @@ public:
     void EnterPossessedMode() { freeCamera_.EnterPossessedMode(); }
     void ExitPossessedMode() { freeCamera_.ExitPossessedMode(); }
     void SetPossessedFeetPosition(juce::Vector3D<float> feetPosition) { freeCamera_.SetPossessedFeetPosition(feetPosition); }
-    void SetDirectedCameraPose(juce::Vector3D<float> position, juce::Vector3D<float> target) { freeCamera_.SetDirectedPose(position, target); }
+    void SetDirectedCameraPose(juce::Vector3D<float> position, juce::Vector3D<float> target, bool orient = true) { freeCamera_.SetDirectedPose(position, target, orient); }
     void ClearDirectedCameraPose() { freeCamera_.ClearDirectedPose(); }
+    void SetGameLook(bool enabled, float degreesPerCount = 0.15f) { freeCamera_.SetGameLook(enabled, degreesPerCount); }
+    void InjectLook(float countsX, float countsY) { freeCamera_.InjectLook(countsX, countsY); }
 
     // The free camera's current look direction (Target() - Position(), unit
     // length), snapshotted under stateLock_ the same way SpawnPosition()
@@ -207,11 +317,50 @@ public:
     // pitch since cos(pitch) cancels in that ratio).
     juce::Vector3D<float> CameraForward() const { const juce::ScopedLock lock(stateLock_); return lastCameraForward_; }
 
+    // Editor views (O-3.1-b, docs/EDITOR_VIEWS.md): the fly camera or a parallel view (top, front, right), and Frame
+    // Selected. The view applies from the next drawn frame.
+    void SetEditorViewMode(EditorViewMode mode) { freeCamera_.SetViewMode(mode); }
+    [[nodiscard]] EditorViewMode GetEditorViewMode() const { return freeCamera_.ViewMode(); }
+    [[nodiscard]] EditorView CurrentEditorView() const { return freeCamera_.LastView(); }
+    void PlaceEditorView(juce::Vector3D<float> position, std::optional<juce::Vector3D<float>> target, std::optional<float> halfHeight)
+    { freeCamera_.SetView(position, target, halfHeight); }
+    [[nodiscard]] bool IsEditorViewMoving() const { return freeCamera_.IsFocusing(); }
+    // The world bounding sphere of what an entity draws, itself and everything under it (its position, radius 0.5, when it
+    // draws nothing). False when the entity is not in the world.
+    bool EntityBounds(entt::entity entity, juce::Vector3D<float>& centre, float& radius) const;
+    // Frame Selected: glides the view to frame `entity` (the selection when null). False when there is nothing to frame.
+    bool FrameEntity(entt::entity entity = entt::null);
+    // The world axis-aligned box of what an entity draws, itself and everything under it.
+    bool EntityBox(entt::entity entity, juce::Vector3D<float>& low, juce::Vector3D<float>& high) const;
+    // Surface snap: the nearest surface along a ray -- the terrain (surfaceRaycast) or a drawn mesh's oriented bounding box --
+    // skipping `exclude` and everything under it.
+    struct SurfaceHit { bool hit = false; juce::Vector3D<float> point, normal{ 0.0f, 1.0f, 0.0f }; float distance = 0.0f; entt::entity entity = entt::null; };
+    SurfaceHit SurfaceUnder(juce::Vector3D<float> origin, juce::Vector3D<float> direction, entt::entity exclude) const;
+    // Set by the editor: distance along a ray to the terrain, if it hits within maxDistance.
+    std::function<std::optional<float>(juce::Vector3D<float> origin, juce::Vector3D<float> direction, float maxDistance)> surfaceRaycast;
+    // Developer automation: a desktop mouse press, drag or release at a point in the view, through the same handling as
+    // the mouse (selection, gizmo handles, snapping). Message thread.
+    void InjectPointer(juce::Point<float> position, bool down) { handleDesktopPointer(position, down); }
+    // What a click at `position` would pick (the whole object), and the ray it casts; false when no ray can be made.
+    bool PickAt(juce::Point<float> position, entt::entity& picked, juce::Vector3D<float>& origin, juce::Vector3D<float>& direction) const {
+        float distance = 0.0f;
+        if (!desktopRay(position, origin, direction)) return false;
+        picked = desktopPick(origin, direction, distance);
+        return true;
+    }
+    [[nodiscard]] bool HasToolPointer() const { return static_cast<bool>(onToolPointer); }
+    // Where a world point is drawn in this view, in component pixels (false when behind the camera).
+    bool ProjectToView(juce::Vector3D<float> world, juce::Point<float>& screen) const;
+    [[nodiscard]] juce::var DescribeLastSurfaceSnap() const;
+
     // Mirrors MainComponent::isPlaying_ -- editor-only entities
     // (SceneFlags::editorOnly, e.g. the VR edit-mode cart) are skipped by
     // both rendering and picking while true, hidden rather than
     // destroyed/despawned. VR Editor Cart plan Phase 2.
     void SetPlaying(bool playing) { isPlaying_ = playing; MarkFrameSnapshotDirty(); }
+    // The entity whose eyes the camera is (a first-person or VR player): it and everything parented under it are not
+    // drawn, so the player does not see the inside of their own head. -1 draws everything.
+    void SetSelfEntity(std::int64_t entity) { selfEntity_ = entity; MarkFrameSnapshotDirty(); }
 
     // Catalog access for SC5's "+ Add" menu (HierarchyPanel) to list/look
     // up placeable assets, and for Source/Import's importers to register
@@ -380,6 +529,8 @@ private:
     GLsizei vrCartVertexCount_ = 0;
     std::unique_ptr<ShaderComposer> shaderComposer_;
     scene::AssetCatalog assetCatalog_;
+    // After the catalog: stopped before it goes.
+    std::unique_ptr<render::RuntimeTextureService> runtimeTextures_;
     std::atomic<bool> glReady_{ false };
     // Both pointers refer to MainComponent-owned members. They are only
     // consumed on the message thread and exist for the Viewport's lifetime.
@@ -403,12 +554,25 @@ private:
     std::set<std::pair<juce::String,juce::String>> resolvedPackagePacks_;
     const creation::assets::ProjectSession* pendingProjectSession_ = nullptr;
     const creation::suite::SuiteSettings* pendingSuiteSettings_ = nullptr;
+    // Particle emitter assets: textures by the emitter's reference, the references already tried (loaded or not, so a bad
+    // one is not retried every frame), and the project the last resolve used, so an emitter edited to name a new asset can
+    // have it loaded.
+    void resolveParticleAssets(const assets::GameResources& resources);
+    std::mutex particleAssetMutex_;
+    std::map<juce::String, std::shared_ptr<gl::Texture2D>> particleTextures_;
+    std::set<juce::String> particleAssetsTried_;
+    const creation::assets::ProjectSession* lastProjectSession_ = nullptr;
+    const creation::suite::SuiteSettings* lastSuiteSettings_ = nullptr;
+    bool particleResolveQueued_ = false;
 
     // Message-thread-only desktop interaction lifecycle. Renderer access is
     // limited to a separately copied draw description below.
     bool desktopMouseWasDown_ = false;
     bool desktopTransformDrag_ = false;
     float desktopDragDistance_ = 0.0f;
+    bool desktopDragFree_ = false;   // the drag started on the free-move handle (surface snap applies)
+    SurfaceHit lastSurfaceSnap_;     // message thread
+    int surfaceSnaps_ = 0;
     int desktopRotationAxisIndex_ = -1;
     juce::CriticalSection desktopGizmoLock_;
     VRTransformGizmo desktopTransformGizmo_{};
@@ -419,9 +583,13 @@ private:
     std::vector<PointLight> pointLights_{ PointLight{} };
     juce::Vector3D<float> lastCameraPosition_;
     juce::Vector3D<float> lastCameraForward_{ 0.0f, 0.0f, -1.0f };
+    EditorView lastDrawnView_;   // under stateLock_: what desktopRay casts through (parallel or perspective)
+    static constexpr float kParallelDepth = 5000.0f;     // a parallel view draws this far in front of and behind its centre
+    static constexpr float kParallelRayBack = 5000.0f;   // where its picking rays start, behind the centre
 
     Camera camera_;
     FreeCamera freeCamera_;
+    std::atomic<std::int64_t> selfEntity_{ -1 };
     GridRenderer gridRenderer_;
     juce::OpenGLShaderProgram* gridProgram_ = nullptr;
     juce::OpenGLShaderProgram* skyProgram_ = nullptr;
@@ -440,6 +608,36 @@ private:
     std::map<scene::Geometry, std::unique_ptr<Mesh>, std::owner_less<scene::Geometry>> generatedMeshes_;
     std::atomic<int> generatedMeshCount_{0};
     std::atomic<int> drawCalls_{0}, instancedDraws_{0}, drawnObjects_{0}, meshPassMicros_{0};
+    std::atomic<int> translucentDraws_{0};
+    std::atomic<int> drawnLights_{0}, sceneLights_{0};
+    std::atomic<int> shadowMicros_{0}, shadowCasterDraws_{0}, spotShadows_{0}, sunShadows_{0};
+    ShadowRenderer shadowRenderer_;           // render thread only
+    ShadowRenderer::Settings shadowSettings_; // guarded by stateLock_
+    PostProcessor postProcessor_;             // render thread only
+    PostProcessor::Settings postSettings_;    // guarded by stateLock_
+    std::atomic<int> postMicros_{-1}, postAmbientOcclusion_{0}, postBloomLevels_{0};
+    DecalRenderer decalRenderer_;                                    // render thread only
+    struct ImpactMark { std::int64_t id = 0; scene::Decal settings; juce::Matrix3D<float> world; double born = 0.0; float lifetime = 0.0f; };
+    mutable std::mutex impactMarkMutex_;
+    std::deque<ImpactMark> impactMarks_;
+    std::atomic<int> decalsDrawn_{0};
+    ParticleSystem particleSystem_;                                  // render thread only
+    std::shared_ptr<const render::FrameSnapshot> particleSnapshot_;  // the snapshot the particles last took requests from
+    std::atomic<int> vegetationNear_{0}, vegetationFar_{0}, vegetationCulled_{0}, vegetationProblems_{0}, waterSurfaces_{0};
+    std::atomic<bool> underwater_{false};
+    std::function<std::vector<environment::Volume>()> runtimeVolumes_;
+    environment::Transition cameraMedium_;                 // render thread
+    mutable std::mutex volumeStatusMutex_;
+    std::vector<std::string> cameraVolumeNames_;
+    long long cameraEnters_ = 0, cameraExits_ = 0;
+    std::atomic<int> volumetricSteps_{16};
+    std::atomic<float> precipitationRate_{0.0f}, cloudCover_{0.0f};                 // presentation key volumetric_quality 0..3 -> 0, 8, 16, 32
+    // Each vegetation entity's scattered copies, kept until its scatter settings change (render thread only).
+    struct VegetationScatter { std::uint64_t key = 0; std::vector<render::VegetationInstance> instances; };
+    std::unordered_map<std::uint64_t, VegetationScatter> vegetationScatter_;
+    std::atomic<int> particleCount_{0}, particleEmitters_{0}, particleColliders_{0};   // lights used by the last frame, and the scene light entities it had   // blended objects drawn in the last sorted pass
+    FrameTiming frameTiming_;
+    diagnostics::Profiler renderProfiler_{ "frame" };
     std::shared_ptr<const std::vector<gameui::WorldPanel>> gameUiPanels_;
     gameui::PlaneRenderer gameUiRenderer_;
     std::atomic<int> gameUiTextureCount_{0};

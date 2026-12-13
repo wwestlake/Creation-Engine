@@ -1,4 +1,6 @@
 #include "MainComponent.h"
+#include "DeveloperApi/ProjectFileCommands.h"
+#include "Content/ContentLayers.h"
 #include "GameUi/GameUiDesigner.h"
 #include "VR/PresentationConfig.h"
 #include "VR/GameplayVrDemo.h"
@@ -9,9 +11,11 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <creation/suite/SuiteStoragePaths.h>
 #include <unordered_map>
 
 #include <creation/services/SuiteVfsJsonStore.h>
+#include <creation/services/SuiteVfsServiceClient.h>
 
 #include <creation/ui/CreationSuiteLogos.h>
 #include "Assets/AssetPackStore.h"
@@ -40,6 +44,12 @@ constexpr juce::CommandID kSaveCommand = 0x1006;
 constexpr juce::CommandID kImportCommand = 0x1007;
 constexpr juce::CommandID kNewProjectCommand = 0x1008;
 constexpr juce::CommandID kOpenProjectBrowserCommand = 0x1009;
+// Editor views (docs/EDITOR_VIEWS.md).
+constexpr juce::CommandID kFrameSelectedCommand = 0x100A;
+constexpr juce::CommandID kViewPerspectiveCommand = 0x100B;
+constexpr juce::CommandID kViewTopCommand = 0x100C;
+constexpr juce::CommandID kViewFrontCommand = 0x100D;
+constexpr juce::CommandID kViewRightCommand = 0x100E;
 
 // menuItemSelected's ids for the View menu's "jump to panel" entries and the
 // Help menu's About box -- plain PopupMenu ids, not routed through the
@@ -68,8 +78,12 @@ constexpr DockPanelMenuEntry kDockPanelMenuEntries[] = {
     { "lighting", "Lighting" },
     { "materials", "Materials" },
     { "terrain", "Terrain" },
+    { "databases", "Game Databases" },
+    { "steam", "Steam" },
+    { "content-layers", "Content Layers" },
     { "editor-avatar", "Editor Avatar" },
     { "content-browser", "Content Browser" },
+    { "profiler", "Profiler" },
     // "server"/"settings" deliberately not listed here -- both are still
     // non-functional PlaceholderPanel stubs ("coming soon"), which only
     // clutters the dock/menu right now. Not registered below either.
@@ -103,6 +117,27 @@ private:
 
 }
 
+class MainComponent::EditInputWatcher final : public juce::MouseListener, public juce::FocusChangeListener
+{
+public:
+    explicit EditInputWatcher(MainComponent& owner) : owner_(owner)
+    {
+        juce::Desktop::getInstance().addGlobalMouseListener(this);
+        juce::Desktop::getInstance().addFocusChangeListener(this);
+    }
+    ~EditInputWatcher() override
+    {
+        juce::Desktop::getInstance().removeFocusChangeListener(this);
+        juce::Desktop::getInstance().removeGlobalMouseListener(this);
+    }
+    void mouseUp(const juce::MouseEvent&) override { owner_.ScheduleSceneCheckpoint(150); }
+    void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override { owner_.ScheduleSceneCheckpoint(400); }
+    void globalFocusChanged(juce::Component*) override { owner_.ScheduleSceneCheckpoint(0); }
+
+private:
+    MainComponent& owner_;
+};
+
 MainComponent::MainComponent()
     : MainComponent(StartupProgressCallback{})
 {
@@ -119,8 +154,9 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
       startupProgressCallback_(std::move(startupProgressCallback)) {
     ReportStartupProgress("Preparing Engine runtime...", 0.10f);
     physicsWorld_.AttachToWorld(world_);
-    // See suiteProcessRegistration_'s header comment: this is what keeps
-    // CreationSuiteVfsService alive while this app is actually running.
+    // Note: this does NOT keep the storage service alive. RegisterSelf is a no-op for every program except the service
+    // (SuiteProcessRegistry.cpp). The service is ensured at startup by SuiteVfsServiceClient::checkService (Main.cpp) and
+    // started again on demand by SuiteVfsServiceClient::discover before every VFS operation.
     suiteProcessRegistration_.RegisterSelf("CreationEngine");
     importPanel_.SetObjectDefinitions(&objectDefinitions_);
     // ImportPanel is never mounted as a visible panel (Content Browser owns
@@ -136,11 +172,22 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
     engineLogVfsWriter_.SetSession(&projectSession_);
 
     commandManager_.registerAllCommandsForTarget(this);
+    // Surface snap rests objects on the terrain too (docs/EDITOR_VIEWS.md).
+    viewport_.surfaceRaycast = [this](juce::Vector3D<float> o, juce::Vector3D<float> d, float maxDistance) -> std::optional<float> {
+        const auto hit = terrainEditor_.Raycast({o.x, o.y, o.z}, {d.x, d.y, d.z}, maxDistance);
+        if (!hit) return std::nullopt;
+        return static_cast<float>(*hit);
+    };
     commandManager_.getKeyMappings()->addKeyPress(
         kRunGameClientCommand,
         juce::KeyPress('G', juce::ModifierKeys::ctrlModifier | juce::ModifierKeys::shiftModifier, 0));
     commandManager_.getKeyMappings()->addKeyPress(kUndoInteractionCommand, juce::KeyPress('Z', juce::ModifierKeys::ctrlModifier, 0));
     commandManager_.getKeyMappings()->addKeyPress(kRedoInteractionCommand, juce::KeyPress('Y', juce::ModifierKeys::ctrlModifier, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kFrameSelectedCommand, juce::KeyPress('F', 0, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kViewPerspectiveCommand, juce::KeyPress('1', juce::ModifierKeys::altModifier, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kViewTopCommand, juce::KeyPress('2', juce::ModifierKeys::altModifier, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kViewFrontCommand, juce::KeyPress('3', juce::ModifierKeys::altModifier, 0));
+    commandManager_.getKeyMappings()->addKeyPress(kViewRightCommand, juce::KeyPress('4', juce::ModifierKeys::altModifier, 0));
     addKeyListener(commandManager_.getKeyMappings());
 
     // Keep the GL host outside the dock tree so switching tabs never tears
@@ -226,14 +273,7 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
             if (targetSceneId.isEmpty()) continue;
 
             juce::String error;
-            const bool wasActive = targetSceneId == activeScene_.id && game.id == activeGame_.id;
-            if (!ce::project::EngineGameDocumentStore::deleteScene(projectSession_, game, targetSceneId, error)) {
-                headerBar_.setStatusText("Could not delete scene: " + error);
-                return;
-            }
-            if (game.id == activeGame_.id) activeGame_ = game;
-            contentBrowserPanel_.Refresh();
-            if (wasActive) selectScene(game.entrySceneId);
+            if (!DeleteScene(game.id, targetSceneId, error)) headerBar_.setStatusText("Could not delete scene: " + error);
             return;
         }
     };
@@ -407,7 +447,9 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
     SetPlaying(false);
 
     setSize(1400, 900);
+    editInputWatcher_ = std::make_unique<EditInputWatcher>(*this);
     startTimerHz(30);
+    textureBuilder_ = std::make_unique<ce::assets::GpuTextureBuilder>([this] { return &projectSession_; });
 
     if (StartDeveloperApi()) {
         FinishStartupProgress("Djehuti Engine is ready for developer automation.");
@@ -426,17 +468,21 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
 }
 
 MainComponent::~MainComponent() {
+    editInputWatcher_.reset();
     removeKeyListener(commandManager_.getKeyMappings());
     stopTimer();
     developerFixtureClientApi_.reset();
     developerFixtureClient_.reset();
     developerApi_.reset();
     if (playModeSceneSnapshot_.isValid()) StopRuntime();
+    if (auto host = GameDataHost()) host->Close();
+    steamPanel_.reset();
+    contentLayersPanel_.reset();
+    steamService_.reset();
     if (developerDiscoveryId_.isNotEmpty()) {
-        juce::String error;
-        const auto current = creation::services::SuiteVfsJsonStore::loadJson("agents/engine-developer.json", error);
-        if (ce::developer::Get(current, "instance").toString() == developerDiscoveryId_)
-            creation::services::SuiteVfsJsonStore::removeJson("agents/engine-developer.json", error);
+        creation::services::SuiteVfsServiceClient registry;
+        if (registry.discover())
+            registry.deregisterApp("engine-developer", developerDiscoveryId_);
     }
     gameClients_.clear();
 }
@@ -488,6 +534,11 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID>& commands)
     commands.add(kImportCommand);
     commands.add(kNewProjectCommand);
     commands.add(kOpenProjectBrowserCommand);
+    commands.add(kFrameSelectedCommand);
+    commands.add(kViewPerspectiveCommand);
+    commands.add(kViewTopCommand);
+    commands.add(kViewFrontCommand);
+    commands.add(kViewRightCommand);
 }
 
 void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationCommandInfo& result)
@@ -499,12 +550,12 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
     }
     if (commandID == kUndoInteractionCommand)
     {
-        result.setInfo("Undo", "Undo the last scene interaction", "Edit", {});
+        result.setInfo("Undo", "Undo the last scene or graph edit", "Edit", {});
         result.addDefaultKeypress('Z', juce::ModifierKeys::ctrlModifier);
     }
     if (commandID == kRedoInteractionCommand)
     {
-        result.setInfo("Redo", "Redo the last scene interaction", "Edit", {});
+        result.setInfo("Redo", "Redo the last undone scene or graph edit", "Edit", {});
         result.addDefaultKeypress('Y', juce::ModifierKeys::ctrlModifier);
     }
     if (commandID == kNewGameCommand)
@@ -525,6 +576,21 @@ void MainComponent::getCommandInfo(juce::CommandID commandID, juce::ApplicationC
         result.setInfo("New Project...", "Create a new Suite project for Djehuti Engine", "Project", {});
     if (commandID == kOpenProjectBrowserCommand)
         result.setInfo("Open Project Browser...", "Browse and switch Suite projects", "Project", {});
+    if (commandID == kFrameSelectedCommand) {
+        result.setInfo("Frame Selected", "Move the view to frame the selected object", "View", {});
+        result.addDefaultKeypress('F', 0);
+        result.setActive(interactions_.selected() != entt::null);
+    }
+    const auto viewCommand = [&](juce::CommandID id, const char* name, const char* description, char key, ce::EditorViewMode mode) {
+        if (commandID != id) return;
+        result.setInfo(name, description, "View", {});
+        result.addDefaultKeypress(key, juce::ModifierKeys::altModifier);
+        result.setTicked(viewport_.GetEditorViewMode() == mode);
+    };
+    viewCommand(kViewPerspectiveCommand, "Perspective View", "The fly camera", '1', ce::EditorViewMode::perspective);
+    viewCommand(kViewTopCommand, "Top View", "A parallel view straight down", '2', ce::EditorViewMode::top);
+    viewCommand(kViewFrontCommand, "Front View", "A parallel view along -Z", '3', ce::EditorViewMode::front);
+    viewCommand(kViewRightCommand, "Right View", "A parallel view along -X", '4', ce::EditorViewMode::right);
 }
 
 bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo& info)
@@ -534,8 +600,14 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
         openGameClient();
         return true;
     }
-    if (info.commandID == kUndoInteractionCommand) return interactions_.undo();
-    if (info.commandID == kRedoInteractionCommand) return interactions_.redo();
+    if (info.commandID == kUndoInteractionCommand) {
+        if (auto* graph = FocusedGraphPanel()) return graph->UndoGraphEdit();
+        return UndoSceneEdit();
+    }
+    if (info.commandID == kRedoInteractionCommand) {
+        if (auto* graph = FocusedGraphPanel()) return graph->RedoGraphEdit();
+        return RedoSceneEdit();
+    }
     if (info.commandID == kNewGameCommand) { createGame(); return true; }
     if (info.commandID == kNewSceneCommand) { createScene(); return true; }
     if (info.commandID == kSaveCommand) { saveSessionToDisk(true); return true; }
@@ -547,6 +619,11 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
     }
     if (info.commandID == kNewProjectCommand) { createNewProject(); return true; }
     if (info.commandID == kOpenProjectBrowserCommand) { suiteShellController_.showProjectBrowser(); return true; }
+    if (info.commandID == kFrameSelectedCommand) return viewport_.FrameEntity();
+    if (info.commandID == kViewPerspectiveCommand) { viewport_.SetEditorViewMode(ce::EditorViewMode::perspective); return true; }
+    if (info.commandID == kViewTopCommand) { viewport_.SetEditorViewMode(ce::EditorViewMode::top); return true; }
+    if (info.commandID == kViewFrontCommand) { viewport_.SetEditorViewMode(ce::EditorViewMode::front); return true; }
+    if (info.commandID == kViewRightCommand) { viewport_.SetEditorViewMode(ce::EditorViewMode::right); return true; }
     return false;
 }
 
@@ -586,6 +663,12 @@ juce::PopupMenu MainComponent::getMenuForIndex(int topLevelMenuIndex, const juce
         int itemId = kViewPanelItemIdBase;
         for (const auto& entry : kDockPanelMenuEntries)
             menu.addItem(itemId++, entry.label);
+        menu.addSeparator();
+        menu.addCommandItem(&commandManager_, kFrameSelectedCommand);
+        menu.addCommandItem(&commandManager_, kViewPerspectiveCommand);
+        menu.addCommandItem(&commandManager_, kViewTopCommand);
+        menu.addCommandItem(&commandManager_, kViewFrontCommand);
+        menu.addCommandItem(&commandManager_, kViewRightCommand);
         menu.addSeparator();
         menu.addItem(kViewVREditorItemId, "Enable VR Editor", true, viewport_.IsVREditorEnabled());
         menu.addItem(kViewResetLayoutItemId, "Reset Layout");
@@ -650,6 +733,10 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
             else if (id == "lighting") EnsureLightPanelOpen();
             else if (id == "materials") EnsureMaterialsPanelOpen();
             else if (id == "terrain") EnsureTerrainPanelOpen();
+            else if (id == "databases") EnsureDatabasePanelOpen();
+            else if (id == "steam") EnsureSteamPanelOpen();
+            else if (id == "content-layers") EnsureContentLayersPanelOpen();
+            else if (id == "profiler") EnsureProfilerPanelOpen();
             else dockManager_->activatePanel(id);
         }
         return;
@@ -658,6 +745,11 @@ void MainComponent::menuItemSelected(int menuItemID, int topLevelMenuIndex)
     if (menuItemID==kGameExportItemId) {
         if (projectSession_.isValid() && activeGame_.id.isNotEmpty()) {
             saveSessionToDisk(false);
+            // A shipped game uploads compressed textures: make any that are missing or stale before the package is read.
+            juce::StringArray problems;
+            if (const int built=ce::assets::BuildGpuTexturesNow(projectSession_,false,problems); built>0)
+                juce::Logger::writeToLog("Export: compressed "+juce::String(built)+" texture(s) first.");
+            for (const auto& problem : problems) juce::Logger::writeToLog("Export: texture compression: "+problem);
             ce::deployment::ShowExportDialog(projectSession_,activeGame_);
         }
         return;
@@ -720,10 +812,20 @@ void MainComponent::configureGamePresentation()
     dialog->getComboBoxComponent("stance")->setSelectedId(settings.seated ? 2 : 1);
     dialog->addComboBox("turn",{"Smooth turning","Snap turning"},"Turning");
     dialog->getComboBoxComponent("turn")->setSelectedId(settings.snap ? 2 : 1);
+    dialog->addComboBox("moveHand",{"Left stick","Right stick"},"Movement stick");
+    dialog->getComboBoxComponent("moveHand")->setSelectedId(settings.moveHand==Hand::right ? 2 : 1);
+    dialog->addComboBox("moveStyle",{"Sideways turns","Sideways steps"},"Movement stick sideways");
+    dialog->getComboBoxComponent("moveStyle")->setSelectedId(settings.moveTurns ? 1 : 2);
+    dialog->addComboBox("pointerHand",{"Left hand","Right hand","Both hands"},"Pointer and select");
+    dialog->getComboBoxComponent("pointerHand")->setSelectedId(static_cast<int>(settings.pointerHand)+1);
     dialog->addComboBox("mirror",{"Off","Left eye","Right eye"},"Desktop mirror");
     dialog->getComboBoxComponent("mirror")->setSelectedId(static_cast<int>(settings.mirror)+1);
     dialog->addComboBox("tracking",{"Player only","Replicate to nearby players"},"Tracking visibility");
     dialog->getComboBoxComponent("tracking")->setSelectedId(settings.replicateTracking ? 2 : 1);
+    // Stick feel. Each field shows its accepted range; values outside it are clamped when the catalog is read.
+    for (const auto& field : ce::vr::kLocomotionFields)
+        dialog->addTextEditor(field.name,juce::String(settings.*field.member,2),
+            juce::String(field.name)+" ("+juce::String(field.low,2)+" to "+juce::String(field.high,2)+")");
     dialog->addButton("Save",1,juce::KeyPress(juce::KeyPress::returnKey));
     dialog->addButton("Cancel",0,juce::KeyPress(juce::KeyPress::escapeKey));
     juce::Component::SafePointer<MainComponent> self(this);
@@ -734,8 +836,18 @@ void MainComponent::configureGamePresentation()
         candidate.vr.presentation=static_cast<Presentation>(choose("presentation")-1);
         candidate.vr.seated=choose("stance")==2;
         candidate.vr.snap=choose("turn")==2;
+        candidate.vr.moveHand=choose("moveHand")==2 ? Hand::right : Hand::left;
+        candidate.vr.moveTurns=choose("moveStyle")==1;
+        candidate.vr.pointerHand=static_cast<Hands>(choose("pointerHand")-1);
         candidate.vr.mirror=static_cast<Mirror>(choose("mirror")-1);
         candidate.vr.replicateTracking=choose("tracking")==2;
+        juce::ValueTree locomotion("GameplayPresentation");
+        for (const auto& field : ce::vr::kLocomotionFields) {
+            const auto text=dialog->getTextEditorContents(field.name).trim();
+            if (text.containsOnly("0123456789.-") && text.containsAnyOf("0123456789"))
+                locomotion.setProperty(field.name,text.getFloatValue(),nullptr);
+        }
+        ce::vr::ReadLocomotion(locomotion,candidate.vr);
         auto games=self->games_;
         for (int i=0;i<games.size();++i) if (games[i].id==gameId) {
             games.set(i,candidate);
@@ -758,11 +870,25 @@ void MainComponent::openGameClient(bool vr)
     }
     if (!playModeSceneSnapshot_.isValid())
         saveSessionToDisk(false);
+    // The game's catalog (presentation and control settings among it) is read again from the project for every run, so a
+    // change saved to the project since the editor loaded it (by another tool, the Developer API or a player-settings
+    // reset) is what the game runs with, not the copy the editor held from when the project opened.
+    {
+        juce::Array<ce::project::GameDocumentInfo> games;
+        juce::String error;
+        if (ce::project::EngineGameDocumentStore::loadGames(projectSession_, games, error)) {
+            for (const auto& game : games)
+                if (game.id == activeGame_.id) activeGame_ = game;
+        } else {
+            juce::Logger::writeToLog("Game > Run: could not re-read the game catalog (" + error + "); using the loaded copy.");
+        }
+    }
     std::erase_if(gameClients_, [](const auto& client) { return !client->isVisible(); });
     const auto sceneState = playModeSceneSnapshot_.isValid()
         ? playModeSceneSnapshot_ : ce::scene::EngineSceneSerializer::serializeScene(world_);
     gameClients_.push_back(std::make_unique<ce::runtime::GameClientWindow>(
         nextClientNumber_++, sceneState, activeGame_, activeScene_, projectSession_, suiteSettings_,true,vr));
+    gameClients_.back()->SetGameDataHost(GameDataHost());
     headerBar_.setStatusText("Running " + juce::String(gameClients_.size()) + " game client" + (gameClients_.size() == 1 ? "" : "s"));
 }
 
@@ -846,6 +972,8 @@ void MainComponent::OpenPodEditor(const juce::String& podName) {
         // the node inspector itself, PodInfoPanel does.
         entry.editor->onOpenPodChanged = [info = entry.info.get()](const juce::String& name) { info->SetOpenPod(name); };
         entry.editor->onSelectedNodeChanged = [info = entry.info.get()](ce::node_system::NodeId id) { info->SetSelectedNode(id); };
+        entry.editor->onSaved = [this](const juce::String&) { RequestLivePatch(); };
+        entry.info->onGraphValueChanged = [editor = entry.editor.get()] { editor->NoteGraphEdited(); };
         entry.editor->OpenPod(podName);
 
         auto* editorPanel = dockManager_->registerPanel(editorId, podName, std::make_unique<NonOwningPanelHost>(*entry.editor),
@@ -877,6 +1005,139 @@ void MainComponent::EnsureInputBindingsPanelOpen() {
         };
     }
     dockManager_->activatePanel("input-bindings");
+}
+
+void MainComponent::EnsureDatabasePanelOpen() {
+    if (dockManager_ == nullptr) return;
+
+    if (!dockManager_->isRegistered("databases")) {
+        databasePanel_ = std::make_unique<ce::views::DatabasePanel>([this] { return GameDataHost(); });
+        auto* panel = dockManager_->registerPanel("databases", "Game Databases",
+                                                   std::make_unique<NonOwningPanelHost>(*databasePanel_),
+                                                   CreationDock::DockTargetZone::Right);
+        // Deferred via callAsync -- same reason as EnsureInputBindingsPanelOpen above.
+        panel->onCloseRequested = [this](CreationDock::DockPanel*) {
+            juce::MessageManager::callAsync([this] {
+                if (dockManager_ != nullptr) dockManager_->unregisterPanel("databases");
+                databasePanel_.reset();
+            });
+        };
+    } else if (databasePanel_) {
+        databasePanel_->Refresh();
+    }
+    dockManager_->activatePanel("databases");
+}
+
+void MainComponent::EnsureSteamPanelOpen() {
+    if (dockManager_ == nullptr) return;
+
+    if (!dockManager_->isRegistered("steam")) {
+        steamPanel_ = std::make_unique<ce::views::SteamPanel>([this] { return SteamService(); });
+        auto* panel = dockManager_->registerPanel("steam", "Steam",
+                                                   std::make_unique<NonOwningPanelHost>(*steamPanel_),
+                                                   CreationDock::DockTargetZone::Right);
+        panel->onCloseRequested = [this](CreationDock::DockPanel*) {
+            juce::MessageManager::callAsync([this] {
+                if (dockManager_ != nullptr) dockManager_->unregisterPanel("steam");
+                steamPanel_.reset();
+            });
+        };
+    } else if (steamPanel_) {
+        steamPanel_->Refresh();
+    }
+    dockManager_->activatePanel("steam");
+}
+
+void MainComponent::EnsureProfilerPanelOpen() {
+    if (dockManager_ == nullptr) return;
+    if (!dockManager_->isRegistered("profiler")) {
+        profilerPanel_ = std::make_unique<ce::views::ProfilerPanel>([this] { return DescribeProfile(40); });
+        auto* panel = dockManager_->registerPanel("profiler", "Profiler", std::make_unique<NonOwningPanelHost>(*profilerPanel_),
+                                                   CreationDock::DockTargetZone::Bottom);
+        panel->onCloseRequested = [this](CreationDock::DockPanel*) {
+            juce::MessageManager::callAsync([this] {
+                if (dockManager_ != nullptr) dockManager_->unregisterPanel("profiler");
+                profilerPanel_.reset();
+            });
+        };
+    }
+    dockManager_->activatePanel("profiler");
+}
+
+juce::var MainComponent::DescribeProfile(int traceLimit, const std::string& function, std::int64_t entity) {
+    using ce::developer::Object;
+    const auto frame = viewport_.FrameTimes();
+    const bool running = runtimeWorldRunner_.IsPlaying();
+    return Object({{"frame", Object({{"fps", frame.fps}, {"frameMsAverage", frame.frameMsAverage}, {"frameMsP99", frame.frameMsP99},
+                                     {"frameMsMax", frame.frameMsMax}, {"renderCpuMsAverage", frame.cpuMsAverage}})},
+                   {"render", viewport_.DescribeRenderProfile()},
+                   {"tick", running ? runtimeWorldRunner_.DescribeProfile() : juce::var()},
+                   {"running", running},
+                   {"trace", runtimeWorldRunner_.DescribeTrace(traceLimit, function, entity)}});
+}
+
+void MainComponent::EnsureContentLayersPanelOpen() {
+    if (dockManager_ == nullptr) return;
+    if (!dockManager_->isRegistered("content-layers")) {
+        ce::views::ContentLayersPanel::Access access;
+        access.report = [this] { return ContentLayerReport(nullptr); };
+        access.preview = [this](const juce::StringArray& order) { return ContentLayerReport(&order); };
+        access.save = [this](const juce::StringArray& order) { return SaveContentLoadOrder(order); };
+        contentLayersPanel_ = std::make_unique<ce::views::ContentLayersPanel>(std::move(access));
+        auto* panel = dockManager_->registerPanel("content-layers", "Content Layers",
+                                                   std::make_unique<NonOwningPanelHost>(*contentLayersPanel_),
+                                                   CreationDock::DockTargetZone::Right);
+        panel->onCloseRequested = [this](CreationDock::DockPanel*) {
+            juce::MessageManager::callAsync([this] {
+                if (dockManager_ != nullptr) dockManager_->unregisterPanel("content-layers");
+                contentLayersPanel_.reset();
+            });
+        };
+    } else if (contentLayersPanel_) {
+        contentLayersPanel_->Refresh();
+    }
+    dockManager_->activatePanel("content-layers");
+}
+
+juce::var MainComponent::ContentLayerReport(const juce::StringArray* order) const {
+    if (!projectSession_.isValid() || activeGame_.id.isEmpty()) {
+        auto empty = juce::var(new juce::DynamicObject());
+        empty.getDynamicObject()->setProperty("summary", "No game is open.");
+        return empty;
+    }
+    const auto base = ce::assets::ProjectResources(projectSession_);
+    const auto stack = order ? ce::content::Compose(base, ce::content::ProjectLayers(base, activeGame_), *order, {}, "preview")
+                             : ce::content::ProjectStack(base, activeGame_);
+    auto report = stack.Report();
+    report.getDynamicObject()->setProperty("summary", stack.Summary());
+    return report;
+}
+
+juce::String MainComponent::SaveContentLoadOrder(const juce::StringArray& order) {
+    if (!projectSession_.isValid() || activeGame_.id.isEmpty()) return "No game is open.";
+    const auto base = ce::assets::ProjectResources(projectSession_);
+    const auto stack = ce::content::Compose(base, ce::content::ProjectLayers(base, activeGame_), order, {}, "save");
+    if (!stack.ok()) return stack.Error();
+    if (!projectSession_.writeEntry(ce::content::ProjectLayerRoot(activeGame_) + ce::content::loadOrderName,
+                                    ce::content::EncodeLoadOrder(order)))
+        return projectSession_.getLastWriteError();
+    juce::Logger::writeToLog("Content layer load order saved: " + stack.Summary());
+    return {};
+}
+
+std::shared_ptr<ce::steam::EditorSteamService> MainComponent::SteamService() {
+    std::lock_guard lock(gameDataMutex_);
+    if (!steamService_) {
+        ce::steam::EditorSteamService::Environment environment;
+        environment.current = [this] {
+            std::lock_guard inner(gameDataMutex_);
+            return steamGame_;
+        };
+        environment.workRoot = creation::suite::getCacheDirectory(suiteSettings_).getChildFile("EngineData").getChildFile("Steam");
+        environment.secretsDirectory = creation::suite::getCacheDirectory(suiteSettings_).getChildFile("Secrets").getChildFile("Steam");
+        steamService_ = std::make_shared<ce::steam::EditorSteamService>(std::move(environment));
+    }
+    return steamService_;
 }
 
 void MainComponent::EnsureLightPanelOpen() {
@@ -1055,6 +1316,71 @@ void MainComponent::releaseEditorPossession()
     viewport_.ExitPossessedMode();
 }
 
+std::shared_ptr<ce::gamedata::GameDataHost> MainComponent::GameDataHost() const
+{
+    std::lock_guard lock(gameDataMutex_);
+    return gameData_;
+}
+
+std::shared_ptr<ce::developer::ProjectFiles> MainComponent::ProjectFiles() const
+{
+    std::lock_guard lock(gameDataMutex_);
+    return projectFiles_;
+}
+
+void MainComponent::RefreshGameData()
+{
+    std::shared_ptr<ce::gamedata::GameDataHost> previous;
+    {
+        std::lock_guard lock(gameDataMutex_);
+        previous = std::move(gameData_);
+        projectFiles_ = (projectSession_.isValid() && activeGame_.id.isNotEmpty())
+            ? ce::runtime::MakeProjectCodeFiles(projectSession_, activeGame_.codeRoot()) : nullptr;
+        // A code file written or removed while the game runs is patched into it (docs/LIVE_PATCHING.md).
+        if (projectFiles_) {
+            const auto safe = juce::Component::SafePointer<MainComponent>(this);
+            const auto patchLater = [safe] {
+                juce::MessageManager::callAsync([safe] { if (safe != nullptr) safe->RequestLivePatch(); });
+            };
+            projectFiles_->write = [write = projectFiles_->write, patchLater](const std::string& path, const std::string& text, std::string& error) {
+                const bool written = write(path, text, error);
+                if (written) patchLater();
+                return written;
+            };
+            projectFiles_->remove = [remove = projectFiles_->remove, patchLater](const std::string& path) {
+                const bool removed = remove(path);
+                if (removed) patchLater();
+                return removed;
+            };
+        }
+    }
+    if (previous) previous->Close();   // flushes unsaved edits to the project first
+    {
+        std::lock_guard lock(gameDataMutex_);
+        steamGame_ = {projectSession_, activeGame_};
+    }
+    if (steamPanel_) steamPanel_->Refresh();
+    if (contentLayersPanel_) contentLayersPanel_->Refresh();
+    if (!projectSession_.isValid() || activeGame_.id.isEmpty()) {
+        if (databasePanel_) databasePanel_->Refresh();
+        return;
+    }
+    const auto root = creation::suite::getCacheDirectory(suiteSettings_).getChildFile("EngineData")
+                          .getChildFile(projectSession_.getProjectId()).getChildFile(activeGame_.id);
+    juce::String error;
+    auto opened = ce::runtime::OpenGameData(std::make_shared<ce::runtime::ProjectGameDataVfs>(projectSession_),
+                                            projectSession_.getProjectId(), activeGame_, root.getFullPathName(), "sqlite", true, error);
+    if (!opened) {
+        juce::Logger::writeToLog("Game data: " + error);
+        return;
+    }
+    {
+        std::lock_guard lock(gameDataMutex_);
+        gameData_ = std::move(opened.host);
+    }
+    if (databasePanel_) databasePanel_->Refresh();
+}
+
 bool MainComponent::StartDeveloperApi()
 {
     using namespace ce::developer;
@@ -1080,14 +1406,27 @@ bool MainComponent::StartDeveloperApi()
         }
         developerApi_ = std::make_unique<DeveloperApi>(std::move(settings), "editor",
             JUCE_APPLICATION_VERSION_STRING, runtimeCommands_, std::move(mount));
+        developerApi_->SetGameData([this] { return GameDataHost(); });
+        developerApi_->SetProjectFiles([this] { return ProjectFiles(); });
+        developerApi_->SetSceneAuthoring([this](ce::developer::SceneAction action, const ce::developer::Value& arguments) {
+            return ExecuteSceneCommand(action, arguments);
+        });
+        developerApi_->SetSteam([this]() -> std::shared_ptr<ce::steam::Service> {
+            {
+                std::lock_guard lock(gameDataMutex_);
+                if (!steamGame_.valid()) return nullptr;
+            }
+            return SteamService();
+        });
         const auto port = developerApi_->Start();
         const auto url = "http://127.0.0.1:" + juce::String(port);
         if (!fixtureOnly) {
             developerDiscoveryId_ = juce::Uuid().toString();
-            juce::String error;
-            creation::services::SuiteVfsJsonStore::saveJson("agents/engine-developer.json",
-                Object({{"apiVersion", "1.0.0"}, {"processMode", "editor"}, {"url", url},
-                        {"instance", developerDiscoveryId_}}), error);
+            creation::services::SuiteVfsServiceClient registry;
+            if (registry.discover())
+                registry.registerApp(Object({{"app", "engine-developer"}, {"kind", "suite"}, {"apiVersion", "1.0.0"},
+                    {"processMode", "editor"}, {"baseUrl", url}, {"instance", developerDiscoveryId_},
+                    {"pid", (juce::int64) creation::services::SuiteProcessRegistry::CurrentProcessId()}}));
         }
         juce::Logger::writeToLog("Developer API " + url);
         return fixtureOnly;
@@ -1131,13 +1470,133 @@ ce::developer::RuntimeOperations MainComponent::RuntimeOperations()
             auto diagnostics = ce::runtime::RuntimeDiagnostics(runtimeWorldRunner_, world_, fixtureRuntime_);
             Put(diagnostics, "playing", isPlaying_);
             Put(diagnostics, "editorStatus", playbackStatus_);
+            {
+                const auto frame = viewport_.FrameTimes();
+                const auto memory = ce::ReadProcessMemory();
+                Put(diagnostics, "performance", Object({{"fps", frame.fps}, {"frameMsAverage", frame.frameMsAverage},
+                    {"frameMsP99", frame.frameMsP99}, {"frameMsMax", frame.frameMsMax}, {"renderCpuMsAverage", frame.cpuMsAverage},
+                    {"workingSetMB", static_cast<double>(memory.workingSetBytes) / 1048576.0},
+                    {"privateMB", static_cast<double>(memory.privateBytes) / 1048576.0}}));
+            }
             return diagnostics;
         },
         [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectUi(); },
         [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectUi(command); },
         [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectVr(); },
-        [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectVr(command); }
+        [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectVr(command); },
+        [this](const ce::developer::Value& arguments) {
+            if (!projectSession_.isValid() || activeGame_.id.isEmpty() || activeScene_.id.isEmpty())
+                Reject("not_ready", "Open a game and scene before running a client.", 409);
+            openGameClient(static_cast<bool>(Get(arguments, "vr")));
+            return Object({{"clients", static_cast<int>(gameClients_.size())}, {"game", activeGame_.name}, {"scene", activeScene_.name}});
+        },
+        [this] {
+            for (auto& client : gameClients_) client->closeButtonPressed();
+            gameClients_.clear();
+            headerBar_.setStatusText("Game clients closed");
+            return true;
+        },
+        [this] {
+            if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
+            return gameClients_.back()->Content().InspectClient();
+        },
+        [this](const ce::developer::Value& command) {
+            if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
+            return gameClients_.back()->Content().InjectDesktop(command);
+        },
+        [this] {
+            if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
+            return gameClients_.back()->Content().Capture();
+        },
+        [this](const ce::developer::Value& arguments) {
+            if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
+            return gameClients_.back()->Content().CaptureAudio(static_cast<double>(Get(arguments, "seconds")));
+        },
+        [this] { return PatchRunningGame(); }
     };
+}
+
+ce::developer::Value MainComponent::PatchRunningGame()
+{
+    using namespace ce::developer;
+    livePatchQueued_ = false;
+    auto result = Object({{"editor", runtimeWorldRunner_.IsPlaying() ? runtimeWorldRunner_.Patch().Describe() : juce::var()}});
+    juce::Array<juce::var> clients;
+    for (auto& client : gameClients_)
+        if (client->isVisible()) clients.add(client->Content().Patch());
+    Put(result, "clients", clients);
+    return result;
+}
+
+void MainComponent::RequestLivePatch()
+{
+    if (livePatchQueued_) return;
+    livePatchQueued_ = true;
+    juce::MessageManager::callAsync([safe = juce::Component::SafePointer<MainComponent>(this)] {
+        if (safe != nullptr && safe->livePatchQueued_) (void)safe->PatchRunningGame();
+    });
+}
+
+void MainComponent::ScheduleSceneCheckpoint(int delayMs)
+{
+    const auto due = juce::Time::getMillisecondCounterHiRes() + delayMs;
+    if (sceneCheckpointDueMs_ <= 0.0 || due < sceneCheckpointDueMs_ || delayMs > 0) sceneCheckpointDueMs_ = due;
+}
+
+void MainComponent::CheckpointScene(const juce::String& label)
+{
+    sceneCheckpointDueMs_ = 0.0;
+    if (RuntimePhase() != ce::developer::Phase::stopped || isPlaying_ || !projectSession_.isValid() || activeScene_.id.isEmpty()) return;
+    (void)sceneHistory_.Checkpoint(label);
+}
+
+bool MainComponent::UndoSceneEdit()
+{
+    if (RuntimePhase() != ce::developer::Phase::stopped || isPlaying_) return false;
+    CheckpointScene("Edit");   // an edit not yet recorded becomes its own step first
+    entt::entity touched = entt::null;
+    if (!sceneHistory_.Undo(touched)) return false;
+    interactions_.noteRestored(touched);
+    if (projectSession_.isValid()) viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
+    sceneGraphPanel_.Refresh();
+    propertiesPanel_.Refresh();
+    viewport_.RefreshDesktopGizmo();
+    viewport_.MarkFrameSnapshotDirty();
+    headerBar_.setStatusText("Undo" + (sceneHistory_.RedoLabel().isEmpty() ? juce::String() : ": " + sceneHistory_.RedoLabel()));
+    return true;
+}
+
+bool MainComponent::RedoSceneEdit()
+{
+    if (RuntimePhase() != ce::developer::Phase::stopped || isPlaying_) return false;
+    CheckpointScene("Edit");   // a new edit since the undo ends the redo history
+    entt::entity touched = entt::null;
+    if (!sceneHistory_.Redo(touched)) return false;
+    interactions_.noteRestored(touched);
+    if (projectSession_.isValid()) viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
+    sceneGraphPanel_.Refresh();
+    propertiesPanel_.Refresh();
+    viewport_.RefreshDesktopGizmo();
+    viewport_.MarkFrameSnapshotDirty();
+    headerBar_.setStatusText("Redo" + (sceneHistory_.UndoLabel().isEmpty() ? juce::String() : ": " + sceneHistory_.UndoLabel()));
+    return true;
+}
+
+ce::interaction::GraphUndoTarget* MainComponent::FocusedGraphPanel() const
+{
+    for (auto* component = juce::Component::getCurrentlyFocusedComponent(); component != nullptr; component = component->getParentComponent())
+        if (auto* target = dynamic_cast<ce::interaction::GraphUndoTarget*>(component)) return target;
+    return nullptr;
+}
+
+ce::interaction::GraphUndoTarget* MainComponent::GraphPanel(const juce::String& panel, const juce::String& pod)
+{
+    if (panel == "material") return &materialsPanel_;
+    if (pod.isNotEmpty()) {
+        const auto found = openPodEditors_.find(pod);
+        return found != openPodEditors_.end() ? found->second.editor.get() : nullptr;
+    }
+    return openPodEditors_.empty() ? nullptr : openPodEditors_.rbegin()->second.editor.get();
 }
 
 void MainComponent::SetPlaybackStatus(const juce::String& text)
@@ -1163,6 +1622,8 @@ bool MainComponent::StopRuntime()
     frustHost_.prepareLevel(static_cast<std::int64_t>(world_.CurrentTick()));
     sceneGraphPanel_.Refresh();
     propertiesPanel_.Refresh();
+    // The authored scene is back as it was before Play: the history continues from it.
+    sceneHistory_.Rebase();
     SetPlaybackStatus("Stopped");
     return true;
 }
@@ -1174,6 +1635,8 @@ void MainComponent::SetPlaying(bool playing) {
 
     if (playing) {
         const bool newSession = !playModeSceneSnapshot_.isValid();
+        // Edits made just before Play are recorded before the world becomes the running game.
+        if (newSession && projectSession_.isValid() && activeScene_.id.isNotEmpty()) (void)sceneHistory_.Checkpoint("Edit");
         juce::String error;
         bool ready = false;
         if (newSession) {
@@ -1271,6 +1734,21 @@ void MainComponent::timerCallback() {
         propertiesPanel_.Refresh();
         viewport_.RefreshDesktopGizmo();
         viewport_.MarkFrameSnapshotDirty();
+    }
+    // Scene undo checkpoints (docs/EDITOR_UNDO.md): a gizmo drag that ended (mouse or VR controller), a release or focus change
+    // somewhere in the editor (EditInputWatcher), and once a second while a text field is being typed into.
+    if (interactions_.takeEditFinished()) ScheduleSceneCheckpoint(0);
+    {
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        if (sceneCheckpointDueMs_ > 0.0 && now >= sceneCheckpointDueMs_ && !juce::ModifierKeys::currentModifiers.isAnyMouseButtonDown())
+            CheckpointScene("Edit");
+        if (now - lastTypingCheckpointMs_ >= 1000.0) {
+            lastTypingCheckpointMs_ = now;
+            if (dynamic_cast<juce::TextEditor*>(juce::Component::getCurrentlyFocusedComponent()) != nullptr) {
+                if (auto* graph = FocusedGraphPanel()) (void)graph;   // graph panels record their own edits
+                else CheckpointScene("Edit");
+            }
+        }
     }
     if (developerFixtureClientApi_)
         developerFixtureClientApi_->PumpOwner();
@@ -1424,21 +1902,31 @@ void MainComponent::saveSessionToDisk(bool userInitiated)
         if (userInitiated) headerBar_.setStatusText("No active game scene to save.");
         return;
     }
-    juce::String sceneError;
-    if (!ce::project::EngineGameDocumentStore::saveScene(projectSession_, activeGame_, activeScene_, world_, sceneError)) {
-        headerBar_.setStatusText("Scene save failed: " + sceneError);
+    juce::String error;
+    if (!SaveActiveScene(error)) {
+        headerBar_.setStatusText(error);
         return;
     }
-
-    juce::String commitError;
-    if (! projectSession_.commit(commitError))
-    {
-        headerBar_.setStatusText("Project save failed: " + commitError);
-        return;
-    }
-
     if (userInitiated)
         headerBar_.setStatusText("Saved " + activeGame_.name + " / " + activeScene_.name);
+}
+
+bool MainComponent::SaveActiveScene(juce::String& error)
+{
+    if (playModeSceneSnapshot_.isValid()) { error = "Stop the runtime before saving the authored scene."; return false; }
+    if (!projectSession_.isValid()) { error = "No active project session to save."; return false; }
+    if (activeGame_.id.isEmpty() || activeScene_.id.isEmpty()) { error = "No active game scene to save."; return false; }
+    juce::String sceneError;
+    if (!ce::project::EngineGameDocumentStore::saveScene(projectSession_, activeGame_, activeScene_, world_, sceneError)) {
+        error = "Scene save failed: " + sceneError;
+        return false;
+    }
+    juce::String commitError;
+    if (!projectSession_.commit(commitError)) {
+        error = "Project save failed: " + commitError;
+        return false;
+    }
+    return true;
 }
 
 void MainComponent::loadSessionFromDisk()
@@ -1527,6 +2015,7 @@ bool MainComponent::LoadLastOpenedGameAndScene(juce::String& errorMessage)
         world_.ResetTick();
         activeGame_ = {};
         activeScene_ = {};
+        RefreshGameData();
         return true;
     }
 
@@ -1550,6 +2039,7 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
         return false;
     }
     activeGame_ = game;
+    RefreshGameData();
     ReportStartupProgress("Loading Game: " + game.name, 0.88f);
     juce::String inputBindingsError;
     inputActionSystem_.LoadForGame(projectSession_, activeGame_, inputBindingsError);
@@ -1583,6 +2073,7 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
         activeScene_ = {};
         interactions_.select(entt::null);
         propertiesPanel_.SetSelectedEntity(entt::null);
+        sceneHistory_.Reset();
         sceneGraphPanel_.Refresh();
         headerBar_.setProjectLabel("Project: " + projectSession_.getManifest().projectName + " | " + activeGame_.name);
         saveAppSettings();
@@ -1598,6 +2089,7 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
     frustHost_.prepareLevel(static_cast<std::int64_t>(world_.CurrentTick()));
     interactions_.select(entt::null);
     propertiesPanel_.SetSelectedEntity(entt::null);
+    sceneHistory_.Reset();
     sceneGraphPanel_.Refresh();
     propertiesPanel_.Refresh();
     headerBar_.setProjectLabel("Project: " + projectSession_.getManifest().projectName + " | " + activeGame_.name + " / " + activeScene_.name);
@@ -1624,7 +2116,19 @@ void MainComponent::CreateBuiltIn(ce::scene::BuiltInKind kind)
         return;
     }
 
-    const auto placement = ce::scene::ToVec3(viewport_.SpawnPosition());
+    const auto entity = CreateBuiltInAt(kind, ce::scene::ToVec3(viewport_.SpawnPosition()));
+    interactions_.select(entity);
+    sceneGraphPanel_.Refresh();
+    juce::String name;
+    {
+        std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        if (const auto* label = world_.Registry().try_get<ce::scene::Name>(entity)) name = label->value;
+    }
+    headerBar_.setStatusText("Added " + name + " to the scene.");
+}
+
+entt::entity MainComponent::CreateBuiltInAt(ce::scene::BuiltInKind kind, ce::engine::Vec3 placement)
+{
     const auto markerAsset = viewport_.Catalog().Find("Cube");
     entt::entity entity = entt::null;
     juce::String name;
@@ -1658,6 +2162,37 @@ void MainComponent::CreateBuiltIn(ce::scene::BuiltInKind kind)
             name = "Audio Emitter";
             tint.color = { 1.0f, 0.55f, 0.15f };
             break;
+        case ce::scene::BuiltInKind::pointLight:
+            name = "Point Light";
+            markerScale = 0.20f;
+            tint.color = { 1.0f, 0.95f, 0.6f };
+            break;
+        case ce::scene::BuiltInKind::spotLight:
+            name = "Spot Light";
+            markerScale = 0.20f;
+            tint.color = { 1.0f, 0.85f, 0.4f };
+            break;
+        case ce::scene::BuiltInKind::particleEmitter:
+            name = "Particle Emitter";
+            markerScale = 0.15f;
+            tint.color = { 1.0f, 0.5f, 0.2f };
+            break;
+        case ce::scene::BuiltInKind::audioZone:
+            // The zone's box is its own size field; the marker only shows where its centre is.
+            name = "Audio Zone";
+            markerScale = 0.3f;
+            tint.color = { 0.3f, 0.6f, 1.0f };
+            break;
+        case ce::scene::BuiltInKind::impactResponse:
+            // A table entry, not a thing in the world: no marker.
+            name = "Impact Response";
+            markerScale = 1.0f;
+            break;
+        case ce::scene::BuiltInKind::decal:
+            // The entity's scale scales the decal's box, so it starts at 1; the decal itself shows where it is (no marker).
+            name = "Decal";
+            markerScale = 1.0f;
+            break;
     }
 
     {
@@ -1678,7 +2213,7 @@ void MainComponent::CreateBuiltIn(ce::scene::BuiltInKind kind)
         // The marker is engine-authored visualization, not a project asset.
         // It is rendered only while editing; its built-in components remain
         // present when Play starts.
-        if (markerAsset.mesh != nullptr)
+        if (markerAsset.mesh != nullptr && kind != ce::scene::BuiltInKind::decal && kind != ce::scene::BuiltInKind::impactResponse)
         {
             registry.emplace<ce::scene::MeshRenderer>(entity, ce::scene::MeshRenderer{ markerAsset.mesh, markerAsset.material });
             registry.emplace<ce::scene::MeshAssetReference>(entity, ce::scene::MeshAssetReference{
@@ -1689,11 +2224,28 @@ void MainComponent::CreateBuiltIn(ce::scene::BuiltInKind kind)
             registry.emplace<ce::scene::Spawner>(entity, ce::scene::Spawner{ juce::Uuid().toString(), true, 1, 0.0f });
         if (kind == ce::scene::BuiltInKind::playerStart)
             registry.emplace<ce::scene::PossessionSpawn>(entity, ce::scene::PossessionSpawn{ "player-1" });
+        if (kind == ce::scene::BuiltInKind::pointLight || kind == ce::scene::BuiltInKind::spotLight) {
+            ce::scene::LightSource light;
+            if (kind == ce::scene::BuiltInKind::spotLight) {
+                light.kind = ce::scene::LightSource::Kind::spot;
+                light.intensity = 20.0f;
+                // A new spot points straight down (its -Z turned to -Y), the usual ceiling light.
+                registry.get<ce::scene::Transform>(entity).eulerRotationRadians.x = -juce::MathConstants<float>::halfPi;
+            }
+            registry.emplace<ce::scene::LightSource>(entity, light);
+        }
+        if (kind == ce::scene::BuiltInKind::particleEmitter)
+            registry.emplace<ce::scene::ParticleEmitter>(entity);
+        if (kind == ce::scene::BuiltInKind::decal)
+            registry.emplace<ce::scene::Decal>(entity);
+        if (kind == ce::scene::BuiltInKind::impactResponse)
+            registry.emplace<ce::scene::ImpactResponse>(entity);
+        if (kind == ce::scene::BuiltInKind::audioEmitter)
+            registry.emplace<ce::scene::AudioEmitter>(entity);
+        if (kind == ce::scene::BuiltInKind::audioZone)
+            registry.emplace<ce::scene::AudioZone>(entity);
     }
-
-    interactions_.select(entity);
-    sceneGraphPanel_.Refresh();
-    headerBar_.setStatusText("Added " + name + " to the scene.");
+    return entity;
 }
 
 void MainComponent::HandleAssetDropped(const juce::String& description, juce::Point<int> localPosition)
@@ -1719,6 +2271,16 @@ void MainComponent::HandleAssetDropped(const juce::String& description, juce::Po
                                                                  rayOrigin.z + rayDirection.z * t });
     }
 
+    juce::String error;
+    if (PlaceAsset(kind, id, versionId, displayName, dropPosition, error) == entt::null)
+        headerBar_.setStatusText(error);
+    else if (error.isNotEmpty())
+        headerBar_.setStatusText(error);
+}
+
+entt::entity MainComponent::PlaceAsset(creation::assets::AssetKind kind, const juce::String& id, const juce::String& versionId,
+                                       const juce::String& displayName, ce::engine::Vec3 dropPosition, juce::String& message)
+{
     // Placing an asset always goes through an Object Definition -- never a
     // bare entity referencing a raw mesh directly. Per
     // docs/ENGINE_ASSET_MANAGEMENT_PLAN.md: "Placing an object creates a
@@ -1740,28 +2302,29 @@ void MainComponent::HandleAssetDropped(const juce::String& description, juce::Po
 
             juce::String upsertError;
             if (!objectDefinitions_.upsert(wrapper, upsertError)) {
-                headerBar_.setStatusText("Could not place \"" + displayName + "\": " + upsertError);
-                return;
+                message = "Could not place \"" + displayName + "\": " + upsertError;
+                return entt::null;
             }
             juce::String saveError;
             if (!objectDefinitions_.Save(projectSession_, wrapper.id, saveError)) {
-                headerBar_.setStatusText("Could not place \"" + displayName + "\": " + saveError);
-                return;
+                message = "Could not place \"" + displayName + "\": " + saveError;
+                return entt::null;
             }
             definitionId = wrapper.id;
         }
     } else if (kind == creation::assets::AssetKind::objectDefinition) {
         definitionId = displayName;
     } else {
-        return;
+        message = "Only render assets and object definitions can be placed.";
+        return entt::null;
     }
 
     juce::String error;
     // instantiate() takes the registry lock itself -- don't take it again here.
     const auto result = ce::scene::ObjectFactory::instantiate(world_, objectDefinitions_, definitionId, dropPosition, error);
     if (result.root == entt::null) {
-        headerBar_.setStatusText("Could not place \"" + displayName + "\": " + error);
-        return;
+        message = "Could not place \"" + displayName + "\": " + error;
+        return entt::null;
     }
 
     // Materializes the mesh into the runtime GPU cache right away (rather
@@ -1791,9 +2354,10 @@ void MainComponent::HandleAssetDropped(const juce::String& description, juce::Po
                     registry.emplace<ce::scene::Animator>(meshEntity, ce::scene::Animator{ asset.animationClips, 0, 0.0f, false, true });
             }
         } else {
-            headerBar_.setStatusText("Placed \"" + displayName + "\", but its mesh hasn't loaded yet.");
+            message = "Placed \"" + displayName + "\", but its mesh hasn't loaded yet.";
         }
     }
+    return result.root;
 }
 
 void MainComponent::selectGame(const juce::String& gameId)
@@ -1995,23 +2559,45 @@ void MainComponent::createScene()
         ce::project::SceneDocumentInfo scene;
         juce::String error;
         const auto templateSceneId = chosenTemplate.starterSceneTemplateId.isEmpty() ? "DefaultScene" : chosenTemplate.starterSceneTemplateId;
-        if (!ce::project::EngineGameDocumentStore::createScene(safeThis->projectSession_, safeThis->activeGame_, name, scene,
-                                                                error, templateSceneId) ||
-            !safeThis->projectSession_.commit(error)) {
+        if (!safeThis->CreateAndOpenScene(name, templateSceneId, scene, error)) {
             showOperationError("Could Not Create Scene", error);
-            return;
-        }
-        for (auto& game : safeThis->games_)
-            if (game.id == safeThis->activeGame_.id) game = safeThis->activeGame_;
-
-        if (!safeThis->LoadGameAndScene(safeThis->activeGame_, scene, error)) {
-            showOperationError("Created Scene Could Not Be Loaded", error);
             return;
         }
 
         safeThis->PlaceStarterContent(chosenTemplate);
         safeThis->headerBar_.setStatusText("Created scene: " + scene.name);
     });
+}
+
+bool MainComponent::DeleteScene(const juce::String& gameId, const juce::String& sceneId, juce::String& error)
+{
+    for (auto& game : games_) {
+        if (game.id != gameId) continue;
+        const bool wasActive = sceneId == activeScene_.id && game.id == activeGame_.id;
+        if (!ce::project::EngineGameDocumentStore::deleteScene(projectSession_, game, sceneId, error)) return false;
+        if (game.id == activeGame_.id) activeGame_ = game;
+        contentBrowserPanel_.Refresh();
+        if (wasActive) selectScene(game.entrySceneId);
+        return true;
+    }
+    error = "No game \"" + gameId + "\" in the project.";
+    return false;
+}
+
+bool MainComponent::CreateAndOpenScene(const juce::String& name, const juce::String& templateSceneId,
+                                       ce::project::SceneDocumentInfo& scene, juce::String& error)
+{
+    if (activeGame_.id.isEmpty()) { error = "Open a Game before creating a Scene."; return false; }
+    if (!ce::project::EngineGameDocumentStore::createScene(projectSession_, activeGame_, name, scene, error, templateSceneId) ||
+        !projectSession_.commit(error))
+        return false;
+    for (auto& game : games_)
+        if (game.id == activeGame_.id) game = activeGame_;
+    if (!LoadGameAndScene(activeGame_, scene, error)) {
+        error = "The created scene could not be loaded: " + error;
+        return false;
+    }
+    return true;
 }
 
 void MainComponent::RenameGame(const juce::String& gameId)

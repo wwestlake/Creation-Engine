@@ -3,6 +3,7 @@
 #include <mutex>
 
 #include "Scene/Components.h"
+#include "Scene/SceneAuthoring.h"
 
 namespace ce {
 
@@ -93,15 +94,22 @@ void PropertiesPanel::SetSelectedEntity(entt::entity entity) {
 
 void PropertiesPanel::DeleteSelectedEntity() {
     if (selectedEntity_ == entt::null) return;
+    DeleteEntity(selectedEntity_);
+}
 
-    const auto entity = selectedEntity_;
-    if (onEntityDestroying) onEntityDestroying(entity);
+void PropertiesPanel::DeleteEntity(entt::entity entity) {
+    // The entity goes with its descendants (a child left behind would point at a parent that no longer exists).
+    std::vector<entt::entity> doomed;
     {
         std::lock_guard<std::mutex> lock(world_.RegistryMutex());
-        auto& registry = world_.Registry();
-        if (registry.valid(entity)) registry.destroy(entity);
+        doomed = scene::authoring::Subtree(world_.Registry(), entity);
     }
-    SetSelectedEntity(entt::null);
+    if (onEntityDestroying) for (const auto each : doomed) onEntityDestroying(each);
+    {
+        std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        scene::authoring::Destroy(world_.Registry(), entity);
+    }
+    if (std::find(doomed.begin(), doomed.end(), selectedEntity_) != doomed.end()) SetSelectedEntity(entt::null);
 }
 
 void PropertiesPanel::SetSelectedPlayerStartCharacter(const juce::String& assetId)

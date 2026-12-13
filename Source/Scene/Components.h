@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -117,6 +118,10 @@ struct MeshAssetReference {
     // compatibleLatest is separate, not-yet-scoped follow-up work, not
     // silently claimed done by this field's existence alone.
     creation::assets::AssetReferenceMode referenceMode = creation::assets::AssetReferenceMode::exact;
+
+    // A named material (a material graph asset installed by name) this part draws with instead of its asset's own;
+    // empty draws the asset's material. Saved with the scene, so the editor, the Player and every client agree.
+    juce::String materialName;
 };
 
 // Identity and authored behavior remain on the entity rather than inside a
@@ -149,7 +154,13 @@ enum class BuiltInKind : std::uint8_t {
     cameraMarker,
     triggerVolume,
     waypoint,
-    audioEmitter
+    audioEmitter,
+    pointLight,
+    spotLight,
+    particleEmitter,
+    decal,
+    impactResponse,
+    audioZone
 };
 
 struct SceneBuiltIn {
@@ -159,6 +170,215 @@ struct SceneBuiltIn {
 // Player Start is one configured use of this durable generic spawner.
 // NPC, loot, vehicle, and scripted encounter spawners will use the same
 // contract without making Player Start a special asset type.
+// A light placed in the scene: a point light shines every way from the entity; a spot light shines along the entity's
+// forward axis (-Z of its world transform) in a cone. Colour is linear; intensity is in the same units as the editor's
+// point lights; light fades smoothly to nothing at range metres.
+struct LightSource {
+    enum class Kind { point, spot };
+    Kind kind = Kind::point;
+    engine::Vec3 color{ 1.0f, 0.9f, 0.75f };
+    float intensity = 8.0f;
+    float range = 10.0f;
+    float innerConeDegrees = 20.0f;   // spot: full brightness inside this half-angle
+    float outerConeDegrees = 30.0f;   // spot: nothing outside this half-angle
+    bool enabled = true;
+    bool castsShadows = false;
+};
+
+// A particle emitter: spawns short-lived particles from a shape around the entity and moves them under gravity, a constant
+// force and drag. Particles are drawn as camera-facing sprites (soft round by default, or a texture or flipbook), sprites
+// stretched along their velocity, flat sprites lying horizontally, or instanced meshes. Particles are presentation only:
+// they are simulated where they are drawn (the editor viewport, each game client), never on the server. Emission runs
+// along the entity's local +Y.
+struct ParticleEmitter {
+    enum class Shape { point, sphere, box, cone };
+    enum class RenderMode { billboard, stretched, horizontal, mesh };
+    enum class Blend { additive, translucent };
+
+    bool playing = true;
+    bool looping = true;
+    float duration = 2.0f;            // seconds per loop; a one-shot emitter stops emitting after it
+    bool prewarm = false;             // a looping emitter starts as if it had already run one loop
+    float rate = 30.0f;               // particles per second while emitting
+    int burst = 0;                    // particles at the start of each loop
+    int maxParticles = 500;
+    float lifetimeMin = 1.0f, lifetimeMax = 1.5f;
+    float speedMin = 1.0f, speedMax = 2.0f;
+    Shape shape = Shape::cone;
+    float radius = 0.1f;              // sphere and cone base radius
+    engine::Vec3 boxSize{ 1.0f, 1.0f, 1.0f };
+    float coneAngleDegrees = 20.0f;
+    float gravityScale = 0.0f;        // times -9.81 m/s^2 along world Y
+    engine::Vec3 force{ 0.0f, 0.0f, 0.0f };   // constant acceleration in world space (wind, buoyancy)
+    float drag = 0.0f;                // fraction of velocity lost per second
+    float sizeStart = 0.25f, sizeEnd = 0.05f;
+    engine::Vec3 colorStart{ 1.0f, 0.75f, 0.35f }, colorEnd{ 1.0f, 0.2f, 0.05f };   // linear
+    float alphaStart = 1.0f, alphaEnd = 0.0f;
+    float brightness = 2.0f;          // colour multiplier: above 1 glows through bloom
+    float spinMin = 0.0f, spinMax = 0.0f;   // degrees per second
+    Blend blend = Blend::additive;
+    RenderMode renderMode = RenderMode::billboard;
+    float stretch = 0.05f;            // stretched sprites: extra length per metre per second of speed
+    juce::String texture;             // image asset (asset:<id or version id>); empty draws a soft round sprite
+    int flipbookColumns = 1, flipbookRows = 1;   // the texture as a sheet of frames played over each particle's life
+    juce::String mesh;                // render asset id or version id for RenderMode::mesh (its own material, lit and shadowed)
+    bool worldSpace = true;           // particles stay where they were emitted when the entity moves
+    bool collide = false;             // world-space particles bounce off collision geometry and the plane at collisionHeight
+    float collisionHeight = 0.0f;
+    float bounce = 0.4f;
+    int seed = 0;
+
+    // Runtime requests (not saved): extra particles to emit now, a restart, and one-shot copies of this emitter at world
+    // positions (x, y, z, particle count) for impacts. The viewport's snapshot takes them each update tick.
+    int pendingBurst = 0;
+    int restartSerial = 0;
+    std::vector<std::array<float, 4>> pendingSpawns;
+};
+
+// A decal: an image projected onto whatever surfaces lie inside the entity's box, along its local -Y (so the entity's +Y
+// is the surface's outward normal, as a stamp held above it). The box is `size` metres: X wide, Z long, Y deep. Lit decals
+// are lit like a material (sun, lights, shadows, ambient); Multiply darkens what is under it (dirt, scorch, damage) and so
+// keeps that surface's own lighting; Additive adds light (glows, markings). Surfaces turned away from the decal's +Y by more
+// than angleFadeDegrees are left alone, so a floor decal does not smear down a wall beside it.
+struct Decal {
+    enum class Blend { lit, multiply, additive };
+    juce::String texture;             // image asset (asset:<id or version id>); empty is the colour, square or round
+    engine::Vec3 size{ 1.0f, 0.5f, 1.0f };
+    engine::Vec3 color{ 1.0f, 1.0f, 1.0f };   // linear, multiplies the texture
+    float opacity = 1.0f;
+    float roughness = 0.7f;           // lit decals
+    float brightness = 1.0f;          // additive decals: above 1 glows through bloom
+    float angleFadeDegrees = 70.0f;
+    float edgeFade = 0.2f;            // share of the depth (each end) over which the decal fades out
+    bool round = false;               // without a texture: a soft disc rather than a square
+    int flipbookColumns = 1, flipbookRows = 1, frame = 0;   // one frame of a sheet (FRust can step it)
+    int sortOrder = 0;                // overlapping decals draw low to high
+    Blend blend = Blend::lit;
+    float lifetime = 0.0f;            // as an impact-mark template: seconds a mark stays (fading over its last second); 0 = until replaced
+};
+
+// What happens when something hits a surface of one physical material (the Collider's `material`): one entity per
+// material, anywhere in the scene. The server picks the response for each new contact at or above minSpeed and sends it
+// to the players near the point, who all play it the same way: particles (copies of the `effect` emitter at the point),
+// an impact mark (a copy of the `decal` template decal, placed by the server, so players who join later see it too), a
+// sound and a haptic pulse for a player whose own body or held object made the contact. Strength scales with speed.
+struct ImpactResponse {
+    juce::String material;            // physical material id; "default" answers colliders without one
+    float minSpeed = 1.0f;            // m/s along the contact normal
+    juce::String effect;              // particle emitter (name or instance id) copied at the point; empty = none
+    int effectCount = 24;             // particles at twice minSpeed (scaled 0.25x to 2x with speed)
+    juce::String decal;               // decal entity (name or instance id) used as the mark template; empty = none
+    float decalSize = 1.0f;           // times the template's size
+    juce::String sound;               // audio clip asset id; empty = none
+    float volume = 1.0f;              // at four times minSpeed (scaled down with speed)
+    float hapticAmplitude = 0.6f;     // 0..1 at four times minSpeed; 0 = no pulse
+    float hapticSeconds = 0.06f;
+};
+
+// An audio emitter: plays a clip from the entity on every game client, from the start of the game (or once a plugin sets
+// playing). Spatial emitters are heard from where the entity is (and move with it, with Doppler); a non-spatial one is heard
+// the same everywhere, which is how background music plays. A clip longer than 20 seconds is streamed, not decoded whole.
+// Emitters are presentation: the server never plays sound.
+struct AudioEmitter {
+    juce::String clip;                // audio asset id (asset:<id>) or a file name in the game's audio/ folder
+    bool playing = true;
+    bool loop = true;
+    bool spatial = true;
+    int bus = 2;                      // 0 sfx, 1 music, 2 ambient, 3 ui
+    float volume = 1.0f;
+    float pitch = 1.0f;
+    float minDistance = 1.0f;         // full volume inside this distance
+    float maxDistance = 40.0f;        // silent beyond it
+    float lowpass = 20000.0f;         // Hz; 20000 is open
+    float highpass = 10.0f;           // Hz; 10 is open
+    float reverb = -1.0f;             // send to the listener's space 0..1; -1 = default (spatial sfx and ambient send fully)
+    float doppler = 1.0f;             // 0 turns Doppler off
+    float fadeIn = 0.0f;              // seconds
+};
+
+// An audio zone: one acoustic space, a box `size` metres across centred on the entity (axis-aligned; rotation is ignored).
+// While the listener is inside, the space's reverb is heard; sounds on the other side of its walls (a listener inside and a
+// sound outside, or the other way round) are turned down to exteriorVolume and muffled to exteriorLowpass. Overlapping
+// zones: the higher priority wins, then the smaller. Outside every zone there is no reverb.
+struct AudioZone {
+    engine::Vec3 size{ 10.0f, 4.0f, 10.0f };
+    float roomSize = 0.5f;            // 0..1
+    float damping = 0.5f;             // 0..1: high frequencies die away faster
+    float wet = 0.3f;                 // 0..1 reverb level
+    float width = 1.0f;               // 0..1 stereo width of the reverb
+    float exteriorVolume = 0.35f;     // 0..1
+    float exteriorLowpass = 1000.0f;  // Hz
+    int priority = 0;
+};
+
+// Vegetation and scatter: many copies of a template object (an entity, usually hidden, with its child meshes: trunk and
+// leaves, a tuft of grass, a rock) spread over the area around this entity, drawn instanced, swaying in the wind, thinned and
+// swapped for a simpler far model with distance. The copies stand on this entity's own plane (y = 0 of its space).
+// Presentation only: no collision, nothing on the server; every client scatters the same copies from the seed.
+struct Vegetation {
+    juce::String model;               // template entity, by name or instance id
+    juce::String farModel;            // drawn beyond lodDistance instead of model; empty = model all the way
+    engine::Vec3 size{ 20.0f, 0.0f, 20.0f };   // area (x, z) centred on the entity, in its space
+    int count = 200;                  // copies (up to 20000)
+    int seed = 1;
+    float minScale = 0.8f, maxScale = 1.2f;
+    bool randomYaw = true;
+    float lodDistance = 30.0f;        // full density, near model, within this distance of the camera
+    float maxDistance = 80.0f;        // thinned evenly to none between lodDistance and here
+    float windStrength = 0.15f;       // metres of sway at the top of the model
+    float windSpeed = 1.5f;           // radians per second
+    float windDirection = 0.0f;       // degrees about up, 0 = +x
+    bool castShadows = true;
+};
+
+// A body of water (docs/WATER.md): an ocean (a level surface at the entity's height, everywhere) or a still lake (a box basin
+// whose rim is at the entity and whose level comes from its volume). Bodies float and drag in it on the server; clients draw
+// its surface with waves, from above and below. The space under the surface is an environmental volume (below) with the
+// water's medium: a preset ("clear", "muddy", "deepOcean") or, with no preset, the medium fields here. Rotation is ignored.
+struct WaterBody {
+    enum class Kind { lake, ocean };
+    Kind kind = Kind::lake;
+    engine::Vec3 size{ 20.0f, 4.0f, 20.0f };   // x, z: extent (an ocean's drawn extent); y: a lake basin's depth
+    float volume = 1200.0f;           // a lake's water, m^3 (authoritative; the level follows from it)
+    float buoyancy = 1.0f;            // times each body's own (its physical material's)
+    float drag = 0.5f;                // linear drag in the water; angular is half
+    engine::Vec3 colour{ 0.05f, 0.25f, 0.3f };   // surface (a preset sets its own)
+    float opacity = 0.75f;            // surface, 0..1
+    float waveHeight = 0.08f, waveLength = 6.0f, waveSpeed = 1.2f;   // metres, metres, m/s
+    juce::String preset = "clear";    // "clear", "muddy", "deepOcean"; empty = the fields below
+    engine::Vec3 extinction{ 0.45f, 0.09f, 0.06f };   // 1/m per colour channel
+    engine::Vec3 scatter{ 0.05f, 0.35f, 0.45f };
+    float shafts = 0.8f, caustics = 0.8f;
+    float lowpass = 900.0f;           // Hz, what the listener hears under the surface
+    float transition = 0.25f;         // seconds to cross into or out of the water's look and sound
+};
+
+// An environmental volume (docs/ENVIRONMENT_VOLUMES.md): a box around the entity (or everywhere, when global) filled with a
+// medium that changes what the camera sees (absorption per colour, scattering, fog that thins with height or drifts as smoke
+// or dust, light shafts, extra ambient light) and what the listener hears (muffling, quieter, reverb). Overlaps blend by
+// priority; edges fade over `blend` metres; the change eases in over `transition` seconds. Ground fog, smoke, sandstorms,
+// magical air. Presentation only: the server ignores it.
+struct EnvironmentVolume {
+    bool global = false;
+    engine::Vec3 size{ 10.0f, 4.0f, 10.0f };   // box centred on the entity (axis-aligned; rotation is ignored)
+    int priority = 0;
+    float blend = 1.0f;               // metres
+    float transition = 0.5f;          // seconds
+    engine::Vec3 extinction{ 0.05f, 0.05f, 0.05f };   // 1/m per colour channel
+    engine::Vec3 scatter{ 0.6f, 0.62f, 0.65f };
+    float anisotropy = 0.3f;
+    float heightFalloff = 0.0f;       // 1/m; 0 = even density
+    float heightOffset = 0.0f;        // where full density starts, above the box's floor
+    float noise = 0.0f, noiseScale = 4.0f;
+    engine::Vec3 wind{ 0.0f, 0.0f, 0.0f };   // m/s, drifts the noise
+    float ambient = 0.0f;
+    float shafts = 0.0f;
+    float lowpass = 20000.0f, gain = 1.0f, reverbWet = 0.0f, reverbRoom = 0.5f;
+    float precipitation = -1.0f;      // weather (docs/WEATHER.md): rain or snow falling around the camera, 0..1;
+    float snow = -1.0f;               // 0 rain .. 1 snow;   below 0, each of these three is left to the volumes
+    float clouds = -1.0f;             // sky cover 0..1;     beneath (a fog bank does not clear the sky)
+};
+
 struct Spawner {
     juce::String spawnId;
     bool enabled = true;
@@ -318,6 +538,57 @@ struct Animator {
     float blendFromTime = 0.0f; // seconds into blendFromClip; advances while the crossfade is active.
     float blendTime = 0.0f;
     float blendDuration = 0.0f;
+};
+
+struct AnimationRigState;
+
+// An animation rig (docs/ANIMATION_RIG.md) on a skinned entity: what is played on top of the Animator's base clip and how
+// the pose is corrected afterwards. Layers (a clip or a 1D blend tree, a bone mask, override or additive, a weight that can
+// fade), animation events (named moments in clips), IK chains and look-at, and hit boxes that follow the bones. Decisions
+// (which state the character is in, when to fade a layer) belong to FRust: a state machine is a Pod or client plugin that
+// calls engine_anim_*. Presentation: evaluated where the entity is drawn.
+struct AnimationRig {
+    struct Layer {
+        juce::String name;
+        juce::String clip;      // one clip, or empty when `blend` is set
+        juce::String blend;     // 1D blend tree: "Idle@0 Walk@1.4 Run@4", clips at parameter values, phase-synchronised
+        float parameter = 0.0f; // the blend tree's input
+        juce::String mask;      // joint names whose subtrees the layer affects ("spine,neck"); empty = every joint
+        float weight = 1.0f;
+        bool additive = false;  // adds the clip's motion relative to its first frame, instead of replacing the pose
+        float speed = 1.0f;
+        bool loop = true;
+    };
+    struct Event {
+        juce::String clip;
+        float at = 0.0f;        // seconds into the clip
+        juce::String name;      // e.g. footstep_l, hit
+    };
+    struct Ik {
+        juce::String name;
+        bool lookAt = false;    // false: a chain from `root` to `tip` reaches the target; true: `root`..`tip` turn to face it
+        juce::String root, tip; // joint names (tip only = a single joint)
+        juce::String target;    // an entity name or instance id; its position plus `offset`. Empty: `offset` in this entity's space
+        engine::Vec3 offset{};
+        engine::Vec3 pole{ 0.0f, 0.0f, 1.0f };     // chain: the direction the middle joint bends toward (entity space)
+        engine::Vec3 forward{ 0.0f, 0.0f, 1.0f };  // look-at: the direction the tip faces in the bind pose (entity space)
+        float maxAngle = 75.0f; // look-at limit, degrees
+        float weight = 1.0f;
+        int iterations = 10;
+    };
+    struct HitBox {
+        juce::String name;
+        juce::String joint;     // a capsule from this joint toward `to` (or a sphere at the joint when `to` is empty)
+        juce::String to;
+        float radius = 0.1f;
+    };
+    bool playing = true;
+    juce::String baseClip;      // the Animator's clip when the rig starts
+    std::vector<Layer> layers;
+    std::vector<Event> events;
+    std::vector<Ik> iks;
+    std::vector<HitBox> hitBoxes;
+    std::shared_ptr<AnimationRigState> state; // runtime only (Animation/AnimationRig.h), made on first evaluation
 };
 
 } // namespace ce::scene

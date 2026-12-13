@@ -4,18 +4,73 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace ce::gameplay
 {
 Message Compatibility::Encode() const
 {
-    return Object({{"application",application},{"version",version},{"content",content}});
+    juce::Array<juce::var> list;
+    for (const auto& layer : layers) list.add(layer);
+    return Object({{"application",application},{"version",version},{"content",content},{"layers",list}});
+}
+namespace
+{
+std::optional<juce::StringArray> Layers(const Message& value)
+{
+    const auto list=Get(value,"layers");
+    if (!list.isArray() || list.getArray()->size()>256) return std::nullopt;
+    juce::StringArray result;
+    for (const auto& item : *list.getArray()) {
+        if (!item.isString() || item.toString().length()>256) return std::nullopt;
+        result.add(item.toString());
+    }
+    return result;
+}
+juce::String LayerName(const juce::String& identity) { return identity.upToFirstOccurrenceOf("#",false,false); }
 }
 bool Compatibility::Matches(const Message& value) const
 {
-    return ExactFields(value,{"application","version","content"}) &&
+    const auto theirs=Layers(value);
+    return ExactFields(value,{"application","version","content","layers"}) && theirs && *theirs==layers &&
         Get(value,"application")==juce::var(application) &&
         Get(value,"version")==juce::var(version) && Get(value,"content")==juce::var(content);
+}
+juce::String Compatibility::Mismatch(const Message& value) const
+{
+    if (Matches(value)) return {};
+    if (!value.isObject()) return "The other side sent no game identity.";
+    if (Get(value,"application").toString()!=application) return "The other side runs a different application.";
+    if (Get(value,"version").toString()!=version)
+        return "The other side runs version "+Get(value,"version").toString()+"; this side runs "+version+".";
+    const auto theirs=Layers(value);
+    if (!theirs) return "The other side sent an invalid content layer list.";
+    juce::StringArray onlyHere, onlyThere, differ;
+    for (const auto& mine : layers) {
+        const auto name=LayerName(mine), id=name.upToFirstOccurrenceOf("@",false,false);
+        bool found=false;
+        for (const auto& other : *theirs) {
+            if (other.upToFirstOccurrenceOf("@",false,false)!=id) continue;
+            found=true;
+            if (other!=mine) differ.add(id+" ("+name.fromFirstOccurrenceOf("@",false,false)+" here, "+
+                                        LayerName(other).fromFirstOccurrenceOf("@",false,false)+" there"+
+                                        (LayerName(other)==name ? ", different files" : "")+")");
+        }
+        if (!found) onlyHere.add(name);
+    }
+    for (const auto& other : *theirs) {
+        const auto id=other.upToFirstOccurrenceOf("@",false,false);
+        bool found=false;
+        for (const auto& mine : layers) if (mine.upToFirstOccurrenceOf("@",false,false)==id) found=true;
+        if (!found) onlyThere.add(LayerName(other));
+    }
+    juce::StringArray parts;
+    if (onlyThere.size()>0) parts.add("missing here: "+onlyThere.joinIntoString(", "));
+    if (onlyHere.size()>0) parts.add("not on the other side: "+onlyHere.joinIntoString(", "));
+    if (differ.size()>0) parts.add("different: "+differ.joinIntoString(", "));
+    if (parts.isEmpty() && *theirs!=layers) parts.add("the same layers in a different load order");
+    if (parts.isEmpty()) return "The base game content differs (a different build of the game).";
+    return "Content layers do not match: "+parts.joinIntoString("; ")+".";
 }
 Message Object(std::initializer_list<std::pair<const char*, Message>> fields)
 {
@@ -173,6 +228,26 @@ std::optional<Arguments> DecodeArguments(const Message& list, const ArgumentLimi
         }
     }
     return result;
+}
+
+Message EncodeTransientEvent(const TransientEvent& event)
+{
+    return Object({{"type", "event"}, {"seq", Message(static_cast<juce::int64>(event.sequence))},
+                   {"tick", Message(static_cast<juce::int64>(event.tick))},
+                   {"name", juce::String::fromUTF8(event.name.data(), static_cast<int>(event.name.size()))},
+                   {"args", EncodeArguments(event.arguments)}});
+}
+
+std::optional<TransientEvent> DecodeTransientEvent(const Message& message, const ArgumentLimits& limits)
+{
+    if (!ExactFields(message, {"type", "seq", "tick", "name", "args"})) return std::nullopt;
+    const auto sequence = Integer(Get(message, "seq"), 1, std::numeric_limits<std::int64_t>::max());
+    const auto tick = Integer(Get(message, "tick"), 0, std::numeric_limits<std::int64_t>::max());
+    const auto name = Text(Get(message, "name"), 64);
+    if (!sequence || !tick || !name || !Identifier(*name)) return std::nullopt;
+    auto arguments = DecodeArguments(Get(message, "args"), limits);
+    if (!arguments) return std::nullopt;
+    return TransientEvent{*sequence, *tick, name->toStdString(), std::move(*arguments)};
 }
 
 Message EncodeArguments(const Arguments& arguments)

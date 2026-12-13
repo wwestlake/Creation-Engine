@@ -88,6 +88,10 @@ Phase 9 (acceptance) done on a bounded basis; branch ready for review. Phases 1-
   (client plugin starts a looping positioned voice; probe renders it, peak > 0; verified with the sqlite provider).
 - NOT done: real-device listening check, Doppler/occlusion/reverb, streaming of long music, event-driven sound cues beyond
   plugins reacting to replicated state, import of Creation Station audio assets by id (clips are looked up by file name).
+- Since added (Strataforge capability gaps, Dec 2026): a clip named `asset:<id or version id>` is read from the registered
+  audio asset (`AssetKind::audio`) with that identity through the game's catalog, wherever its publisher (Djehuti Station or
+  an import) stored it (`assets::FindAudioAsset/ReadAudioAsset`, `Source/Assets/GameResources.h`). Bare names still read
+  `audio/<name>` under the code root. Export carries every registered audio asset of the project. Compile-unverified.
 
 ### Phase 7 (first slice: joint servos)
 

@@ -1,6 +1,8 @@
 #include "Interaction/EditorInteraction.h"
+#include "Scene/TransformHierarchy.h"
 
 #include <algorithm>
+#include <utility>
 #include <cmath>
 
 namespace ce::interaction {
@@ -89,8 +91,7 @@ void EditorInteraction::endGrab()
                            a.eulerRotationRadians.z == b.eulerRotationRadians.z &&
                            a.scale.x == b.scale.x && a.scale.y == b.scale.y && a.scale.z == b.scale.z;
     if (unchanged) return;
-    undoStack_.push_back(edit);
-    redoStack_.clear();
+    editFinished_ = true;
     pendingTransformChange_ = edit.entity;
 }
 
@@ -265,32 +266,43 @@ void EditorInteraction::updateTranslation(const engine::Vec3& controllerWorldPos
     activeGrab_->after = transform;
 }
 
-bool EditorInteraction::undo()
+bool EditorInteraction::placeGrabbedAt(const engine::Vec3& worldPosition)
 {
-    std::lock_guard<std::mutex> lock(stateMutex_);
-    if (undoStack_.empty()) return false;
-    const auto edit = undoStack_.back();
-    if (!apply(edit, false)) return false;
-    undoStack_.pop_back();
-    redoStack_.push_back(edit);
-    selected_ = edit.entity;
-    pendingSelection_ = edit.entity;
-    pendingTransformChange_ = edit.entity;
+    std::lock_guard<std::mutex> stateLock(stateMutex_);
+    if (!activeGrab_) return false;
+    std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    auto& registry = world_.Registry();
+    if (!registry.valid(activeGrab_->entity) || !registry.all_of<scene::Transform>(activeGrab_->entity)) {
+        activeGrab_.reset();
+        return false;
+    }
+    juce::Vector3D<float> local{ worldPosition.x, worldPosition.y, worldPosition.z };
+    if (const auto* parent = registry.try_get<scene::Parent>(activeGrab_->entity); parent != nullptr && parent->value != entt::null)
+        local = scene::InverseTransformPoint(scene::WorldModelMatrix(registry, parent->value), local);
+    auto& transform = registry.get<scene::Transform>(activeGrab_->entity);
+    transform.position = { local.x, local.y, local.z };
+    activeGrab_->after = transform;
     return true;
 }
 
-bool EditorInteraction::redo()
+entt::entity EditorInteraction::grabbedEntity() const
 {
     std::lock_guard<std::mutex> lock(stateMutex_);
-    if (redoStack_.empty()) return false;
-    const auto edit = redoStack_.back();
-    if (!apply(edit, true)) return false;
-    redoStack_.pop_back();
-    undoStack_.push_back(edit);
-    selected_ = edit.entity;
-    pendingSelection_ = edit.entity;
-    pendingTransformChange_ = edit.entity;
-    return true;
+    return activeGrab_ ? activeGrab_->entity : entt::null;
+}
+
+bool EditorInteraction::takeEditFinished()
+{
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    return std::exchange(editFinished_, false);
+}
+
+void EditorInteraction::noteRestored(entt::entity entity)
+{
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    selected_ = entity;
+    pendingSelection_ = entity;
+    pendingTransformChange_ = entity;
 }
 
 engine::Vec3 EditorInteraction::snapped(const engine::Vec3& position) const
@@ -305,15 +317,6 @@ float EditorInteraction::snappedAngle(float radians) const
     if (!angleSnapSettings_.enabled || angleSnapSettings_.degrees <= 0.0f) return radians;
     const float snapRadians = angleSnapSettings_.degrees * (kPi / 180.0f);
     return std::round(radians / snapRadians) * snapRadians;
-}
-
-bool EditorInteraction::apply(const TransformEdit& edit, bool useAfter)
-{
-    std::lock_guard<std::mutex> lock(world_.RegistryMutex());
-    auto& registry = world_.Registry();
-    if (!registry.valid(edit.entity) || !registry.all_of<scene::Transform>(edit.entity)) return false;
-    registry.get<scene::Transform>(edit.entity) = useAfter ? edit.after : edit.before;
-    return true;
 }
 
 } // namespace ce::interaction

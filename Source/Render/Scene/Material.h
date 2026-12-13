@@ -11,6 +11,27 @@
 
 namespace ce {
 
+// How a surface's colour meets what is already drawn behind it.
+// opaque: covers it. masked: covers it where alpha reaches alphaCutoff and leaves a hole elsewhere (foliage, fences).
+// translucent: mixes with it by alpha (glass, water, smoke). additive: adds light to it (fire, glows, sparks).
+enum class BlendMode { opaque, masked, translucent, additive };
+// Inline: the scene serializer (which the dedicated server builds without the renderer) reads and writes these names.
+inline const char* BlendModeName(BlendMode mode) noexcept {
+    switch (mode) {
+        case BlendMode::masked: return "masked";
+        case BlendMode::translucent: return "translucent";
+        case BlendMode::additive: return "additive";
+        case BlendMode::opaque: break;
+    }
+    return "opaque";
+}
+inline BlendMode BlendModeFromName(const juce::String& name) noexcept {   // unknown names are opaque
+    if (name == "masked") return BlendMode::masked;
+    if (name == "translucent") return BlendMode::translucent;
+    if (name == "additive") return BlendMode::additive;
+    return BlendMode::opaque;
+}
+
 // Surface properties + shader variant selection for one drawable. Shader
 // resolution goes through ShaderComposer so "with an albedo texture" vs
 // "flat albedo color" is one variant define (USE_ALBEDO_TEXTURE) on the
@@ -50,6 +71,12 @@ public:
     float roughness = 0.4f;
 
     gl::Texture2D* albedoTexture = nullptr; // non-owning; asset ownership is future work.
+
+    // Transparency. Alpha is opacity x vertex alpha x the albedo texture's alpha.
+    BlendMode blendMode = BlendMode::opaque;
+    float opacity = 1.0f;
+    float alphaCutoff = 0.5f;   // masked only
+    [[nodiscard]] bool IsBlended() const noexcept { return blendMode == BlendMode::translucent || blendMode == BlendMode::additive; }
 
     // AI5: set by AssetCatalog::AddFromModel when the source model was
     // skinned -- selects the USE_SKINNING shader variant the same way

@@ -4,7 +4,10 @@
 #include "engine/rocksdb_persistence.h"
 #include "engine/sqlite_persistence.h"
 
+#include <filesystem>
+#include <fstream>
 #include <limits>
+#include <sstream>
 
 namespace ce::gameplay
 {
@@ -72,6 +75,82 @@ bool InspectCollection(Session& session, const CollectionKey& collection, juce::
     } while (query.after);
     return true;
 }
+
+SessionSchema GameplaySchema(const std::shared_ptr<gamedata::RuntimeGameData>& gameData)
+{
+    auto schema = Schema();
+    if (gameData)
+        for (auto& [key, value] : gameData->NativeSchema()) schema.emplace(key, std::move(value));
+    return schema;
+}
+
+bool ReadText(const std::filesystem::path& path, std::string& text)
+{
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    std::ostringstream buffer;
+    buffer << in.rdbuf();
+    text = buffer.str();
+    return true;
+}
+
+bool WriteText(const std::filesystem::path& path, const std::string& text)
+{
+    std::error_code ignored;
+    const auto temporary = std::filesystem::path(path).concat(".tmp");
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out << text;
+        if (!out) return false;
+    }
+    std::filesystem::rename(temporary, path, ignored);
+    return !ignored;
+}
+
+bool CopyCollection(Session& from, Session& to, const CollectionKey& collection, juce::String& error)
+{
+    auto snapshot = from.OpenSnapshot();
+    if (!snapshot) return Error(error, snapshot.Error());
+    QueryDescription query;
+    query.collection = collection;
+    query.limit = 256;
+    Transaction batch;
+    const auto flush = [&] {
+        if (batch.mutations.empty()) return true;
+        auto done = to.Commit(batch);
+        batch = {};
+        return done ? true : Error(error, done.Error());
+    };
+    for (;;) {
+        auto page = snapshot.Value()->Query(query);
+        if (!page) return Error(error, page.Error());
+        for (const auto& record : page.Value().records) {
+            batch.mutations.push_back({MutationKind::Create, {collection, record.id}, record.data, std::nullopt});
+            if (batch.mutations.size() >= 64 && !flush()) return false;
+        }
+        if (!page.Value().next) break;
+        query.after = std::move(page.Value().next);
+    }
+    return flush();
+}
+
+PersistencePolicy WorldPolicy(bool withGameData)
+{
+    PersistencePolicy policy;
+    policy.journalRevisions = 64;
+    policy.openSnapshots = 32;
+    policy.snapshotLifetime = std::chrono::seconds(30);
+    if (withGameData) policy.recordsPerTransaction = 65536;
+    return policy;
+}
+
+juce::var RuntimeSchemasJson(const gamedata::RuntimeGameData& gameData)
+{
+    juce::Array<juce::var> schemas;
+    for (const auto& schema : gameData.Schemas()) schemas.add(gamedata::SchemaToJson(schema));
+    return schemas;
+}
 } // namespace
 
 GameplayStore::GameplayStore(StoreSettings settings) : settings_(std::move(settings)) {}
@@ -104,17 +183,123 @@ bool GameplayStore::Open(juce::String& error)
             return false;
         }
     }
-    OpenSessionRequest request{{settings_.worldId.toStdString()}, Schema(), {Capability::AtomicTransactions}};
-    request.policy.journalRevisions = 64;
-    request.policy.openSnapshots = 32;
-    request.policy.snapshotLifetime = std::chrono::seconds(30);
-    if (settings_.provider != "memory") request.requiredCapabilities.insert(Capability::DurablePersistence);
+    const bool durable = settings_.provider != "memory";
+    const auto gameData = settings_.gameData;
+    sessionId_ = settings_.worldId.toStdString();
+    if (gameData && durable && !PrepareGameDataSession(error)) return false;
+    OpenSessionRequest request{{sessionId_}, GameplaySchema(gameData), {Capability::AtomicTransactions}, WorldPolicy(gameData != nullptr)};
+    if (durable) request.requiredCapabilities.insert(Capability::DurablePersistence);
     auto session = provider_->OpenSession(request);
     if (!session) return Error(error, session.Error());
     session_ = std::move(session).Value();
     auto snapshot = session_->OpenSnapshot();
     if (!snapshot) return Error(error, snapshot.Error());
     revision_ = snapshot.Value()->Revision().value;
+    if (gameData) {
+        const auto attached = gameData->Attach(*session_);
+        if (!attached) { error = juce::String(attached.message); return false; }
+    }
+    return true;
+}
+
+// A world that carries game-defined runtime databases records which native session holds it and the schemas that
+// session was created with. When the game's runtime schemas change, the records move to a new session and the world
+// continues from there (the old session is left untouched).
+bool GameplayStore::PrepareGameDataSession(juce::String& error)
+{
+    const auto gameData = settings_.gameData;
+    const auto directory = std::filesystem::u8path(settings_.directory.toStdString());
+    const auto statePath = directory / (settings_.worldId.toStdString() + ".gamedata.json");
+    std::string text;
+    juce::var state;
+    if (ReadText(statePath, text)) juce::JSON::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())), state);
+    const auto currentJson = juce::JSON::toString(RuntimeSchemasJson(*gameData), true);
+    const auto base = settings_.worldId.toStdString();
+
+    std::string previousId;
+    SessionSchema previousSchema;
+    std::vector<gamedata::DatabaseSchema> previousGame;
+    int serial = 0;
+    if (state.isObject()) {
+        previousId = state.getProperty("session", {}).toString().toStdString();
+        serial = static_cast<int>(state.getProperty("serial", 0));
+        const auto* schemas = state.getProperty("schemas", {}).getArray();
+        if (previousId.empty() || !schemas) { error = "The world's game data state file is invalid."; return false; }
+        for (const auto& item : *schemas) {
+            gamedata::DatabaseSchema schema;
+            std::string parseError;
+            if (!gamedata::ParseSchema(item, schema, parseError)) { error = "The world's stored game data schema is invalid: " + juce::String(parseError); return false; }
+            previousGame.push_back(std::move(schema));
+        }
+        if (juce::JSON::toString(state.getProperty("schemas", {}), true) == currentJson) {
+            sessionId_ = previousId;
+            return true;
+        }
+        previousSchema = Schema();
+        for (auto& [key, value] : gamedata::ToSessionSchema(previousGame)) previousSchema.emplace(key, std::move(value));
+    } else {
+        // No record yet: either a new world or one that predates game data (its session holds the gameplay schema only).
+        OpenSessionRequest probe{{base}, GameplaySchema(gameData), {Capability::AtomicTransactions, Capability::DurablePersistence}, WorldPolicy(true)};
+        auto opened = provider_->OpenSession(probe);
+        if (opened) {
+            const auto closed = opened.Value()->Close();
+            juce::ignoreUnused(closed);
+            auto* record = new juce::DynamicObject();
+            record->setProperty("session", juce::String(base));
+            record->setProperty("serial", 0);
+            record->setProperty("schemas", RuntimeSchemasJson(*gameData));
+            WriteText(statePath, juce::JSON::toString(juce::var(record), true).toStdString());
+            sessionId_ = base;
+            return true;
+        }
+        if (opened.Error().code != ErrorCode::SchemaMismatch) return Error(error, opened.Error());
+        previousId = base;
+        previousSchema = Schema();
+    }
+
+    // Migrate into a new session.
+    const auto nextId = base + ".r" + std::to_string(serial + 1);
+    OpenSessionRequest oldRequest{{previousId}, previousSchema, {Capability::AtomicTransactions, Capability::DurablePersistence}, WorldPolicy(true)};
+    auto oldSession = provider_->OpenSession(oldRequest);
+    if (!oldSession) return Error(error, oldSession.Error());
+    OpenSessionRequest newRequest{{nextId}, GameplaySchema(gameData), {Capability::AtomicTransactions, Capability::DurablePersistence}, WorldPolicy(true)};
+    auto newSession = provider_->OpenSession(newRequest);
+    if (!newSession) return Error(error, newSession.Error());
+    for (const auto& collection : {worlds, scenes, players, application, keyedValues})
+        if (!CopyCollection(*oldSession.Value(), *newSession.Value(), collection, error)) return false;
+    // Game-defined records: load the old ones, migrate them to the new schemas, write them to the new session.
+    gamedata::RuntimeGameData oldData(previousGame);
+    if (const auto attached = oldData.Attach(*oldSession.Value()); !attached) { error = juce::String(attached.message); return false; }
+    gamedata::RuntimeGameData newData(gameData->Schemas());
+    if (const auto attached = newData.Attach(*newSession.Value()); !attached) { error = juce::String(attached.message); return false; }
+    for (const auto& name : newData.Names()) {
+        const auto from = oldData.Store(name);
+        if (!from) continue;
+        int copied = 0;
+        std::string report;
+        if (const auto migrated = gamedata::MigrateRecords(*from, *newData.Store(name), copied, report); !migrated) {
+            error = "Migrating game data \"" + juce::String(name) + "\" for world " + settings_.worldId + ": " + juce::String(migrated.message);
+            return false;
+        }
+    }
+    Transaction batch;
+    if (const auto collected = newData.CollectChanges(batch); !collected) { error = juce::String(collected.message); return false; }
+    if (!batch.mutations.empty()) {
+        auto done = newSession.Value()->Commit(batch);
+        if (!done) return Error(error, done.Error());
+    }
+    const auto closedNew = newSession.Value()->Close();
+    const auto closedOld = oldSession.Value()->Close();
+    juce::ignoreUnused(closedNew, closedOld);
+    auto* record = new juce::DynamicObject();
+    record->setProperty("session", juce::String(nextId));
+    record->setProperty("serial", serial + 1);
+    record->setProperty("schemas", RuntimeSchemasJson(*gameData));
+    if (!WriteText(statePath, juce::JSON::toString(juce::var(record), true).toStdString())) {
+        error = "Could not record the migrated world session.";
+        return false;
+    }
+    sessionId_ = nextId;
     return true;
 }
 
@@ -256,15 +441,20 @@ bool GameplayStore::Commit(const Checkpoint& checkpoint, juce::String& error)
             if (priors.Value()[i])
                 transaction.mutations.push_back({MutationKind::Erase, std::move(erasedKeys[i]), std::nullopt, priors.Value()[i]->version});
     }
+    if (settings_.gameData) {
+        const auto collected = settings_.gameData->CollectChanges(transaction);
+        if (!collected) { error = juce::String(collected.message); return false; }
+    }
     if (transaction.mutations.empty()) return true;
     auto committed = session_->Commit(transaction);
     if (!committed) return Error(error, committed.Error());
     revision_ = committed.Value().value;
+    if (settings_.gameData) settings_.gameData->Committed();
     return true;
 }
 
 developer::PersistenceMount GameplayStore::InspectableMount() const
 {
-    return {settings_.provider, {settings_.worldId.toStdString()}, provider_, session_};
+    return {settings_.provider, {sessionId_.empty() ? settings_.worldId.toStdString() : sessionId_}, provider_, session_};
 }
 } // namespace ce::gameplay

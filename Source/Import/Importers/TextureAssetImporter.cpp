@@ -22,7 +22,8 @@ ImportResult TextureAssetImporter::Import(const juce::File& sourceFile, ImportCo
 
     creation::assets::AssetDescriptor sourceDescriptor;
     juce::String persistenceError;
-    if (! assets::ProjectContentAssetStore::importSource(*context.projectSession, context.gameAssetRoot, sourceFile,
+    if (! assets::ProjectContentAssetStore::importSource(*context.projectSession, context.gameAssetRoot,
+                                                          assets::SourceFile::fromDisk(sourceFile), {},
                                                           creation::assets::AssetKind::render, "Texture",
                                                           { "texture" }, sourceDescriptor, persistenceError))
         return ImportResult::Failed("Could not store texture source in project content: " + persistenceError);

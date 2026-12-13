@@ -258,6 +258,9 @@ def verify_remote(executable, root, provider, wire_checks):
             poll(lambda: (alice.state().get("application") or {}).get("wave") == [1.5, 2.5, 3.5]
                  and (bob.state().get("application") or {}).get("wave") == [1.5, 2.5, 3.5])
             assert alice.state()["application"]["stored"] == -1
+            # The request sent two transient events (one to everyone, one to the players near the body); both clients got both.
+            poll(lambda: int(alice.state().get("eventsReceived", 0)) >= 2 and int(bob.state().get("eventsReceived", 0)) >= 2)
+            assert int(active.diagnostics()["eventsSent"]) >= 4 and int(active.diagnostics()["eventsRefused"]) == 0, active.diagnostics()
             poll(lambda: total(bob.state()) == 1 and pose(bob.state(), "shared")[1] > 0.65)
             poll(lambda: total(alice.state()) == 1)
             def comparable_poses():

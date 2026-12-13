@@ -80,6 +80,10 @@ private:
 
     // --- Selected-node section ---
     creation::node_editor_ui::NodeInspector inspector_;
+public:
+    // A node value edited in the inspector (the Pod editor records it as an undoable graph edit).
+    std::function<void()> onGraphValueChanged;
+private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(PodInfoPanel)
 };

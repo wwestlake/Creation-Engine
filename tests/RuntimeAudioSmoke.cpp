@@ -1,10 +1,13 @@
+#include "Audio/AcousticGeometry.h"
 #include "Audio/RuntimeMixer.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 using ce::audio::Bus;
 using ce::audio::RuntimeMixer;
@@ -15,9 +18,9 @@ static void Expect(bool condition, const char* message)
 }
 
 // A one-second 440 Hz tone as a real WAV file in memory, so the decoder is exercised too.
-static juce::MemoryBlock Tone(double rate, int channels, float level)
+static juce::MemoryBlock Tone(double rate, int channels, float level, double seconds = 1.0)
 {
-    juce::AudioBuffer<float> buffer(channels, static_cast<int>(rate));
+    juce::AudioBuffer<float> buffer(channels, static_cast<int>(rate * seconds));
     for (int c = 0; c < channels; ++c)
         for (int i = 0; i < buffer.getNumSamples(); ++i)
             buffer.setSample(c, i, level * std::sin(2.0f * juce::MathConstants<float>::pi * 440.0f * static_cast<float>(i) / static_cast<float>(rate)));
@@ -37,8 +40,43 @@ static void Pump(RuntimeMixer& mixer, int blocks, juce::AudioBuffer<float>& bloc
     for (int i = 0; i < blocks; ++i) { block.clear(); mixer.Render(block, block.getNumSamples(), 48000.0); }
 }
 
+// Walls from mesh boxes: a wall between emitter and listener blocks, a room around both does not, a small prop does not,
+// a rotated and scaled wall is placed by its matrix, stone lets less through than wood.
+static void AcousticChecks()
+{
+    using ce::audio::AcousticGeometry;
+    const auto matrix = [](float sx, float sy, float sz, float tx, float ty, float tz, bool turn) {
+        // Column-major; `turn` rotates 90 degrees about Y (x -> -z).
+        std::array<float, 16> m{};
+        if (turn) { m[2] = -sx; m[5] = sy; m[8] = sz; } else { m[0] = sx; m[5] = sy; m[10] = sz; }
+        m[12] = tx; m[13] = ty; m[14] = tz; m[15] = 1;
+        return m;
+    };
+    const std::array<float, 3> lo{ -0.5f, -0.5f, -0.5f }, hi{ 0.5f, 0.5f, 0.5f };
+    AcousticGeometry g;
+    // A stone wall 0.2 thick at x = 5, 4 high, 6 long; a 20 m room shell around everything; a 0.3 m cup.
+    Expect(g.Add(matrix(0.2f, 4, 6, 5, 2, 0, false).data(), lo, hi, ce::audio::AcousticTransmission("stone")), "wall added");
+    Expect(g.Add(matrix(20, 10, 20, 0, 5, 0, false).data(), lo, hi, 0.0f), "room shell added");
+    Expect(!g.Add(matrix(0.3f, 0.3f, 0.3f, 2, 1, 0, false).data(), lo, hi, 0.0f), "a small prop is not a blocker");
+    const auto through = g.Between({ 8, 1.5f, 0 }, { 2, 1.5f, 0 });
+    Expect(through.blockers == 1 && through.gain < 0.2f && through.lowpassHz < 800.0f, "the wall muffles the voice, the room does not count");
+    const auto clear = g.Between({ 4, 1.5f, 0 }, { 2, 1.5f, 0 });
+    Expect(clear.blockers == 0 && clear.gain == 1.0f && clear.lowpassHz == 20000.0f, "a voice on the same side is clear");
+    const auto around = g.Between({ 8, 1.5f, 5 }, { 2, 1.5f, 5 });
+    Expect(around.blockers == 0, "a path past the end of the wall is clear");
+    // The same wall turned 90 degrees now runs along x, at z = 5 after the turn: crossing it along z is blocked.
+    AcousticGeometry turned;
+    Expect(turned.Add(matrix(0.2f, 4, 6, 0, 2, 5, true).data(), lo, hi, ce::audio::AcousticTransmission("wood")), "turned wall added");
+    const auto wood = turned.Between({ 0, 1.5f, 8 }, { 0, 1.5f, 2 });
+    Expect(wood.blockers == 1 && wood.transmission > through.transmission, "the turned wooden wall blocks, and less than stone");
+    Expect(turned.Between({ 8, 1.5f, 8 }, { 8, 1.5f, 2 }).blockers == 0, "beyond the turned wall's length is clear");
+    Expect(ce::audio::AcousticTransmission("Stone") == ce::audio::AcousticTransmission("stone")
+           && ce::audio::AcousticTransmission("unknown") == ce::audio::AcousticTransmission("default"), "material names");
+}
+
 int main()
 {
+    AcousticChecks();
     RuntimeMixer mixer;
     const auto tone = Tone(44100.0, 1, 0.8f);
     Expect(mixer.LoadClip("tone", tone.getData(), tone.getSize()), "a wav clip decodes");
@@ -124,6 +162,89 @@ int main()
     Expect(mixer.VoiceCount() == 0, "a pitched-up voice finishes sooner");
     for (int i = 0; i < 100; ++i) mixer.Play("tone", static_cast<float>(i), 0, 0);
     Expect(mixer.VoiceCount() <= RuntimeMixer::maximumVoices, "the voice count is capped");
+
+    // Effects (Engine Step 5): filters, occlusion, fades, Doppler, reverb, streaming, capture.
+    mixer.StopAll();
+    mixer.SetListener(0, 0, 0, 0, 0, -1);
+    const auto dry = mixer.Play("tone", 0, 0, -2);
+    const auto muffled = mixer.Play("tone", 0, 0, -2);
+    const auto occluded = mixer.Play("tone", 0, 0, -2);
+    Expect(mixer.Set(muffled, "lowpass", 100) && mixer.Set(occluded, "occlusion", 1), "filters and occlusion are settings");
+    Expect(!mixer.Set(dry, "lowpass", std::nan("")), "a filter refuses a non-number");
+    mixer.Release();
+    Pump(mixer, 60, block);
+    float dl = 0, dr = 0, ml = 0, mr = 0, ol = 0, orr = 0;
+    mixer.VoiceLevels(dry, dl, dr); mixer.VoiceLevels(muffled, ml, mr); mixer.VoiceLevels(occluded, ol, orr);
+    Expect(ml < dl * 0.4f, "a 100 Hz low-pass takes most of a 440 Hz tone away");
+    Expect(ol < dl * 0.3f, "an occluded voice is quieter and muffled");
+    Expect(mixer.Set(dry, "fade_out", 0.1), "a voice fades out");
+    Pump(mixer, 20, block);
+    Expect(!mixer.VoiceLevels(dry, dl, dr), "a faded-out voice stops");
+    const auto rising = mixer.Play("tone", 0, 0, -2);
+    mixer.Set(rising, "fade_in", 0.5);
+    mixer.Release();
+    Pump(mixer, 2, block);
+    float il = 0, ir = 0;
+    mixer.VoiceLevels(rising, il, ir);
+    Pump(mixer, 60, block);
+    float jl = 0, jr = 0;
+    mixer.VoiceLevels(rising, jl, jr);
+    Expect(il < jl * 0.3f, "a fade-in starts quiet and rises");
+
+    // Doppler from measured movement: a voice closing at ~50 m/s is pitched up, one leaving is pitched down.
+    mixer.StopAll();
+    const auto closing = mixer.Play("tone", 0, 0, -20);
+    const auto leaving = mixer.Play("tone", 0, 0, -20);
+    mixer.Release();
+    for (int step = 1; step <= 6; ++step) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        mixer.Move(closing, 0, 0, -20.0f + static_cast<float>(step));
+        mixer.Move(leaving, 0, 0, -20.0f - static_cast<float>(step));
+        Pump(mixer, 2, block);
+    }
+    float closingPitch = 1, leavingPitch = 1;
+    for (const auto& v : mixer.Voices()) { if (v.handle == closing) closingPitch = v.doppler; if (v.handle == leaving) leavingPitch = v.doppler; }
+    Expect(closingPitch > 1.05f && leavingPitch < 0.95f, "Doppler raises an approaching voice and lowers a receding one");
+
+    // Reverb: a short sound leaves a tail after it ends.
+    mixer.StopAll();
+    mixer.SetReverb(0.85f, 0.3f, 0.6f, 1.0f);
+    juce::AudioBuffer<float> clickBuffer(1, 4410);
+    for (int i = 0; i < 4410; ++i) clickBuffer.setSample(0, i, 0.8f * std::sin(0.06f * static_cast<float>(i)));
+    juce::MemoryBlock click;
+    {
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::AudioFormatWriter> writer(wav.createWriterFor(new juce::MemoryOutputStream(click, false), 44100.0, 1, 16, {}, 0));
+        writer->writeFromAudioSampleBuffer(clickBuffer, 0, 4410);
+    }
+    Expect(mixer.LoadClip("click", click.getData(), click.getSize()), "a short clip decodes");
+    mixer.Play("click", 0, 0, -3);
+    mixer.Release();
+    Pump(mixer, 15, block);   // 0.15 s: the 0.1 s click is over
+    Expect(mixer.VoiceCount() == 0, "the click has ended");
+    Pump(mixer, 2, block);
+    Expect(mixer.LastPeak() > 0.001f, "the reverb tail rings on after the sound ends");
+    mixer.SetReverb(0, 0, 0, 1);
+
+    // Streaming: a 25 s clip is kept encoded and decoded as it plays.
+    const auto longTone = Tone(44100.0, 1, 0.5f, 25.0);
+    Expect(mixer.LoadClip("music", longTone.getData(), longTone.getSize()), "a long clip loads");
+    Expect(mixer.IsStreamed("music") && !mixer.IsStreamed("tone"), "long clips stream, short ones are decoded");
+    const auto song = mixer.Play("music", 0, 0, 0);
+    Expect(song > 0 && mixer.Set(song, "spatial", 0) && mixer.Set(song, "bus", 1), "a streamed voice plays");
+    mixer.Release();
+    float sl = 0, sr = 0;
+    for (int i = 0; i < 30; ++i) { Pump(mixer, 1, block); std::this_thread::sleep_for(std::chrono::milliseconds(2)); }
+    Expect(mixer.VoiceLevels(song, sl, sr) && sl > 0.1f, "the streamed voice is heard");
+
+    // Capture: the next tenth of a second of the mix.
+    Expect(mixer.StartCapture(0.1f), "a capture starts");
+    Pump(mixer, 12, block);
+    juce::AudioBuffer<float> captured;
+    double capturedRate = 0;
+    Expect(mixer.TakeCapture(captured, capturedRate) && captured.getNumSamples() == 4800 && capturedRate == 48000.0, "the capture holds 0.1 s");
+    Expect(captured.getMagnitude(0, captured.getNumSamples()) > 0.1f, "the capture recorded the music");
+    mixer.StopAll();
 
     std::printf("RuntimeAudioSmoke ok\n");
     return 0;

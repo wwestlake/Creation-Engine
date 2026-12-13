@@ -12,6 +12,14 @@ extern fn engine_gameplay_write_ints(key: String, values: Vector<i64>) -> bool;
 extern fn engine_gameplay_publish_floats(key: String, values: Vector<f32>) -> bool;
 extern fn engine_gameplay_read_floats(key: String, dest: Array<f32, 3>, count: i64) -> i64;
 extern fn engine_gameplay_length(key: String) -> i64;
+extern fn engine_gameplay_event_begin(name: String) -> bool;
+extern fn engine_gameplay_event_int(value: i64) -> bool;
+extern fn engine_gameplay_event_float(value: f64) -> bool;
+extern fn engine_gameplay_event_bool(value: bool) -> bool;
+extern fn engine_gameplay_event_text(value: String) -> bool;
+extern fn engine_gameplay_event_floats(values: Vector<f32>) -> bool;
+extern fn engine_gameplay_event_send(audience: String) -> bool;
+extern fn engine_gameplay_event_send_near(x: f64, y: f64, z: f64, radius: f64) -> bool;
 
 pub fn on_tick(tick: i64) -> i64 = {
     let entity = engine_current_object_entity();
@@ -44,5 +52,16 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
     counts.push(personal);
     counts.push(personal + personal);
     engine_gameplay_write_ints("counts", counts);
+    // Transient events: one to every player, one to the players within reach of the shared body.
+    engine_gameplay_event_begin("pushed");
+    engine_gameplay_event_int(personal);
+    engine_gameplay_event_float(0.25);
+    engine_gameplay_event_floats(samples);
+    engine_gameplay_event_text("push");
+    engine_gameplay_event_bool(true);
+    engine_gameplay_event_send("");
+    engine_gameplay_event_begin("nearby");
+    engine_gameplay_event_int(personal);
+    engine_gameplay_event_send_near(0.0, 0.5, 0.0, 50.0);
     engine_physics_apply_impulse(entity, 0.25, 3.0, 0.0)
 }

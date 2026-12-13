@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -73,6 +74,9 @@ struct LoadedMaterial {
     juce::Vector3D<float> baseColorFactor{ 1.0f, 1.0f, 1.0f };
     float metallicFactor = 1.0f;
     float roughnessFactor = 1.0f;
+    float baseColorAlpha = 1.0f;       // baseColorFactor[3]
+    juce::String alphaMode = "OPAQUE";  // glTF alphaMode: OPAQUE, MASK or BLEND
+    float alphaCutoff = 0.5f;
     juce::File baseColorTexturePath;          // set by LoadGltf (disk mode); invalid if unset.
     juce::String baseColorTextureVirtualPath; // set by LoadGltfFromVfs (VFS mode); empty if unset.
     juce::MemoryBlock baseColorTextureBytes;  // set for buffer-view images in .glb/.gltf.
@@ -167,6 +171,11 @@ struct LoadedModel {
     // this is the ONLY extras field read anywhere in this loader today;
     // collision/socket/LOD extras are explicitly future work.
     juce::String djehutiAssetId;
+
+    // The files the glTF names by relative URI (external buffers and images), decoded, as written
+    // relative to the glTF itself. Empty for a self-contained .glb. Import stores exactly these
+    // beside the glTF, so a model's source bundle never sweeps up unrelated files.
+    juce::StringArray externalFiles;
 };
 
 // Parses gltfFile (.gltf with a sibling .bin, or .glb) via cgltf and
@@ -182,5 +191,13 @@ bool LoadGltf(const juce::File& gltfFile, LoadedModel& outModel);
 // buffer URIs resolve relative to it the same way disk-mode resolves
 // relative to gltfFile's parent directory.
 bool LoadGltfFromVfs(creation::assets::VirtualFileSystem& vfs, const juce::String& virtualGltfPath, LoadedModel& outModel);
+
+// Reads one file of a glTF by its path relative to the glTF ("" is the glTF itself).
+using GltfFileReader = std::function<bool(const juce::String& relativePath, juce::MemoryBlock& out)>;
+
+// Same extraction, from whatever store `read` reaches (the project VFS for a Bridge drop). External
+// buffers load through `read`; external images are read into the material's texture bytes, so
+// nothing is staged on disk. entryName is the glTF's own file name, for logs.
+bool LoadGltfFromReader(const juce::String& entryName, const GltfFileReader& read, LoadedModel& outModel);
 
 } // namespace ce

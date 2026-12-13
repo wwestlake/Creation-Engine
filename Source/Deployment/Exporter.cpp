@@ -1,5 +1,6 @@
 #include "Exporter.h"
 #include "GameUi/GameUi.h"
+#include "Material/GpuTexture.h"
 #include "Material/MaterialAssets.h"
 #include "Gameplay/GameplayProtocol.h"
 #include "Gameplay/SpatialWorld.h"
@@ -91,6 +92,9 @@ struct Discovery {
             if (!linked) { error="Missing dependency "+dependency.assetId+" required by "+descriptor->displayName+"."; return false; }
             if (!asset(linked,error)) return false;
         }
+        // A texture travels with its compressed form (docs/ASSET_PIPELINE.md) when the project has one, so the game uploads that.
+        if (material::IsImageTextureAsset(*descriptor) && resources.catalog)
+            if (const auto* compressed=material::FindGpuTexture(*resources.catalog,*descriptor); compressed && !asset(compressed,error)) return false;
         if (descriptor->logicalPath.endsWithIgnoreCase(".gltf") || descriptor->logicalPath.endsWithIgnoreCase(".obj")) {
             const auto folder=descriptor->logicalPath.upToLastOccurrenceOf("/",true,false);
             if (descriptor->logicalPath.endsWithIgnoreCase(".gltf")) {
@@ -125,11 +129,8 @@ struct Discovery {
     bool uiResource(const String& value,String& error)
     {
         if (value.isEmpty()) return true;
-        if (value.startsWith("asset:")) {
-            const auto id=value.substring(6);
-            const auto* descriptor=resources.catalog ? resources.catalog->findByVersionId(id) : nullptr;
-            return asset(descriptor ? descriptor : resources.find(id),error);
-        }
+        if (value.startsWith(assets::assetReferencePrefix))
+            return asset(assets::FindReferencedAsset(resources.catalog.get(),value),error);
         if (value.startsWith("pack/")) {
             const auto parts=juce::StringArray::fromTokens(value,"/","");
             if (parts.size()<4) { error="Invalid pack resource "+value+"."; return false; }
@@ -185,6 +186,30 @@ struct Discovery {
                 }
             }
             if (pack.isEmpty() && mesh.isNotEmpty() && version.isNotEmpty() && !asset(resources.find(mesh,version),error)) return false;
+        }
+        if (node.hasType("Decal")) {
+            // A decal's image (`asset:<id or version id>`).
+            const auto texture=node.getProperty("texture").toString();
+            if (texture.isNotEmpty()) {
+                const auto resolved=material::ResolveTextureReference(resources,texture.toStdString());
+                if (!resolved.ok()) { error="Decal texture "+texture+": "+juce::String(resolved.problem); return false; }
+                if (resolved.asset && !asset(&*resolved.asset,error)) return false;
+            }
+        }
+        if (node.hasType("ParticleEmitter")) {
+            // A particle emitter's mesh model (asset or version id) and sprite image (`asset:<id or version id>`).
+            const auto mesh=node.getProperty("mesh").toString();
+            if (mesh.isNotEmpty()) {
+                const auto* descriptor=resources.find(mesh);
+                if (!descriptor && resources.catalog) descriptor=resources.catalog->findByVersionId(mesh);
+                if (!asset(descriptor,error)) { error="Particle emitter mesh "+mesh+": "+error; return false; }
+            }
+            const auto texture=node.getProperty("texture").toString();
+            if (texture.isNotEmpty()) {
+                const auto resolved=material::ResolveTextureReference(resources,texture.toStdString());
+                if (!resolved.ok()) { error="Particle emitter texture "+texture+": "+juce::String(resolved.problem); return false; }
+                if (resolved.asset && !asset(&*resolved.asset,error)) return false;
+            }
         }
         if (node.hasType("Behavior")) {
             const auto name=node.getProperty("podId").toString();
@@ -294,6 +319,12 @@ struct Discovery {
             for (const auto& descriptor : resources.catalog->assets)
                 if ((descriptor.logicalPath.startsWith(gameRoot) || descriptor.logicalPath.startsWith(codeRoot)) &&
                     !PrivatePath(descriptor.logicalPath) && !asset(&descriptor,error)) return false;
+        // Registered audio assets are exported wherever their publisher stored them (Djehuti Station renders outside the game
+        // roots). Scripts name them at run time by asset:<id>, which no static scan can see, so every registered audio asset
+        // of the project travels with the game.
+        if (resources.catalog)
+            for (const auto& descriptor : resources.catalog->query({creation::assets::AssetKind::audio}))
+                if (!PrivatePath(descriptor.logicalPath) && !asset(&descriptor,error)) return false;
         // Material graphs are exported with every texture they reference. A graph whose reference does not resolve would ship a
         // material that cannot render, so it stops the export and says which material and which reference.
         {
@@ -318,10 +349,8 @@ struct Discovery {
         for (const auto& key : {gameRoot+"ui/interfaces.json",gameRoot+request.profile.startup})
             if (items.contains("project/"+key) && !inspectUi(key,error)) return false;
         for (const auto& rule : request.profile.include) {
-            if (rule.startsWith("asset:")) {
-                const auto id=rule.substring(6);
-                const auto* found=resources.catalog ? resources.catalog->findByVersionId(id) : nullptr;
-                if (!asset(found ? found : resources.find(id),error)) return false;
+            if (rule.startsWith(assets::assetReferencePrefix)) {
+                if (!asset(assets::FindReferencedAsset(resources.catalog.get(),rule),error)) return false;
                 continue;
             }
             if (!rule.endsWithChar('/')) {

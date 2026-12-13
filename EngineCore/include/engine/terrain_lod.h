@@ -16,8 +16,9 @@ namespace ce::engine
 // Level of detail for chunked volumetric terrain. Pure and generic: it knows nothing about what a chunk holds, and it works on
 // double-precision distances, so it is as exact 4e9 metres from the origin as at it. Level 0 is the finest; each level doubles
 // the sample spacing. Every chunk covers the same span of the grid whatever its level, so a coarser chunk has fewer cells
-// (`baseCells >> level` per axis) and is cheaper to sample and to mesh. Chunks of different levels meet with skirts (see
-// scalar_field_mesher.h).
+// (`baseCells >> level` per axis) and is cheaper to sample and to mesh. Chunks of different levels meet watertight: each closes
+// its surface onto seam vertices both compute from the shared face's samples at the coarser spacing (see "Seams" in
+// scalar_field_mesher.h). LodSeamsFor gives a chunk those spacings from its neighbours' levels.
 
 struct LodPolicy
 {
@@ -45,31 +46,55 @@ struct LodPolicy
 
 [[nodiscard]] inline double LodSpacing(double baseSpacing, int level) noexcept { return baseSpacing * std::ldexp(1.0, std::max(level, 0)); }
 
-// Neighbour order everywhere in this header: -x, +x, -y, +y, -z, +z. A level of -1 means there is no neighbour (nothing is
-// loaded there), which needs no skirt.
+// Face neighbour order everywhere in this header: -x, +x, -y, +y, -z, +z. A level of -1 means there is no neighbour (nothing is
+// loaded there); its seam takes the chunk's own spacing.
 using LodNeighbours = std::array<int, 6>;
+// The twelve chunks that share only an edge with a chunk, in the mesher's chunk-edge order: edge e runs along axis e / 4, on the
+// low or high side (bit 0) of the first other axis and the low or high side (bit 1) of the second, other axes in x, y, z order.
+using LodEdgeNeighbours = std::array<int, 12>;
 
-// The faces of a chunk at `level` that border a loaded chunk of a different level, as a bit mask (bit i is neighbour i).
-[[nodiscard]] inline std::uint8_t LodSkirtFaces(int level, const LodNeighbours& neighbours) noexcept
+// How much coarser than the chunk each face and chunk edge is meshed (levels), as FieldChunk::faceCoarsening/lineCoarsening take
+// them. A face takes the coarser of the two chunks sharing it; a chunk edge the coarsest of the four.
+struct LodSeams
 {
-    std::uint8_t mask = 0;
-    for (int i = 0; i < 6; ++i)
-        if (neighbours[i] >= 0 && neighbours[i] != level) mask |= static_cast<std::uint8_t>(1u << i);
-    return mask;
-}
+    std::array<std::uint8_t, 6> faces{};
+    std::array<std::uint8_t, 12> lines{};
+    friend bool operator==(const LodSeams&, const LodSeams&) = default;
+    // 3 bits per entry, faces then lines (a chunk has at most 128 cells, so no seam is more than 7 levels coarser).
+    [[nodiscard]] std::int64_t Pack() const noexcept
+    {
+        std::int64_t code = 0;
+        for (int i = 0; i < 18; ++i) code |= static_cast<std::int64_t>(std::min<int>(i < 6 ? faces[i] : lines[i - 6], 7)) << (3 * i);
+        return code;
+    }
+    [[nodiscard]] static LodSeams Unpack(std::int64_t code) noexcept
+    {
+        LodSeams seams;
+        for (int i = 0; i < 18; ++i) {
+            const auto value = static_cast<std::uint8_t>((code >> (3 * i)) & 7);
+            (i < 6 ? seams.faces[i] : seams.lines[i - 6]) = value;
+        }
+        return seams;
+    }
+    [[nodiscard]] bool Uniform() const noexcept { return *this == LodSeams{}; }
+};
 
-// How far a skirt must drop: the two surfaces can differ by about a cell of the coarser spacing, so it is 1.5 of those.
-[[nodiscard]] inline double LodSkirtDepth(double baseSpacing, int level, const LodNeighbours& neighbours) noexcept
+[[nodiscard]] inline LodSeams LodSeamsFor(int level, const LodNeighbours& faces, const LodEdgeNeighbours& edges) noexcept
 {
-    int coarsest = level;
-    for (int i = 0; i < 6; ++i)
-        if (neighbours[i] >= 0 && neighbours[i] != level) coarsest = std::max(coarsest, neighbours[i]);
-    return 1.5 * LodSpacing(baseSpacing, coarsest);
+    const auto coarser = [level](int other) { return static_cast<std::uint8_t>(std::clamp(other - level, 0, 7)); };
+    LodSeams seams;
+    for (int f = 0; f < 6; ++f) seams.faces[f] = coarser(faces[f]);
+    for (int e = 0; e < 12; ++e) {
+        const int axis = e / 4;
+        const int first = axis == 0 ? 1 : 0, second = axis == 2 ? 1 : 2;
+        seams.lines[e] = std::max({coarser(edges[e]), seams.faces[first * 2 + (e & 1)], seams.faces[second * 2 + ((e >> 1) & 1)]});
+    }
+    return seams;
 }
 
 // Keeps the level of every resident chunk of a regular grid and says which chunks must be meshed again when the viewer moves.
-// A chunk needs a new mesh when its own level changes, and also when a neighbour's changes, because its skirts depend on it:
-// forgetting the second half is how seams come back, so it is done here rather than left to each caller.
+// A chunk needs a new mesh when its own level changes, and also when a neighbour's changes its seams: forgetting the second half
+// is how cracks come back, so it is done here rather than left to each caller.
 class TerrainLodPlanner
 {
 public:
@@ -78,10 +103,9 @@ public:
     {
         Coord coord;
         int level = 0;
-        std::uint8_t skirtFaces = 0;
+        LodSeams seams;
         double spacing = 1.0;
         int cells = 1;               // cells per axis for this level: baseCells >> level
-        double skirtDepth = 0.0;
     };
 
     // The grid has square cells of `baseCells * baseSpacing` metres from `gridOrigin`; each resident chunk is one of them and its
@@ -106,7 +130,7 @@ public:
     }
 
     // Brings the resident set to exactly `resident` and every level up to date for a viewer at `viewer`. Returns the chunks to
-    // mesh (new ones, ones whose level changed and ones whose skirts changed); `removed` receives the coordinates that left.
+    // mesh (new ones, ones whose level changed and ones whose seams changed); `removed` receives the coordinates that left.
     std::vector<Chunk> Update(DVec3 viewer, const std::vector<Coord>& resident, std::vector<Coord>* removed = nullptr)
     {
         std::map<Coord, int> next;
@@ -121,11 +145,10 @@ public:
         std::vector<Chunk> out;
         std::map<Coord, Chunk> meshed;
         for (const auto& [c, level] : next) {
-            const LodNeighbours neighbours = NeighboursOf(c, next);
-            Chunk chunk{c, level, LodSkirtFaces(level, neighbours), LodSpacing(baseSpacing_, level), std::max(baseCells_ >> level, 1), LodSkirtDepth(baseSpacing_, level, neighbours)};
+            Chunk chunk{c, level, LodSeamsFor(level, NeighboursOf(c, next), EdgeNeighboursOf(c, next)), LodSpacing(baseSpacing_, level),
+                        std::max(baseCells_ >> level, 1)};
             const auto before = meshed_.find(c);
-            if (before == meshed_.end() || before->second.level != chunk.level || before->second.skirtFaces != chunk.skirtFaces
-                || before->second.skirtDepth != chunk.skirtDepth)
+            if (before == meshed_.end() || before->second.level != chunk.level || !(before->second.seams == chunk.seams))
                 out.push_back(chunk);
             meshed[c] = chunk;
         }
@@ -134,7 +157,8 @@ public:
         return out;
     }
     [[nodiscard]] int LevelOf(const Coord& c) const { const auto found = levels_.find(c); return found == levels_.end() ? -1 : found->second; }
-    [[nodiscard]] LodNeighbours NeighboursOfCurrent(const Coord& c) const { return NeighboursOf(c, levels_); }
+    // The seams of a resident chunk as last planned (all zero for one that is not resident).
+    [[nodiscard]] LodSeams SeamsOf(const Coord& c) const { const auto found = meshed_.find(c); return found == meshed_.end() ? LodSeams{} : found->second.seams; }
     [[nodiscard]] std::size_t Size() const noexcept { return levels_.size(); }
 
 private:
@@ -145,6 +169,20 @@ private:
         for (int i = 0; i < 6; ++i) {
             const auto found = levels.find({std::get<0>(c) + step[i][0], std::get<1>(c) + step[i][1], std::get<2>(c) + step[i][2]});
             out[i] = found == levels.end() ? -1 : found->second;
+        }
+        return out;
+    }
+    [[nodiscard]] static LodEdgeNeighbours EdgeNeighboursOf(const Coord& c, const std::map<Coord, int>& levels)
+    {
+        LodEdgeNeighbours out;
+        for (int e = 0; e < 12; ++e) {
+            const int axis = e / 4;
+            const int first = axis == 0 ? 1 : 0, second = axis == 2 ? 1 : 2;
+            std::array<std::int64_t, 3> at{std::get<0>(c), std::get<1>(c), std::get<2>(c)};
+            at[first] += (e & 1) ? 1 : -1;
+            at[second] += (e & 2) ? 1 : -1;
+            const auto found = levels.find({at[0], at[1], at[2]});
+            out[e] = found == levels.end() ? -1 : found->second;
         }
         return out;
     }

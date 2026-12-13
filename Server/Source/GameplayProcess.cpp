@@ -4,6 +4,11 @@
 #include "Frust/PodCatalog.h"
 #include "Plugins/ClientPresentation.h"
 #include "Scene/ObjectDefinitions.h"
+#include "Content/ContentLayers.h"
+#include "Project/EngineGameDocument.h"
+
+#include <creation/assets/ProjectWorkspaceService.h>
+#include <creation/suite/SuiteSettings.h>
 
 #include <csignal>
 #include <iostream>
@@ -109,9 +114,30 @@ bool ReadClientOptions(const juce::ArgumentList& arguments, gameplay::ClientSett
     settings.world = GameplayOption(arguments, "--world");
     settings.player = GameplayOption(arguments, "--player");
     settings.secret = juce::SystemStats::getEnvironmentVariable("DJEHUTI_GAMEPLAY_SECRET", {});
+    settings.simulatedLatencyMs = std::clamp(GameplayOption(arguments, "--simulate-latency").getIntValue(), 0, 1000);
     // A server installed from a game package admits only clients that name the same application, version and content build
     // (the Player reads them from its own package; the console client is told them).
     settings.game = {GameplayOption(arguments, "--game-application"), GameplayOption(arguments, "--game-version"), GameplayOption(arguments, "--game-content")};
+    if (const auto layers = GameplayOption(arguments, "--game-layers"); layers.isNotEmpty() && layers != "none")
+        settings.game.layers = juce::StringArray::fromTokens(layers, ",", "");
+    // An authored game's server (--project) admits clients that run the same project content layers. The console client composes
+    // them the same way: the project's saved load order, or --layers a,b|none.
+    if (const auto project = GameplayOption(arguments, "--project"); project.isNotEmpty()) {
+        creation::suite::SuiteSettingsStore store;
+        const auto suite = store.load(error);
+        creation::assets::ProjectSession session;
+        juce::Array<project::GameDocumentInfo> games;
+        if (!creation::assets::ProjectWorkspaceService::openProject(suite, project, session, error)
+            || !project::EngineGameDocumentStore::loadGames(session, games, error)) return false;
+        const auto selected = GameplayOption(arguments, "--game");
+        const auto* game = games.isEmpty() ? nullptr : &games.getReference(0);
+        for (const auto& candidate : games) if (candidate.id == selected || candidate.name.equalsIgnoreCase(selected)) game = &candidate;
+        if (game == nullptr) { error = "The authored game was not found."; return false; }
+        const auto stack = content::ProjectStack(assets::ProjectResources(std::move(session)), *game, GameplayOption(arguments, "--layers"));
+        std::cout << stack.Summary() << std::endl;
+        if (!stack.ok()) { error = stack.Error(); return false; }
+        settings.game = gameplay::AuthoredCompatibility(project, game->id, stack.content, stack.identities);
+    }
     if (settings.address.isEmpty() || settings.port < 1 || settings.port > 65535
         || !gameplay::Identifier(settings.world) || !gameplay::Identifier(settings.player)) {
         error = "Specify --join HOST --gameplay-port PORT --world WORLD --player PLAYER.";
@@ -205,6 +231,7 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
     if (const auto check = GameplayOption(arguments, "--protocol-check"); check.isNotEmpty())
         return CheckWire(settings, check);
     gameplay::GameplayClient client(std::move(settings));
+    client.SetPrediction(!arguments.containsOption("--no-prediction"));
     // Optional client presentation: the fixture's client and shared plugins run against what the server replicates, in a world
     // of their own (the probe has no renderer; decorative objects are counted instead of drawn).
     engine::World presentationWorld;
@@ -226,7 +253,7 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
     const auto commands = ExplicitFile(arguments, "--commands");
     const auto output = ExplicitFile(arguments, "--client-output");
     InstallGameplaySignalHandlers();
-    int lastRequest = 0, lastResync = 0;
+    int lastRequest = 0, lastResync = 0, lastRaw = 0;
     using State = gameplay::GameplayClient::State;
     while (!GameplayStopping()) {
         client.Pump();
@@ -253,10 +280,22 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
                     lastRequest = next;
                 }
             }
+            // "raw": a test sends `message` on `lane` ("state" or "control") `repeat` times (1..400) as a misbehaving client.
+            const auto raw = static_cast<int>(gameplay::Get(command, "raw"));
+            if (raw > lastRaw) {
+                lastRaw = raw;
+                const auto lane = gameplay::Get(command, "lane").toString() == "control" ? gameplay::Lane::control : gameplay::Lane::state;
+                const auto repeat = std::clamp(static_cast<int>(gameplay::Get(command, "repeat")), 1, 400);
+                for (int i = 0; i < repeat; ++i) client.SendUnchecked(lane, gameplay::Get(command, "message"));
+            }
             const auto sync = static_cast<int>(gameplay::Get(command, "resync"));
             if (sync > lastResync) { client.Resynchronize(); lastResync = sync; }
         }
+        // What a presenting client would show for its own player this frame (predicted and smoothly corrected).
+        const auto shown = client.PredictedPoses();
         auto snapshot = client.Inspect();
+        if (const auto own = shown.find(client.Entity()); own != shown.end())
+            gameplay::Put(snapshot, "shown", juce::Array<juce::var>{own->second.position.x, own->second.position.y, own->second.position.z});
         if (client.ConnectionState() == State::active && presentation.Active()) {
             if (client.Baseline() != presentedBaseline) {
                 presentedBaseline = client.Baseline();

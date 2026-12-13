@@ -14,6 +14,14 @@ void Camera::SetFrustum(float left, float right, float bottom, float top, float 
     projection_ = juce::Matrix3D<float>::fromFrustum(left, right, bottom, top, nearPlane, farPlane);
 }
 
+void Camera::SetOrthographic(float halfHeight, float aspectRatio, float nearPlane, float farPlane) {
+    const float halfWidth = halfHeight * aspectRatio;
+    projection_ = juce::Matrix3D<float>(1.0f / halfWidth, 0.0f, 0.0f, 0.0f,
+                                        0.0f, 1.0f / halfHeight, 0.0f, 0.0f,
+                                        0.0f, 0.0f, -2.0f / (farPlane - nearPlane), 0.0f,
+                                        0.0f, 0.0f, -(farPlane + nearPlane) / (farPlane - nearPlane), 1.0f);
+}
+
 void Camera::SetLookAt(juce::Vector3D<float> eye, juce::Vector3D<float> target, juce::Vector3D<float> up) {
     eye_ = eye;
 

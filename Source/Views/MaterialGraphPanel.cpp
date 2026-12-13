@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "node_system/frgraph_serialization.h"
+
 #include "Material/MaterialAssets.h"
 #include "Render/ViewportComponent.h"
 
@@ -93,12 +95,67 @@ MaterialGraphPanel::MaterialGraphPanel(ViewportComponent& viewport, Host host)
     graphView_.GraphReplaced();
 
     graphView_.onSelectionChanged = [this](node_system::NodeId id) { selectedNode_ = id; inspector_.SetSelectedNode(id); };
-    graphView_.onGraphChanged = [this] { status_.setText("Graph edited", juce::dontSendNotification); };
+    graphView_.onGraphChanged = [this] {
+        status_.setText("Graph edited", juce::dontSendNotification);
+        graphEdited();
+    };
+    inspector_.onValueChanged = [this] { graphEdited(); };
+    // A node moved by dragging changes no wiring, so the drag's end is checked too.
+    graphView_.addMouseListener(this, true);
+    history_.Reset(graph_);
     addAndMakeVisible(palette_);
     addAndMakeVisible(graphView_);
     addAndMakeVisible(inspector_);
 
     status_.setText(juce::String(static_cast<int>(registry_.Types().size())) + " material nodes available", juce::dontSendNotification);
+}
+
+void MaterialGraphPanel::graphEdited() { (void)history_.Checkpoint(graph_); }
+
+void MaterialGraphPanel::mouseUp(const juce::MouseEvent&) { graphEdited(); }
+
+void MaterialGraphPanel::graphRestored(const juce::String& what)
+{
+    graphView_.GraphReplaced();
+    selectedNode_ = 0;
+    inspector_.SetSelectedNode(0);
+    Report(what, 0xff8ea0b7);
+}
+
+bool MaterialGraphPanel::UndoGraphEdit()
+{
+    if (!history_.Undo(graph_)) return false;
+    graphRestored("Undo");
+    return true;
+}
+
+bool MaterialGraphPanel::RedoGraphEdit()
+{
+    if (!history_.Redo(graph_)) return false;
+    graphRestored("Redo");
+    return true;
+}
+
+juce::var MaterialGraphPanel::DescribeGraph() const
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("panel", "material");
+    object->setProperty("name", materialName_.getText());
+    object->setProperty("graph", juce::String(node_system::SerializeGraph(graph_)));
+    object->setProperty("history", history_.Describe());
+    return juce::var(object);
+}
+
+bool MaterialGraphPanel::ReplaceGraph(const std::string& frgraph, juce::String& error)
+{
+    std::string message;
+    auto replaced = node_system::DeserializeGraph(frgraph, message);
+    if (!replaced) { error = juce::String(message); return false; }
+    graph_ = std::move(*replaced);
+    graph_.SetTarget(node_system::GraphTarget::Material);
+    graphRestored("Graph replaced");
+    graphEdited();
+    return true;
 }
 
 void MaterialGraphPanel::Report(const juce::String& text, juce::uint32 colour)
@@ -117,17 +174,20 @@ void MaterialGraphPanel::refreshLists()
     savedMaterials_.clear(juce::dontSendNotification);
     textureAssets_.clear(juce::dontSendNotification);
     savedMaterialPaths_.clear();
+    savedMaterialAssets_.clear();
     textureAssetReferences_.clear();
     auto* session = host_.session ? host_.session() : nullptr;
     if (session == nullptr || !session->isValid()) return;
     int id = 1;
     for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::material})) {
-        if (descriptor.mediaType != material::mediaType) continue;
+        if (!material::IsMaterialGraphAsset(descriptor)) continue;
         savedMaterials_.addItem(descriptor.displayName, id++);
         savedMaterialPaths_.push_back(descriptor.logicalPath);
+        savedMaterialAssets_.push_back(descriptor);
     }
     id = 1;
     for (const auto& descriptor : session->getManifest().assetCatalog.query({creation::assets::AssetKind::texture})) {
+        if (!material::IsImageTextureAsset(descriptor)) continue; // a texture set is not an image a slot can sample
         textureAssets_.addItem(descriptor.displayName, id++);
         textureAssetReferences_.push_back(material::MakeAssetReference((descriptor.versionId.isEmpty() ? descriptor.id : descriptor.versionId).toStdString()));
     }
@@ -138,6 +198,7 @@ void MaterialGraphPanel::newGraph()
     graph_ = node_system::Graph("Material", node_system::GraphTarget::Material);
     buildDefaultGraph();
     graphView_.GraphReplaced();
+    history_.Reset(graph_);
     selectedNode_ = 0;
     inspector_.SetSelectedNode(0);
     materialName_.setText("M_New", juce::dontSendNotification);
@@ -160,13 +221,14 @@ void MaterialGraphPanel::openSelected()
     juce::String name;
     std::string graphText, error;
     std::unique_ptr<node_system::Graph> loaded;
-    if (!material::DecodeMaterialDocument(bytes, name, graphText, loaded, error)) {
+    if (!material::DecodeMaterialAsset(savedMaterialAssets_[static_cast<std::size_t>(index)], bytes, name, graphText, loaded, error)) {
         Report(juce::String(error), 0xffff6b6b);
         return;
     }
     graph_ = std::move(*loaded);
     graph_.SetTarget(node_system::GraphTarget::Material);
     graphView_.GraphReplaced();
+    history_.Reset(graph_);
     selectedNode_ = 0;
     inspector_.SetSelectedNode(0);
     materialName_.setText(name, juce::dontSendNotification);

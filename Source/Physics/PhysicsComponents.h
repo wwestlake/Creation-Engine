@@ -51,6 +51,9 @@ struct ColliderComponent
     // PhysicsWorld's reconciliation pass. "Hit the button, don't get
     // physically blocked by it."
     bool isSensor = false;
+    // Physical material id (wood, metal, stone, glass, flesh, ...): what the surface is made of. Contacts report it to
+    // FRust and pick the impact response (scene ImpactResponse entities). Empty is "default".
+    std::string material;
 };
 
 // Possessable Designer Character plan, Phase 1: a marker so

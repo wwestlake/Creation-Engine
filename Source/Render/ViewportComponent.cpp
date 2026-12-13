@@ -1,7 +1,10 @@
-#include "Render/ViewportComponent.h"
+﻿#include "Render/ViewportComponent.h"
+#include "Environment/EnvironmentScene.h"
+#include "Water/WaterScene.h"
 
 #include <array>
 #include <algorithm>
+#include <functional>
 #include <cmath>
 #include <chrono>
 #include <iostream>
@@ -19,7 +22,10 @@
 #include "Render/Import/GltfLoader.h"
 #include "Render/Scene/Animation.h"
 #include "Scene/AnimationSampler.h"
+#include "Animation/AnimationRig.h"
 #include "Scene/Components.h"
+#include "Scene/ParticleControl.h"
+#include "Physics/PhysicsComponents.h"
 #include "Scene/TransformHierarchy.h"
 
 using namespace juce::gl;
@@ -35,7 +41,7 @@ void LogGLErrors(const char* where) {
 // Upper-left 3x3 of a 4x4 column-major matrix, as a 9-float column-major
 // array for setUniformMat3. Correct as a normal matrix for rotation and
 // UNIFORM scale (any uniform scale factor cancels out under the shader's
-// normalize() anyway) — not for non-uniform scale, which would need a
+// normalize() anyway) â€” not for non-uniform scale, which would need a
 // proper inverse-transpose. Fine today since nothing sets a non-uniform
 // scale yet; revisit if/when Transform editing (SC4) lets a designer do
 // that.
@@ -88,13 +94,13 @@ float RaySegmentDistance(const juce::Vector3D<float>& rayOrigin, const juce::Vec
 
 bool RayAxisAlignedBoxHit(const juce::Vector3D<float>& rayOrigin, const juce::Vector3D<float>& rayDirection,
                           const juce::Vector3D<float>& center, const juce::Vector3D<float>& halfExtents,
-                          float& distance, juce::Vector3D<float>& surfaceNormal)
+                          float& distance, juce::Vector3D<float>& surfaceNormal, float reach = 8.0f)
 {
     const float origin[3]{ rayOrigin.x, rayOrigin.y, rayOrigin.z };
     const float direction[3]{ rayDirection.x, rayDirection.y, rayDirection.z };
     const float minimum[3]{ center.x - halfExtents.x, center.y - halfExtents.y, center.z - halfExtents.z };
     const float maximum[3]{ center.x + halfExtents.x, center.y + halfExtents.y, center.z + halfExtents.z };
-    float enter = 0.0f, exit = 8.0f;
+    float enter = 0.0f, exit = reach;   // a parallel view's rays start far behind the view (desktopRay), so they reach further
     juce::Vector3D<float> enterNormal{};
     for (int axis = 0; axis < 3; ++axis) {
         if (std::abs(direction[axis]) < 0.00001f) {
@@ -118,7 +124,7 @@ bool RayAxisAlignedBoxHit(const juce::Vector3D<float>& rayOrigin, const juce::Ve
     if (exit <= 0.0f) return false;
     distance = enter > 0.0f ? enter : exit;
     surfaceNormal = enter > 0.0f ? enterNormal : -rayDirection;
-    return distance <= 8.0f;
+    return distance <= reach;
 }
 
 constexpr float kPlaneHandleInner = 0.18f;
@@ -140,7 +146,7 @@ std::array<juce::Vector3D<float>, 4> PlaneHandleQuad(const juce::Vector3D<float>
 
 // Intersects the ray with the plane the handle quad lies in (normal =
 // axisA x axisB), then checks the hit point's local (axisA, axisB)
-// coordinates against the same bounds PlaneHandleQuad used to build it —
+// coordinates against the same bounds PlaneHandleQuad used to build it â€”
 // equivalent to testing against the quad itself, without needing a
 // separate triangle/polygon intersection routine.
 bool RayPlaneHandleHit(const juce::Vector3D<float>& rayOrigin, const juce::Vector3D<float>& rayDirection,
@@ -215,6 +221,25 @@ void ConfigureVRCamera(ce::Camera& camera, const ce::engine::vr::View& eye,
 } // namespace
 
 namespace ce {
+namespace {
+// Uniform names of uLights[i]'s fields, built once.
+const std::array<juce::String, 8>& LightUniformNames(int index) {
+    static const auto names = [] {
+        std::array<std::array<juce::String, 8>, kMaxLocalLights> all;
+        static const char* fields[] = { "position", "direction", "color", "intensity", "range", "cosInner", "cosOuter", "shadowIndex" };
+        for (int i = 0; i < kMaxLocalLights; ++i)
+            for (int f = 0; f < 8; ++f) all[static_cast<std::size_t>(i)][static_cast<std::size_t>(f)] = "uLights[" + juce::String(i) + "]." + fields[f];
+        return all;
+    }();
+    return names[static_cast<std::size_t>(index)];
+}
+
+// Drawn in the sorted blended pass: a translucent or additive material, or any object faded below full opacity.
+bool IsBlendedDraw(const render::RenderableEntity& renderable) noexcept {
+    return renderable.material != nullptr && (renderable.opacity < 1.0f || renderable.material->IsBlended());
+}
+} // namespace
+
 
 ViewportComponent::ViewportComponent(engine::World& world, interaction::EditorInteraction& interactions,
                                       juce::Component& renderSurfaceHost)
@@ -222,6 +247,11 @@ ViewportComponent::ViewportComponent(engine::World& world, interaction::EditorIn
     setWantsKeyboardFocus(true);
     openGLContext_.setOpenGLVersionRequired(juce::OpenGLContext::openGL4_1);
     openGLContext_.setRenderer(this);
+    // The viewport draws everything itself (scene, Game UI rasters); neither it nor its surface host paints JUCE
+    // components into the GL frame. With component painting on, JUCE's single shared render thread takes the message
+    // lock before each frame of every context, and the message thread's blocking RunOnGLThread for another context
+    // (a game client's asset resolve) then deadlocks against it. Found 2026-12-09: Game > Run in VR hung the editor.
+    openGLContext_.setComponentPaintingEnabled(false);
     openGLContext_.attachTo(renderSurfaceHost_);
     openGLContext_.setContinuousRepainting(true);
 }
@@ -238,6 +268,55 @@ void ViewportComponent::SetEnvironment(const Environment& environment) {
 Environment ViewportComponent::GetEnvironment() const {
     const juce::ScopedLock lock(stateLock_);
     return environment_;
+}
+
+void ViewportComponent::SetPostSettings(const PostProcessor::Settings& settings) {
+    const juce::ScopedLock lock(stateLock_);
+    postSettings_ = settings;
+}
+
+PostProcessor::Settings ViewportComponent::GetPostSettings() const {
+    const juce::ScopedLock lock(stateLock_);
+    return postSettings_;
+}
+
+void ViewportComponent::SetShadowSettings(const ShadowRenderer::Settings& settings) {
+    const juce::ScopedLock lock(stateLock_);
+    shadowSettings_ = settings;
+}
+
+ShadowRenderer::Settings ViewportComponent::GetShadowSettings() const {
+    const juce::ScopedLock lock(stateLock_);
+    return shadowSettings_;
+}
+
+bool ViewportComponent::SetPresentationValue(const std::string& key, double value) {
+    if (!std::isfinite(value)) return false;
+    const juce::ScopedLock lock(stateLock_);
+    if (key == "enabled") environment_.enabled = value != 0.0;
+    else if (key == "time_of_day") environment_.timeOfDay = static_cast<float>(value);
+    else if (key == "fog_density") environment_.fogDensity = static_cast<float>(value);
+    else if (key == "volumetric_quality") volumetricSteps_.store(std::array<int, 4>{ 0, 8, 16, 32 }[static_cast<std::size_t>(juce::jlimit(0.0, 3.0, value))], std::memory_order_relaxed);
+    else if (key == "overcast") environment_.overcast = static_cast<float>(value);
+    else if (key == "shadows") shadowSettings_.enabled = value != 0.0;
+    else if (key == "shadow_distance") shadowSettings_.sunDistance = static_cast<float>(juce::jlimit(5.0, 1000.0, value));
+    else if (key == "post") postSettings_.enabled = value != 0.0;
+    else if (key == "exposure") postSettings_.exposure = static_cast<float>(juce::jlimit(-16.0, 16.0, value));
+    else if (key == "tonemapper") postSettings_.tonemapper = value >= 0.5 ? PostProcessor::Tonemapper::aces : PostProcessor::Tonemapper::reinhard;
+    else if (key == "bloom") postSettings_.bloomIntensity = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "bloom_threshold") postSettings_.bloomThreshold = static_cast<float>(juce::jlimit(0.0, 64.0, value));
+    else if (key == "contrast") postSettings_.contrast = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "saturation") postSettings_.saturation = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "tint_r") postSettings_.tint[0] = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "tint_g") postSettings_.tint[1] = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "tint_b") postSettings_.tint[2] = static_cast<float>(juce::jlimit(0.0, 4.0, value));
+    else if (key == "vignette") postSettings_.vignette = static_cast<float>(juce::jlimit(0.0, 1.0, value));
+    else if (key == "fxaa") postSettings_.fxaa = value != 0.0;
+    else if (key == "ao") postSettings_.ambientOcclusion = value != 0.0;
+    else if (key == "ao_radius") postSettings_.aoRadius = static_cast<float>(juce::jlimit(0.05, 5.0, value));
+    else if (key == "ao_intensity") postSettings_.aoIntensity = static_cast<float>(juce::jlimit(0.0, 1.0, value));
+    else return false;
+    return true;
 }
 
 DirectionalLight ViewportComponent::GetSunLight() const {
@@ -292,6 +371,65 @@ juce::Vector3D<float> ViewportComponent::SpawnPosition(float distance) const {
     return lastCameraPosition_ + lastCameraForward_ * distance;
 }
 
+bool ViewportComponent::SetRuntimeTexturePixels(const std::string& name, int width, int height, const std::vector<float>& linearRgba,
+                                                bool data, std::string& error)
+{
+    if (!material::IsValidRuntimeTextureName(name)) { error = "\"" + name + "\" is not a valid runtime texture name (1 to 64 letters, digits, '-', '_' or '.')."; return false; }
+    if (!runtimeTextures_)
+        runtimeTextures_ = std::make_unique<render::RuntimeTextureService>([this](const std::string& n, int w, int h, std::vector<std::uint8_t> rgba) {
+            const bool set = assetCatalog_.SetRuntimeTexture(n, w, h, std::move(rgba));
+            if (set) MarkFrameSnapshotDirty();
+            return set;
+        });
+    return runtimeTextures_->Pixels(name, width, height, linearRgba, data, error);
+}
+
+bool ViewportComponent::RequestRuntimeTexture(const std::string& name, render::TextureGraphRequest request, std::string& error)
+{
+    if (!material::IsValidRuntimeTextureName(name)) { error = "\"" + name + "\" is not a valid runtime texture name (1 to 64 letters, digits, '-', '_' or '.')."; return false; }
+    const auto resources = packageResources_ ? packageResources_
+                         : lastProjectSession_ != nullptr ? assets::ProjectResources(*lastProjectSession_) : assets::GameResources{};
+    if (!resources) { error = "This view has no game content yet, so it has no Image Graph to evaluate."; return false; }
+    if (!runtimeTextures_) { std::string ignored; SetRuntimeTexturePixels(name, 1, 1, { 1.0f, 1.0f, 1.0f, 1.0f }, false, ignored); }
+    assetCatalog_.RuntimeTexture(name);   // listed (and sampled as white) from the request on, failed or not
+    runtimeTextures_->Request(name, resources, std::move(request));
+    return true;
+}
+
+std::int64_t ViewportComponent::RuntimeTextureGenerated(const std::string& name) const
+{
+    if (!runtimeTextures_) return 0;
+    const auto statuses = runtimeTextures_->Statuses();
+    const auto found = statuses.find(name);
+    if (found == statuses.end()) return 0;
+    return found->second.state == "failed" ? -1 : found->second.generated;
+}
+
+juce::var ViewportComponent::DescribeRuntimeTextures() const
+{
+    juce::Array<juce::var> list;
+    const auto statuses = runtimeTextures_ ? runtimeTextures_->Statuses() : std::map<std::string, render::RuntimeTextureService::Status>{};
+    for (const auto& info : assetCatalog_.RuntimeTextures()) {
+        auto* entry = new juce::DynamicObject();
+        entry->setProperty("name", juce::String(info.name));
+        entry->setProperty("reference", "runtime:" + juce::String(info.name));
+        entry->setProperty("width", info.width);
+        entry->setProperty("height", info.height);
+        entry->setProperty("revision", static_cast<juce::int64>(info.revision));
+        if (const auto found = statuses.find(info.name); found != statuses.end()) {
+            entry->setProperty("source", juce::String(found->second.source));
+            entry->setProperty("state", juce::String(found->second.state));
+            entry->setProperty("generated", found->second.generated);
+            entry->setProperty("milliseconds", found->second.milliseconds);
+            if (!found->second.error.empty()) entry->setProperty("error", juce::String(found->second.error));
+        } else {
+            entry->setProperty("state", "unmade");   // sampled somewhere, never generated: plain white
+        }
+        list.add(juce::var(entry));
+    }
+    return list;
+}
+
 void ViewportComponent::UsePackageAssets(assets::GameResources resources,juce::File cacheDirectory)
 {
     packageResources_=std::move(resources);
@@ -320,6 +458,10 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         const std::lock_guard<std::mutex> lock(pendingAssetResolveMutex_);
         pendingProjectSession_ = nullptr;
         pendingSuiteSettings_ = nullptr;
+    }
+    if (!packageResources_) {
+        lastProjectSession_ = &session;
+        lastSuiteSettings_ = &settings;
     }
 
     // nodeIndex mirrors MeshAssetReference::nodeIndex -- -1 means "whole
@@ -353,6 +495,26 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
                        item.nodeIndex == reference.nodeIndex;
             });
             if (exists == pending.end()) pending.push_back({ reference.assetId, reference.versionId, reference.nodeIndex });
+        }
+        // Particle emitters' mesh models (RenderMode::mesh), named by asset id or version id, loaded like a placed model.
+        const auto resources = packageResources_ ? packageResources_ : assets::ProjectResources(session);
+        for (auto [entity, emitter] : world_.Registry().view<const scene::ParticleEmitter>().each()) {
+            if (emitter.mesh.isEmpty()) continue;
+            {
+                const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+                particleAssetsTried_.insert("mesh:" + emitter.mesh);
+            }
+            const auto* descriptor = resources.find(emitter.mesh);
+            if (descriptor == nullptr && resources.catalog) descriptor = resources.catalog->findByVersionId(emitter.mesh);
+            if (descriptor == nullptr || descriptor->kind != creation::assets::AssetKind::render) {
+                diagnostics::EngineLog::Error("Render", "Particle emitter mesh \"" + emitter.mesh + "\" is not a render asset of this project.");
+                continue;
+            }
+            if (assetCatalog_.Find(descriptor->id).mesh != nullptr) continue;
+            const auto exists = std::find_if(pending.begin(), pending.end(), [descriptor](const PendingAsset& item) {
+                return item.id == descriptor->id && item.versionId == descriptor->versionId && item.nodeIndex < 0;
+            });
+            if (exists == pending.end()) pending.push_back({ descriptor->id, descriptor->versionId, -1 });
         }
     }
 
@@ -422,10 +584,14 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         if (packageResources_) {
             if (const auto* descriptor=packageResources_.find(group.id,group.versionId)) {
                 const auto prefix=descriptor->logicalPath.upToLastOccurrenceOf("/",true,false);
-                const auto folder=packageCache_.getChildFile("models").getChildFile(group.versionId);
-                if (deployment::Token(group.versionId) && deployment::Materialize(packageResources_,prefix,folder,error))
+                // Version ids are "asset:<id>@<n>", which is not a file name: the cache folder is named by its hash.
+                const auto folderName=deployment::Hash({group.versionId.toRawUTF8(),group.versionId.getNumBytesAsUTF8()}).substring(0,16);
+                const auto folder=packageCache_.getChildFile("models").getChildFile(folderName);
+                if (group.versionId.isEmpty()) error="Packaged model "+group.id+" has no version.";
+                else if (deployment::Materialize(packageResources_,prefix,folder,error))
                     loaded=assets::ProjectContentAssetStore::decodeRenderable(
                         folder.getChildFile(descriptor->logicalPath.substring(prefix.length())),model,error);
+                if (!loaded && error.isEmpty()) error="Could not decode packaged model "+descriptor->logicalPath+".";
             } else error="Packaged model is unavailable.";
         } else loaded=assets::ProjectContentAssetStore::loadRenderable(session,settings,group.id,group.versionId,model,lease,error);
         if (!loaded)
@@ -453,6 +619,7 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
     }
 
     ResolveMaterialAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session));
+    resolveParticleAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session));
 
     // A scene load or project-asset resolution changes the set of meshes
     // available to the renderer. In edit mode snapshots are event-driven,
@@ -493,6 +660,48 @@ void ViewportComponent::ResolveMaterialAssets(const assets::GameResources& resou
     materialDiagnostics_ = description;
 }
 
+void ViewportComponent::resolveParticleAssets(const assets::GameResources& resources)
+{
+    if (!resources) return;
+    std::set<juce::String> references;
+    {
+        const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        for (auto [entity, emitter] : world_.Registry().view<const scene::ParticleEmitter>().each())
+            if (emitter.texture.isNotEmpty()) references.insert(emitter.texture);
+        for (auto [entity, decal] : world_.Registry().view<const scene::Decal>().each())
+            if (decal.texture.isNotEmpty()) references.insert(decal.texture);
+    }
+    for (const auto& reference : references) {
+        if (!material::RuntimeTextureName(reference.toStdString()).empty()) continue;   // the game makes it; nothing to read
+        {
+            const std::lock_guard<std::mutex> lock(particleAssetMutex_);
+            particleAssetsTried_.insert("texture:" + reference);
+            if (particleTextures_.contains(reference)) continue;
+        }
+        // The same `asset:<id or version id>` image references a material's Texture Sample takes.
+        const auto resolved = material::ResolveTextureReference(resources, reference.toStdString());
+        juce::MemoryBlock bytes;
+        std::string error = resolved.problem;
+        // The compressed form when there is one (all of its levels: sprites and decals do not stream).
+        if (!resolved.ok() || !material::ReadTextureForGpu(resources, resolved, bytes, error)) {
+            diagnostics::EngineLog::Error("Render", "Particle emitter texture \"" + reference + "\": " + juce::String(error));
+            continue;
+        }
+        std::shared_ptr<gl::Texture2D> texture;
+        RunOnGLThread([&] {
+            auto made = std::make_shared<gl::Texture2D>();
+            if (made->LoadFromMemory(bytes.getData(), bytes.getSize(), reference)) texture = std::move(made);
+        }, true);
+        if (!texture) {
+            diagnostics::EngineLog::Error("Render", "Particle emitter texture \"" + reference + "\" could not be decoded.");
+            continue;
+        }
+        const std::lock_guard<std::mutex> lock(particleAssetMutex_);
+        particleTextures_[reference] = std::move(texture);
+    }
+    MarkFrameSnapshotDirty();
+}
+
 void ViewportComponent::resolvePendingProjectAssetsOnMessageThread()
 {
     const creation::assets::ProjectSession* session = nullptr;
@@ -527,17 +736,28 @@ bool ViewportComponent::desktopRay(const juce::Point<float>& screenPosition,
 {
     if (getWidth() <= 0 || getHeight() <= 0) return false;
     juce::Vector3D<float> forward;
+    EditorView view;
     {
         const juce::ScopedLock lock(stateLock_);
         origin = lastCameraPosition_;
         forward = lastCameraForward_.normalised();
+        view = lastDrawnView_;
     }
     if (forward.length() < 0.001f) return false;
+    const float x = 2.0f * screenPosition.x / static_cast<float>(getWidth()) - 1.0f;
+    const float y = 1.0f - 2.0f * screenPosition.y / static_cast<float>(getHeight());
+    if (view.orthographic()) {
+        // Parallel rays, starting well behind the view plane so everything the view draws is in front of them.
+        const auto right = (forward ^ view.up).normalised();
+        const auto up = (right ^ forward).normalised();
+        const float aspect = static_cast<float>(getWidth()) / static_cast<float>(getHeight());
+        origin = view.position + right * (x * aspect * view.halfHeight) + up * (y * view.halfHeight) - forward * kParallelRayBack;
+        direction = forward;
+        return true;
+    }
     const auto worldUp = juce::Vector3D<float>{ 0.0f, 1.0f, 0.0f };
     const auto right = (forward ^ worldUp).normalised();
     const auto up = (right ^ forward).normalised();
-    const float x = 2.0f * screenPosition.x / static_cast<float>(getWidth()) - 1.0f;
-    const float y = 1.0f - 2.0f * screenPosition.y / static_cast<float>(getHeight());
     constexpr float verticalFov = juce::MathConstants<float>::pi / 4.0f;
     const float tangent = std::tan(verticalFov * 0.5f);
     const float aspect = static_cast<float>(getWidth()) / static_cast<float>(getHeight());
@@ -577,6 +797,10 @@ entt::entity ViewportComponent::desktopPick(const juce::Vector3D<float>& origin,
                                             float& distance) const
 {
     distance = 8.0f;
+    {
+        const juce::ScopedLock stateGuard(stateLock_);
+        if (lastDrawnView_.orthographic()) distance = kParallelRayBack * 2.0f;
+    }
     entt::entity closest = entt::null;
     const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
     const auto view = world_.Registry().view<const scene::Transform, const scene::MeshAssetReference>();
@@ -604,7 +828,7 @@ entt::entity ViewportComponent::desktopPick(const juce::Vector3D<float>& origin,
         float hitDistance = 0.0f;
         juce::Vector3D<float> normal;
         if (RayAxisAlignedBoxHit(origin, direction, worldPosition, halfExtents,
-                                 hitDistance, normal) && hitDistance < distance) {
+                                 hitDistance, normal, distance) && hitDistance < distance) {
             distance = hitDistance;
             closest = entity;
         }
@@ -836,8 +1060,10 @@ void ViewportComponent::handleDesktopPointer(const juce::Point<float>& screenPos
                     ? std::optional<engine::Vec3>(scene::ToVec3(gizmo.positionAxes[static_cast<std::size_t>(axisIndex)]))
                     : std::nullopt;
                 if (interactions_.beginTranslation(gizmo.entity,
-                        scene::ToVec3(origin + direction * desktopDragDistance_), constraintFor(handle), localAxis))
+                        scene::ToVec3(origin + direction * desktopDragDistance_), constraintFor(handle), localAxis)) {
                     desktopTransformDrag_ = true;
+                    desktopDragFree_ = handle == TranslationHandle::free;
+                }
             } else {
                 float hitDistance = 0.0f;
                 interactions_.select(desktopPick(origin, direction, hitDistance));
@@ -858,12 +1084,34 @@ void ViewportComponent::handleDesktopPointer(const juce::Point<float>& screenPos
         } else if (mode == interaction::GizmoMode::scale) {
             interactions_.updateScale(scene::ToVec3(origin + direction * desktopDragDistance_));
         } else {
-            interactions_.updateTranslation(scene::ToVec3(origin + direction * desktopDragDistance_));
+            bool placed = false;
+            const auto grabbed = interactions_.grabbedEntity();
+            if (desktopDragFree_ && interactions_.snapSettings().surface && grabbed != entt::null) {
+                // Surface snap: rest the object's box on the surface under the pointer, centred on the hit point.
+                const auto hit = SurfaceUnder(origin, direction, grabbed);
+                juce::Vector3D<float> low, high;
+                if (hit.hit && EntityBox(grabbed, low, high)) {
+                    juce::Vector3D<float> pivot;
+                    {
+                        const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+                        pivot = scene::MatrixTranslation(scene::WorldModelMatrix(world_.Registry(), grabbed));
+                    }
+                    const auto centre = (low + high) * 0.5f;
+                    const auto half = (high - low) * 0.5f;
+                    const auto& n = hit.normal;
+                    const float along = std::abs(half.x * n.x) + std::abs(half.y * n.y) + std::abs(half.z * n.z);
+                    const auto target = hit.point + n * along + (pivot - centre);
+                    placed = interactions_.placeGrabbedAt(scene::ToVec3(target));
+                    if (placed) { lastSurfaceSnap_ = hit; ++surfaceSnaps_; }
+                }
+            }
+            if (!placed) interactions_.updateTranslation(scene::ToVec3(origin + direction * desktopDragDistance_));
         }
         RefreshDesktopGizmo();
     } else if (!isDown && desktopMouseWasDown_ && desktopTransformDrag_) {
         // Released: commit the drag to the undo stack.
         desktopTransformDrag_ = false;
+        desktopDragFree_ = false;
         desktopRotationAxisIndex_ = -1;
         interactions_.endGrab();
         RefreshDesktopGizmo();
@@ -1262,6 +1510,116 @@ void ViewportComponent::newOpenGLContextCreated() {
     std::cout << "[render] newOpenGLContextCreated: done" << std::endl;
 }
 
+// Each water body's surface: a fine grid, level, scaled to the body's extent, drawn blended with waves (pbr_lit.vert uWave).
+void ViewportComponent::SnapshotWater(render::FrameSnapshot& snapshot)
+{
+    static const scene::Geometry grid = [] {
+        auto data = std::make_shared<scene::GeometryData>();
+        constexpr int cells = 96;
+        for (int z = 0; z <= cells; ++z)
+            for (int x = 0; x <= cells; ++x) {
+                Vertex v{};
+                v.position[0] = static_cast<float>(x) / cells - 0.5f;
+                v.position[2] = static_cast<float>(z) / cells - 0.5f;
+                v.normal[1] = 1.0f;
+                v.uv[0] = static_cast<float>(x) / cells;
+                v.uv[1] = static_cast<float>(z) / cells;
+                data->vertices.push_back(v);
+            }
+        for (int z = 0; z < cells; ++z)
+            for (int x = 0; x < cells; ++x) {
+                const auto i = static_cast<std::uint32_t>(z * (cells + 1) + x);
+                data->indices.insert(data->indices.end(), { i, i + cells + 1, i + 1, i + 1, i + cells + 1, i + cells + 2 });
+            }
+        data->minimum = { -0.5f, 0.0f, -0.5f };
+        data->maximum = { 0.5f, 0.0f, 0.5f };
+        return scene::Geometry(std::move(data));
+    }();
+    water::WaterSampler sampler;
+    sampler.SetBodies(water::CollectWaterBodies(world_.Registry()));
+    for (const auto& body : sampler.Bodies()) {
+        if (!body.ocean && !(body.level > body.bottom)) continue;   // an empty lake
+        render::RenderableEntity surface;
+        const float values[16] = { body.halfX * 2.0f, 0, 0, 0, 0, 1, 0, 0, 0, 0, body.halfZ * 2.0f, 0, body.centreX, body.level, body.centreZ, 1 };
+        surface.worldTransform = juce::Matrix3D<float>(values);
+        surface.generated = grid;
+        auto material = std::make_shared<Material>();
+        material->albedo = { body.colour[0], body.colour[1], body.colour[2] };
+        material->metallic = 0.0f;
+        material->roughness = 0.06f;
+        material->blendMode = BlendMode::translucent;
+        material->opacity = juce::jlimit(0.05f, 1.0f, body.opacity);
+        surface.material = std::move(material);
+        surface.wave = { std::max(0.0f, body.waveHeight), std::max(0.5f, body.waveLength), body.waveSpeed };
+        surface.twoSided = true;
+        snapshot.renderables.push_back(std::move(surface));
+    }
+    snapshot.water = sampler.Bodies();
+}
+
+// Each vegetation entity with its template models: the template entity and every mesh below it, placed relative to the
+// template, with the height the wind sways over.
+void ViewportComponent::SnapshotVegetation(render::FrameSnapshot& snapshot)
+{
+    auto& registry = world_.Registry();
+    const auto toMatrix = [](const juce::Matrix3D<float>& m) { render::Matrix r{}; std::copy(m.mat, m.mat + 16, r.begin()); return r; };
+    const auto findTemplate = [&registry](const juce::String& reference) -> entt::entity {
+        if (reference.isEmpty()) return entt::null;
+        for (const auto [entity, instance] : registry.view<const scene::InstanceId>().each())
+            if (instance.value == reference) return entity;
+        for (const auto [entity, name] : registry.view<const scene::Name>().each())
+            if (name.value == reference) return entity;
+        return entt::null;
+    };
+    const auto model = [&](entt::entity root, render::VegetationModel& out) {
+        const auto rootInverse = render::AffineInverse(toMatrix(scene::WorldModelMatrix(registry, root)));
+        float low = 1e30f, high = -1e30f;
+        for (const auto [entity, renderer] : registry.view<const scene::MeshRenderer>().each()) {
+            if (!renderer.mesh || !renderer.material) continue;
+            bool below = entity == root;
+            auto walk = entity;
+            for (int depth = 0; !below && depth < 16; ++depth) {
+                const auto* parent = registry.try_get<const scene::Parent>(walk);
+                if (parent == nullptr || parent->value == entt::null) break;
+                walk = parent->value;
+                below = walk == root;
+            }
+            if (!below) continue;
+            auto world = scene::WorldModelMatrix(registry, entity);
+            if (const auto* imported = registry.try_get<const scene::ImportedModelSpace>(entity)) world = world * imported->basis;
+            render::VegetationPart part{ renderer.mesh, renderer.material, render::Multiply(rootInverse, toMatrix(world)) };
+            const auto& b = renderer.mesh->bounds();
+            for (int corner = 0; corner < 8; ++corner) {
+                const float x = corner & 1 ? b.maximum.x : b.minimum.x, y = corner & 2 ? b.maximum.y : b.minimum.y,
+                            z = corner & 4 ? b.maximum.z : b.minimum.z;
+                const float ly = part.local[1] * x + part.local[5] * y + part.local[9] * z + part.local[13];
+                low = std::min(low, ly);
+                high = std::max(high, ly);
+            }
+            out.parts.push_back(std::move(part));
+        }
+        if (!out.parts.empty()) { out.baseY = low; out.height = std::max(0.01f, high - low); }
+    };
+    for (const auto [entity, source] : registry.view<const scene::Vegetation>().each()) {
+        if (const auto* flags = registry.try_get<const scene::SceneFlags>(entity); flags && !flags->visible) continue;
+        render::VegetationSnapshot item;
+        if (const auto* instance = registry.try_get<const scene::InstanceId>(entity); instance && instance->value.isNotEmpty())
+            item.id = static_cast<std::uint64_t>(instance->value.hashCode64());
+        else
+            item.id = static_cast<std::uint64_t>(entity);
+        item.world = toMatrix(scene::WorldModelMatrix(registry, entity));
+        item.settings = { source.size.x, source.size.z, source.count, source.seed, source.minScale, source.maxScale, source.randomYaw,
+                          source.lodDistance, source.maxDistance, source.windStrength, source.windSpeed, source.windDirection };
+        item.castShadows = source.castShadows;
+        const auto nearRoot = findTemplate(source.model);
+        if (nearRoot == entt::null) item.problem = "no template entity \"" + source.model.toStdString() + "\"";
+        else model(nearRoot, item.near);
+        if (item.problem.empty() && item.near.parts.empty()) item.problem = "template \"" + source.model.toStdString() + "\" has no mesh";
+        if (const auto farRoot = findTemplate(source.farModel); farRoot != entt::null) model(farRoot, item.far);
+        snapshot.vegetation.push_back(std::move(item));
+    }
+}
+
 void ViewportComponent::PublishFrameSnapshot() {
     // Nothing in the stopped editor animates or changes its render state on
     // a timer. Rebuilding the complete snapshot here anyway held the World
@@ -1282,8 +1640,8 @@ void ViewportComponent::PublishFrameSnapshot() {
     }
     const bool terrainCollisionOverlay = snapshot->terrainDebug && snapshot->terrainDebug->collisionOverlay;
 
-    // Everything below touches the World's registry — entities, their
-    // Transforms, and the Mesh/Material each MeshRenderer points at — so
+    // Everything below touches the World's registry â€” entities, their
+    // Transforms, and the Mesh/Material each MeshRenderer points at â€” so
     // it all runs under one RegistryMutex lock for the rest of this
     // function, same as renderOpenGL()'s draw pass used to do directly.
     // entt::registry isn't internally thread-safe: authoring panels on the
@@ -1345,12 +1703,22 @@ void ViewportComponent::PublishFrameSnapshot() {
             asset = assetCatalog_.Find(plainAssetKey);
         }
         if (asset.mesh != nullptr && asset.material != nullptr) {
+            // A part that names a material draws with it once that material is installed, else with its asset's own.
+            auto material = asset.material;
+            if (reference.materialName.isNotEmpty())
+                if (auto named = assetCatalog_.FindMaterial(reference.materialName)) material = std::move(named);
             if (auto* existing = world_.Registry().try_get<scene::MeshRenderer>(entity)) {
                 if (!meshAlreadyResolved) existing->mesh = asset.mesh;
-                existing->material = asset.material;
+                existing->material = material;
             } else {
-                world_.Registry().emplace<scene::MeshRenderer>(entity, scene::MeshRenderer{ asset.mesh, asset.material });
+                world_.Registry().emplace<scene::MeshRenderer>(entity, scene::MeshRenderer{ asset.mesh, material });
             }
+            // A skinned model loaded with a scene (or into a game client) gets its own joint hierarchy and clips here, as
+            // placing it in the editor does (Scene/AssetPlacement.cpp); without them it would never animate.
+            if (asset.skeleton != nullptr && !world_.Registry().all_of<scene::Skeleton>(entity))
+                world_.Registry().emplace<scene::Skeleton>(entity, *asset.skeleton);
+            if (asset.animationClips != nullptr && !asset.animationClips->empty() && !world_.Registry().all_of<scene::Animator>(entity))
+                world_.Registry().emplace<scene::Animator>(entity, scene::Animator{ asset.animationClips, 0, 0.0f, false, true });
 
             if (reference.nodeIndex >= 0) {
                 auto hierarchy = assetCatalog_.FindModelHierarchy(sourceAssetKey);
@@ -1376,8 +1744,10 @@ void ViewportComponent::PublishFrameSnapshot() {
         renderable.generated = surface.data;
         renderable.material = assetCatalog_.FindMaterial(juce::String(surface.data->material));
         if (!renderable.material) renderable.material = generatedMaterial_;
-        if (const auto* tint = world_.Registry().try_get<const engine::Tint>(entity))
+        if (const auto* tint = world_.Registry().try_get<const engine::Tint>(entity)) {
             renderable.tint = scene::ToJuceVector3D(tint->color);
+            renderable.opacity = juce::jlimit(0.0f, 1.0f, tint->opacity);
+        }
         if (const auto* chunk = world_.Registry().try_get<const scene::TerrainChunk>(entity)) {
             renderable.terrainLevel = chunk->level;
             renderable.terrainId = static_cast<std::uint32_t>(chunk->x * 73856093) ^ static_cast<std::uint32_t>(chunk->y * 19349663) ^ static_cast<std::uint32_t>(chunk->z * 83492791);
@@ -1396,9 +1766,20 @@ void ViewportComponent::PublishFrameSnapshot() {
         snapshot->renderables.push_back(std::move(renderable));
     }
 
+    const auto self = selfEntity_.load();
+    const auto underSelf = [&](entt::entity entity) {
+        if (self < 0) return false;
+        for (int depth = 0; depth < 32 && entity != entt::null && world_.Registry().valid(entity); ++depth) {
+            if (static_cast<std::int64_t>(entt::to_integral(entity)) == self) return true;
+            const auto* parent = world_.Registry().try_get<const scene::Parent>(entity);
+            entity = parent != nullptr ? parent->value : entt::null;
+        }
+        return false;
+    };
     auto drawView = world_.Registry().view<const scene::Transform, const scene::MeshRenderer>();
     for (auto entity : drawView) {
         if (world_.Registry().all_of<scene::GeneratedSurface>(entity)) continue;
+        if (underSelf(entity)) continue;
         const auto& renderer = drawView.get<const scene::MeshRenderer>(entity);
         if (!renderer.mesh || !renderer.material) {
             continue;
@@ -1425,6 +1806,7 @@ void ViewportComponent::PublishFrameSnapshot() {
         // renderOpenGL()'s draw loop used before this moved here.
         if (const auto* runtimeTint = world_.Registry().try_get<const engine::Tint>(entity)) {
             renderable.tint = scene::ToJuceVector3D(runtimeTint->color);
+            renderable.opacity = juce::jlimit(0.0f, 1.0f, runtimeTint->opacity);
         }
         if (entity == selectedEntity) {
             renderable.tint = { 1.0f, 0.62f, 0.12f };
@@ -1451,81 +1833,172 @@ void ViewportComponent::PublishFrameSnapshot() {
         // however often the display happens to repaint.
         if (const auto* skeleton = world_.Registry().try_get<const scene::Skeleton>(entity)) {
             if (!skeleton->joints.empty()) {
-                std::vector<juce::Matrix3D<float>> localTransforms;
+                // The base clip and its crossfade, then the entity's AnimationRig, if any: layers, events, IK, hit boxes
+                // (Animation/AnimationRig.h, docs/ANIMATION_RIG.md).
                 auto* animator = world_.Registry().try_get<scene::Animator>(entity);
-                const AnimationClip* activeClip = nullptr;
-                if (animator != nullptr && animator->clips != nullptr && animator->activeClip >= 0 &&
-                    static_cast<std::size_t>(animator->activeClip) < animator->clips->size()) {
-                    activeClip = &(*animator->clips)[static_cast<std::size_t>(animator->activeClip)];
-                }
-
-                if (activeClip != nullptr) {
-                    if (animator->playing) {
-                        animator->time += deltaSeconds * animator->playbackSpeed;
-                        if (activeClip->duration > 0.0f) {
-                            if (animator->loop) {
-                                animator->time = std::fmod(animator->time, activeClip->duration);
-                                if (animator->time < 0.0f) {
-                                    animator->time += activeClip->duration;
-                                }
-                            } else if (animator->time > activeClip->duration) {
-                                animator->time = activeClip->duration;
-                                animator->playing = false;
-                            }
-                        }
-                    }
-
-                    // AI7 crossfade: while blendFromClip names a valid clip,
-                    // blend it (advancing from blendFromTime) against activeClip
-                    // (the target, still advancing normally above) by
-                    // blendTime/blendDuration. This advances independently of
-                    // playbackSpeed/playing -- a crossfade is a fixed real-
-                    // time transition, not clip content -- and self-clears
-                    // once the weight reaches 1, collapsing back to plain
-                    // single-clip sampling on the next tick.
-                    const AnimationClip* blendFromClipData = nullptr;
-                    if (animator->blendFromClip >= 0 && animator->clips != nullptr &&
-                        static_cast<std::size_t>(animator->blendFromClip) < animator->clips->size()) {
-                        blendFromClipData = &(*animator->clips)[static_cast<std::size_t>(animator->blendFromClip)];
-                    }
-
-                    if (blendFromClipData != nullptr) {
-                        // A transition is two clips playing concurrently. A
-                        // frozen source visibly drags a character back toward
-                        // one pose during every crossfade.
-                        if (animator->playing && blendFromClipData->duration > 0.0f) {
-                            animator->blendFromTime += deltaSeconds * animator->playbackSpeed;
-                            animator->blendFromTime = std::fmod(animator->blendFromTime, blendFromClipData->duration);
-                            if (animator->blendFromTime < 0.0f)
-                                animator->blendFromTime += blendFromClipData->duration;
-                        }
-                        animator->blendTime += deltaSeconds;
-                        const float weight = animator->blendDuration > 0.0f
-                                                  ? juce::jlimit(0.0f, 1.0f, animator->blendTime / animator->blendDuration)
-                                                  : 1.0f;
-                        localTransforms = scene::SampleBlendedLocalTransforms(
-                            *blendFromClipData, animator->blendFromTime, *activeClip, animator->time, weight, *skeleton);
-                        if (weight >= 1.0f) {
-                            animator->blendFromClip = -1;
-                            animator->blendFromTime = 0.0f;
-                            animator->blendTime = 0.0f;
-                            animator->blendDuration = 0.0f;
-                        }
-                    } else {
-                        localTransforms = scene::SampleLocalTransforms(*activeClip, animator->time, *skeleton);
-                    }
-                } else {
-                    localTransforms.reserve(skeleton->joints.size());
-                    for (const auto& joint : skeleton->joints) {
-                        localTransforms.push_back(joint.localBindTransform);
-                    }
-                }
-
+                auto* rig = world_.Registry().try_get<scene::AnimationRig>(entity);
+                const auto localTransforms = animation::EvaluateEntityAnimation(
+                    world_.Registry(), entity, *skeleton, animator, rig, deltaSeconds, renderable.worldTransform,
+                    scene::WorldModelMatrix(world_.Registry(), entity));
                 renderable.boneMatrices = scene::ComputeSkinningMatrices(*skeleton, localTransforms);
             }
         }
 
         snapshot->renderables.push_back(std::move(renderable));
+    }
+
+    // Scene light entities, placed by their world transforms; a spot shines along the entity's -Z.
+    auto lightView = world_.Registry().view<const scene::Transform, const scene::LightSource>();
+    for (auto entity : lightView) {
+        const auto& source = lightView.get<const scene::LightSource>(entity);
+        if (!source.enabled || source.intensity <= 0.0f) continue;
+        // Hidden lights are off. Editor-only does not switch a light off: like a spawner, a light built-in's marker is the
+        // editor-only part, and the light itself works in play.
+        if (const auto* sceneFlags = world_.Registry().try_get<const scene::SceneFlags>(entity))
+            if (!sceneFlags->visible) continue;
+        const auto world = scene::WorldModelMatrix(world_.Registry(), entity);
+        LocalLight light;
+        light.position = { world.mat[12], world.mat[13], world.mat[14] };
+        light.direction = juce::Vector3D<float>{ -world.mat[8], -world.mat[9], -world.mat[10] }.normalised();
+        light.color = scene::ToJuceVector3D(source.color);
+        light.intensity = source.intensity;
+        light.range = std::max(0.0f, source.range);
+        if (source.kind == scene::LightSource::Kind::spot) {
+            const float outer = juce::jlimit(1.0f, 89.0f, source.outerConeDegrees);
+            const float inner = juce::jlimit(0.0f, outer, source.innerConeDegrees);
+            light.cosOuter = std::cos(juce::degreesToRadians(outer));
+            light.cosInner = std::cos(juce::degreesToRadians(inner));
+        }
+        light.castsShadows = source.castsShadows;
+        snapshot->lights.push_back(light);
+    }
+
+    // Particle emitters, with this tick's requests taken off the component. Hidden emitters stop (their particles go);
+    // editor-only does not stop one, as for lights.
+    auto emitterView = world_.Registry().view<const scene::Transform, scene::ParticleEmitter>();
+    for (auto entity : emitterView) {
+        if (const auto* sceneFlags = world_.Registry().try_get<const scene::SceneFlags>(entity))
+            if (!sceneFlags->visible) continue;
+        auto& source = emitterView.get<scene::ParticleEmitter>(entity);
+        render::ParticleEmitterSnapshot emitter;
+        // Keyed by the entity's instance id where it has one: a game client restores the whole scene at every replication
+        // keyframe, which makes new entities, and its particles must carry on through that.
+        if (const auto* instance = world_.Registry().try_get<const scene::InstanceId>(entity); instance && instance->value.isNotEmpty())
+            emitter.id = static_cast<std::uint32_t>(instance->value.hashCode64() ^ (instance->value.hashCode64() >> 32));
+        else
+            emitter.id = static_cast<std::uint32_t>(entity);
+        emitter.worldTransform = scene::WorldModelMatrix(world_.Registry(), entity);
+        emitter.burst = std::exchange(source.pendingBurst, 0);
+        emitter.restartSerial = source.restartSerial;
+        emitter.spawns = std::exchange(source.pendingSpawns, {});
+        emitter.settings = source;
+        emitter.settings.pendingBurst = 0;
+        emitter.settings.pendingSpawns.clear();
+        bool missing = false;
+        if (const auto runtimeName = material::RuntimeTextureName(source.texture.toStdString()); !runtimeName.empty()) {
+            emitter.texture = assetCatalog_.RuntimeTexture(runtimeName).get();
+        } else if (source.texture.isNotEmpty()) {
+            const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+            if (const auto found = particleTextures_.find(source.texture); found != particleTextures_.end()) emitter.texture = found->second.get();
+            else missing = missing || !particleAssetsTried_.contains("texture:" + source.texture);
+        }
+        if (source.renderMode == scene::ParticleEmitter::RenderMode::mesh && source.mesh.isNotEmpty()) {
+            // Named by asset id or version id ("<id>@<n>"); the catalog holds it by asset id.
+            const auto asset = assetCatalog_.Find(source.mesh.contains("@") ? source.mesh.upToLastOccurrenceOf("@", false, false) : source.mesh);
+            emitter.mesh = asset.mesh;
+            emitter.material = asset.material;
+            if (!asset.mesh) {
+                const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+                missing = missing || !particleAssetsTried_.contains("mesh:" + source.mesh);
+            }
+        }
+        // An emitter edited to name an asset not loaded yet: resolve once, after this snapshot (the registry is locked here).
+        if (missing && !particleResolveQueued_ && (packageResources_ || (lastProjectSession_ && lastSuiteSettings_))) {
+            particleResolveQueued_ = true;
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
+                if (safe == nullptr) return;
+                safe->particleResolveQueued_ = false;
+                if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssets(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
+            });
+        }
+        snapshot->emitters.push_back(std::move(emitter));
+    }
+    SnapshotVegetation(*snapshot);
+    SnapshotWater(*snapshot);
+    snapshot->volumes = environment::CollectVolumes(world_.Registry());
+    // A decal's texture by asset reference; an unknown one queues the asset resolution (and draws untextured until then).
+    const auto decalTexture = [this](const juce::String& reference) -> const gl::Texture2D* {
+        if (reference.isEmpty()) return nullptr;
+        if (const auto runtimeName = material::RuntimeTextureName(reference.toStdString()); !runtimeName.empty())
+            return assetCatalog_.RuntimeTexture(runtimeName).get();
+        const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
+        if (const auto found = particleTextures_.find(reference); found != particleTextures_.end()) return found->second.get();
+        if (!particleAssetsTried_.contains("texture:" + reference) && !particleResolveQueued_
+            && (packageResources_ || (lastProjectSession_ && lastSuiteSettings_))) {
+            particleResolveQueued_ = true;
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
+                if (safe == nullptr) return;
+                safe->particleResolveQueued_ = false;
+                if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssets(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
+            });
+        }
+        return nullptr;
+    };
+    // Decals: the box is the entity's world transform with the decal's size on its axes.
+    for (auto [entity, transform, source] : world_.Registry().view<const scene::Transform, const scene::Decal>().each()) {
+        (void)transform;
+        if (const auto* sceneFlags = world_.Registry().try_get<const scene::SceneFlags>(entity))
+            if (!sceneFlags->visible) continue;
+        render::DecalSnapshot decal;
+        decal.settings = source;
+        decal.worldTransform = scene::WorldModelMatrix(world_.Registry(), entity);
+        const float size[3] = { std::max(0.001f, source.size.x), std::max(0.001f, source.size.y), std::max(0.001f, source.size.z) };
+        for (int column = 0; column < 3; ++column)
+            for (int row = 0; row < 3; ++row) decal.worldTransform.mat[column * 4 + row] *= size[column];
+        decal.texture = decalTexture(source.texture);
+        snapshot->decals.push_back(std::move(decal));
+    }
+    // Impact marks: alive ones join the decals, fading over their last second.
+    {
+        const std::lock_guard<std::mutex> markLock(impactMarkMutex_);
+        const double now = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+        impactMarks_.erase(std::remove_if(impactMarks_.begin(), impactMarks_.end(),
+                                          [now](const ImpactMark& m) { return m.lifetime > 0.0f && now - m.born >= m.lifetime; }),
+                           impactMarks_.end());
+        for (const auto& mark : impactMarks_) {
+            render::DecalSnapshot decal;
+            decal.settings = mark.settings;
+            if (mark.lifetime > 0.0f)
+                decal.settings.opacity *= static_cast<float>(std::clamp(mark.lifetime - (now - mark.born), 0.0, 1.0));
+            decal.worldTransform = mark.world;
+            decal.texture = decalTexture(mark.settings.texture);
+            snapshot->decals.push_back(std::move(decal));
+        }
+    }
+    // The collision geometry particles bounce off, only while an emitter collides: the same colliders physics uses.
+    if (std::any_of(snapshot->emitters.begin(), snapshot->emitters.end(), [](const auto& e) { return e.settings.collide && e.settings.worldSpace; })) {
+        for (auto [entity, collider] : world_.Registry().view<const physics::ColliderComponent>().each()) {
+            if (collider.isSensor || !world_.Registry().all_of<scene::Transform>(entity)) continue;
+            render::ParticleColliderSnapshot shape;
+            shape.kind = collider.shape == physics::ColliderShapeKind::Sphere ? render::ParticleColliderSnapshot::Kind::sphere
+                       : collider.shape == physics::ColliderShapeKind::Capsule ? render::ParticleColliderSnapshot::Kind::capsule
+                                                                                : render::ParticleColliderSnapshot::Kind::box;
+            shape.world = scene::WorldModelMatrix(world_.Registry(), entity);
+            shape.halfExtents = { collider.halfExtentX, collider.halfExtentY, collider.halfExtentZ };
+            shape.radius = collider.radius;
+            shape.halfHeight = collider.halfHeight;
+            snapshot->particleColliders.push_back(std::move(shape));
+        }
+        for (auto [entity, collider] : world_.Registry().view<const scene::GeneratedCollider>().each()) {
+            if (collider.kind != scene::GeneratedCollisionKind::staticTriangles || !collider.data || !world_.Registry().all_of<scene::Transform>(entity)) continue;
+            render::ParticleColliderSnapshot shape;
+            shape.kind = render::ParticleColliderSnapshot::Kind::triangles;
+            shape.world = scene::WorldModelMatrix(world_.Registry(), entity);
+            shape.geometry = collider.data;
+            snapshot->particleColliders.push_back(std::move(shape));
+        }
     }
 
     const std::lock_guard<std::mutex> snapshotLock(snapshotMutex_);
@@ -1560,12 +2033,73 @@ void ViewportComponent::InjectGameplayVR(engine::vr::FrameState frame)
     std::lock_guard lock(vrGameplayMutex_);
     if (vrGameplay_.simulated) vrGameplay_.simulatedFrame=std::move(frame);
 }
+bool ViewportComponent::AddImpactMark(std::int64_t id, const juce::String& decal, const std::array<float, 3>& point,
+                                      const std::array<float, 3>& normal, float size, float lifetime)
+{
+    ImpactMark mark;
+    {
+        std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        auto& registry = world_.Registry();
+        const auto entity = scene::FindEntityByNameOrInstanceId(registry, decal);
+        const auto* source = entity != entt::null ? registry.try_get<scene::Decal>(entity) : nullptr;
+        if (source == nullptr) return false;
+        mark.settings = *source;
+    }
+    juce::Vector3D<float> up(normal[0], normal[1], normal[2]);
+    if (!(up.length() > 1e-6f) || !std::isfinite(point[0]) || !std::isfinite(point[1]) || !std::isfinite(point[2])) return false;
+    up = up.normalised();
+    // A turn about the normal from the mark's id (golden angle), so repeated marks do not all line up.
+    const juce::Vector3D<float> reference = std::abs(up.y) < 0.9f ? juce::Vector3D<float>(0.0f, 1.0f, 0.0f) : juce::Vector3D<float>(1.0f, 0.0f, 0.0f);
+    auto x = (reference ^ up).normalised();
+    auto z = (x ^ up).normalised();
+    const float angle = static_cast<float>(id % 1000) * 2.39996323f;
+    const auto turned = x * std::cos(angle) + z * std::sin(angle);
+    x = turned;
+    z = (x ^ up).normalised();
+    const float factor = std::clamp(std::isfinite(size) ? size : 1.0f, 0.01f, 100.0f);
+    const juce::Vector3D<float> axes[3] = { x * std::max(0.001f, mark.settings.size.x * factor), up * std::max(0.001f, mark.settings.size.y * factor),
+                                            z * std::max(0.001f, mark.settings.size.z * factor) };
+    for (int column = 0; column < 3; ++column) {
+        mark.world.mat[column * 4 + 0] = axes[column].x;
+        mark.world.mat[column * 4 + 1] = axes[column].y;
+        mark.world.mat[column * 4 + 2] = axes[column].z;
+        mark.world.mat[column * 4 + 3] = 0.0f;
+    }
+    mark.world.mat[12] = point[0];
+    mark.world.mat[13] = point[1];
+    mark.world.mat[14] = point[2];
+    mark.world.mat[15] = 1.0f;
+    mark.id = id;
+    mark.born = juce::Time::getMillisecondCounterHiRes() / 1000.0;
+    mark.lifetime = std::max(0.0f, std::isfinite(lifetime) ? lifetime : 0.0f);
+    const std::lock_guard<std::mutex> lock(impactMarkMutex_);
+    // A mark sent again (a backlog after a reconnect) replaces its earlier copy.
+    impactMarks_.erase(std::remove_if(impactMarks_.begin(), impactMarks_.end(), [id](const ImpactMark& m) { return m.id == id; }), impactMarks_.end());
+    while (impactMarks_.size() >= 256) impactMarks_.pop_front();
+    impactMarks_.push_back(std::move(mark));
+    return true;
+}
+
+void ViewportComponent::ClearImpactMarks()
+{
+    const std::lock_guard<std::mutex> lock(impactMarkMutex_);
+    impactMarks_.clear();
+}
+
+int ViewportComponent::ImpactMarkCount() const
+{
+    const std::lock_guard<std::mutex> lock(impactMarkMutex_);
+    return static_cast<int>(impactMarks_.size());
+}
+
 bool ViewportComponent::QueueGameplayHaptic(int hand,float amplitude,float seconds)
 {
+    // hand -1 is both hands (an impact on something the player holds, when which hand is not known).
     std::lock_guard lock(vrGameplayMutex_);
-    if (!vrGameplay_.requested || !vrGameplay_.settings.haptics || hand<0 || hand>1 ||
-        vrGameplay_.latest.state!=engine::vr::SessionState::running || vrGameplay_.haptics.size()>=8) return false;
-    vrGameplay_.haptics.push_back({hand,amplitude,seconds});
+    if (!vrGameplay_.requested || !vrGameplay_.settings.haptics || hand<-1 || hand>1 ||
+        vrGameplay_.latest.state!=engine::vr::SessionState::running || vrGameplay_.haptics.size()+(hand<0?2u:1u)>8) return false;
+    if (hand<0) { vrGameplay_.haptics.push_back({0,amplitude,seconds}); vrGameplay_.haptics.push_back({1,amplitude,seconds}); }
+    else vrGameplay_.haptics.push_back({hand,amplitude,seconds});
     return true;
 }
 
@@ -1606,6 +2140,13 @@ void ViewportComponent::releaseGameplayVRGraphics()
 }
 
 void ViewportComponent::renderOpenGL() {
+    const auto frameStart=frameTiming_.Begin();
+    const juce::ScopeGuard frameEnd{[this,frameStart]{ frameTiming_.End(frameStart); }};
+    diagnostics::Profiler::Laps renderLaps(renderProfiler_);
+    const juce::ScopeGuard profileEnd{[this,&renderLaps]{
+        renderLaps.Lap("overlays, UI, capture and submit", "render");
+        renderProfiler_.EndUnit(renderLaps.Elapsed());
+    }};
     using Clock=std::chrono::steady_clock;
     const auto us=[](Clock::time_point from) {
         return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-from).count();
@@ -1681,7 +2222,7 @@ void ViewportComponent::renderOpenGL() {
     // and it unconditionally calls glDisable(GL_DEPTH_TEST) as part of
     // its own setup (juce_OpenGLGraphicsContext.cpp). Enabling depth
     // testing once at startup meant frame 1 was correct and every frame
-    // after it silently rendered with no depth test at all — triangles
+    // after it silently rendered with no depth test at all â€” triangles
     // compositing in raw index-buffer order instead of front-to-back, so
     // back faces of a rotating mesh would intermittently paint over
     // front ones. Culling is enabled alongside it for the same reason:
@@ -1708,6 +2249,8 @@ void ViewportComponent::renderOpenGL() {
         const juce::ScopedLock lock(stateLock_);
         environmentSnapshot = environment_;
     }
+    // Weather: the cloud cover of the camera's volumes (last frame's) greys the sky and dims the sun like overcast.
+    environmentSnapshot.overcast = std::max(environmentSnapshot.overcast, cloudCover_.load(std::memory_order_relaxed) * 0.85f);
     const auto look = EvaluateEnvironment(environmentSnapshot);
     if (environmentSnapshot.enabled) glClearColor(look.horizon[0], look.horizon[1], look.horizon[2], 1.0f);
     else glClearColor(0.05f, 0.05f, 0.07f, 1.0f);
@@ -1751,10 +2294,26 @@ void ViewportComponent::renderOpenGL() {
     const float aspect = renderSurfaceHost_.getHeight() > 0
         ? static_cast<float>(renderSurfaceHost_.getWidth()) / static_cast<float>(renderSurfaceHost_.getHeight())
         : 1.0f;
-    camera_.SetPerspective(juce::MathConstants<float>::pi / 4.0f, aspect, 0.1f, farPlane_.load(std::memory_order_relaxed));
-    const auto cameraPos = freeCamera_.Position();
-    const auto cameraTarget = freeCamera_.Target();
-    camera_.SetLookAt(cameraPos, cameraTarget);
+    // Editor views: a parallel view draws from its centre with depth reaching kParallelDepth both ways. Shadows are fitted,
+    // and fog and highlights measured, from a perspective eye that would see the same area (shadowFitCamera).
+    const auto editorView = freeCamera_.CurrentView();
+    const bool parallelView = editorView.orthographic() && !vrFrameActive;
+    auto cameraPos = freeCamera_.Position();
+    auto cameraTarget = freeCamera_.Target();
+    Camera shadowFitCamera;
+    auto shadingEye = cameraPos;
+    if (parallelView) {
+        cameraPos = editorView.position;
+        cameraTarget = editorView.position + editorView.forward;
+        camera_.SetOrthographic(editorView.halfHeight, aspect, -kParallelDepth, kParallelDepth);
+        camera_.SetLookAt(cameraPos, cameraTarget, editorView.up);
+        shadingEye = editorView.position - editorView.forward * (editorView.halfHeight / std::tan(juce::MathConstants<float>::pi / 8.0f));
+        shadowFitCamera.SetPerspective(juce::MathConstants<float>::pi / 4.0f, aspect, 0.1f, farPlane_.load(std::memory_order_relaxed));
+        shadowFitCamera.SetLookAt(shadingEye, editorView.position, editorView.up);
+    } else {
+        camera_.SetPerspective(juce::MathConstants<float>::pi / 4.0f, aspect, 0.1f, farPlane_.load(std::memory_order_relaxed));
+        camera_.SetLookAt(cameraPos, cameraTarget);
+    }
     if (vrFrameActive) {
         ConfigureVRCamera(camera_, vrFrame_.leftEye, gameplay ? rigPosition : vrRigPosition_, gameplay ? rigYaw : vrRigYaw_, gameplay ? 0.0f : vrRigPitch_);
     }
@@ -1763,7 +2322,10 @@ void ViewportComponent::renderOpenGL() {
         const juce::ScopedLock lock(stateLock_);
         lastCameraPosition_ = cameraPos;
         lastCameraForward_ = cameraTarget - cameraPos; // Target() = Position() + Forward(), already unit length.
+        lastDrawnView_ = parallelView ? editorView : EditorView{};
+        if (!parallelView) { lastDrawnView_.position = cameraPos; lastDrawnView_.forward = lastCameraForward_; }
     }
+    renderLaps.Lap("frame setup (VR, camera, gizmos)", "render");
 
     std::int64_t gpuMicros=-1;
     bool measureGpu=false;
@@ -1784,13 +2346,52 @@ void ViewportComponent::renderOpenGL() {
             measureGpu=true;
         }
     }
-    if (gridProgram_ != nullptr) {
+    // Post-processing: each eye (or the window's view) is drawn into the stack's HDR target and finished into its own
+    // framebuffer after the scene, before the overlays.
+    PostProcessor::Settings postSettings;
+    {
+        const juce::ScopedLock lock(stateLock_);
+        postSettings = postSettings_;
+    }
+    // Decals read the scene's depth, which only the post-processing target keeps: with post-processing off, a frame with
+    // decals still goes through the stack, set to change nothing.
+    if (!postSettings.enabled) {
+        std::lock_guard<std::mutex> lock(snapshotMutex_);
+        if (currentSnapshot_ && !currentSnapshot_->decals.empty()) postSettings = PostProcessor::Neutral();
+    }
+    int decalsDrawn = 0;
+    const std::array<float, 3> displayClear = environmentSnapshot.enabled
+        ? std::array<float, 3>{ look.horizon[0], look.horizon[1], look.horizon[2] } : std::array<float, 3>{ 0.05f, 0.05f, 0.07f };
+    bool postActive = false;
+    float postMilliseconds = 0.0f;
+    const auto beginPost = [&](int slot, unsigned int target, int width, int height) {
+        postActive = postProcessor_.Begin(*shaderComposer_, openGLContext_, postSettings, slot, width, height,
+                                          PostProcessor::DisplayToScene(displayClear));
+        if (!postActive) glBindFramebuffer(GL_FRAMEBUFFER, target);
+        return postActive;
+    };
+    const auto endPost = [&](unsigned int target) {
+        if (!postActive) return;
+        postProcessor_.End(target, camera_);
+        postMilliseconds += postProcessor_.LastMilliseconds();
+    };
+    const auto drawGrid = [&] {
+        if (gridProgram_ == nullptr) return;
         gridProgram_->use();
         gridProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
         gridProgram_->setUniformMat4("uProjection", camera_.ProjectionMatrix().mat, 1, GL_FALSE);
-        gridProgram_->setUniform("uColor", 0.2f, 0.24f, 0.32f);
+        const auto colour = postActive ? PostProcessor::DisplayToScene({ 0.2f, 0.24f, 0.32f }) : std::array<float, 3>{ 0.2f, 0.24f, 0.32f };
+        gridProgram_->setUniform("uColor", colour[0], colour[1], colour[2]);
         gridRenderer_.Draw();
+    };
+    const unsigned int mainTarget = vrFrameActive && vrFrame_.leftEye.renderTarget != 0
+        ? static_cast<unsigned int>(vrFrame_.leftEye.renderTarget) : static_cast<unsigned int>(openGLContext_.getFrameBufferID());
+    {
+        GLint viewport[4] = {};
+        glGetIntegerv(GL_VIEWPORT, viewport);
+        beginPost(0, mainTarget, viewport[2], viewport[3]);
     }
+    drawGrid();
     auto drawVRWands = [&](const Camera& eyeCamera) {
         if (!vrFrameActive || vrWandVertexCount_ == 0 || gridProgram_ == nullptr) return;
         glDisable(GL_DEPTH_TEST);
@@ -1879,7 +2480,7 @@ void ViewportComponent::renderOpenGL() {
 
     // Snapshot the UI-editable light state once per frame under the lock,
     // then do all the (fast, non-blocking) GL uniform work below without
-    // holding it — keeps message-thread edits from ever blocking on a
+    // holding it â€” keeps message-thread edits from ever blocking on a
     // render that's mid-frame, and vice versa.
     DirectionalLight sunLightSnapshot;
     std::vector<PointLight> pointLightsSnapshot;
@@ -1894,7 +2495,8 @@ void ViewportComponent::renderOpenGL() {
         sunLightSnapshot.color = {look.sunColor[0], look.sunColor[1], look.sunColor[2]};
         sunLightSnapshot.intensity = look.sunIntensity;
     }
-    const float fogDensity = environmentSnapshot.enabled ? std::max(0.0f, environmentSnapshot.fogDensity) : 0.0f;
+    float fogDensity = environmentSnapshot.enabled ? std::max(0.0f, environmentSnapshot.fogDensity) : 0.0f;
+    std::array<float, 3> fogColour{ look.fogColor[0], look.fogColor[1], look.fogColor[2] };
     const float environmentAmbient = environmentSnapshot.enabled ? look.ambient : 0.0f;
 
     // Engine Loop Decoupling plan, Phase 2: the draw pass below reads only
@@ -1906,6 +2508,179 @@ void ViewportComponent::renderOpenGL() {
     {
         const std::lock_guard<std::mutex> lock(snapshotMutex_);
         frameSnapshot = currentSnapshot_;
+    }
+
+    // Environmental volumes (docs/ENVIRONMENT_VOLUMES.md): the atmosphere the camera is in (blended, eased over the volumes'
+    // transitions) and the water bodies nearest the camera, for library/medium.glsl.
+    std::vector<environment::Volume> volumes = frameSnapshot ? frameSnapshot->volumes : std::vector<environment::Volume>{};
+    if (runtimeVolumes_) {
+        auto extra = runtimeVolumes_();
+        volumes.erase(std::remove_if(volumes.begin(), volumes.end(), [&extra](const environment::Volume& v) {
+            return !v.water && std::any_of(extra.begin(), extra.end(), [&v](const environment::Volume& e) { return e.name == v.name; });
+        }), volumes.end());
+        volumes.insert(volumes.end(), std::make_move_iterator(extra.begin()), std::make_move_iterator(extra.end()));
+    }
+    std::vector<environment::Volume> atmosphere, waters;
+    for (auto& v : volumes) (v.water ? waters : atmosphere).push_back(v);
+    const auto eyeNow = camera_.Position();
+    auto cameraEvaluation = environment::Evaluate(atmosphere, { eyeNow.x, eyeNow.y, eyeNow.z });
+    {
+        // Entering and leaving water counts like any volume (the look under water comes from the water boxes below).
+        const auto inWater = environment::Evaluate(waters, { eyeNow.x, eyeNow.y, eyeNow.z });
+        auto counted = cameraEvaluation;
+        counted.volumes.insert(counted.volumes.end(), inWater.volumes.begin(), inWater.volumes.end());
+        cameraMedium_.Update(counted, static_cast<float>(deltaSeconds));
+    }
+    const bool atmosphereActive = cameraEvaluation.inside || cameraMedium_.Current().extinction[0] + cameraMedium_.Current().extinction[1] + cameraMedium_.Current().extinction[2] > 1e-5f;
+    // Nearest water first (the shader takes four).
+    std::sort(waters.begin(), waters.end(), [&eyeNow](const environment::Volume& a, const environment::Volume& b) {
+        const auto distance = [&eyeNow](const environment::Volume& v) {
+            float d = 0.0f;
+            const float p[3] = { eyeNow.x, eyeNow.y, eyeNow.z };
+            for (int i = 0; i < 3; ++i) d += std::pow(std::max({ v.minimum[i] - p[i], 0.0f, p[i] - v.maximum[i] }), 2.0f);
+            return d;
+        };
+        return distance(a) < distance(b);
+    });
+    if (waters.size() > 4) waters.resize(4);
+    {
+        const auto underwater = environment::Evaluate(waters, { eyeNow.x, eyeNow.y, eyeNow.z });
+        underwater_.store(underwater.underwater, std::memory_order_relaxed);
+        std::vector<std::string> names = cameraEvaluation.names;
+        names.insert(names.end(), underwater.names.begin(), underwater.names.end());
+        const std::lock_guard<std::mutex> volumeLock(volumeStatusMutex_);
+        cameraVolumeNames_ = std::move(names);
+        cameraEnters_ = cameraMedium_.Enters();
+        cameraExits_ = cameraMedium_.Exits();
+    }
+    const int mediumSteps = volumetricSteps_.load(std::memory_order_relaxed);
+    const auto applyMedium = [&, medium = cameraMedium_.Current()](juce::OpenGLShaderProgram& program) {
+        program.setUniform("uMediumActive", atmosphereActive ? 1 : 0);
+        program.setUniform("uMediumExtinction", medium.extinction[0], medium.extinction[1], medium.extinction[2]);
+        program.setUniform("uMediumScatter", medium.scatter[0], medium.scatter[1], medium.scatter[2]);
+        program.setUniform("uMediumAnisotropy", medium.anisotropy);
+        program.setUniform("uMediumHeightFalloff", medium.heightFalloff);
+        program.setUniform("uMediumHeightBase", medium.heightBase);
+        program.setUniform("uMediumNoise", medium.noise);
+        program.setUniform("uMediumNoiseScale", medium.noiseScale);
+        program.setUniform("uMediumWind", medium.wind[0], medium.wind[1], medium.wind[2]);
+        program.setUniform("uMediumAmbient", atmosphereActive ? medium.ambient : 0.0f);
+        program.setUniform("uMediumShafts", medium.shafts);
+        program.setUniform("uWaterCount", static_cast<int>(waters.size()));
+        for (std::size_t i = 0; i < waters.size(); ++i) {
+            const auto& w = waters[i];
+            const auto at = [i](const char* name) { return juce::String(name) + "[" + juce::String(static_cast<int>(i)) + "]"; };
+            program.setUniform(at("uWaterMin").toRawUTF8(), w.minimum[0], w.minimum[1], w.minimum[2]);
+            program.setUniform(at("uWaterMax").toRawUTF8(), w.maximum[0], w.maximum[1], w.maximum[2]);
+            program.setUniform(at("uWaterExtinction").toRawUTF8(), w.medium.extinction[0], w.medium.extinction[1], w.medium.extinction[2]);
+            program.setUniform(at("uWaterScatter").toRawUTF8(), w.medium.scatter[0], w.medium.scatter[1], w.medium.scatter[2]);
+            program.setUniform(at("uWaterShafts").toRawUTF8(), w.medium.shafts);
+            program.setUniform(at("uWaterCaustics").toRawUTF8(), w.medium.caustics);
+        }
+        program.setUniform("uMediumSunDirection", look.sunDirection[0], look.sunDirection[1], look.sunDirection[2]);
+        program.setUniform("uMediumSunColour", look.sunColor[0] * look.sunIntensity, look.sunColor[1] * look.sunIntensity, look.sunColor[2] * look.sunIntensity);
+        program.setUniform("uMediumAmbientLight", environmentAmbient);
+        program.setUniform("uMediumTime", static_cast<float>(std::fmod(lastFrameTimeSeconds_, 3600.0)));
+        program.setUniform("uMediumSteps", mediumSteps);
+    };
+    waterSurfaces_.store(frameSnapshot ? static_cast<int>(frameSnapshot->water.size()) : 0, std::memory_order_relaxed);
+
+    // Particles: advanced once per frame (both VR eyes draw the same particles). A snapshot's requests (bursts, restarts,
+    // one-shot spawns) apply only the first frame it is seen; the stopped editor keeps drawing one snapshot for many frames.
+    {
+        static const std::vector<render::ParticleEmitterSnapshot> noEmitters;
+        const bool freshSnapshot = frameSnapshot != particleSnapshot_;
+        particleSnapshot_ = frameSnapshot;
+        static const std::vector<render::ParticleColliderSnapshot> noColliders;
+        // Weather: rain or snow falls in a box over the camera while its medium has precipitation (docs/WEATHER.md).
+        const auto& weather = cameraMedium_.Current();
+        const auto& authored = frameSnapshot ? frameSnapshot->emitters : noEmitters;
+        const auto* emitters = &authored;
+        std::vector<render::ParticleEmitterSnapshot> withWeather;
+        precipitationRate_.store(0.0f, std::memory_order_relaxed);
+        if (weather.precipitation > 0.01f && !underwater_.load(std::memory_order_relaxed)) {
+            withWeather = authored;
+            render::ParticleEmitterSnapshot fall;
+            fall.id = 0xFFFFFF01u;
+            auto& s = fall.settings;
+            const bool snow = weather.snow >= 0.5f;
+            s.looping = true;
+            s.duration = 1.0f;
+            s.shape = scene::ParticleEmitter::Shape::box;
+            s.boxSize = { 24.0f, 0.5f, 24.0f };
+            s.coneAngleDegrees = 0.0f;
+            s.rate = weather.precipitation * (snow ? 900.0f : 2600.0f);
+            s.maxParticles = 6000;
+            s.lifetimeMin = snow ? 5.0f : 0.9f;
+            s.lifetimeMax = snow ? 6.0f : 1.1f;
+            s.speedMin = snow ? 1.0f : 9.0f;
+            s.speedMax = snow ? 1.4f : 11.0f;
+            s.force = { weather.wind[0] * (snow ? 0.6f : 0.3f), 0.0f, weather.wind[2] * (snow ? 0.6f : 0.3f) };
+            s.sizeStart = snow ? 0.05f : 0.012f;
+            s.sizeEnd = s.sizeStart;
+            s.colorStart = snow ? engine::Vec3{ 1.0f, 1.0f, 1.0f } : engine::Vec3{ 0.75f, 0.8f, 0.9f };
+            s.colorEnd = s.colorStart;
+            s.alphaStart = snow ? 0.9f : 0.45f;
+            s.alphaEnd = snow ? 0.9f : 0.3f;
+            s.brightness = 1.0f;
+            s.blend = scene::ParticleEmitter::Blend::translucent;
+            s.renderMode = snow ? scene::ParticleEmitter::RenderMode::billboard : scene::ParticleEmitter::RenderMode::stretched;
+            s.stretch = 0.035f;
+            s.spinMin = snow ? -40.0f : 0.0f;
+            s.spinMax = snow ? 40.0f : 0.0f;
+            s.worldSpace = true;
+            s.collide = true;             // stops on the ground plane rather than falling through it
+            s.collisionHeight = eyeNow.y - 30.0f;
+            s.bounce = 0.0f;
+            // Emit along local +Y: turn it upside down, 8 m over the eye.
+            const float flip[16] = { 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, eyeNow.x, eyeNow.y + 8.0f, eyeNow.z, 1 };
+            fall.worldTransform = juce::Matrix3D<float>(flip);
+            withWeather.push_back(std::move(fall));
+            emitters = &withWeather;
+            precipitationRate_.store(s.rate, std::memory_order_relaxed);
+        }
+        cloudCover_.store(std::max(0.0f, weather.clouds), std::memory_order_relaxed);
+        particleSystem_.Update(*emitters, frameSnapshot ? frameSnapshot->particleColliders : noColliders,
+                               deltaSeconds, freshSnapshot);
+        particleCount_.store(particleSystem_.ParticleCount(), std::memory_order_relaxed);
+        particleEmitters_.store(particleSystem_.EmitterCount(), std::memory_order_relaxed);
+        particleColliders_.store(particleSystem_.CollisionShapes(), std::memory_order_relaxed);
+    }
+    auto particleMeshes = particleSystem_.CollectMeshInstances();
+    // Vegetation: this frame's copies, as more instanced meshes beside the mesh particles. Those that cast shadows come first.
+    std::size_t shadowMeshCount = particleMeshes.size();
+    {
+        std::vector<render::VegetationDraw> draws;
+        render::VegetationFrameStats stats;
+        int problems = 0;
+        const auto eye = camera_.Position();
+        if (frameSnapshot) {
+            for (const auto& item : frameSnapshot->vegetation) {
+                if (!item.problem.empty()) { ++problems; continue; }
+                const auto& s = item.settings;
+                std::uint64_t key = static_cast<std::uint64_t>(s.count) * 1000003ull ^ static_cast<std::uint64_t>(static_cast<std::uint32_t>(s.seed)) * 7919ull;
+                for (const float value : { s.sizeX, s.sizeZ, s.minScale, s.maxScale, s.randomYaw ? 1.0f : 0.0f })
+                    key = key * 1099511628211ull ^ static_cast<std::uint64_t>(std::hash<float>{}(value));
+                auto& scatter = vegetationScatter_[item.id];
+                if (scatter.key != key || scatter.instances.empty()) { scatter.key = key; scatter.instances = render::ScatterVegetation(s); }
+                render::BuildVegetationFrame(s, scatter.instances, item.world, item.near, item.far, { eye.x, eye.y, eye.z },
+                                             lastFrameTimeSeconds_, item.castShadows, draws, stats);
+            }
+        }
+        std::stable_partition(draws.begin(), draws.end(), [](const render::VegetationDraw& d) { return d.castShadows; });
+        for (auto& draw : draws) {
+            if (draw.castShadows) ++shadowMeshCount;
+            particleMeshes.push_back({ std::move(draw.mesh), std::move(draw.material), std::move(draw.matrices), draw.count });
+        }
+        vegetationNear_.store(stats.near, std::memory_order_relaxed);
+        vegetationFar_.store(stats.far, std::memory_order_relaxed);
+        vegetationCulled_.store(stats.culled, std::memory_order_relaxed);
+        vegetationProblems_.store(problems, std::memory_order_relaxed);
+    }
+    std::vector<render::RenderableEntity> particleMeshRenderables(particleMeshes.size());
+    for (std::size_t i = 0; i < particleMeshes.size(); ++i) {
+        particleMeshRenderables[i].mesh = particleMeshes[i].mesh;
+        particleMeshRenderables[i].material = particleMeshes[i].material;
     }
 
     std::set<scene::Geometry, std::owner_less<scene::Geometry>> usedGeometry;
@@ -1937,7 +2712,9 @@ void ViewportComponent::renderOpenGL() {
             candidate.key.mesh = renderable.mesh.get();
             candidate.key.material = renderable.material.get();
             candidate.key.tint = (channel(renderable.tint.x) << 16) | (channel(renderable.tint.y) << 8) | channel(renderable.tint.z);
-            candidate.eligible = !renderable.generated && renderable.mesh && renderable.material && renderable.boneMatrices.empty()
+            // Blended objects are drawn one by one, sorted by distance, so they are never grouped.
+            candidate.eligible = !renderable.generated && renderable.mesh && renderable.material && !IsBlendedDraw(renderable)
+                && renderable.boneMatrices.empty()
                 && renderable.parameterScalarOverrides.empty() && renderable.parameterColorOverrides.empty();
             candidates.push_back(candidate);
         }
@@ -1994,25 +2771,136 @@ void ViewportComponent::renderOpenGL() {
         return true;
     };
 
+    // The lights this frame draws with: the editor's point lights and the scene's light entities, ranked by how much light
+    // each can bring to the camera's surroundings (intensity over squared distance, zero once beyond its range), best first.
+    std::vector<LocalLight> frameLights;
+    {
+        for (const auto& point : pointLightsSnapshot) {
+            LocalLight light;
+            light.position = point.position;
+            light.color = point.color;
+            light.intensity = point.intensity;
+            frameLights.push_back(light);
+        }
+        if (frameSnapshot != nullptr)
+            frameLights.insert(frameLights.end(), frameSnapshot->lights.begin(), frameSnapshot->lights.end());
+        const auto eye = camera_.Position();
+        const auto score = [&](const LocalLight& light) {
+            const auto offset = light.position - eye;
+            const float distance = offset.length();
+            if (light.range > 0.0f && distance > light.range * 2.0f) return 0.0f;   // its light cannot reach anything near the camera
+            return light.intensity / std::max(1.0f, distance * distance);
+        };
+        std::stable_sort(frameLights.begin(), frameLights.end(), [&](const LocalLight& a, const LocalLight& b) { return score(a) > score(b); });
+        while (!frameLights.empty() && score(frameLights.back()) <= 0.0f) frameLights.pop_back();
+        if (frameLights.size() > static_cast<std::size_t>(kMaxLocalLights)) frameLights.resize(kMaxLocalLights);
+        drawnLights_.store(static_cast<int>(frameLights.size()), std::memory_order_relaxed);
+        sceneLights_.store(frameSnapshot != nullptr ? static_cast<int>(frameSnapshot->lights.size()) : 0, std::memory_order_relaxed);
+    }
+
+    // Shadow casters: every opaque or masked object, drawn as depth from a light. Masked ones cut their holes in the shadow.
+    ShadowRenderer::Frame shadowFrame;
+    const auto drawCasters = [&](const ShadowRenderer::DepthPass& pass) {
+        int draws = 0;
+        if (frameSnapshot == nullptr) return draws;
+        for (std::size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
+            const auto& batch = batches[batchIndex];
+            const auto& renderable = frameSnapshot->renderables[batch.members.front()];
+            if (!renderable.material || renderable.overlay || IsBlendedDraw(renderable)) continue;
+            auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
+            if (mesh == nullptr) continue;
+            const auto& material = *renderable.material;
+            const bool masked = material.blendMode == BlendMode::masked;
+            const bool textured = masked && material.albedoTexture != nullptr && material.albedoTexture->IsValid();
+            const bool skinned = material.isSkinned && !renderable.boneMatrices.empty();
+            auto* program = pass.program(skinned, textured);
+            if (program == nullptr) return draws;
+            program->use();
+            program->setUniformMat4("uLightViewProjection", pass.viewProjection.data(), 1, GL_FALSE);
+            program->setUniformMat4("uModel", renderable.worldTransform.mat, 1, GL_FALSE);
+            program->setUniform("uInstanced", batch.instanced ? 1 : 0);
+            program->setUniform("uAlphaCutoff", masked ? juce::jlimit(0.0f, 1.0f, material.alphaCutoff) : -1.0f);
+            if (textured) {
+                material.albedoTexture->Bind(0);
+                program->setUniform("uAlbedoTexture", 0);
+            }
+            if (skinned) {
+                const int boneCount = juce::jmin(static_cast<int>(renderable.boneMatrices.size()), kMaxBones);
+                for (int b = 0; b < boneCount; ++b)
+                    program->setUniformMat4(("uBoneMatrices[" + juce::String(b) + "]").toRawUTF8(),
+                                            renderable.boneMatrices[static_cast<std::size_t>(b)].mat, 1, GL_FALSE);
+            }
+            if (batch.instanced) mesh->DrawInstanced(batchMatrices[batchIndex].data(), batch.members.size());
+            else mesh->Draw();
+            ++draws;
+        }
+        // Mesh particles cast like the rest (opaque materials only).
+        for (std::size_t m = 0; m < shadowMeshCount; ++m) {
+            const auto& instances = particleMeshes[m];
+            if (!instances.material || !instances.mesh || instances.material->IsBlended()) continue;
+            auto* program = pass.program(false, false);
+            if (program == nullptr) return draws;
+            program->use();
+            program->setUniformMat4("uLightViewProjection", pass.viewProjection.data(), 1, GL_FALSE);
+            program->setUniform("uInstanced", 1);
+            program->setUniform("uAlphaCutoff", -1.0f);
+            instances.mesh->DrawInstanced(instances.matrices.data(), instances.count);
+            ++draws;
+        }
+        return draws;
+    };
+
     auto drawMeshes = [&](const Camera& eyeCamera, const juce::Vector3D<float>& eyePosition) {
     if (frameSnapshot == nullptr) return; // Nothing published yet (first frame at startup).
+    // Texture streaming: half the target's height in pixels times the projection's focal scale turns an object's size over its
+    // distance into the pixels it covers.
+    GLint viewportBox[4] = { 0, 0, 0, 0 };
+    glGetIntegerv(GL_VIEWPORT, viewportBox);
+    const float pixelsPerUnitAtOne = 0.5f * static_cast<float>(viewportBox[3]) * eyeCamera.ProjectionMatrix().mat[5];
     const auto passStart = std::chrono::steady_clock::now();
     int drawCalls = 0, instancedDraws = 0, drawnObjects = 0;
-    for (std::size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
-        const auto& batch = batches[batchIndex];
-        const auto& renderable = frameSnapshot->renderables[batch.members.front()];
+    // One draw of a renderable, alone or instanced over `matrices` (16 floats each): shared by the opaque and blended passes
+    // and by mesh particles.
+    // The lighting, shadow, fog and output uniforms every lit shader takes: the mesh pass and decals.
+    const auto applyLighting = [&](juce::OpenGLShaderProgram& program) {
+        program.setUniform("uFogColor", fogColour[0], fogColour[1], fogColour[2]);
+        program.setUniform("uFogDensity", fogDensity);
+        applyMedium(program);
+        program.setUniform("uEnvironmentAmbient", environmentAmbient);
+        program.setUniform("uSunLight.direction", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y,
+                           sunLightSnapshot.direction.z);
+        program.setUniform("uSunLight.color", sunLightSnapshot.color.x, sunLightSnapshot.color.y, sunLightSnapshot.color.z);
+        program.setUniform("uSunLight.intensity", sunLightSnapshot.intensity);
+        const int lightCount = static_cast<int>(frameLights.size());
+        for (int lightIndex = 0; lightIndex < lightCount; ++lightIndex) {
+            const auto& light = frameLights[static_cast<std::size_t>(lightIndex)];
+            const auto& names = LightUniformNames(lightIndex);
+            program.setUniform(names[0].toRawUTF8(), light.position.x, light.position.y, light.position.z);
+            program.setUniform(names[1].toRawUTF8(), light.direction.x, light.direction.y, light.direction.z);
+            program.setUniform(names[2].toRawUTF8(), light.color.x, light.color.y, light.color.z);
+            program.setUniform(names[3].toRawUTF8(), light.intensity);
+            program.setUniform(names[4].toRawUTF8(), light.range);
+            program.setUniform(names[5].toRawUTF8(), light.cosInner);
+            program.setUniform(names[6].toRawUTF8(), light.cosOuter);
+            program.setUniform(names[7].toRawUTF8(), light.shadowIndex);
+        }
+        shadowRenderer_.Bind(program, shadowFrame, eyeCamera);
+        program.setUniform("uHdrOutput", postActive ? 1 : 0);
+        program.setUniform("uLightCount", lightCount);
+    };
+    const auto drawRenderable = [&](const render::RenderableEntity& renderable, bool instanced, const float* matrices, std::size_t count) {
         auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
-        if (!mesh || !renderable.material) continue;
-        if (renderable.overlay) continue;   // collision overlays are drawn after the pass, over the surfaces
+        if (!mesh || !renderable.material) return;
+        if (renderable.overlay) return;   // collision overlays are drawn after the pass, over the surfaces
         if (renderable.terrainLevel >= 0 && frameSnapshot->terrainDebug && drawTerrainDebugMesh(eyeCamera, *mesh, renderable, *frameSnapshot->terrainDebug)) {
             ++drawCalls;
             ++drawnObjects;
-            continue;
+            return;
         }
 
         auto* program = renderable.material->Resolve(*shaderComposer_, openGLContext_);
         if (program == nullptr) {
-            continue;
+            return;
         }
 
         const auto& model = renderable.worldTransform;
@@ -2020,7 +2908,7 @@ void ViewportComponent::renderOpenGL() {
 
         program->use();
         program->setUniformMat4("uModel", model.mat, 1, GL_FALSE);
-        program->setUniform("uInstanced", batch.instanced ? 1 : 0);
+        program->setUniform("uInstanced", instanced ? 1 : 0);
         program->setUniformMat4("uView", eyeCamera.ViewMatrix().mat, 1, GL_FALSE);
         program->setUniformMat4("uProjection", eyeCamera.ProjectionMatrix().mat, 1, GL_FALSE);
         program->setUniformMat3("uNormalMatrix", normalMatrix.data(), 1, GL_FALSE);
@@ -2031,10 +2919,14 @@ void ViewportComponent::renderOpenGL() {
         // rather than something ApplyUniforms() deals with (that's skipped
         // entirely for the compiled path, see Material.h).
         program->setUniform("uTime", static_cast<float>(lastFrameTimeSeconds_));
+        program->setUniform("uWave", renderable.wave[0], renderable.wave[1], renderable.wave[2],
+                            static_cast<float>(std::fmod(lastFrameTimeSeconds_, 3600.0)));
 
         // Selection highlight and any runtime Tint were already resolved
         // into renderable.tint at snapshot-build time.
         renderable.material->ApplyUniforms(*program, renderable.tint);
+        if (renderable.opacity < 1.0f)   // an instance fade multiplies the material's own opacity
+            program->setUniform("uOpacity", (renderable.material->IsBlended() ? juce::jlimit(0.0f, 1.0f, renderable.material->opacity) : 1.0f) * renderable.opacity);
 
         // Compiled material graph parameters (Scalar/Vector Parameter
         // nodes) -- renderable.parameter*Overrides (baked from this
@@ -2067,8 +2959,22 @@ void ViewportComponent::renderOpenGL() {
         // a texture (unit 0) for the FIXED path, returning early as a
         // no-op for a compiled material, so this never collides with it.
         int materialTextureUnit = 0;
+        float screenPixels = 0.0f;
+        if (!renderable.material->textureBindings.empty()) {
+            const float* m = instanced && matrices != nullptr ? matrices : model.mat;
+            const auto& b = mesh->bounds();
+            const juce::Vector3D<float> c = (b.minimum + b.maximum) * 0.5f;
+            const juce::Vector3D<float> centre(m[0] * c.x + m[4] * c.y + m[8] * c.z + m[12], m[1] * c.x + m[5] * c.y + m[9] * c.z + m[13],
+                                               m[2] * c.x + m[6] * c.y + m[10] * c.z + m[14]);
+            const float scaleOf = std::max({ juce::Vector3D<float>(m[0], m[1], m[2]).length(), juce::Vector3D<float>(m[4], m[5], m[6]).length(),
+                                             juce::Vector3D<float>(m[8], m[9], m[10]).length() });
+            const float extent = (b.maximum - b.minimum).length() * scaleOf;
+            const float distance = std::max(0.05f, (centre - eyePosition).length() - extent * 0.5f);
+            screenPixels = extent / distance * pixelsPerUnitAtOne;
+        }
         for (const auto& [uniformName, texture] : renderable.material->textureBindings) {
             if (texture == nullptr) continue;
+            texture->RequestScreenSize(screenPixels);
             texture->Bind(static_cast<unsigned int>(materialTextureUnit));
             program->setUniform(uniformName.c_str(), materialTextureUnit);
             ++materialTextureUnit;
@@ -2080,25 +2986,7 @@ void ViewportComponent::renderOpenGL() {
             ++materialTextureUnit;
         }
 
-        program->setUniform("uFogColor", look.fogColor[0], look.fogColor[1], look.fogColor[2]);
-        program->setUniform("uFogDensity", fogDensity);
-        program->setUniform("uEnvironmentAmbient", environmentAmbient);
-        program->setUniform("uSunLight.direction", sunLightSnapshot.direction.x, sunLightSnapshot.direction.y,
-                             sunLightSnapshot.direction.z);
-        program->setUniform("uSunLight.color", sunLightSnapshot.color.x, sunLightSnapshot.color.y,
-                             sunLightSnapshot.color.z);
-        program->setUniform("uSunLight.intensity", sunLightSnapshot.intensity);
-
-        const int pointLightCount = juce::jmin(static_cast<int>(pointLightsSnapshot.size()), kMaxPointLights);
-        for (int lightIndex = 0; lightIndex < pointLightCount; ++lightIndex) {
-            const auto& light = pointLightsSnapshot[static_cast<std::size_t>(lightIndex)];
-            const juce::String prefix = "uPointLights[" + juce::String(lightIndex) + "].";
-            program->setUniform((prefix + "position").toRawUTF8(), light.position.x, light.position.y,
-                                 light.position.z);
-            program->setUniform((prefix + "color").toRawUTF8(), light.color.x, light.color.y, light.color.z);
-            program->setUniform((prefix + "intensity").toRawUTF8(), light.intensity);
-        }
-        program->setUniform("uPointLightCount", pointLightCount);
+        applyLighting(*program);
 
         // AI5/AI7: bone matrix palette was already sampled/blended/skinned
         // this update tick by PublishFrameSnapshot() -- just upload it.
@@ -2109,16 +2997,69 @@ void ViewportComponent::renderOpenGL() {
                                      1, GL_FALSE);
         }
 
-        if (batch.instanced) {
-            mesh->DrawInstanced(batchMatrices[batchIndex].data(), batch.members.size());
+        if (instanced) {
+            mesh->DrawInstanced(matrices, count);
             ++instancedDraws;
-            drawnObjects += static_cast<int>(batch.members.size());
+            drawnObjects += static_cast<int>(count);
         } else {
+            if (renderable.twoSided) glDisable(GL_CULL_FACE);
             mesh->Draw();
+            if (renderable.twoSided) glEnable(GL_CULL_FACE);
             ++drawnObjects;
         }
         ++drawCalls;
+    };
+    const auto drawBatch = [&](std::size_t batchIndex) {
+        const auto& batch = batches[batchIndex];
+        drawRenderable(frameSnapshot->renderables[batch.members.front()], batch.instanced,
+                       batch.instanced ? batchMatrices[batchIndex].data() : nullptr, batch.members.size());
+    };
+
+    // Opaque and masked surfaces first, with depth writes; masked ones cut their holes in the shader.
+    std::vector<std::pair<float, std::size_t>> blended;
+    for (std::size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
+        const auto& renderable = frameSnapshot->renderables[batches[batchIndex].members.front()];
+        if (IsBlendedDraw(renderable)) {
+            const auto* m = renderable.worldTransform.mat;
+            const float dx = m[12] - eyePosition.x, dy = m[13] - eyePosition.y, dz = m[14] - eyePosition.z;
+            blended.emplace_back(dx * dx + dy * dy + dz * dz, batchIndex);
+            continue;
+        }
+        drawBatch(batchIndex);
     }
+    // Mesh particles: lit and shadowed like any instanced object.
+    for (std::size_t i = 0; i < particleMeshes.size(); ++i)
+        drawRenderable(particleMeshRenderables[i], true, particleMeshes[i].matrices.data(), particleMeshes[i].count);
+    // Decals, on the opaque surfaces (they read a copy of the depth so far), before anything blended.
+    if (postActive && !frameSnapshot->decals.empty()) {
+        GLint viewportBox[4] = {};
+        glGetIntegerv(GL_VIEWPORT, viewportBox);
+        const auto sceneDepth = postProcessor_.CopyDepth();
+        decalsDrawn += decalRenderer_.Draw(*shaderComposer_, openGLContext_, frameSnapshot->decals,
+                                           DecalRenderer::DrawContext{ eyeCamera, eyePosition, sceneDepth, viewportBox[2], viewportBox[3], applyLighting });
+    }
+    // Then translucent and additive surfaces, farthest first, tested against the opaque depth but not writing it, so nearer
+    // glass never hides farther glass. A blended object is never instanced (see the batch grouping), so each sorts on its own.
+    if (!blended.empty()) {
+        std::sort(blended.begin(), blended.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        glEnable(GL_BLEND);
+        glDepthMask(GL_FALSE);
+        for (const auto& [distance, batchIndex] : blended) {
+            const auto mode = frameSnapshot->renderables[batches[batchIndex].members.front()].material->blendMode;
+            if (mode == BlendMode::additive) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+            else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            drawBatch(batchIndex);
+        }
+        glDepthMask(GL_TRUE);
+        glDisable(GL_BLEND);
+        translucentDraws_.store(static_cast<int>(blended.size()), std::memory_order_relaxed);
+    } else {
+        translucentDraws_.store(0, std::memory_order_relaxed);
+    }
+    // Particle sprites last: blended over everything, tested against depth.
+    particleSystem_.DrawSprites(*shaderComposer_, openGLContext_,
+                                ParticleSystem::DrawContext{ eyeCamera, eyePosition, postActive,
+                                                             { fogColour[0], fogColour[1], fogColour[2] }, fogDensity, applyMedium });
     drawCalls_.store(drawCalls, std::memory_order_relaxed);
     instancedDraws_.store(instancedDraws, std::memory_order_relaxed);
     drawnObjects_.store(drawnObjects, std::memory_order_relaxed);
@@ -2150,13 +3091,34 @@ void ViewportComponent::renderOpenGL() {
         skyProgram_->setUniform("uSunDirection", look.sunDirection[0], look.sunDirection[1], look.sunDirection[2]);
         skyProgram_->setUniform("uSunColor", look.sunColor[0], look.sunColor[1], look.sunColor[2]);
         skyProgram_->setUniform("uSunIntensity", look.sunIntensity);
+        skyProgram_->setUniform("uHdrOutput", postActive ? 1 : 0);
+        applyMedium(*skyProgram_);
+        skyProgram_->setUniform("uCloudCover", cloudCover_.load(std::memory_order_relaxed));
         glBindVertexArray(skyVertexArray_);
         glDrawArrays(GL_TRIANGLES, 0, 3);
         glBindVertexArray(0);
         glEnable(GL_DEPTH_TEST);
     };
-    drawSky(camera_);
-    drawMeshes(camera_, camera_.Position());
+    renderLaps.Lap("scene preparation (snapshot, lights, particles, decals)", "render");
+    {
+        ShadowRenderer::Settings shadowSettings;
+        {
+            const juce::ScopedLock lock(stateLock_);
+            shadowSettings = shadowSettings_;
+        }
+        shadowFrame = shadowRenderer_.Render(*shaderComposer_, openGLContext_, shadowSettings, parallelView ? shadowFitCamera : camera_, sunLightSnapshot.direction,
+                                             sunLightSnapshot.intensity, frameLights, drawCasters);
+        shadowMicros_.store(static_cast<int>(shadowFrame.milliseconds * 1000.0f), std::memory_order_relaxed);
+        shadowCasterDraws_.store(shadowFrame.casterDraws, std::memory_order_relaxed);
+        spotShadows_.store(shadowFrame.spotCount, std::memory_order_relaxed);
+        sunShadows_.store(shadowFrame.sun ? 1 : 0, std::memory_order_relaxed);
+    }
+    renderLaps.Lap("shadows", "render");
+    if (!parallelView) drawSky(camera_);   // a parallel view has no sky: every pixel would look the same way
+    drawMeshes(camera_, parallelView ? shadingEye : camera_.Position());
+    renderLaps.Lap("sky and meshes (animation, skinning, draws)", "render");
+    endPost(mainTarget);
+    renderLaps.Lap("post-processing", "render");
     // Terrain inspection overlays: collision geometry over the surface, then chunk bounds and the brush cursor as lines.
     if (frameSnapshot != nullptr && frameSnapshot->terrainDebug && terrainDebugProgram_ != nullptr) {
         const auto& debug = *frameSnapshot->terrainDebug;
@@ -2212,15 +3174,12 @@ void ViewportComponent::renderOpenGL() {
                    static_cast<GLsizei>(vrFrame_.rightEye.renderHeight));
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         ConfigureVRCamera(camera_, vrFrame_.rightEye, gameplay ? rigPosition : vrRigPosition_, gameplay ? rigYaw : vrRigYaw_, gameplay ? 0.0f : vrRigPitch_);
-        if (gridProgram_ != nullptr) {
-            gridProgram_->use();
-            gridProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
-            gridProgram_->setUniformMat4("uProjection", camera_.ProjectionMatrix().mat, 1, GL_FALSE);
-            gridProgram_->setUniform("uColor", 0.2f, 0.24f, 0.32f);
-            gridRenderer_.Draw();
-        }
+        const auto rightTarget = static_cast<unsigned int>(vrFrame_.rightEye.renderTarget);
+        beginPost(1, rightTarget, static_cast<int>(vrFrame_.rightEye.renderWidth), static_cast<int>(vrFrame_.rightEye.renderHeight));
+        drawGrid();
         drawSky(camera_);
         drawMeshes(camera_, camera_.Position());
+        endPost(rightTarget);
         drawUi();
         if (!gameplay) drawVREditorCart(camera_);
         drawVRWands(camera_);
@@ -2228,6 +3187,10 @@ void ViewportComponent::renderOpenGL() {
     }
 
     if (measureGpu) { glEndQuery(GL_TIME_ELAPSED); vrGpuPending_=true; }
+    postMicros_.store(postActive ? static_cast<int>(postMilliseconds * 1000.0f) : -1, std::memory_order_relaxed);
+    postAmbientOcclusion_.store(postActive && postProcessor_.LastAmbientOcclusion() ? 1 : 0, std::memory_order_relaxed);
+    postBloomLevels_.store(postActive ? postProcessor_.LastBloomLevels() : 0, std::memory_order_relaxed);
+    decalsDrawn_.store(decalsDrawn, std::memory_order_relaxed);
     if (vrFrameActive && gameplay && settings.mirror!=engine::vr::Mirror::off) {
         const auto& eye=settings.mirror==engine::vr::Mirror::left ? vrFrame_.leftEye : vrFrame_.rightEye;
         const auto width=juce::roundToInt(scale*renderSurfaceHost_.getWidth());
@@ -2269,6 +3232,7 @@ void ViewportComponent::renderOpenGL() {
         submitTime=us(submitStart);
     }
     publish(submitTime,gpuMicros,vrFrameActive);
+    assetCatalog_.Streamer().Update();   // texture streaming: what this frame's draws asked for
     if (openXRProvider_ && state==engine::vr::SessionState::lost) {
         openXRProvider_->shutdown();
         openXRProvider_.reset();
@@ -2342,7 +3306,222 @@ void ViewportComponent::openGLContextClosing() {
     terrainDebugProgram_ = nullptr;
     skyProgram_ = nullptr;
     if (skyVertexArray_ != 0) { glDeleteVertexArrays(1, &skyVertexArray_); skyVertexArray_ = 0; }
+    shadowRenderer_.Release();
+    postProcessor_.Release();
+    particleSystem_.Release();
+    decalRenderer_.Release();
+    particleSnapshot_.reset();
     shaderComposer_.reset();
+}
+
+bool ViewportComponent::EntityBounds(entt::entity entity, juce::Vector3D<float>& centre, float& radius) const
+{
+    juce::Vector3D<float> low, high;
+    if (!EntityBox(entity, low, high)) return false;
+    centre = (low + high) * 0.5f;
+    radius = juce::jmax(0.05f, (high - low).length() * 0.5f);
+    return true;
+}
+
+bool ViewportComponent::EntityBox(entt::entity entity, juce::Vector3D<float>& lowOut, juce::Vector3D<float>& highOut) const
+{
+    const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    const auto& registry = world_.Registry();
+    if (entity == entt::null || !registry.valid(entity)) return false;
+    juce::Vector3D<float> low{ 1.0e30f, 1.0e30f, 1.0e30f }, high{ -1.0e30f, -1.0e30f, -1.0e30f };
+    bool any = false;
+    // The entity and every descendant (folders are transparent; at most 4096 entities, 32 levels deep).
+    std::vector<entt::entity> pending{ entity };
+    std::size_t visited = 0;
+    std::unordered_map<entt::entity, std::vector<entt::entity>> children;
+    for (const auto [child, parent] : registry.view<const scene::Parent>().each())
+        if (parent.value != entt::null) children[parent.value].push_back(child);
+    while (!pending.empty() && visited < 4096) {
+        const auto current = pending.back();
+        pending.pop_back();
+        ++visited;
+        if (const auto found = children.find(current); found != children.end())
+            pending.insert(pending.end(), found->second.begin(), found->second.end());
+        const auto* renderer = registry.try_get<const scene::MeshRenderer>(current);
+        if (renderer == nullptr || renderer->mesh == nullptr) continue;
+        auto world = scene::WorldModelMatrix(registry, current);
+        if (const auto* imported = registry.try_get<const scene::ImportedModelSpace>(current)) world = world * imported->basis;
+        const auto& b = renderer->mesh->bounds();
+        const auto& m = world.mat;
+        for (int corner = 0; corner < 8; ++corner) {
+            const float x = corner & 1 ? b.maximum.x : b.minimum.x, y = corner & 2 ? b.maximum.y : b.minimum.y,
+                        z = corner & 4 ? b.maximum.z : b.minimum.z;
+            const juce::Vector3D<float> p{ m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13],
+                                           m[2] * x + m[6] * y + m[10] * z + m[14] };
+            low = { std::min(low.x, p.x), std::min(low.y, p.y), std::min(low.z, p.z) };
+            high = { std::max(high.x, p.x), std::max(high.y, p.y), std::max(high.z, p.z) };
+            any = true;
+        }
+    }
+    if (!any) {
+        const auto at = scene::MatrixTranslation(scene::WorldModelMatrix(registry, entity));
+        lowOut = at - juce::Vector3D<float>{ 0.29f, 0.29f, 0.29f };
+        highOut = at + juce::Vector3D<float>{ 0.29f, 0.29f, 0.29f };
+        return true;
+    }
+    lowOut = low;
+    highOut = high;
+    return true;
+}
+
+namespace {
+// Inverse of an affine model matrix (column-major, last row 0 0 0 1). False when it is singular.
+bool InverseAffine(const float* m, float* out)
+{
+    const float a = m[0], b = m[4], c = m[8], d = m[1], e = m[5], f = m[9], g = m[2], h = m[6], i = m[10];
+    const float det = a * (e * i - f * h) - b * (d * i - f * g) + c * (d * h - e * g);
+    if (std::abs(det) < 1.0e-12f) return false;
+    const float s = 1.0f / det;
+    const float r[9] = { (e * i - f * h) * s, (c * h - b * i) * s, (b * f - c * e) * s,
+                         (f * g - d * i) * s, (a * i - c * g) * s, (c * d - a * f) * s,
+                         (d * h - e * g) * s, (b * g - a * h) * s, (a * e - b * d) * s };
+    // out as column-major: out[col*4+row] = r[row*3+col]
+    for (int row = 0; row < 3; ++row)
+        for (int col = 0; col < 3; ++col) out[col * 4 + row] = r[row * 3 + col];
+    for (int row = 0; row < 3; ++row)
+        out[12 + row] = -(out[row] * m[12] + out[4 + row] * m[13] + out[8 + row] * m[14]);
+    out[3] = out[7] = out[11] = 0.0f;
+    out[15] = 1.0f;
+    return true;
+}
+}
+
+ViewportComponent::SurfaceHit ViewportComponent::SurfaceUnder(juce::Vector3D<float> origin, juce::Vector3D<float> direction,
+                                                              entt::entity exclude) const
+{
+    SurfaceHit best;
+    constexpr float maxDistance = 20000.0f;
+    best.distance = maxDistance;
+    if (surfaceRaycast) {
+        if (const auto distance = surfaceRaycast(origin, direction, maxDistance); distance && *distance >= 0.0f && *distance < best.distance) {
+            best.hit = true;
+            best.distance = *distance;
+            best.point = origin + direction * *distance;
+            best.normal = { 0.0f, 1.0f, 0.0f };
+        }
+    }
+    const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    const auto& registry = world_.Registry();
+    const auto excluded = [&](entt::entity entity) {
+        for (int depth = 0; entity != entt::null && depth < 32; ++depth) {
+            if (entity == exclude) return true;
+            const auto* parent = registry.try_get<const scene::Parent>(entity);
+            entity = parent != nullptr ? parent->value : entt::null;
+        }
+        return false;
+    };
+    for (const auto [entity, renderer] : registry.view<const scene::MeshRenderer>().each()) {
+        if (renderer.mesh == nullptr || excluded(entity)) continue;
+        if (const auto* flags = registry.try_get<const scene::SceneFlags>(entity);
+            flags != nullptr && (!flags->visible || (flags->editorOnly && isPlaying_))) continue;
+        auto world = scene::WorldModelMatrix(registry, entity);
+        if (const auto* imported = registry.try_get<const scene::ImportedModelSpace>(entity)) world = world * imported->basis;
+        float inverse[16];
+        if (!InverseAffine(world.mat, inverse)) continue;
+        // The ray in the mesh's own space (not normalised, so t stays in world metres along `direction`).
+        const auto toLocalPoint = [&](juce::Vector3D<float> p) {
+            return juce::Vector3D<float>{ inverse[0] * p.x + inverse[4] * p.y + inverse[8] * p.z + inverse[12],
+                                          inverse[1] * p.x + inverse[5] * p.y + inverse[9] * p.z + inverse[13],
+                                          inverse[2] * p.x + inverse[6] * p.y + inverse[10] * p.z + inverse[14] };
+        };
+        const auto o = toLocalPoint(origin);
+        const auto d = toLocalPoint(origin + direction) - o;
+        const auto& b = renderer.mesh->bounds();
+        float tNear = 0.0f, tFar = best.distance;
+        int axis = -1;
+        float sign = 1.0f;
+        bool miss = false;
+        const float os[3] = { o.x, o.y, o.z }, ds[3] = { d.x, d.y, d.z };
+        const float lo[3] = { b.minimum.x, b.minimum.y, b.minimum.z }, hi[3] = { b.maximum.x, b.maximum.y, b.maximum.z };
+        for (int k = 0; k < 3 && !miss; ++k) {
+            if (std::abs(ds[k]) < 1.0e-9f) {
+                if (os[k] < lo[k] || os[k] > hi[k]) miss = true;
+                continue;
+            }
+            float t0 = (lo[k] - os[k]) / ds[k], t1 = (hi[k] - os[k]) / ds[k];
+            float faceSign = -1.0f;
+            if (t0 > t1) { std::swap(t0, t1); faceSign = 1.0f; }
+            if (t0 > tNear) { tNear = t0; axis = k; sign = faceSign; }
+            tFar = std::min(tFar, t1);
+            if (tNear > tFar) miss = true;
+        }
+        if (miss || axis < 0 || tNear >= best.distance) continue;
+        // The face normal back in world space: the inverse-transpose of the model matrix.
+        const float ln[3] = { axis == 0 ? sign : 0.0f, axis == 1 ? sign : 0.0f, axis == 2 ? sign : 0.0f };
+        juce::Vector3D<float> normal{ inverse[0] * ln[0] + inverse[1] * ln[1] + inverse[2] * ln[2],
+                                      inverse[4] * ln[0] + inverse[5] * ln[1] + inverse[6] * ln[2],
+                                      inverse[8] * ln[0] + inverse[9] * ln[1] + inverse[10] * ln[2] };
+        if (normal.length() < 1.0e-6f) continue;
+        best.hit = true;
+        best.distance = tNear;
+        best.point = origin + direction * tNear;
+        best.normal = normal.normalised();
+        best.entity = entity;
+    }
+    return best;
+}
+
+bool ViewportComponent::ProjectToView(juce::Vector3D<float> world, juce::Point<float>& screen) const
+{
+    if (getWidth() <= 0 || getHeight() <= 0) return false;
+    EditorView view;
+    juce::Vector3D<float> eye, forward;
+    {
+        const juce::ScopedLock lock(stateLock_);
+        view = lastDrawnView_;
+        eye = lastCameraPosition_;
+        forward = lastCameraForward_.normalised();
+    }
+    const float aspect = static_cast<float>(getWidth()) / static_cast<float>(getHeight());
+    const auto upHint = view.orthographic() ? view.up : juce::Vector3D<float>{ 0.0f, 1.0f, 0.0f };
+    const auto right = (forward ^ upHint).normalised();
+    const auto up = (right ^ forward).normalised();
+    const auto relative = world - (view.orthographic() ? view.position : eye);
+    float x = 0.0f, y = 0.0f;
+    if (view.orthographic()) {
+        x = (relative * right) / (aspect * view.halfHeight);
+        y = (relative * up) / view.halfHeight;
+    } else {
+        const float depth = relative * forward;
+        if (depth <= 0.01f) return false;
+        const float tangent = std::tan(juce::MathConstants<float>::pi / 8.0f);
+        x = (relative * right) / (depth * tangent * aspect);
+        y = (relative * up) / (depth * tangent);
+    }
+    screen = { (x + 1.0f) * 0.5f * static_cast<float>(getWidth()), (1.0f - y) * 0.5f * static_cast<float>(getHeight()) };
+    return true;
+}
+
+juce::var ViewportComponent::DescribeLastSurfaceSnap() const
+{
+    auto* object = new juce::DynamicObject();
+    object->setProperty("snaps", surfaceSnaps_);
+    if (lastSurfaceSnap_.hit) {
+        const auto& h = lastSurfaceSnap_;
+        object->setProperty("point", juce::Array<juce::var>{ h.point.x, h.point.y, h.point.z });
+        object->setProperty("normal", juce::Array<juce::var>{ h.normal.x, h.normal.y, h.normal.z });
+        object->setProperty("onTerrain", h.entity == entt::null);
+        if (h.entity != entt::null) {
+            const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            if (const auto* name = world_.Registry().try_get<const scene::Name>(h.entity)) object->setProperty("surfaceEntity", name->value);
+        }
+    }
+    return juce::var(object);
+}
+
+bool ViewportComponent::FrameEntity(entt::entity entity)
+{
+    if (entity == entt::null) entity = interactions_.selected();
+    juce::Vector3D<float> centre;
+    float radius = 0.0f;
+    if (!EntityBounds(entity, centre, radius)) return false;
+    freeCamera_.FocusOn(centre, radius);
+    return true;
 }
 
 void ViewportComponent::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel) {
@@ -2350,3 +3529,31 @@ void ViewportComponent::mouseWheelMove(const juce::MouseEvent&, const juce::Mous
 }
 
 } // namespace ce
+
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <psapi.h>
+#endif
+
+ce::ProcessMemory ce::ReadProcessMemory()
+{
+    ProcessMemory result;
+#if JUCE_WINDOWS
+    PROCESS_MEMORY_COUNTERS_EX counters{};
+    if (K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&counters), sizeof(counters))) {
+        result.workingSetBytes = counters.WorkingSetSize;
+        result.peakWorkingSetBytes = counters.PeakWorkingSetSize;
+        result.privateBytes = counters.PrivateUsage;
+    }
+#endif
+    return result;
+}
+
+juce::var ce::ViewportComponent::DescribeAnimation() const
+{
+    const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+    return ce::animation::Describe(world_.Registry());
+}

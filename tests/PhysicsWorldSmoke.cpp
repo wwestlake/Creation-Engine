@@ -1,3 +1,5 @@
+#include "Water/Water.h"
+#include <vector>
 #include "Physics/PhysicsWorld.h"
 #include "Physics/PhysicsComponents.h"
 #include "Scene/GeneratedGeometry.h"
@@ -116,6 +118,63 @@ int main() {
     if (!physics.ReplaceGeneratedCollision(world, id, nullptr)
         || world.Registry().any_of<ce::scene::GeneratedCollider, ce::physics::RigidBodyComponent>(generated))
         Fail("generated shape removal left a body or geometry descriptor");
+
+    // Water (docs/WATER.md): a still lake 2 m deep over the ground; a wooden box floats at the surface, a stone box sinks to the
+    // floor, and with the water gone the wooden one falls too. Then the volume ledger's conservation rules.
+    {
+        ce::engine::World pond;
+        ce::physics::PhysicsWorld water;
+        water.AttachToWorld(pond);
+        bool lake = true;
+        water.SetWaterSource([&lake](const entt::registry&) {
+            std::vector<ce::water::Body> bodies;
+            if (!lake) return bodies;
+            ce::water::Body body;
+            body.halfX = body.halfZ = 10.0f;
+            body.bottom = 0.0f;
+            body.top = 3.0f;
+            body.volume = 800.0f;   // 20 x 20 floor, 2 m deep
+            body.level = ce::water::LakeLevel(body.bottom, body.top, body.halfX, body.halfZ, body.volume);
+            bodies.push_back(body);
+            return bodies;
+        });
+        const auto floor = pond.Registry().create();
+        pond.Registry().emplace<ce::engine::Transform>(floor).position = { 0.0f, -1.0f, 0.0f };
+        pond.Registry().emplace<ce::physics::RigidBodyComponent>(floor).motionType = ce::physics::MotionType::Static;
+        auto& floorShape = pond.Registry().emplace<ce::physics::ColliderComponent>(floor);
+        floorShape.halfExtentX = floorShape.halfExtentZ = 50.0f;
+        floorShape.halfExtentY = 1.0f;
+        const auto box = [&](float x, const char* material) {
+            const auto e = pond.Registry().create();
+            pond.Registry().emplace<ce::engine::Transform>(e).position = { x, 4.0f, 0.0f };
+            auto& rigid = pond.Registry().emplace<ce::physics::RigidBodyComponent>(e);
+            rigid.motionType = ce::physics::MotionType::Dynamic;
+            rigid.mass = 4.0f;
+            auto& shape = pond.Registry().emplace<ce::physics::ColliderComponent>(e);
+            shape.halfExtentX = shape.halfExtentY = shape.halfExtentZ = 0.2f;
+            shape.material = material;
+            return e;
+        };
+        const auto wood = box(-1.0f, "wood"), stone = box(1.0f, "stone");
+        for (int frame = 0; frame < 300; ++frame) water.Advance(pond, 1.0f / 30.0f);
+        water.InterpolateTransforms(pond, 1.0f);
+        const float woodY = pond.Registry().get<ce::engine::Transform>(wood).position.y;
+        const float stoneY = pond.Registry().get<ce::engine::Transform>(stone).position.y;
+        std::printf("water: level 2, wood at y=%.3f, stone at y=%.3f, %d bodies in water\n", woodY, stoneY, water.WaterBodiesLastStep());
+        if (!(woodY > 1.7f && woodY < 2.3f)) Fail("the wooden box does not float at the surface");
+        if (!(stoneY < 0.4f)) Fail("the stone box does not sink to the floor");
+        lake = false;
+        for (int frame = 0; frame < 120; ++frame) water.Advance(pond, 1.0f / 30.0f);
+        water.InterpolateTransforms(pond, 1.0f);
+        if (!(pond.Registry().get<ce::engine::Transform>(wood).position.y < 0.4f)) Fail("with the water gone the wooden box should fall");
+        ce::water::Ledger ledger;
+        ledger.Set("a", 100.0);
+        ledger.Set("b", 0.0);
+        if (!ledger.Apply({ "a", "b", 40.0, 1 }) || ledger.Total() != 100.0 || ledger.Volume("b") != 40.0) Fail("ledger exchange");
+        if (ledger.Apply({ "b", "a", 50.0, 2 }) || ledger.Volume("b") != 40.0) Fail("ledger must refuse an overdraw");
+        if (!ledger.Apply({ "", "a", 10.0, 3 }) || ledger.External() != 10.0 || ledger.Total() != 110.0) Fail("ledger rain");
+        if (ce::water::LakeLevel(0.0f, 1.0f, 1.0f, 1.0f, 8.0f) != 1.0f) Fail("a lake never rises above its rim");
+    }
 
     std::printf("PhysicsWorldSmoke passed: sphere fell, collided (event fired), and settled at y=%.4f.\n",
                 transform.position.y);

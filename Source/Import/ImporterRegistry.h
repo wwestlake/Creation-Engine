@@ -17,6 +17,8 @@ public:
 
     // Returns nullptr if no registered importer claims file's extension.
     AssetImporter* FindFor(const juce::File& file) const;
+    // By extension alone ("glb" or ".glb"), for a file that is not on disk (a project VFS entry).
+    AssetImporter* FindForExtension(const juce::String& extension) const;
 
     const std::vector<std::unique_ptr<AssetImporter>>& Importers() const { return importers_; }
 

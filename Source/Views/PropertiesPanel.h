@@ -60,6 +60,10 @@ public:
     void resized() override;
     void paint(juce::Graphics& g) override;
 
+    // Removes an entity and its descendants, telling onEntityDestroying about each first. The Delete button and the Developer
+    // API's scene.entity.remove both come here.
+    void DeleteEntity(entt::entity entity);
+
 private:
     class ContentHost;
 

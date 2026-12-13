@@ -1,0 +1,60 @@
+// Engine feature check (Step 7, animation), client side: the state machine of Demo_Robot, written in FRust as the engine's
+// animation model asks (docs/ANIMATION_MODEL.md, docs/ANIMATION_RIG.md). A 16 second cycle:
+//   0..10 s  Locomotion: the blend tree's speed parameter rises from idle through walk to run; from 6 s the upper body plays
+//            Idle over the running legs (masked layer); for the first 3 s the left hand reaches for a point FRust moves.
+//   10..12 s Jump: entered once, played to its end; the "complete" animation event returns the robot to Idle.
+//   12..16 s Crouch.
+// Always: the head and neck look at the player; footstep events play a sound at the robot; a ray at head height is tested
+// against the robot's hit boxes.
+extern fn engine_entity_find_by_name(name: String) -> i64;
+extern fn engine_anim_layer_weight(entity: i64, layer: String, weight: f64, seconds: f64) -> bool;
+extern fn engine_anim_layer_param(entity: i64, layer: String, value: f64) -> bool;
+extern fn engine_anim_ik_weight(entity: i64, ik: String, weight: f64, seconds: f64) -> bool;
+extern fn engine_anim_ik_target(entity: i64, ik: String, x: f64, y: f64, z: f64) -> bool;
+extern fn engine_anim_event_take(entity: i64, name: String) -> i64;
+extern fn engine_anim_play(entity: i64, clip: String, blend: f64, looping: bool) -> bool;
+extern fn engine_anim_hit_ray(ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, max: f64) -> String;
+extern fn engine_client_player_position(axis: i64) -> f64;
+extern fn engine_client_audio_play(clip: String, x: f64, y: f64, z: f64) -> i64;
+extern fn engine_client_env_set(key: String, value: f64) -> bool;
+
+fn clamp4(v: f64) -> f64 = { if (v > 4.0) { 4.0 } else { v } }
+fn on(flag: bool) -> f64 = { if (flag) { 1.0 } else { 0.0 } }
+
+pub fn on_client_frame(tick: i64) -> i64 = {
+    engine_client_env_set("enabled", 1.0);
+    engine_client_env_set("time_of_day", 11.0);
+    let robot = engine_entity_find_by_name("Demo_Robot");
+    if (robot < 0) { 0 } else {
+        let s = ((tick % 480) as f64) / 30.0;
+        let steps = engine_anim_event_take(robot, "footstep");
+        if (steps > 0) { engine_client_audio_play("asset:528a7c6d51f44fc5bfcacbfc4880dbfe", -8.0, 0.1, -10.0); 0 } else { 0 };
+        let landed = engine_anim_event_take(robot, "complete");
+        if (landed > 0) { engine_anim_play(robot, "Idle", 0.3, true); 0 } else { 0 };
+        if (s < 10.0) {
+            engine_anim_play(robot, "Idle", 0.3, true);
+            engine_anim_layer_weight(robot, "Locomotion", 1.0, 0.4);
+            engine_anim_layer_param(robot, "Locomotion", clamp4(s * 0.45));
+            engine_anim_layer_weight(robot, "UpperBody", on(s > 6.0), 0.5);
+            engine_anim_ik_weight(robot, "ReachL", on(s < 3.0), 0.4);
+            let u = ((tick % 120) as f64) / 120.0;
+            engine_anim_ik_target(robot, "ReachL", -8.0 - 0.35 + 0.3 * (u - 0.5), 1.15 + 0.2 * (1.0 - 4.0 * (u - 0.5) * (u - 0.5)), -10.0 + 0.45);
+            1
+        } else {
+            if (s < 12.0) {
+                if (s < 10.15) { engine_anim_play(robot, "Jump", 0.15, false); 0 } else { 0 };
+                engine_anim_layer_weight(robot, "Locomotion", 0.0, 0.15);
+                engine_anim_layer_weight(robot, "UpperBody", 0.0, 0.15);
+                engine_anim_ik_weight(robot, "ReachL", 0.0, 0.2);
+                2
+            } else {
+                engine_anim_play(robot, "Crouch", 0.4, true);
+                engine_anim_layer_weight(robot, "Locomotion", 0.0, 0.3);
+                3
+            }
+        };
+        engine_anim_ik_target(robot, "Look", engine_client_player_position(0), engine_client_player_position(1) + 1.6, engine_client_player_position(2));
+        engine_anim_hit_ray(-8.0, 1.8, -10.0 + 3.0, 0.0, 0.0, -1.0, 6.0);
+        1
+    }
+}

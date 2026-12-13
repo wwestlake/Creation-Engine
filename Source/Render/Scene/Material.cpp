@@ -41,6 +41,9 @@ void Material::ApplyUniforms(juce::OpenGLShaderProgram& program, juce::Vector3D<
     // albedo/metallic/roughness internally -- nothing to set here for
     // that path (its own parameter/texture uniforms, once graphs use
     // them, are a Stage 2 concern -- see docs/MATERIAL_SYSTEM_PLAN.md).
+    // Transparency applies to both paths: the host shaders compute alpha themselves.
+    program.setUniform("uOpacity", blendMode == BlendMode::opaque || blendMode == BlendMode::masked ? 1.0f : juce::jlimit(0.0f, 1.0f, opacity));
+    program.setUniform("uAlphaCutoff", blendMode == BlendMode::masked ? juce::jlimit(0.0f, 1.0f, alphaCutoff) : -1.0f);
     if (compiledMaterialSource.isNotEmpty()) {
         return;
     }

@@ -1,5 +1,8 @@
 #include "Frust/EngineFrustHost.h"
+#include "Animation/AnimationRig.h"
+#include "Scene/ParticleControl.h"
 #include "Frust/HostBuffers.h"
+#include "Frust/SteamBridge.h"
 #include "engine/deterministic_math.h"
 #include "engine/terrain_lod.h"
 #include "Render/Scene/Vertex.h"
@@ -7,6 +10,12 @@
 
 #include <algorithm>
 #include <array>
+#include <deque>
+#include <thread>
+#include <cstdio>
+#include <mutex>
+#include <string_view>
+#include <type_traits>
 
 #include "node_system/core_control_flow.h"
 
@@ -37,16 +46,26 @@ public:
     ~CallbackScope() {
         if (isDraftOwner && host.spatial_.finish) host.spatial_.finish(false);
         current = previous;
+        // Data handles and uncommitted transactions never outlive the outermost script callback.
+        if (previous == nullptr && host.data_) host.data_->EndScope();
     }
     CallbackScope(const CallbackScope&) = delete;
     CallbackScope& operator=(const CallbackScope&) = delete;
 
     EngineFrustHost& host;
     const std::int64_t entity;
-    std::string variableValue, animationClip, gameId, sceneId;
+    std::string variableValue, animationClip, gameId, sceneId, animationText;
     std::array<std::string, 5> gameplayText;
-    std::string address, membership, newEntity, instance, playerText, definitionText;
+    std::string address, membership, newEntity, instance, playerText, definitionText, dataText, sessionText;
+    std::deque<std::string> keyedIds; // every keyed id returned in this callback stays valid until it returns
+    std::vector<engine::Vec3> navigationPath; // the last engine_nav_find_path / engine_nav_nearest result
+    bool navigationComplete = false;
+    float navigationLength = 0.0f;
     bool isDraftOwner = false;
+    std::string module; // the plugin key of the code this callback runs (empty: inherited from the enclosing callback)
+    [[nodiscard]] const std::string& Module() const { return module.empty() && previous != nullptr ? previous->Module() : module; }
+    const char* hook = nullptr; // the hook this callback runs (null: inherited)
+    [[nodiscard]] const char* Hook() const { return hook == nullptr && previous != nullptr ? previous->Hook() : hook; }
     static thread_local CallbackScope* current;
 
 private:
@@ -54,6 +73,106 @@ private:
 };
 
 thread_local EngineFrustHost::CallbackScope* EngineFrustHost::CallbackScope::current = nullptr;
+namespace
+{
+// The background job this worker thread is running (engine_job_input / engine_job_output_*); null elsewhere.
+thread_local struct RunningJob { std::int64_t id; const std::vector<double>* input; std::vector<float>* floats; std::vector<std::int64_t>* ints; }* runningJob = nullptr;
+} // namespace
+
+namespace
+{
+// Graph trace: a host function wrapped so each call is recorded (RecordHostEffect) before it runs.
+std::string TraceArgument(const char* text) { std::string s = text != nullptr ? text : ""; return s.size() > 48 ? s.substr(0, 48) + "..." : "\"" + s + "\""; }
+std::string TraceArgument(bool value) { return value ? "true" : "false"; }
+template <typename T> std::string TraceArgument(T value)
+{
+    if constexpr (std::is_floating_point_v<T>) { char text[32]; std::snprintf(text, sizeof text, "%.3g", static_cast<double>(value)); return text; }
+    else if constexpr (std::is_integral_v<T>) return std::to_string(value);
+    else return "?";
+}
+template <typename... A> std::string TraceArguments(A... arguments)
+{
+    std::string text;
+    int index = 0;
+    ((text += (index++ == 0 ? "" : ", ") + TraceArgument(arguments)), ...);
+    return text;
+}
+template <auto Fn, typename = decltype(Fn)> struct Traced;
+template <auto Fn, typename R, typename... A> struct Traced<Fn, R (*)(A...)> {
+    static inline const char* name = "";
+    static R Call(A... arguments) { EngineFrustHost::RecordHostEffect(name, TraceArguments(arguments...)); return Fn(arguments...); }
+    static void* Register(const char* functionName) { name = functionName; return reinterpret_cast<void*>(&Call); }
+};
+template <auto Fn, typename R, typename... A> struct Traced<Fn, R (*)(A...) noexcept> {
+    static inline const char* name = "";
+    static R Call(A... arguments) { EngineFrustHost::RecordHostEffect(name, TraceArguments(arguments...)); return Fn(arguments...); }
+    static void* Register(const char* functionName) { name = functionName; return reinterpret_cast<void*>(&Call); }
+};
+// "pod:Door#3" -> "pod Door", "game-plugin:rules" -> "plugin rules" (the logical module a runtime key belongs to).
+std::string LogicalModule(const std::string& key)
+{
+    auto logical = key.substr(0, key.find('#'));
+    if (logical.rfind("game-plugin:", 0) == 0) return "plugin " + logical.substr(12);
+    if (logical.rfind("object-behavior:", 0) == 0) return "pod " + logical.substr(16);
+    if (const auto colon = logical.find(':'); colon != std::string::npos) return logical.substr(0, colon) + " " + logical.substr(colon + 1);
+    return logical.empty() ? std::string("default") : logical;
+}
+}
+
+void EngineFrustHost::RecordHostEffect(const char* function, std::string detail)
+{
+    auto* scope = CallbackScope::current;
+    if (scope == nullptr) return;
+    auto& host = scope->host;
+    TracedEffect effect;
+    effect.tick = static_cast<std::int64_t>(host.world.CurrentTick());
+    effect.entity = scope->entity;
+    const auto& key = scope->Module();
+    effect.module = LogicalModule(key);
+    effect.hook = scope->Hook() != nullptr ? scope->Hook() : "";
+    effect.function = function;
+    effect.detail = std::move(detail);
+    effect.sequence = host.effectSequence_.fetch_add(1, std::memory_order_relaxed) + 1;
+    std::lock_guard lock(host.traceMutex_);
+    // A behaviour Pod's node for this call: its key is "object-behavior:<pod id>" (possibly patched, "#n").
+    static constexpr std::string_view behaviorPrefix = "object-behavior:";
+    if (key.rfind(behaviorPrefix, 0) == 0) {
+        const auto end = key.find('#');
+        const auto pod = key.substr(behaviorPrefix.size(), end == std::string::npos ? std::string::npos : end - behaviorPrefix.size());
+        if (const auto found = host.moduleNodes_.find(pod); found != host.moduleNodes_.end())
+            if (const auto nodes = found->second.find(function); nodes != found->second.end()) effect.nodes = nodes->second;
+    }
+    host.traced_.push_back(std::move(effect));
+    while (host.traced_.size() > kTracedEffects) host.traced_.pop_front();
+}
+
+void EngineFrustHost::setModuleNodes(const std::string& podId, std::map<std::string, std::vector<std::pair<std::int64_t, std::string>>> nodes)
+{
+    std::lock_guard lock(traceMutex_);
+    if (nodes.empty()) moduleNodes_.erase(podId);
+    else moduleNodes_[podId] = std::move(nodes);
+}
+
+std::vector<EngineFrustHost::TracedEffect> EngineFrustHost::recentEffects(std::size_t limit, const std::string& function, std::int64_t entity) const
+{
+    std::vector<TracedEffect> result;
+    std::lock_guard lock(traceMutex_);
+    for (auto it = traced_.rbegin(); it != traced_.rend() && result.size() < limit; ++it) {
+        if (!function.empty() && it->function.find(function) == std::string::npos) continue;
+        if (entity >= 0 && it->entity != entity) continue;
+        result.push_back(*it);
+    }
+    return result;
+}
+
+int EngineFrustHost::profileSection(const std::string& key)
+{
+    if (profiler_ == nullptr) return -1;
+    if (const auto found = profileSections_.find(key); found != profileSections_.end()) return found->second;
+    const int section = profiler_->Section("FRust " + LogicalModule(key), "scripts");
+    if (profileSections_.size() < 4096) profileSections_.emplace(key, section);
+    return section;
+}
 
 EngineFrustHost* EngineFrustHost::callbackHost() noexcept
 {
@@ -68,16 +187,20 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_request_name", reinterpret_cast<void*>(&EngineFrustHost::gameplayRequest));
     runtime.registerHostFunction("engine_gameplay_target_id", reinterpret_cast<void*>(&EngineFrustHost::gameplayTarget));
     runtime.registerHostFunction("engine_gameplay_read_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayRead));
-    runtime.registerHostFunction("engine_gameplay_write_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayWrite));
-    runtime.registerHostFunction("engine_gameplay_publish_int", reinterpret_cast<void*>(&EngineFrustHost::gameplayPublish));
-    runtime.registerHostFunction("engine_gameplay_submit", reinterpret_cast<void*>(&EngineFrustHost::gameplaySubmit));
-    runtime.registerHostFunction("engine_gameplay_write_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedWriteFloats));
-    runtime.registerHostFunction("engine_gameplay_write_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedWriteInts));
-    runtime.registerHostFunction("engine_gameplay_publish_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedPublishFloats));
+    runtime.registerHostFunction("engine_gameplay_write_int", Traced<&EngineFrustHost::gameplayWrite>::Register("engine_gameplay_write_int"));
+    runtime.registerHostFunction("engine_gameplay_publish_int", Traced<&EngineFrustHost::gameplayPublish>::Register("engine_gameplay_publish_int"));
+    runtime.registerHostFunction("engine_gameplay_submit", Traced<&EngineFrustHost::gameplaySubmit>::Register("engine_gameplay_submit"));
+    runtime.registerHostFunction("engine_gameplay_write_floats", Traced<&EngineFrustHost::keyedWriteFloats>::Register("engine_gameplay_write_floats"));
+    runtime.registerHostFunction("engine_gameplay_write_ints", Traced<&EngineFrustHost::keyedWriteInts>::Register("engine_gameplay_write_ints"));
+    runtime.registerHostFunction("engine_gameplay_publish_floats", Traced<&EngineFrustHost::keyedPublishFloats>::Register("engine_gameplay_publish_floats"));
     runtime.registerHostFunction("engine_gameplay_read_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedReadFloats));
     runtime.registerHostFunction("engine_gameplay_read_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedReadInts));
     runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
-    runtime.registerHostFunction("engine_gameplay_erase", reinterpret_cast<void*>(&EngineFrustHost::keyedErase));
+    runtime.registerHostFunction("engine_gameplay_erase", Traced<&EngineFrustHost::keyedErase>::Register("engine_gameplay_erase"));
+    registerDataFunctions();
+    registerSteamFunctions();
+    registerEventFunctions();
+    registerNavigationFunctions();
     {
         std::size_t count = 0;
         const auto* functions = engine::dm::HostFunctions(count);
@@ -92,11 +215,30 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_arg_length", reinterpret_cast<void*>(&EngineFrustHost::argumentLength));
     runtime.registerHostFunction("engine_gameplay_arg_read_floats", reinterpret_cast<void*>(&EngineFrustHost::argumentReadFloats));
     runtime.registerHostFunction("engine_gameplay_arg_read_ints", reinterpret_cast<void*>(&EngineFrustHost::argumentReadInts));
+    runtime.registerHostFunction("engine_session_parameters", reinterpret_cast<void*>(&EngineFrustHost::sessionParametersText));
+    runtime.registerHostFunction("engine_session_parameter", reinterpret_cast<void*>(&EngineFrustHost::sessionParameter));
+    runtime.registerHostFunction("engine_session_has_parameter", reinterpret_cast<void*>(&EngineFrustHost::sessionHasParameter));
     runtime.registerHostFunction("engine_spatial_address", reinterpret_cast<void*>(&EngineFrustHost::regionAt));
     runtime.registerHostFunction("engine_spatial_entity_region", reinterpret_cast<void*>(&EngineFrustHost::entityRegion));
-    runtime.registerHostFunction("engine_runtime_entity_create", reinterpret_cast<void*>(&EngineFrustHost::createRuntimeEntity));
-    runtime.registerHostFunction("engine_runtime_entity_destroy", reinterpret_cast<void*>(&EngineFrustHost::destroyRuntimeEntity));
-    runtime.registerHostFunction("engine_runtime_entity_move", reinterpret_cast<void*>(&EngineFrustHost::moveRuntimeEntity));
+    runtime.registerHostFunction("engine_runtime_entity_create", Traced<&EngineFrustHost::createRuntimeEntity>::Register("engine_runtime_entity_create"));
+    runtime.registerHostFunction("engine_runtime_entity_create_keyed", Traced<&EngineFrustHost::createKeyedRuntimeEntity>::Register("engine_runtime_entity_create_keyed"));
+    runtime.registerHostFunction("engine_runtime_keyed_id", reinterpret_cast<void*>(&EngineFrustHost::runtimeKeyedId));
+    runtime.registerHostFunction("engine_runtime_entity_destroy", Traced<&EngineFrustHost::destroyRuntimeEntity>::Register("engine_runtime_entity_destroy"));
+    runtime.registerHostFunction("engine_runtime_entity_set_reconstructible", reinterpret_cast<void*>(&EngineFrustHost::setRuntimeReconstructible));
+    runtime.registerHostFunction("engine_runtime_entity_key", reinterpret_cast<void*>(&EngineFrustHost::runtimeEntityKey));
+    runtime.registerHostFunction("engine_job_submit", Traced<&EngineFrustHost::jobSubmit>::Register("engine_job_submit"));
+    runtime.registerHostFunction("engine_job_id", reinterpret_cast<void*>(&EngineFrustHost::jobId));
+    runtime.registerHostFunction("engine_job_input_count", reinterpret_cast<void*>(&EngineFrustHost::jobInputCount));
+    runtime.registerHostFunction("engine_job_input", reinterpret_cast<void*>(&EngineFrustHost::jobInput));
+    runtime.registerHostFunction("engine_job_output_floats", reinterpret_cast<void*>(&EngineFrustHost::jobOutputFloats));
+    runtime.registerHostFunction("engine_job_output_ints", reinterpret_cast<void*>(&EngineFrustHost::jobOutputInts));
+    runtime.registerHostFunction("engine_job_done_id", reinterpret_cast<void*>(&EngineFrustHost::jobDoneId));
+    runtime.registerHostFunction("engine_job_done_tag", reinterpret_cast<void*>(&EngineFrustHost::jobDoneTag));
+    runtime.registerHostFunction("engine_job_done_status", reinterpret_cast<void*>(&EngineFrustHost::jobDoneStatus));
+    runtime.registerHostFunction("engine_job_read_floats", reinterpret_cast<void*>(&EngineFrustHost::jobReadFloats));
+    runtime.registerHostFunction("engine_job_read_ints", reinterpret_cast<void*>(&EngineFrustHost::jobReadInts));
+    runtime.registerHostFunction("engine_job_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::jobFieldMesh));
+    runtime.registerHostFunction("engine_runtime_entity_move", Traced<&EngineFrustHost::moveRuntimeEntity>::Register("engine_runtime_entity_move"));
     runtime.registerHostFunction("engine_runtime_entity_position", reinterpret_cast<void*>(&EngineFrustHost::entityPosition));
     runtime.registerHostFunction("engine_body_define", reinterpret_cast<void*>(&EngineFrustHost::defineBody));
     runtime.registerHostFunction("engine_body_at", reinterpret_cast<void*>(&EngineFrustHost::bodyAt));
@@ -107,24 +249,34 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_geometry_remove", reinterpret_cast<void*>(&EngineFrustHost::geometryRemove));
     runtime.registerHostFunction("engine_geometry_submit", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmit));
     runtime.registerHostFunction("engine_geometry_submit_blended", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmitBlended));
+    runtime.registerHostFunction("engine_geometry_submit_colored", reinterpret_cast<void*>(&EngineFrustHost::geometrySubmitColored));
     runtime.registerHostFunction("engine_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::fieldMesh));
-    runtime.registerHostFunction("engine_terrain_edit", reinterpret_cast<void*>(&EngineFrustHost::terrainEdit));
+    runtime.registerHostFunction("engine_terrain_edit", Traced<&EngineFrustHost::terrainEdit>::Register("engine_terrain_edit"));
     runtime.registerHostFunction("engine_terrain_raycast", reinterpret_cast<void*>(&EngineFrustHost::terrainRaycast));
     runtime.registerHostFunction("engine_terrain_height", reinterpret_cast<void*>(&EngineFrustHost::terrainHeight));
     runtime.registerHostFunction("engine_terrain_load", reinterpret_cast<void*>(&EngineFrustHost::terrainLoad));
     runtime.registerHostFunction("engine_lod_level", reinterpret_cast<void*>(&EngineFrustHost::lodLevel));
-    runtime.registerHostFunction("engine_lod_skirt_faces", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtFaces));
-    runtime.registerHostFunction("engine_lod_skirt_depth", reinterpret_cast<void*>(&EngineFrustHost::lodSkirtDepth));
+    runtime.registerHostFunction("engine_lod_seams", reinterpret_cast<void*>(&EngineFrustHost::lodSeams));
     runtime.registerHostFunction("engine_current_tick", reinterpret_cast<void*>(&EngineFrustHost::currentTick));
     runtime.registerHostFunction("engine_runtime_is_server", reinterpret_cast<void*>(&EngineFrustHost::runtimeIsServer));
     runtime.registerHostFunction("engine_first_transform_entity", reinterpret_cast<void*>(&EngineFrustHost::firstTransformEntity));
     runtime.registerHostFunction("engine_current_object_entity", reinterpret_cast<void*>(&EngineFrustHost::currentObjectEntity));
     runtime.registerHostFunction("engine_entity_find_by_name", reinterpret_cast<void*>(&EngineFrustHost::entityFindByName));
     runtime.registerHostFunction("engine_entity_find_by_instance_id", reinterpret_cast<void*>(&EngineFrustHost::entityFindByInstanceId));
-    runtime.registerHostFunction("engine_set_position_x", reinterpret_cast<void*>(&EngineFrustHost::setPositionX));
-    runtime.registerHostFunction("engine_set_material_color_parameter", reinterpret_cast<void*>(&EngineFrustHost::setMaterialColorParameter));
-    runtime.registerHostFunction("engine_set_material_scalar_parameter", reinterpret_cast<void*>(&EngineFrustHost::setMaterialScalarParameter));
-    runtime.registerHostFunction("engine_request_scene_transition", reinterpret_cast<void*>(&EngineFrustHost::requestSceneTransition));
+    runtime.registerHostFunction("engine_set_position_x", Traced<&EngineFrustHost::setPositionX>::Register("engine_set_position_x"));
+    runtime.registerHostFunction("engine_set_material_color_parameter", Traced<&EngineFrustHost::setMaterialColorParameter>::Register("engine_set_material_color_parameter"));
+    runtime.registerHostFunction("engine_set_material_scalar_parameter", Traced<&EngineFrustHost::setMaterialScalarParameter>::Register("engine_set_material_scalar_parameter"));
+    runtime.registerHostFunction("engine_set_material_opacity", Traced<&EngineFrustHost::setMaterialOpacity>::Register("engine_set_material_opacity"));
+    runtime.registerHostFunction("engine_client_light_set", Traced<&EngineFrustHost::clientLightSet>::Register("engine_client_light_set"));
+    runtime.registerHostFunction("engine_client_light_color", reinterpret_cast<void*>(&EngineFrustHost::clientLightColor));
+    runtime.registerHostFunction("engine_client_particles_play", Traced<&EngineFrustHost::clientParticlesPlay>::Register("engine_client_particles_play"));
+    runtime.registerHostFunction("engine_client_particles_burst", Traced<&EngineFrustHost::clientParticlesBurst>::Register("engine_client_particles_burst"));
+    runtime.registerHostFunction("engine_client_particles_restart", Traced<&EngineFrustHost::clientParticlesRestart>::Register("engine_client_particles_restart"));
+    runtime.registerHostFunction("engine_client_particles_rate", Traced<&EngineFrustHost::clientParticlesRate>::Register("engine_client_particles_rate"));
+    runtime.registerHostFunction("engine_client_decal_opacity", Traced<&EngineFrustHost::clientDecalOpacity>::Register("engine_client_decal_opacity"));
+    runtime.registerHostFunction("engine_client_decal_frame", Traced<&EngineFrustHost::clientDecalFrame>::Register("engine_client_decal_frame"));
+    runtime.registerHostFunction("engine_client_particles_spawn", Traced<&EngineFrustHost::clientParticlesSpawn>::Register("engine_client_particles_spawn"));
+    runtime.registerHostFunction("engine_request_scene_transition", Traced<&EngineFrustHost::requestSceneTransition>::Register("engine_request_scene_transition"));
     runtime.registerHostFunction("engine_active_game_id", reinterpret_cast<void*>(&EngineFrustHost::activeGameId));
     runtime.registerHostFunction("engine_active_scene_id", reinterpret_cast<void*>(&EngineFrustHost::activeSceneId));
     runtime.registerHostFunction("pod_get_variable_bool", reinterpret_cast<void*>(&EngineFrustHost::podGetVariableBool));
@@ -134,8 +286,8 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("pod_get_variable_string", reinterpret_cast<void*>(&EngineFrustHost::podGetVariableString));
     runtime.registerHostFunction("pod_set_variable_string", reinterpret_cast<void*>(&EngineFrustHost::podSetVariableString));
     runtime.registerHostFunction("engine_asset_exists", reinterpret_cast<void*>(&EngineFrustHost::assetExists));
-    runtime.registerHostFunction("engine_anim_set_active_clip", reinterpret_cast<void*>(&EngineFrustHost::animSetActiveClip));
-    runtime.registerHostFunction("engine_anim_crossfade_to", reinterpret_cast<void*>(&EngineFrustHost::animCrossfadeTo));
+    runtime.registerHostFunction("engine_anim_set_active_clip", Traced<&EngineFrustHost::animSetActiveClip>::Register("engine_anim_set_active_clip"));
+    runtime.registerHostFunction("engine_anim_crossfade_to", Traced<&EngineFrustHost::animCrossfadeTo>::Register("engine_anim_crossfade_to"));
     runtime.registerHostFunction("engine_anim_set_playback_speed_permille", reinterpret_cast<void*>(&EngineFrustHost::animSetPlaybackSpeedPerMille));
     runtime.registerHostFunction("engine_anim_get_active_clip_name", reinterpret_cast<void*>(&EngineFrustHost::animGetActiveClipName));
     runtime.registerHostFunction("engine_anim_get_clip_duration_millis", reinterpret_cast<void*>(&EngineFrustHost::animGetClipDurationMillis));
@@ -146,9 +298,9 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_input_get_action_value_permille", reinterpret_cast<void*>(&EngineFrustHost::inputGetActionValuePerMille));
     runtime.registerHostFunction("engine_physics_set_rigid_body", reinterpret_cast<void*>(&EngineFrustHost::physicsSetRigidBody));
     runtime.registerHostFunction("engine_physics_set_collider_shape", reinterpret_cast<void*>(&EngineFrustHost::physicsSetColliderShape));
-    runtime.registerHostFunction("engine_physics_apply_force", reinterpret_cast<void*>(&EngineFrustHost::physicsApplyForce));
-    runtime.registerHostFunction("engine_physics_apply_impulse", reinterpret_cast<void*>(&EngineFrustHost::physicsApplyImpulse));
-    runtime.registerHostFunction("engine_physics_set_linear_velocity", reinterpret_cast<void*>(&EngineFrustHost::physicsSetLinearVelocity));
+    runtime.registerHostFunction("engine_physics_apply_force", Traced<&EngineFrustHost::physicsApplyForce>::Register("engine_physics_apply_force"));
+    runtime.registerHostFunction("engine_physics_apply_impulse", Traced<&EngineFrustHost::physicsApplyImpulse>::Register("engine_physics_apply_impulse"));
+    runtime.registerHostFunction("engine_physics_set_linear_velocity", Traced<&EngineFrustHost::physicsSetLinearVelocity>::Register("engine_physics_set_linear_velocity"));
     runtime.registerHostFunction("engine_physics_get_linear_velocity_x", reinterpret_cast<void*>(&EngineFrustHost::physicsGetLinearVelocityX));
     runtime.registerHostFunction("engine_physics_get_linear_velocity_y", reinterpret_cast<void*>(&EngineFrustHost::physicsGetLinearVelocityY));
     runtime.registerHostFunction("engine_physics_get_linear_velocity_z", reinterpret_cast<void*>(&EngineFrustHost::physicsGetLinearVelocityZ));
@@ -160,41 +312,46 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_physics_raycast_normal_z", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalZ));
     runtime.registerHostFunction("engine_client_app_length", reinterpret_cast<void*>(&EngineFrustHost::clientAppLength));
     runtime.registerHostFunction("engine_client_app_value", reinterpret_cast<void*>(&EngineFrustHost::clientAppValue));
-    runtime.registerHostFunction("engine_client_decor_spawn", reinterpret_cast<void*>(&EngineFrustHost::clientDecorSpawn));
+    runtime.registerHostFunction("engine_client_leave_game", reinterpret_cast<void*>(&EngineFrustHost::clientLeaveGame));
+    runtime.registerHostFunction("engine_client_decor_spawn", Traced<&EngineFrustHost::clientDecorSpawn>::Register("engine_client_decor_spawn"));
     runtime.registerHostFunction("engine_client_decor_move", reinterpret_cast<void*>(&EngineFrustHost::clientDecorMove));
-    runtime.registerHostFunction("engine_client_decor_destroy", reinterpret_cast<void*>(&EngineFrustHost::clientDecorDestroy));
+    runtime.registerHostFunction("engine_client_decor_destroy", Traced<&EngineFrustHost::clientDecorDestroy>::Register("engine_client_decor_destroy"));
     runtime.registerHostFunction("engine_client_decor_count", reinterpret_cast<void*>(&EngineFrustHost::clientDecorCount));
     runtime.registerHostFunction("engine_client_player_position", reinterpret_cast<void*>(&EngineFrustHost::clientPlayerPosition));
-    runtime.registerHostFunction("engine_client_env_set", reinterpret_cast<void*>(&EngineFrustHost::clientEnvironmentSet));
-    runtime.registerHostFunction("engine_client_audio_play", reinterpret_cast<void*>(&EngineFrustHost::clientAudioPlay));
-    runtime.registerHostFunction("engine_client_audio_stop", reinterpret_cast<void*>(&EngineFrustHost::clientAudioStop));
+    runtime.registerHostFunction("engine_client_env_set", Traced<&EngineFrustHost::clientEnvironmentSet>::Register("engine_client_env_set"));
+    runtime.registerHostFunction("engine_client_audio_play", Traced<&EngineFrustHost::clientAudioPlay>::Register("engine_client_audio_play"));
+    runtime.registerHostFunction("engine_client_audio_stop", Traced<&EngineFrustHost::clientAudioStop>::Register("engine_client_audio_stop"));
     runtime.registerHostFunction("engine_client_audio_move", reinterpret_cast<void*>(&EngineFrustHost::clientAudioMove));
     runtime.registerHostFunction("engine_client_audio_set", reinterpret_cast<void*>(&EngineFrustHost::clientAudioSet));
     runtime.registerHostFunction("engine_client_audio_bus", reinterpret_cast<void*>(&EngineFrustHost::clientAudioBus));
     runtime.registerHostFunction("engine_client_audio_voices", reinterpret_cast<void*>(&EngineFrustHost::clientAudioVoices));
-    runtime.registerHostFunction("engine_client_sequence_play", reinterpret_cast<void*>(&EngineFrustHost::clientSequencePlay));
+    runtime.registerHostFunction("engine_client_sequence_play", Traced<&EngineFrustHost::clientSequencePlay>::Register("engine_client_sequence_play"));
     runtime.registerHostFunction("engine_client_sequence_stop", reinterpret_cast<void*>(&EngineFrustHost::clientSequenceStop));
     runtime.registerHostFunction("engine_client_sequence_playing", reinterpret_cast<void*>(&EngineFrustHost::clientSequencePlaying));
     runtime.registerHostFunction("engine_client_sequence_poll", reinterpret_cast<void*>(&EngineFrustHost::clientSequencePoll));
-    runtime.registerHostFunction("engine_object_spawn", reinterpret_cast<void*>(&EngineFrustHost::spawnObject));
+    runtime.registerHostFunction("engine_object_spawn", Traced<&EngineFrustHost::spawnObject>::Register("engine_object_spawn"));
     runtime.registerHostFunction("engine_object_definition_count", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionCount));
     runtime.registerHostFunction("engine_object_definition_id", reinterpret_cast<void*>(&EngineFrustHost::objectDefinitionId));
     runtime.registerHostFunction("engine_player_count", reinterpret_cast<void*>(&EngineFrustHost::playerCount));
     runtime.registerHostFunction("engine_player_id", reinterpret_cast<void*>(&EngineFrustHost::playerId));
     runtime.registerHostFunction("engine_player_entity", reinterpret_cast<void*>(&EngineFrustHost::playerEntity));
     runtime.registerHostFunction("engine_player_online", reinterpret_cast<void*>(&EngineFrustHost::playerOnline));
+    runtime.registerHostFunction("engine_player_place", Traced<&EngineFrustHost::playerPlace>::Register("engine_player_place"));
+    runtime.registerHostFunction("engine_player_flag", Traced<&EngineFrustHost::playerFlag>::Register("engine_player_flag"));
+    runtime.registerHostFunction("engine_player_suspicion", reinterpret_cast<void*>(&EngineFrustHost::playerSuspicion));
+    runtime.registerHostFunction("engine_player_remove", Traced<&EngineFrustHost::playerRemove>::Register("engine_player_remove"));
     runtime.registerHostFunction("engine_gameplay_scope_player", reinterpret_cast<void*>(&EngineFrustHost::scopePlayer));
     runtime.registerHostFunction("engine_entity_list", reinterpret_cast<void*>(&EngineFrustHost::entityList));
-    runtime.registerHostFunction("engine_entity_set_transform", reinterpret_cast<void*>(&EngineFrustHost::entitySetTransform));
+    runtime.registerHostFunction("engine_entity_set_transform", Traced<&EngineFrustHost::entitySetTransform>::Register("engine_entity_set_transform"));
     runtime.registerHostFunction("engine_entity_transform", reinterpret_cast<void*>(&EngineFrustHost::entityTransform));
     runtime.registerHostFunction("engine_entity_instance_id", reinterpret_cast<void*>(&EngineFrustHost::entityInstanceId));
     runtime.registerHostFunction("engine_physics_overlap", reinterpret_cast<void*>(&EngineFrustHost::physicsOverlap));
     runtime.registerHostFunction("engine_physics_contents", reinterpret_cast<void*>(&EngineFrustHost::physicsContents));
     runtime.registerHostFunction("engine_physics_contains", reinterpret_cast<void*>(&EngineFrustHost::physicsContains));
-    runtime.registerHostFunction("engine_entity_attach", reinterpret_cast<void*>(&EngineFrustHost::entityAttach));
-    runtime.registerHostFunction("engine_entity_detach", reinterpret_cast<void*>(&EngineFrustHost::entityDetach));
-    runtime.registerHostFunction("engine_joint_create", reinterpret_cast<void*>(&EngineFrustHost::jointCreate));
-    runtime.registerHostFunction("engine_joint_destroy", reinterpret_cast<void*>(&EngineFrustHost::jointDestroy));
+    runtime.registerHostFunction("engine_entity_attach", Traced<&EngineFrustHost::entityAttach>::Register("engine_entity_attach"));
+    runtime.registerHostFunction("engine_entity_detach", Traced<&EngineFrustHost::entityDetach>::Register("engine_entity_detach"));
+    runtime.registerHostFunction("engine_joint_create", Traced<&EngineFrustHost::jointCreate>::Register("engine_joint_create"));
+    runtime.registerHostFunction("engine_joint_destroy", Traced<&EngineFrustHost::jointDestroy>::Register("engine_joint_destroy"));
     runtime.registerHostFunction("engine_joint_motor", reinterpret_cast<void*>(&EngineFrustHost::jointMotor));
     runtime.registerHostFunction("engine_joint_servo", reinterpret_cast<void*>(&EngineFrustHost::jointServo));
     runtime.registerHostFunction("engine_joint_at_goal", reinterpret_cast<void*>(&EngineFrustHost::jointAtGoal));
@@ -238,6 +395,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
 EngineFrustHost::~EngineFrustHost()
 {
     const CallbackScope scope(*this);
+    releaseModuleJobs({});
     runtime.unloadAll();
 }
 
@@ -291,56 +449,173 @@ bool EngineFrustHost::loadObjectBehavior(const std::string& podId, const std::st
     return false;
 }
 
-bool EngineFrustHost::loadObjectBehaviorSource(const std::string& podId, const std::string& source,
-                                                const ReadModule& readModule, std::string& error)
+namespace
 {
-    const CallbackScope scope(*this);
+using SiblingRecord = std::shared_ptr<std::map<std::string, std::string>>;
+
+// The compile request for a behavior Pod's generated source. Every sibling module the compiler reads is recorded, so a live
+// patch can tell whether anything the running build was made from has changed.
+::frust::CompileRequest BehaviorRequest(const std::string& podId, const std::string& source,
+                                        const EngineFrustHost::ReadModule& readModule, const SiblingRecord& record)
+{
     ::frust::CompileRequest request;
     request.sources.push_back({ podId + ".frust", source });
-    request.siblingFiles = [&readModule](const std::string& name, std::string& contents) {
+    request.siblingFiles = [readModule, record](const std::string& name, std::string& contents) {
         const auto module = juce::String(name).replaceCharacter('\\', '/').fromLastOccurrenceOf("/", false, false);
         if (!module.endsWith(".frust") || module.containsAnyOf(":") || module.startsWith("."))
             return false;
+        bool found = false;
         // The built-in library is the same module used by the graph editor.
-        if (module != "CoreNodesLibrary.frust")
-            return readModule && readModule(module.toStdString(), contents);
-        const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
-        const auto file = executable.getSiblingFile("plugins").getChildFile(module);
-        if (!file.existsAsFile())
-            return false;
-        contents = file.loadFileAsString().toStdString();
-        return true;
+        if (module != "CoreNodesLibrary.frust") {
+            found = readModule && readModule(module.toStdString(), contents);
+        } else {
+            const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+            const auto file = executable.getSiblingFile("plugins").getChildFile(module);
+            found = file.existsAsFile();
+            if (found) contents = file.loadFileAsString().toStdString();
+        }
+        if (found && record) (*record)[name] = contents;
+        return found;
     };
-    return runtime.loadSource(behaviorKey(podId), request, error);
+    return request;
 }
 
-bool EngineFrustHost::loadGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule, std::string& error)
+::frust::CompileRequest PluginRequest(const std::string& name, const std::string& source,
+                                      const EngineFrustHost::ReadModule& readModule, const SiblingRecord& record)
 {
-    const CallbackScope scope(*this);
     ::frust::CompileRequest request;
     // Every FRust plugin carries a manifest; a game plugin's is its descriptor, so a module need not repeat it.
     const auto manifest = source.find("manifest \"") == std::string::npos
         ? "manifest \"{\\\"name\\\":\\\"" + name + "\\\",\\\"version\\\":\\\"1.0.0\\\",\\\"intendedApplications\\\":[\\\"creation-engine\\\"]}\";\n"
         : std::string{};
     request.sources.push_back({ name + ".frust", manifest + source });
-    request.siblingFiles = [&readModule](const std::string& file, std::string& contents) {
+    request.siblingFiles = [readModule, record](const std::string& file, std::string& contents) {
         const auto module = juce::String(file).replaceCharacter('\\', '/').fromLastOccurrenceOf("/", false, false);
-        return module.endsWith(".frust") && !module.containsAnyOf(":") && !module.startsWith(".") && readModule && readModule(module.toStdString(), contents);
+        const bool found = module.endsWith(".frust") && !module.containsAnyOf(":") && !module.startsWith(".") && readModule
+                           && readModule(module.toStdString(), contents);
+        if (found && record) (*record)[file] = contents;
+        return found;
     };
-    const auto key = "game-plugin:" + name;
-    if (!runtime.loadSource(key, request, error)) return false;
+    return request;
+}
+} // namespace
+
+bool EngineFrustHost::loadObjectBehaviorSource(const std::string& podId, const std::string& source,
+                                                const ReadModule& readModule, std::string& error)
+{
+    const CallbackScope scope(*this);
+    const auto record = std::make_shared<std::map<std::string, std::string>>();
+    const auto logical = "object-behavior:" + podId;
+    if (!runtime.loadSource(runtimeKey(logical), BehaviorRequest(podId, source, readModule, record), error)) return false;
+    moduleBuilds_[logical] = ModuleBuild{ source, *record };
+    return true;
+}
+
+bool EngineFrustHost::loadGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule, std::string& error)
+{
+    const CallbackScope scope(*this);
+    const auto record = std::make_shared<std::map<std::string, std::string>>();
+    const auto logical = "game-plugin:" + name;
+    if (!runtime.loadSource(runtimeKey(logical), PluginRequest(name, source, readModule, record), error)) return false;
+    moduleBuilds_[logical] = ModuleBuild{ source, *record };
     gamePlugins_.push_back(name);
     return true;
+}
+
+std::string EngineFrustHost::runtimeKey(const std::string& logical) const
+{
+    const auto found = activeKeys_.find(logical);
+    return found != activeKeys_.end() ? found->second : logical;
+}
+
+EngineFrustHost::PatchOutcome EngineFrustHost::patchModule(const std::string& logical, const std::string& source,
+                                                           ::frust::CompileRequest request,
+                                                           const std::shared_ptr<std::map<std::string, std::string>>& record,
+                                                           std::string& error)
+{
+    const auto found = moduleBuilds_.find(logical);
+    if (found == moduleBuilds_.end()) return PatchOutcome::notLoaded;
+    const auto oldKey = runtimeKey(logical);
+    // Unchanged: the same source, and every sibling module the running build read still reads the same. A module a panic
+    // disabled is rebuilt even from the same source.
+    bool same = found->second.source == source && runtime.isLoaded(oldKey);
+    for (auto sibling = found->second.siblings.begin(); same && sibling != found->second.siblings.end(); ++sibling) {
+        std::string now;
+        same = request.siblingFiles && request.siblingFiles(sibling->first, now) && now == sibling->second;
+    }
+    if (same) return PatchOutcome::unchanged;
+
+    // The new build loads beside the old one; only when it compiled and loaded does it replace it.
+    record->clear();
+    const auto newKey = logical + "#" + std::to_string(++patchGeneration_);
+    if (!runtime.loadSource(newKey, request, error)) return PatchOutcome::failed;
+    unloadModule(oldKey);
+    activeKeys_[logical] = newKey;
+    found->second = ModuleBuild{ source, *record };
+    ++patchCount_;
+    return PatchOutcome::patched;
+}
+
+EngineFrustHost::PatchOutcome EngineFrustHost::patchObjectBehaviorSource(const std::string& podId, const std::string& source,
+                                                                         const ReadModule& readModule, std::int64_t tick,
+                                                                         std::string& error)
+{
+    const CallbackScope scope(*this);
+    const auto record = std::make_shared<std::map<std::string, std::string>>();
+    const auto outcome = patchModule("object-behavior:" + podId, source, BehaviorRequest(podId, source, readModule, record), record, error);
+    if (outcome != PatchOutcome::patched) return outcome;
+    const auto key = behaviorKey(podId);
+    const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, "on_reload"));
+    if (hook == nullptr) return outcome;
+    for (const auto& [entityId, pod] : attachedObjectBehaviors()) {
+        if (pod != podId || !runtime.isLoaded(key)) continue;
+        CallbackScope objectScope(*this, entityId);
+        objectScope.module = key;
+        if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)hook(tick); })) disableFaultedModule(key, *fault);
+    }
+    return outcome;
+}
+
+EngineFrustHost::PatchOutcome EngineFrustHost::patchGamePlugin(const std::string& name, const std::string& source,
+                                                               const ReadModule& readModule, std::int64_t tick, std::string& error)
+{
+    const CallbackScope scope(*this);
+    const auto record = std::make_shared<std::map<std::string, std::string>>();
+    const auto outcome = patchModule("game-plugin:" + name, source, PluginRequest(name, source, readModule, record), record, error);
+    if (outcome != PatchOutcome::patched) return outcome;
+    const auto key = runtimeKey("game-plugin:" + name);
+    if (const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, "on_reload"))) {
+        CallbackScope pluginScope(*this);
+        pluginScope.module = key;
+        if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)hook(tick); })) disableFaultedModule(key, *fault);
+    }
+    return outcome;
+}
+
+void EngineFrustHost::unloadGamePlugin(const std::string& name)
+{
+    const CallbackScope scope(*this);
+    const auto logical = "game-plugin:" + name;
+    unloadModule(runtimeKey(logical));
+    activeKeys_.erase(logical);
+    moduleBuilds_.erase(logical);
+    gamePlugins_.erase(std::remove(gamePlugins_.begin(), gamePlugins_.end(), name), gamePlugins_.end());
 }
 
 void EngineFrustHost::callPluginHook(const char* hook, std::int64_t recipient, std::int64_t tick)
 {
     for (const auto& name : gamePlugins_) {
-        const auto key = "game-plugin:" + name;
+        const auto key = runtimeKey("game-plugin:" + name);
         const auto fn = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, hook));
         if (fn == nullptr) continue;
-        const CallbackScope scope(*this, recipient);
-        if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)fn(tick); })) disableFaultedModule(key, *fault);
+        CallbackScope scope(*this, recipient);
+        scope.module = key;
+        scope.hook = hook;
+        const auto started = diagnostics::Profiler::Clock::now();
+        const auto fault = creation::frust::RunGuarded(key, [&] { (void)fn(tick); });
+        if (profiler_ != nullptr)
+            profiler_->Add(profileSection(key), std::chrono::duration<double, std::milli>(diagnostics::Profiler::Clock::now() - started).count());
+        if (fault) disableFaultedModule(key, *fault);
     }
 }
 
@@ -359,6 +634,7 @@ void EngineFrustHost::disableFaultedModule(const std::string& key, const creatio
 {
     moduleFaults_.push_back((key.empty() ? std::string("default") : key) + ": " + fault.message);
     juce::Logger::writeToLog("FRust module '" + juce::String(key.empty() ? "default" : key) + "' disabled after a panic: " + juce::String(fault.message));
+    releaseModuleJobs(key);
     if (key.empty()) runtime.unload();
     else runtime.unload(key);
 }
@@ -434,8 +710,43 @@ void EngineFrustHost::prePhysicsTick(std::int64_t tick)
 
 void EngineFrustHost::postPhysicsTick(std::int64_t tick)
 {
-    if (!playActive || physicsWorld_ == nullptr)
+    if (physicsWorld_ == nullptr)
         return;
+    // New contacts are drained even when nothing plays, so a later play does not answer stale ones.
+    const auto impacts = physicsWorld_->DrainImpactEvents();
+    if (!playActive)
+        return;
+
+    // Each new contact with the physical materials of both bodies (the Collider's material; empty is "default").
+    std::vector<ContactInfo> contacts;
+    contacts.reserve(impacts.size());
+    {
+        std::lock_guard<std::mutex> lock(world.RegistryMutex());
+        auto& registry = world.Registry();
+        const auto materialOf = [&](std::int64_t id) -> std::string {
+            const auto entity = static_cast<entt::entity>(id);
+            const auto* collider = id >= 0 && registry.valid(entity) ? registry.try_get<physics::ColliderComponent>(entity) : nullptr;
+            return collider != nullptr && !collider->material.empty() ? collider->material : std::string("default");
+        };
+        for (const auto& impact : impacts) {
+            ContactInfo contact;
+            contact.valid = true;
+            contact.entityA = impact.entityA;
+            contact.entityB = impact.entityB;
+            contact.point = { impact.pointX, impact.pointY, impact.pointZ };
+            contact.normal = { impact.normalX, impact.normalY, impact.normalZ };
+            contact.speed = impact.speed;
+            contact.impulse = impact.impulse;
+            contact.materialA = materialOf(impact.entityA);
+            contact.materialB = materialOf(impact.entityB);
+            contacts.push_back(std::move(contact));
+        }
+    }
+    const auto contactFor = [&](std::int64_t a, std::int64_t b) -> const ContactInfo* {
+        for (const auto& contact : contacts)
+            if ((contact.entityA == a && contact.entityB == b) || (contact.entityA == b && contact.entityB == a)) return &contact;
+        return nullptr;
+    };
 
     const auto collisionEvents = physicsWorld_->DrainCollisionEvents();
     for (const auto& [entityId, podId] : attachedObjectBehaviors())
@@ -451,10 +762,215 @@ void EngineFrustHost::postPhysicsTick(std::int64_t tick)
                                                                                                    : "core.physics.onCollisionExit";
             const auto hookName = node_system::EventNodeFrustFunctionName(typeName);
             if (!hookName.empty()) {
+                // A new contact carries its point, normal, speed and materials (engine_contact_*).
+                const auto* contact = collisionEvent.kind == physics::CollisionEvent::Kind::Begin
+                    ? contactFor(collisionEvent.entityA, collisionEvent.entityB) : nullptr;
+                currentContact_ = contact != nullptr ? *contact : ContactInfo{};
                 invokeObjectHook(entityId, podId, hookName.c_str(), EngineFrustEvent::simulationTick, tick);
+                currentContact_ = {};
             }
         }
     }
+
+    // Game plugins hear every new contact that moved at all: on_impact(tick), the contact read with engine_contact_*.
+    for (const auto& contact : contacts) {
+        if (contact.speed < 0.05f) continue;
+        currentContact_ = contact;
+        callPluginHook("on_impact", contact.entityA, tick);
+    }
+    currentContact_ = {};
+    respondToImpacts(contacts, tick);
+}
+
+namespace
+{
+// Builds an engine-owned transient event through the session's event bindings.
+struct EngineEvent {
+    const EngineFrustHost::EventBindings& e;
+    bool ok;
+    EngineEvent(const EngineFrustHost::EventBindings& bindings, const char* name)
+        : e(bindings), ok(bindings.begin && bindings.add && bindings.send && bindings.begin(name)) {}
+    EngineEvent& integer(std::int64_t v) { ok = ok && e.add(0, v, 0.0, {}, {}); return *this; }
+    EngineEvent& number(double v) { ok = ok && std::isfinite(v) && e.add(1, 0, v, {}, {}); return *this; }
+    EngineEvent& text(const std::string& v) { ok = ok && e.add(3, 0, 0.0, v, {}); return *this; }
+    EngineEvent& floats(const std::array<float, 3>& v) { return floatList(v.data(), 3); }
+    EngineEvent& floatList(const float* values, std::size_t count)
+    {
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(values);
+        ok = ok && count > 0 && e.add(4, 0, 0.0, {}, std::vector<std::uint8_t>(bytes, bytes + sizeof(float) * count));
+        return *this;
+    }
+    EngineEvent& integerList(const std::vector<std::int64_t>& values)
+    {
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(values.data());
+        ok = ok && !values.empty() && e.add(5, 0, 0.0, {}, std::vector<std::uint8_t>(bytes, bytes + sizeof(std::int64_t) * values.size()));
+        return *this;
+    }
+    bool send(const std::string& audience) { return ok && e.send(audience); }
+    bool sendNear(const std::array<float, 3>& p, double radius) { return ok && e.sendNear && e.sendNear(p[0], p[1], p[2], radius); }
+};
+
+double NowSeconds() { return juce::Time::getMillisecondCounterHiRes() / 1000.0; }
+} // namespace
+
+// The synchronized impact response (scene::ImpactResponse): for each new contact, each side whose physical material has a
+// response and was hit at or above its minSpeed plays it. The server decides, so every player sees the same thing: the
+// particles and sound go to the players near the point (engine.impact), the mark is placed here and sent to every player
+// (engine.decal, kept for players who join later), and a haptic pulse goes to a player whose own body, or an object held
+// by it, made the contact (engine.haptic).
+void EngineFrustHost::respondToImpacts(const std::vector<ContactInfo>& contacts, std::int64_t tick)
+{
+    if (contacts.empty() || !events_.begin) return;
+    struct Planned {
+        const ContactInfo* contact;
+        scene::ImpactResponse response;
+        bool sideB;   // the response of B's material (the surface B was struck); else A's
+        float strength;
+    };
+    std::vector<Planned> planned;
+    std::map<std::int64_t, std::string> instanceOf;   // entity -> instance id, for the haptic owner search
+    std::map<std::string, std::int64_t> parentOf;      // instance id -> the entity it is attached to
+    {
+        std::lock_guard<std::mutex> lock(world.RegistryMutex());
+        auto& registry = world.Registry();
+        std::map<std::string, scene::ImpactResponse> responses;
+        for (auto [entity, response] : registry.view<const scene::ImpactResponse>().each()) {
+            if (response.material.isEmpty()) continue;
+            responses.emplace(response.material.toStdString(), response);
+        }
+        if (responses.empty()) return;
+        constexpr std::size_t perTickLimit = 16;
+        for (const auto& contact : contacts) {
+            if (planned.size() >= perTickLimit) break;
+            const auto key = std::minmax(contact.entityA, contact.entityB);
+            if (const auto last = impactCooldown_.find(key); last != impactCooldown_.end() && tick - last->second < 6) continue;
+            bool any = false;
+            for (const bool sideB : { true, false }) {
+                const auto& material = sideB ? contact.materialB : contact.materialA;
+                if (!sideB && material == contact.materialB) continue;   // one response for a pair of the same material
+                const auto found = responses.find(material);
+                if (found == responses.end() || found->second.minSpeed <= 0.0f || contact.speed < found->second.minSpeed) continue;
+                planned.push_back({ &contact, found->second, sideB, contact.speed / found->second.minSpeed });
+                any = true;
+            }
+            if (any) impactCooldown_[key] = tick;
+            for (const auto id : { contact.entityA, contact.entityB }) {
+                const auto entity = static_cast<entt::entity>(id);
+                if (id < 0 || !registry.valid(entity)) continue;
+                if (const auto* instance = registry.try_get<scene::InstanceId>(entity)) instanceOf[id] = instance->value.toStdString();
+            }
+        }
+        if (planned.empty()) return;
+        // Who holds what: attachments name their parent by instance id.
+        for (auto [entity, attached, instance] : registry.view<const physics::AttachedComponent, const scene::InstanceId>().each()) {
+            const auto parent = scene::FindEntityByNameOrInstanceId(registry, juce::String(attached.parentInstanceId));
+            if (parent != entt::null) parentOf[instance.value.toStdString()] = static_cast<std::int64_t>(entt::to_integral(parent));
+        }
+        for (auto [entity, instance] : registry.view<const scene::InstanceId>().each())
+            instanceOf.emplace(static_cast<std::int64_t>(entt::to_integral(entity)), instance.value.toStdString());
+    }
+    // Drop cooldown entries that can no longer matter.
+    for (auto it = impactCooldown_.begin(); it != impactCooldown_.end();) it = tick - it->second > 600 ? impactCooldown_.erase(it) : std::next(it);
+
+    // The player whose body is this entity, or holds it (through up to four attachments); "" when none.
+    std::map<std::int64_t, std::string> playerOfBody;
+    if (players_.list && players_.entity)
+        for (const auto& player : players_.list())
+            if (const auto body = players_.entity(player); body >= 0) playerOfBody[body] = player;
+    const auto ownerOf = [&](std::int64_t entity) -> std::string {
+        for (int depth = 0; depth < 5 && entity >= 0; ++depth) {
+            if (const auto player = playerOfBody.find(entity); player != playerOfBody.end()) return player->second;
+            const auto instance = instanceOf.find(entity);
+            if (instance == instanceOf.end()) return {};
+            const auto parent = parentOf.find(instance->second);
+            if (parent == parentOf.end()) return {};
+            entity = parent->second;
+        }
+        return {};
+    };
+
+    for (const auto& plan : planned) {
+        const auto& contact = *plan.contact;
+        const auto& r = plan.response;
+        const float s = plan.strength;
+        // The surface the response belongs to faces out along +normal for B, -normal for A.
+        const std::array<float, 3> facing = plan.sideB ? contact.normal
+                                                       : std::array<float, 3>{ -contact.normal[0], -contact.normal[1], -contact.normal[2] };
+        const auto count = r.effect.isNotEmpty() ? static_cast<std::int64_t>(std::lround(r.effectCount * std::clamp(s / 2.0f, 0.25f, 2.0f))) : 0;
+        const double volume = r.volume * std::clamp(s / 4.0f, 0.2f, 1.0f);
+        EngineEvent(events_, "engine.impact")
+            .text(contact.materialA).text(contact.materialB).floats(contact.point).floats(facing)
+            .number(contact.speed).number(contact.impulse)
+            .text(r.effect.toStdString()).integer(count).text(r.sound.toStdString()).number(volume)
+            .sendNear(contact.point, 60.0);
+        if (r.decal.isNotEmpty()) placeImpactMark(r.decal.toStdString(), contact.point, facing, r.decalSize * std::clamp(0.6f + 0.2f * s, 0.6f, 1.4f));
+        if (r.hapticAmplitude > 0.0f && r.hapticSeconds > 0.0f) {
+            const double amplitude = std::clamp(r.hapticAmplitude * std::clamp(s / 4.0f, 0.2f, 1.0f), 0.0f, 1.0f);
+            std::set<std::string> felt;
+            for (const auto id : { contact.entityA, contact.entityB })
+                if (const auto player = ownerOf(id); !player.empty() && felt.insert(player).second)
+                    EngineEvent(events_, "engine.haptic").integer(-1).number(amplitude).number(r.hapticSeconds).send(player);
+        }
+    }
+}
+
+std::int64_t EngineFrustHost::placeImpactMark(const std::string& decal, const std::array<float, 3>& point,
+                                              const std::array<float, 3>& normal, float size)
+{
+    if (decal.empty() || !events_.begin) return 0;
+    for (const float v : point) if (!std::isfinite(v)) return 0;
+    for (const float v : normal) if (!std::isfinite(v)) return 0;
+    float lifetime = 0.0f;
+    {
+        std::lock_guard<std::mutex> lock(world.RegistryMutex());
+        auto& registry = world.Registry();
+        const auto entity = scene::FindEntityByNameOrInstanceId(registry, juce::String(decal));
+        const auto* source = entity != entt::null ? registry.try_get<scene::Decal>(entity) : nullptr;
+        if (source == nullptr) return 0;
+        lifetime = std::max(0.0f, source->lifetime);
+    }
+    ImpactMark mark;
+    mark.id = nextImpactMark_++;
+    mark.decal = decal;
+    mark.point = point;
+    mark.normal = normal;
+    mark.size = std::clamp(std::isfinite(size) ? size : 1.0f, 0.01f, 100.0f);
+    mark.expires = lifetime > 0.0f ? NowSeconds() + lifetime : 0.0;
+    // Expired marks leave; past the limit the oldest go (each client keeps its own limit too).
+    const auto now = NowSeconds();
+    impactMarks_.erase(std::remove_if(impactMarks_.begin(), impactMarks_.end(),
+                                      [now](const ImpactMark& m) { return m.expires > 0.0 && m.expires <= now; }), impactMarks_.end());
+    while (impactMarks_.size() >= impactMarkLimit) impactMarks_.pop_front();
+    impactMarks_.push_back(mark);
+    EngineEvent(events_, "engine.decal").integer(mark.id).text(mark.decal).floats(mark.point).floats(mark.normal)
+        .number(mark.size).number(lifetime).send("");
+    return mark.id;
+}
+
+bool EngineFrustHost::clearImpactMarks()
+{
+    impactMarks_.clear();
+    return events_.begin && EngineEvent(events_, "engine.decal.clear").send("");
+}
+
+void EngineFrustHost::sendImpactMarks(const std::string& audience)
+{
+    if (audience.empty() || !events_.begin) return;
+    // One engine.decal.batch per template: its marks' ids, then 8 floats each (point, normal, size, lifetime left), so a full
+    // backlog stays inside the per-tick event limit.
+    const auto now = NowSeconds();
+    std::map<std::string, std::pair<std::vector<std::int64_t>, std::vector<float>>> byTemplate;
+    for (const auto& mark : impactMarks_) {
+        const double remaining = mark.expires > 0.0 ? mark.expires - now : 0.0;
+        if (mark.expires > 0.0 && remaining <= 0.0) continue;
+        auto& [ids, values] = byTemplate[mark.decal];
+        ids.push_back(mark.id);
+        values.insert(values.end(), { mark.point[0], mark.point[1], mark.point[2], mark.normal[0], mark.normal[1], mark.normal[2],
+                                      mark.size, static_cast<float>(remaining) });
+    }
+    for (const auto& [decal, marks] : byTemplate)
+        EngineEvent(events_, "engine.decal.batch").text(decal).integerList(marks.first).floatList(marks.second.data(), marks.second.size())
+            .send(audience);
 }
 
 void EngineFrustHost::endPlay(std::int64_t tick)
@@ -500,6 +1016,9 @@ void EngineFrustHost::releaseLevel(std::int64_t tick)
     }
     objectLifecycles.clear();
     lastRaycastHit_ = {};
+    navigation_.Clear();   // the next level builds its own
+    impactMarks_.clear();   // marks belong to the scene being left; clients clear theirs with the new scene
+    impactCooldown_.clear();
 }
 
 void EngineFrustHost::unloadObjectBehaviors()
@@ -507,9 +1026,11 @@ void EngineFrustHost::unloadObjectBehaviors()
     const CallbackScope scope(*this);
     for (const auto& key : runtime.loadedPluginKeys()) {
         if (key.starts_with("object-behavior:") || key.starts_with("game-plugin:"))
-            runtime.unload(key);
+            unloadModule(key);
     }
     gamePlugins_.clear();
+    activeKeys_.clear();
+    moduleBuilds_.clear();
 }
 
 std::vector<std::string> EngineFrustHost::behaviorIds() const
@@ -527,6 +1048,49 @@ std::vector<std::string> EngineFrustHost::behaviorIds() const
 void EngineFrustHost::setSceneTransitionRequestHandler(std::function<void(const std::string&)> handler)
 {
     sceneTransitionRequestHandler = std::move(handler);
+}
+
+bool EngineFrustHost::setSessionParameters(const std::string& jsonObject)
+{
+    sessionParameters_ = "{}";
+    sessionParameterValues_.clear();
+    if (jsonObject.empty()) return true;
+    if (jsonObject.size() > 64 * 1024) return false;
+    const auto parsed = juce::JSON::parse(juce::String::fromUTF8(jsonObject.data(), static_cast<int>(jsonObject.size())));
+    const auto* object = parsed.getDynamicObject();
+    if (object == nullptr) return false;
+    for (const auto& property : object->getProperties()) {
+        const auto& value = property.value;
+        // Scalars read as their text; objects and arrays as compact JSON.
+        const auto text = value.isString() || value.isBool() || value.isInt() || value.isInt64() || value.isDouble()
+            ? value.toString() : juce::JSON::toString(value, true);
+        sessionParameterValues_[property.name.toString().toStdString()] = text.toStdString();
+    }
+    sessionParameters_ = juce::JSON::toString(parsed, true).toStdString();
+    return true;
+}
+
+const char* EngineFrustHost::sessionParametersText()
+{
+    auto* host = callbackHost();
+    return host != nullptr ? host->sessionParameters_.c_str() : "{}";
+}
+
+const char* EngineFrustHost::sessionParameter(const char* key)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || key == nullptr) return "";
+    const auto found = host->sessionParameterValues_.find(key);
+    if (found == host->sessionParameterValues_.end()) return "";
+    auto& value = CallbackScope::current->sessionText;
+    value = found->second;
+    return value.c_str();
+}
+
+bool EngineFrustHost::sessionHasParameter(const char* key)
+{
+    auto* host = callbackHost();
+    return host != nullptr && key != nullptr && host->sessionParameterValues_.contains(key);
 }
 
 void EngineFrustHost::setActiveGameIdProvider(std::function<std::string()> provider)
@@ -668,6 +1232,449 @@ bool EngineFrustHost::keyedErase(const char* key)
     return host != nullptr && key != nullptr && host->keyed_.erase && host->keyed_.erase(key);
 }
 
+// Game-defined databases. Every function is a plain C function (the host ABI has no userdata); the bridge comes from the
+// callback scope's host. Text results live in the scope until the callback returns. Failures set the bridge status,
+// readable through engine_data_status; with no bridge installed (a presentation client) calls fail quietly.
+void EngineFrustHost::registerDataFunctions()
+{
+    static const auto bridge = []() -> DataBridge* {
+        const auto* host = callbackHost();
+        return host != nullptr ? host->data_.get() : nullptr;
+    };
+    static const auto text = [](const std::string& value) -> const char* {
+        if (CallbackScope::current == nullptr) return "";
+        return (CallbackScope::current->dataText = value).c_str();
+    };
+    static const auto str = [](const char* value) { return std::string(value != nullptr ? value : ""); };
+    using S = const char*;
+    using I = std::int64_t;
+    const auto add = [this](const char* name, auto fn) { runtime.registerHostFunction(name, reinterpret_cast<void*>(fn)); };
+
+    add("engine_data_databases", +[]() -> S { auto* b = bridge(); return text(b ? b->Databases() : "[]"); });
+    add("engine_data_schema", +[](S db) -> S { auto* b = bridge(); return text(b ? b->Schema(str(db)) : ""); });
+    add("engine_data_define", +[](S schema) -> bool { auto* b = bridge(); return b && b->Define(str(schema)); });
+    add("engine_data_tx_begin", +[](S db) -> I { auto* b = bridge(); return b ? b->Begin(str(db)) : 0; });
+    add("engine_data_tx_commit", +[](S db, I tx) -> bool { auto* b = bridge(); return b && b->Commit(str(db), tx); });
+    add("engine_data_tx_rollback", +[](S db, I tx) -> bool { auto* b = bridge(); return b && b->Rollback(str(db), tx); });
+    add("engine_data_new", +[]() -> I { auto* b = bridge(); return b ? b->NewRecord() : 0; });
+    add("engine_data_set_int", +[](I r, S f, I v) -> bool { auto* b = bridge(); return b && b->SetInt(r, str(f), v); });
+    add("engine_data_set_real", +[](I r, S f, double v) -> bool { auto* b = bridge(); return b && b->SetReal(r, str(f), v); });
+    add("engine_data_set_bool", +[](I r, S f, bool v) -> bool { auto* b = bridge(); return b && b->SetBool(r, str(f), v); });
+    add("engine_data_set_text", +[](I r, S f, S v) -> bool { auto* b = bridge(); return b && b->SetText(r, str(f), str(v)); });
+    add("engine_data_set_null", +[](I r, S f) -> bool { auto* b = bridge(); return b && b->SetNull(r, str(f)); });
+    add("engine_data_put", +[](S db, S coll, S id, I r, I mode, I tx) -> bool {
+        auto* b = bridge();
+        return b && b->Put(str(db), str(coll), str(id), r, mode, tx);
+    });
+    add("engine_data_get", +[](S db, S coll, S id, I tx) -> I { auto* b = bridge(); return b ? b->Get(str(db), str(coll), str(id), tx) : 0; });
+    add("engine_data_erase", +[](S db, S coll, S id, I tx) -> bool { auto* b = bridge(); return b && b->Erase(str(db), str(coll), str(id), tx); });
+    add("engine_data_has", +[](I r, S f) -> bool { auto* b = bridge(); return b && b->Has(r, str(f)); });
+    add("engine_data_is_null", +[](I r, S f) -> bool { auto* b = bridge(); return b && b->IsNull(r, str(f)); });
+    add("engine_data_int", +[](I r, S f) -> I { auto* b = bridge(); return b ? b->Int(r, str(f)) : 0; });
+    add("engine_data_real", +[](I r, S f) -> double { auto* b = bridge(); return b ? b->Real(r, str(f)) : 0.0; });
+    add("engine_data_bool", +[](I r, S f) -> bool { auto* b = bridge(); return b && b->Bool(r, str(f)); });
+    add("engine_data_text", +[](I r, S f) -> S { auto* b = bridge(); return text(b ? b->Text(r, str(f)) : ""); });
+    add("engine_data_id", +[](I r) -> S { auto* b = bridge(); return text(b ? b->Id(r) : ""); });
+    add("engine_data_version", +[](I r) -> I { auto* b = bridge(); return b ? b->Version(r) : 0; });
+    add("engine_data_query", +[](S db, S coll, S where, S index, I limit) -> I {
+        auto* b = bridge();
+        return b ? b->Query(str(db), str(coll), str(where), str(index), limit) : 0;
+    });
+    add("engine_data_count", +[](I c) -> I { auto* b = bridge(); return b ? b->Count(c) : 0; });
+    add("engine_data_item", +[](I c, I i) -> I { auto* b = bridge(); return b ? b->Item(c, i) : 0; });
+    add("engine_data_more", +[](I c) -> bool { auto* b = bridge(); return b && b->More(c); });
+    add("engine_data_advance", +[](I c) -> bool { auto* b = bridge(); return b && b->Advance(c); });
+    add("engine_data_close", +[](I h) -> bool { auto* b = bridge(); if (b) b->Close(h); return b != nullptr; });
+    add("engine_data_status", +[]() -> S {
+        auto* b = bridge();
+        return text(b ? b->Status() : std::string("unsupported: game data is not available to this script"));
+    });
+}
+
+// engine_steam_*: see docs/STEAM_INTEGRATION.md. A thin layer over the host's SteamBridge; the integration logic is the FRust
+// steam plugin. A host with no bridge (a game that does not use Steam) answers every call with "unavailable".
+void EngineFrustHost::registerSteamFunctions()
+{
+    static const auto bridge = []() -> SteamBridge* {
+        const auto* host = callbackHost();
+        return host != nullptr ? host->steam_.get() : nullptr;
+    };
+    static const auto text = [](const std::string& value) -> const char* {
+        if (CallbackScope::current == nullptr) return "";
+        return (CallbackScope::current->dataText = value).c_str();
+    };
+    static const auto str = [](const char* value) { return std::string(value != nullptr ? value : ""); };
+    using S = const char*;
+    using I = std::int64_t;
+    const auto add = [this](const char* name, auto fn) { runtime.registerHostFunction(name, reinterpret_cast<void*>(fn)); };
+
+    add("engine_steam_mode", +[]() -> S { auto* b = bridge(); return text(b ? b->Mode() : std::string("development")); });
+    add("engine_steam_configured_app_id", +[]() -> I { auto* b = bridge(); return b ? b->ConfiguredAppId() : 0; });
+    add("engine_steam_status", +[]() -> S { auto* b = bridge(); return text(b ? b->Status() : std::string("{\"state\":\"unavailable\"}")); });
+    add("engine_steam_init", +[]() -> bool { auto* b = bridge(); return b && b->Init(); });
+    add("engine_steam_pump", +[]() -> I { if (auto* b = bridge()) b->Pump(); return 0; });
+    add("engine_steam_shutdown", +[]() -> I { if (auto* b = bridge()) b->Shutdown(); return 0; });
+    add("engine_steam_state", +[]() -> S { auto* b = bridge(); return text(b ? b->State() : std::string("unavailable")); });
+    add("engine_steam_error", +[]() -> S { auto* b = bridge(); return text(b ? b->Error() : std::string("Steam is not available to this game.")); });
+    add("engine_steam_app_id", +[]() -> I { auto* b = bridge(); return b ? b->AppId() : 0; });
+    add("engine_steam_user_id", +[]() -> S { auto* b = bridge(); return text(b ? b->UserId() : std::string()); });
+    add("engine_steam_user_name", +[]() -> S { auto* b = bridge(); return text(b ? b->UserName() : std::string()); });
+    add("engine_steam_logged_on", +[]() -> bool { auto* b = bridge(); return b && b->LoggedOn(); });
+    add("engine_steam_owns_app", +[](I app) -> bool { auto* b = bridge(); return b && b->OwnsApp(app); });
+    add("engine_steam_ticket_create", +[]() -> S { auto* b = bridge(); return text(b ? b->TicketCreate() : std::string()); });
+    add("engine_steam_ticket_cancel", +[]() -> I { if (auto* b = bridge()) b->TicketCancel(); return 0; });
+    add("engine_steam_events", +[]() -> S { auto* b = bridge(); return text(b ? b->Events() : std::string("[]")); });
+
+    add("engine_steam_server_init", +[]() -> bool { auto* b = bridge(); return b && b->ServerInit(); });
+    add("engine_steam_server_ready", +[]() -> bool { auto* b = bridge(); return b && b->ServerReady(); });
+    add("engine_steam_server_validate", +[](S id, S ticket) -> I { auto* b = bridge(); return b ? b->ServerValidate(str(id), str(ticket)) : 99; });
+    add("engine_steam_server_end", +[](S id) -> I { if (auto* b = bridge()) b->ServerEnd(str(id)); return 0; });
+    add("engine_steam_server_pump", +[]() -> I { if (auto* b = bridge()) b->Pump(); return 0; });
+    add("engine_steam_server_events", +[]() -> S { auto* b = bridge(); return text(b ? b->Events() : std::string("[]")); });
+    add("engine_steam_server_error", +[]() -> S { auto* b = bridge(); return text(b ? b->Error() : std::string("Steam is not available to this game.")); });
+    add("engine_steam_server_shutdown", +[]() -> I { if (auto* b = bridge()) b->ServerShutdown(); return 0; });
+}
+
+bool EngineFrustHost::navigationBuild()
+{
+    auto* host = callbackHost();
+    if (host == nullptr) return false;
+    const auto report = host->navigation_.BuildFromWorld(host->world, host->navigationAgent_);
+    if (!report.ok) juce::Logger::writeToLog("Navigation build failed: " + report.error);
+    return report.ok;
+}
+
+void EngineFrustHost::registerNavigationFunctions()
+{
+    const auto add = [this](const char* name, auto fn) { runtime.registerHostFunction(name, reinterpret_cast<void*>(fn)); };
+    runtime.registerHostFunction("engine_nav_build", Traced<&EngineFrustHost::navigationBuild>::Register("engine_nav_build"));
+    add("engine_nav_set_agent", +[](double radius, double height, double maxClimb, double maxSlopeDegrees) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || !(radius > 0.0 && radius <= 10.0 && height > 0.0 && height <= 20.0 && maxClimb >= 0.0 && maxClimb <= 5.0
+                                 && maxSlopeDegrees >= 0.0 && maxSlopeDegrees < 90.0)) return false;
+        host->navigationAgent_.radius = static_cast<float>(radius);
+        host->navigationAgent_.height = static_cast<float>(height);
+        host->navigationAgent_.maxClimb = static_cast<float>(maxClimb);
+        host->navigationAgent_.maxSlopeDegrees = static_cast<float>(maxSlopeDegrees);
+        return true;   // used by the next engine_nav_build
+    });
+    add("engine_nav_ready", +[]() -> bool { auto* host = callbackHost(); return host != nullptr && host->navigation_.Ready(); });
+    add("engine_nav_find_path", +[](double sx, double sy, double sz, double ex, double ey, double ez) -> std::int64_t {
+        auto* host = callbackHost();
+        if (host == nullptr || CallbackScope::current == nullptr) return 0;
+        if (!host->navigation_.Ready() && !navigationBuild()) return 0;
+        auto path = host->navigation_.FindPath({ static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(sz) },
+                                               { static_cast<float>(ex), static_cast<float>(ey), static_cast<float>(ez) });
+        auto& scope = *CallbackScope::current;
+        scope.navigationPath = std::move(path.points);
+        scope.navigationComplete = path.complete;
+        scope.navigationLength = path.length;
+        return static_cast<std::int64_t>(scope.navigationPath.size());
+    });
+    add("engine_nav_nearest", +[](double x, double y, double z, double reach) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || CallbackScope::current == nullptr) return false;
+        if (!host->navigation_.Ready() && !navigationBuild()) return false;
+        engine::Vec3 nearest;
+        auto& scope = *CallbackScope::current;
+        scope.navigationPath.clear();
+        scope.navigationComplete = host->navigation_.Nearest({ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) },
+                                                             static_cast<float>(reach), nearest);
+        if (scope.navigationComplete) scope.navigationPath.push_back(nearest);
+        scope.navigationLength = 0.0f;
+        return scope.navigationComplete;
+    });
+    add("engine_nav_path_complete", +[]() -> bool { return CallbackScope::current != nullptr && CallbackScope::current->navigationComplete; });
+    add("engine_nav_path_length", +[]() -> double { return CallbackScope::current != nullptr ? CallbackScope::current->navigationLength : 0.0; });
+    add("engine_nav_point", +[](std::int64_t index, std::int64_t axis) -> double {
+        if (CallbackScope::current == nullptr) return 0.0;
+        const auto& path = CallbackScope::current->navigationPath;
+        if (index < 0 || index >= static_cast<std::int64_t>(path.size())) return 0.0;
+        const auto& point = path[static_cast<std::size_t>(index)];
+        return axis == 0 ? point.x : axis == 1 ? point.y : axis == 2 ? point.z : 0.0;
+    });
+}
+
+void EngineFrustHost::registerEventFunctions()
+{
+    static const auto events = []() -> const EventBindings* {
+        const auto* host = callbackHost();
+        return host != nullptr ? &host->events_ : nullptr;
+    };
+    static const auto str = [](const char* value) { return std::string(value != nullptr ? value : ""); };
+    const auto add = [this](const char* name, auto fn) { runtime.registerHostFunction(name, reinterpret_cast<void*>(fn)); };
+
+    add("engine_gameplay_event_begin", +[](const char* name) -> bool { auto* e = events(); return e && e->begin && e->begin(str(name)); });
+    add("engine_gameplay_event_int", +[](std::int64_t value) -> bool { auto* e = events(); return e && e->add && e->add(0, value, 0.0, {}, {}); });
+    add("engine_gameplay_event_float", +[](double value) -> bool { auto* e = events(); return e && e->add && e->add(1, 0, value, {}, {}); });
+    add("engine_gameplay_event_bool", +[](bool value) -> bool { auto* e = events(); return e && e->add && e->add(2, value ? 1 : 0, 0.0, {}, {}); });
+    add("engine_gameplay_event_text", +[](const char* value) -> bool { auto* e = events(); return e && e->add && e->add(3, 0, 0.0, str(value), {}); });
+    add("engine_gameplay_event_floats", +[](const void* values) -> bool {
+        auto* e = events();
+        const auto elements = ReadVector<float>(values, keyedElementLimit);
+        if (!e || !e->add || !elements || elements->empty()) return false;
+        const auto* first = reinterpret_cast<const std::uint8_t*>(elements->data());
+        return e->add(4, 0, 0.0, {}, std::vector<std::uint8_t>(first, first + elements->size_bytes()));
+    });
+    add("engine_gameplay_event_ints", +[](const void* values) -> bool {
+        auto* e = events();
+        const auto elements = ReadVector<std::int64_t>(values, keyedElementLimit);
+        if (!e || !e->add || !elements || elements->empty()) return false;
+        const auto* first = reinterpret_cast<const std::uint8_t*>(elements->data());
+        return e->add(5, 0, 0.0, {}, std::vector<std::uint8_t>(first, first + elements->size_bytes()));
+    });
+    add("engine_gameplay_event_send", +[](const char* audience) -> bool { auto* e = events(); return e && e->send && e->send(str(audience)); });
+    add("engine_gameplay_event_send_near", +[](double x, double y, double z, double radius) -> bool {
+        auto* e = events();
+        return e && e->sendNear && e->sendNear(x, y, z, radius);
+    });
+
+    // Server-triggered particle effects: the built-in engine.vfx event (action, emitter name or instance id, count, world
+    // position), sent to every player. Each game client applies it to its own copy of the emitter (scene::ControlParticles).
+    // Play, stop and rate are state, not moments: they are also set on the server's own emitter, which the replicated scene
+    // carries, so a player who joins later (or reconnects) sees the emitter as it is now. Bursts, restarts and spawns are
+    // moments and go only to the players present.
+    static const auto setServerEmitter = [](const char* emitter, scene::ParticleAction action, double value) -> bool {
+        auto* const host = callbackHost();
+        if (host == nullptr || emitter == nullptr) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& registry = host->world.Registry();
+        const auto entity = scene::FindEntityByNameOrInstanceId(registry, juce::String(emitter));
+        return entity != entt::null && scene::ControlParticles(registry, entity, action, 0, {}, value);
+    };
+    static const auto sendVfx = [](const char* action, const char* emitter, std::int64_t count, double x, double y, double z) -> bool {
+        auto* e = events();
+        if (!e || !e->begin || !e->add || !e->send || emitter == nullptr || *emitter == '\0') return false;
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+        const float position[3] = { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) };
+        const auto* bytes = reinterpret_cast<const std::uint8_t*>(position);
+        return e->begin("engine.vfx") && e->add(3, 0, 0.0, action, {}) && e->add(3, 0, 0.0, str(emitter), {})
+            && e->add(0, std::clamp<std::int64_t>(count, 0, 10000), 0.0, {}, {})
+            && e->add(4, 0, 0.0, {}, std::vector<std::uint8_t>(bytes, bytes + sizeof(position))) && e->send("");
+    };
+    add("engine_gameplay_vfx_play", +[](const char* emitter, bool playing) -> bool {
+        // True when the state is set: with no player present there is no one to send the event to, and the state still
+        // reaches every player who joins.
+        if (!setServerEmitter(emitter, playing ? scene::ParticleAction::play : scene::ParticleAction::stop, 0.0)) return false;
+        sendVfx(playing ? "play" : "stop", emitter, 0, 0, 0, 0);
+        return true;
+    });
+    add("engine_gameplay_vfx_rate", +[](const char* emitter, double rate) -> bool {
+        // The rate travels in the event's position slot (x), so the event keeps one shape.
+        if (!std::isfinite(rate) || !setServerEmitter(emitter, scene::ParticleAction::rate, rate)) return false;
+        sendVfx("rate", emitter, 0, rate, 0, 0);
+        return true;
+    });
+    add("engine_gameplay_vfx_burst", +[](const char* emitter, std::int64_t count) -> bool { return sendVfx("burst", emitter, count, 0, 0, 0); });
+    add("engine_gameplay_vfx_restart", +[](const char* emitter) -> bool { return sendVfx("restart", emitter, 0, 0, 0, 0); });
+    add("engine_gameplay_vfx_spawn", +[](const char* emitter, double x, double y, double z, std::int64_t count) -> bool {
+        return sendVfx("spawn", emitter, count, x, y, z);
+    });
+
+    // The contact an on_collision* (object behaviour) or on_impact (game plugin) hook is answering. "Self" is the entity
+    // the hook runs for (for on_impact, the contact's first body); the normal pushes self away from the other body.
+    static const auto contact = []() -> const ContactInfo* {
+        auto* host = callbackHost();
+        return host != nullptr && host->currentContact_.valid ? &host->currentContact_ : nullptr;
+    };
+    static const auto selfIsB = [](const ContactInfo& c) { return CallbackScope::current->entity >= 0 && CallbackScope::current->entity == c.entityB; };
+    add("engine_contact_other", +[]() -> std::int64_t { const auto* c = contact(); return c ? (selfIsB(*c) ? c->entityA : c->entityB) : -1; });
+    add("engine_contact_point", +[](std::int64_t axis) -> double {
+        const auto* c = contact();
+        return c && axis >= 0 && axis < 3 ? c->point[static_cast<std::size_t>(axis)] : 0.0;
+    });
+    add("engine_contact_normal", +[](std::int64_t axis) -> double {
+        const auto* c = contact();
+        if (!c || axis < 0 || axis > 2) return 0.0;
+        const double n = c->normal[static_cast<std::size_t>(axis)];
+        return selfIsB(*c) ? -n : n;
+    });
+    add("engine_contact_speed", +[]() -> double { const auto* c = contact(); return c ? c->speed : 0.0; });
+    add("engine_contact_impulse", +[]() -> double { const auto* c = contact(); return c ? c->impulse : 0.0; });
+    add("engine_contact_material", +[]() -> const char* {
+        const auto* c = contact();
+        if (!c) return "";
+        return (CallbackScope::current->gameplayText[3] = selfIsB(*c) ? c->materialB : c->materialA).c_str();
+    });
+    add("engine_contact_other_material", +[]() -> const char* {
+        const auto* c = contact();
+        if (!c) return "";
+        return (CallbackScope::current->gameplayText[4] = selfIsB(*c) ? c->materialA : c->materialB).c_str();
+    });
+
+    // Server: a haptic pulse on one player's controllers (engine.haptic). hand 0 left, 1 right, -1 both; amplitude 0..1.
+    add("engine_gameplay_haptic", +[](const char* player, std::int64_t hand, double amplitude, double seconds) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || player == nullptr || *player == '\0' || hand < -1 || hand > 1) return false;
+        if (!std::isfinite(amplitude) || !std::isfinite(seconds) || seconds <= 0.0) return false;
+        return EngineEvent(host->events_, "engine.haptic").integer(hand).number(std::clamp(amplitude, 0.0, 1.0))
+            .number(std::min(seconds, 2.0)).send(str(player));
+    });
+    // Server: an impact mark, a copy of the scene decal `decal` (name or instance id) at a point, facing along the normal;
+    // every player sees it, players who join later too. Returns the mark id, or 0.
+    add("engine_gameplay_decal_spawn", +[](const char* decal, double x, double y, double z, double nx, double ny, double nz, double size) -> std::int64_t {
+        auto* host = callbackHost();
+        if (host == nullptr) return 0;
+        const double length = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (!(length > 1e-6)) return 0;
+        return host->placeImpactMark(str(decal), { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) },
+                                     { static_cast<float>(nx / length), static_cast<float>(ny / length), static_cast<float>(nz / length) },
+                                     static_cast<float>(size));
+    });
+    add("engine_gameplay_decal_clear", +[]() -> bool { auto* host = callbackHost(); return host != nullptr && host->clearImpactMarks(); });
+    // Client: a haptic pulse on this player's own controllers.
+    add("engine_client_haptic", +[](std::int64_t hand, double amplitude, double seconds) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || !host->client_.haptic || hand < -1 || hand > 1 || !std::isfinite(amplitude) || !std::isfinite(seconds)) return false;
+        return host->client_.haptic(hand, std::clamp(amplitude, 0.0, 1.0), std::clamp(seconds, 0.0, 2.0));
+    });
+
+    // Client: runtime textures, sampled wherever a texture reference reads runtime:<name>.
+    add("engine_client_texture_pixels", +[](const char* name, std::int64_t width, std::int64_t height, const void* values, bool data) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || !host->client_.texturePixels || width < 1 || height < 1 || width > 512 || height > 512) return false;
+        const auto elements = ReadVector<float>(values, keyedElementLimit);
+        if (!elements || static_cast<std::int64_t>(elements->size()) != width * height * 4) return false;
+        return host->client_.texturePixels(str(name), width, height, std::vector<float>(elements->begin(), elements->end()), data);
+    });
+    add("engine_client_texture_param", +[](const char* name, const char* key, double value) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.textureParam && std::isfinite(value) && host->client_.textureParam(str(name), str(key), value);
+    });
+    add("engine_client_texture_graph", +[](const char* name, const char* graph, const char* output) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.textureGraph && host->client_.textureGraph(str(name), str(graph), str(output));
+    });
+    add("engine_client_texture_generated", +[](const char* name) -> std::int64_t {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.textureGenerated ? host->client_.textureGenerated(str(name)) : -1;
+    });
+
+    add("engine_client_volume_set", +[](const char* name, const char* key, double value) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.volumeSet && std::isfinite(value) && host->client_.volumeSet(str(name), str(key), value);
+    });
+    add("engine_client_volume_remove", +[](const char* name) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.volumeRemove && host->client_.volumeRemove(str(name));
+    });
+    add("engine_client_volume_inside", +[](const char* name) -> std::int64_t {
+        auto* host = callbackHost();
+        return host != nullptr && host->client_.volumeInside ? host->client_.volumeInside(str(name)) : 0;
+    });
+
+    // Animation rigs (docs/ANIMATION_RIG.md): what a FRust state machine changes on an entity's AnimationRig. The entity may be
+    // a placed object's root: its animated mesh part is used. Where the rig is drawn (every game client, the editor).
+    static const auto withRig = [](std::int64_t entityId, auto&& fn) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& registry = host->world.Registry();
+        const auto entity = animation::AnimatedEntity(registry, static_cast<entt::entity>(entityId));
+        auto* rig = entity != entt::null ? registry.try_get<scene::AnimationRig>(entity) : nullptr;
+        return rig != nullptr && fn(*rig, registry, entity);
+    };
+    add("engine_anim_layer_weight", +[](std::int64_t entity, const char* layer, double weight, double seconds) -> bool {
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) {
+            return animation::SetLayerWeight(rig, juce::String(str(layer)), static_cast<float>(weight), static_cast<float>(seconds));
+        });
+    });
+    add("engine_anim_layer_param", +[](std::int64_t entity, const char* layer, double value) -> bool {
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) {
+            return animation::SetLayerParameter(rig, juce::String(str(layer)), static_cast<float>(value));
+        });
+    });
+    add("engine_anim_layer_get", +[](std::int64_t entity, const char* layer) -> double {
+        double value = -1.0;
+        withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) { value = animation::LayerWeight(rig, juce::String(str(layer))); return true; });
+        return value;
+    });
+    add("engine_anim_ik_weight", +[](std::int64_t entity, const char* ik, double weight, double seconds) -> bool {
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) {
+            return animation::SetIkWeight(rig, juce::String(str(ik)), static_cast<float>(weight), static_cast<float>(seconds));
+        });
+    });
+    add("engine_anim_ik_target", +[](std::int64_t entity, const char* ik, double x, double y, double z) -> bool {
+        if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) return false;
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) {
+            return animation::SetIkTarget(rig, juce::String(str(ik)), engine::Vec3{ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) });
+        });
+    });
+    add("engine_anim_ik_target_clear", +[](std::int64_t entity, const char* ik) -> bool {
+        return withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) { return animation::SetIkTarget(rig, juce::String(str(ik)), std::nullopt); });
+    });
+    add("engine_anim_event_next", +[](std::int64_t entity) -> const char* {
+        if (CallbackScope::current == nullptr) return "";
+        auto& text = CallbackScope::current->animationText;
+        text.clear();
+        withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) { text = animation::TakeEvent(rig); return true; });
+        return text.c_str();
+    });
+    add("engine_anim_event_take", +[](std::int64_t entity, const char* name) -> std::int64_t {
+        int count = 0;
+        withRig(entity, [&](scene::AnimationRig& rig, auto&, auto) { count = animation::TakeEvents(rig, str(name)); return true; });
+        return count;
+    });
+    add("engine_anim_set_loop", +[](std::int64_t entityId, bool loop) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& registry = host->world.Registry();
+        const auto entity = animation::AnimatedEntity(registry, static_cast<entt::entity>(entityId));
+        auto* animator = entity != entt::null ? registry.try_get<scene::Animator>(entity) : nullptr;
+        if (animator == nullptr) return false;
+        animator->loop = loop;
+        if (loop) animator->playing = true;
+        return true;
+    });
+    add("engine_anim_play", +[](std::int64_t entityId, const char* clip, double blendSeconds, bool loop) -> bool {
+        // Crossfades the base clip and restarts it (playing, looping or once): the state machine's "enter state".
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0 || clip == nullptr) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& registry = host->world.Registry();
+        const auto entity = animation::AnimatedEntity(registry, static_cast<entt::entity>(entityId));
+        auto* animator = entity != entt::null ? registry.try_get<scene::Animator>(entity) : nullptr;
+        if (animator == nullptr || animator->clips == nullptr) return false;
+        // Already in it (playing, or crossfading into it): calling this every frame must not restart the clip or the fade.
+        if (animator->activeClip >= 0 && static_cast<std::size_t>(animator->activeClip) < animator->clips->size()
+            && (*animator->clips)[static_cast<std::size_t>(animator->activeClip)].name == juce::String(clip) && animator->playing)
+            return true;
+        if (!scene::CrossfadeAnimatorTo(*animator, clip, static_cast<int>(std::clamp(blendSeconds, 0.0, 10.0) * 1000.0))) return false;
+        animator->time = 0.0f;
+        animator->loop = loop;
+        animator->playing = true;
+        return true;
+    });
+    add("engine_anim_hit_ray", +[](double ox, double oy, double oz, double dx, double dy, double dz, double maxDistance) -> const char* {
+        auto* host = callbackHost();
+        if (host == nullptr || CallbackScope::current == nullptr) return "";
+        auto& text = CallbackScope::current->animationText;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        text = animation::HitRay(host->world.Registry(), { static_cast<float>(ox), static_cast<float>(oy), static_cast<float>(oz) },
+                                 { static_cast<float>(dx), static_cast<float>(dy), static_cast<float>(dz) }, static_cast<float>(maxDistance));
+        return text.c_str();
+    });
+
+    // The client side reads the event being handled with the same accessors a request handler uses for its arguments.
+    add("engine_client_event_name", +[]() -> const char* {
+        auto* host = callbackHost();
+        if (host == nullptr) return "";
+        auto& value = CallbackScope::current->gameplayText[2];
+        value = host->clientEventName_ ? host->clientEventName_() : std::string{};
+        return value.c_str();
+    });
+    add("engine_client_event_arg_count", &EngineFrustHost::argumentCount);
+    add("engine_client_event_arg_kind", &EngineFrustHost::argumentKind);
+    add("engine_client_event_arg_int", &EngineFrustHost::argumentInteger);
+    add("engine_client_event_arg_float", &EngineFrustHost::argumentNumber);
+    add("engine_client_event_arg_bool", &EngineFrustHost::argumentBoolean);
+    add("engine_client_event_arg_text", &EngineFrustHost::argumentText);
+    add("engine_client_event_arg_length", &EngineFrustHost::argumentLength);
+    add("engine_client_event_arg_read_floats", &EngineFrustHost::argumentReadFloats);
+    add("engine_client_event_arg_read_ints", &EngineFrustHost::argumentReadInts);
+}
+
 std::int64_t EngineFrustHost::argumentCount()
 {
     const auto* host = callbackHost();
@@ -725,13 +1732,16 @@ std::int64_t EngineFrustHost::argumentReadInts(std::int64_t index, void* destina
 
 void EngineFrustHost::gameplayEvent(std::int64_t recipient, const char* name, std::int64_t tick)
 {
+    // A player who joins is sent the impact marks still showing, so every player sees the same marks.
+    if (name != nullptr && std::string_view(name) == "on_player_joined" && gameplay_.player) sendImpactMarks(gameplay_.player());
     callPluginHook(name, recipient, tick);
     for (const auto& [entityId, pod] : attachedObjectBehaviors()) {
         if (recipient != -1 && recipient != entityId) continue;
         const auto key = behaviorKey(pod);
         const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, name));
         if (hook == nullptr || isBehaviorPaused(entityId)) continue;
-        const CallbackScope scope(*this, entityId);
+        CallbackScope scope(*this, entityId);
+        scope.module = key;
         if (const auto fault = creation::frust::RunGuarded(key, [&] { (void)hook(tick); })) disableFaultedModule(key, *fault);
     }
 }
@@ -752,7 +1762,51 @@ const char* EngineFrustHost::createRuntimeEntity(const char* name, double x, dou
 {
     auto* host = callbackHost();
     if (host == nullptr || name == nullptr || behavior == nullptr || !host->spatial_.create) return "";
-    return (CallbackScope::current->newEntity = host->spatial_.create(name, x, y, z, behavior)).c_str();
+    return (CallbackScope::current->newEntity = host->spatial_.create(name, x, y, z, behavior, {})).c_str();
+}
+std::string EngineFrustHost::keyedId(const char* name, std::int64_t key)
+{
+    if (name == nullptr) return {};
+    const std::string base(name);
+    if (base.empty() || base.size() > 80) return {};
+    for (const char c : base)
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) return {};
+    return base + "." + std::to_string(key);
+}
+const char* EngineFrustHost::runtimeKeyedId(const char* name, std::int64_t key)
+{
+    if (CallbackScope::current == nullptr) return "";
+    return CallbackScope::current->keyedIds.emplace_back(keyedId(name, key)).c_str();
+}
+const char* EngineFrustHost::createKeyedRuntimeEntity(const char* name, std::int64_t key, double x, double y, double z, const char* behavior)
+{
+    auto* host = callbackHost();
+    const auto id = keyedId(name, key);
+    if (host == nullptr || id.empty() || behavior == nullptr || !host->spatial_.create) return "";
+    return CallbackScope::current->keyedIds.emplace_back(host->spatial_.create(name, x, y, z, behavior, id)).c_str();
+}
+bool EngineFrustHost::setRuntimeReconstructible(const char* id, bool reconstructible)
+{
+    auto* host = callbackHost();
+    return host && id && host->spatial_.reconstructible && host->spatial_.reconstructible(id, reconstructible);
+}
+std::int64_t EngineFrustHost::runtimeEntityKey(const char* id)
+{
+    if (id == nullptr) return -1;
+    const std::string text(id);
+    const auto dot = text.rfind('.');
+    if (dot == std::string::npos || dot == 0 || dot + 1 >= text.size() || text.size() - dot > 21) return -1;
+    std::size_t at = dot + 1;
+    const bool negative = text[at] == '-';
+    if (negative && ++at >= text.size()) return -1;
+    std::int64_t value = 0;
+    for (; at < text.size(); ++at) {
+        const char c = text[at];
+        if (c < '0' || c > '9' || value > (INT64_MAX - (c - '0')) / 10) return -1;
+        value = value * 10 + (c - '0');
+    }
+    if (keyedId(text.substr(0, dot).c_str(), negative ? -value : value) != text) return -1;
+    return negative ? -value : value;
 }
 bool EngineFrustHost::destroyRuntimeEntity(const char* id)
 {
@@ -808,15 +1862,20 @@ bool EngineFrustHost::geometryFinish(bool commit)
 }
 bool EngineFrustHost::geometrySubmit(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices)
 {
-    return submitGeometry(id, kind, material, vertices, indices, nullptr);
+    return submitGeometry(id, kind, material, vertices, indices, nullptr, nullptr);
+}
+bool EngineFrustHost::geometrySubmitColored(const char* id, std::int64_t kind, const char* material, const void* vertices,
+                                            const void* indices, const void* colors)
+{
+    return colors != nullptr && submitGeometry(id, kind, material, vertices, indices, nullptr, colors);
 }
 bool EngineFrustHost::geometrySubmitBlended(const char* id, std::int64_t kind, const char* material, const void* vertices,
                                             const void* indices, const void* blends)
 {
-    return blends != nullptr && submitGeometry(id, kind, material, vertices, indices, blends);
+    return blends != nullptr && submitGeometry(id, kind, material, vertices, indices, blends, nullptr);
 }
 bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const char* material, const void* vertices, const void* indices,
-                                     const void* blends)
+                                     const void* blends, const void* colors)
 {
     constexpr std::int64_t floatsPerVertex = 8, blendFloatsPerVertex = 8;
     auto* host = callbackHost();
@@ -829,6 +1888,11 @@ bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const ch
         blendFloats = ReadVector<float>(blends);
         if (!blendFloats || blendFloats->size() != floats->size() / floatsPerVertex * blendFloatsPerVertex) return false;
     }
+    std::optional<std::span<const float>> colorFloats;   // RGBA per vertex, linear 0-1
+    if (colors != nullptr) {
+        colorFloats = ReadVector<float>(colors);
+        if (!colorFloats || colorFloats->size() != floats->size() / floatsPerVertex * 4) return false;
+    }
     std::vector<Vertex> copiedVertices(floats->size() / floatsPerVertex);
     for (std::size_t i = 0; i < copiedVertices.size(); ++i) {
         const float* source = floats->data() + i * floatsPerVertex;
@@ -840,6 +1904,8 @@ bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const ch
                 copiedVertices[i].materialWeights[slot] = blend[4 + slot];
             }
         }
+        if (colorFloats)
+            for (int c = 0; c < 4; ++c) copiedVertices[i].color[c] = (*colorFloats)[i * 4 + c];
     }
     std::vector<std::uint32_t> copiedIndices;
     copiedIndices.reserve(triangles->size());
@@ -851,34 +1917,184 @@ bool EngineFrustHost::submitGeometry(const char* id, std::int64_t kind, const ch
 }
 bool EngineFrustHost::fieldMesh(const char* id, const char* material, const void* field, const void* materials, std::int64_t cellsX,
                                 std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
-                                std::int64_t skirtFaces, double skirtDepth)
+                                std::int64_t seams)
 {
     auto* host = callbackHost();
-    if (!host || !id || !material || !host->spatial_.fieldMesh) return false;
+    if (!host) return false;
     const auto samples = ReadVector<float>(field);
     const auto ids = ReadVector<std::int64_t>(materials);
-    if (!samples || !ids || (!ids->empty() && ids->size() != samples->size())) return false;
+    if (!samples || !ids) return false;
+    return host->submitFieldMesh(id, material, *samples, *ids, cellsX, cellsY, cellsZ, spacing, originX, originY, originZ, seams);
+}
+bool EngineFrustHost::submitFieldMesh(const char* id, const char* material, std::span<const float> samples, std::span<const std::int64_t> ids,
+                                      std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ, double spacing, double originX,
+                                      double originY, double originZ, std::int64_t seams)
+{
+    if (!id || !material || !spatial_.fieldMesh || (!ids.empty() && ids.size() != samples.size())) return false;
     std::vector<std::uint16_t> copiedIds;
-    copiedIds.reserve(ids->size());
-    for (const auto value : *ids) {
+    copiedIds.reserve(ids.size());
+    for (const auto value : ids) {
         if (value < 0 || value > 65535) return false;
         copiedIds.push_back(static_cast<std::uint16_t>(value));
     }
     const auto axis = [](std::int64_t cells) { return cells >= 1 && cells <= 64 ? static_cast<int>(cells) : 0; };
     const std::array<int, 3> cells{axis(cellsX), axis(cellsY), axis(cellsZ)};
     if (cells[0] == 0 || cells[1] == 0 || cells[2] == 0) return false;
-    if (skirtFaces < 0 || skirtFaces > 63 || !std::isfinite(skirtDepth) || skirtDepth < 0.0 || skirtDepth > 1.0e6) return false;
-    return host->spatial_.fieldMesh(id, material, std::vector<float>(samples->begin(), samples->end()), std::move(copiedIds), cells,
-                                    spacing, {originX, originY, originZ}, static_cast<std::uint8_t>(skirtFaces), skirtDepth);
+    if (seams < 0 || seams >= (std::int64_t{1} << 54)) return false;
+    return spatial_.fieldMesh(id, material, std::vector<float>(samples.begin(), samples.end()), std::move(copiedIds), cells,
+                              spacing, {originX, originY, originZ}, engine::LodSeams::Unpack(seams));
 }
-namespace
+
+// Background jobs ------------------------------------------------------------------------------------------------------
+std::int64_t EngineFrustHost::jobSubmit(const char* function, const void* input, std::int64_t tag)
 {
-engine::LodNeighbours LodNeighboursOf(std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp, std::int64_t zm, std::int64_t zp)
-{
-    const auto level = [](std::int64_t v) { return v < 0 ? -1 : static_cast<int>(std::min<std::int64_t>(v, 16)); };
-    return {level(xm), level(xp), level(ym), level(yp), level(zm), level(zp)};
+    auto* host = callbackHost();
+    if (host == nullptr || function == nullptr) return -1;
+    const auto& module = CallbackScope::current->Module();
+    const auto values = ReadVector<double>(input, host->jobLimits_.inputElements);
+    const auto fn = module.empty() ? nullptr : reinterpret_cast<ObjectLifecycleHook>(host->runtime.getFunction(module, function));
+    std::size_t ofModule = 0;
+    for (const auto& [id, job] : host->gameJobs_) { (void)id; if (job->module == module) ++ofModule; }
+    if (!host->jobs_.submit || fn == nullptr || !values || ofModule >= host->jobLimits_.perModule
+        || host->gameJobs_.size() >= host->jobLimits_.total) {
+        ++host->jobCounts_.refused;
+        return -1;
+    }
+    auto job = std::make_shared<GameJob>();
+    job->id = host->nextJobId_++;
+    job->tag = tag;
+    job->recipient = CallbackScope::current->entity;
+    job->module = module;
+    job->function = fn;
+    job->input.assign(values->begin(), values->end());
+    const auto run = [job] {
+        // A job cancelled before it starts never runs; one that starts finishes (FRust code cannot be interrupted), and
+        // releaseModuleJobs waits for it.
+        if (job->cancelled.load()) return;
+        job->phase.store(1);
+        if (job->cancelled.load()) { job->phase.store(2); return; }
+        RunningJob running{job->id, &job->input, &job->floats, &job->ints};
+        runningJob = &running;
+        auto* const target = job.get();
+        auto fault = creation::frust::RunGuarded(target->module, [target] { target->status = target->function(target->id); });
+        runningJob = nullptr;
+        if (fault) job->fault = std::move(*fault);
+        job->phase.store(2);
+    };
+    host->gameJobs_.emplace(job->id, job);
+    if (!host->jobs_.submit(run, [host, job] { host->finishJob(job); })) {
+        host->gameJobs_.erase(job->id);
+        ++host->jobCounts_.refused;
+        return -1;
+    }
+    ++host->jobCounts_.submitted;
+    return job->id;
 }
-} // namespace
+void EngineFrustHost::finishJob(const std::shared_ptr<GameJob>& job)
+{
+    gameJobs_.erase(job->id);
+    if (job->cancelled.load()) return;
+    if (job->fault) {
+        ++jobCounts_.faulted;
+        disableFaultedModule(job->module, *job->fault);
+        return;
+    }
+    if (!runtime.isLoaded(job->module)) return;
+    const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(job->module, "on_job_done"));
+    ++jobCounts_.delivered;
+    if (hook == nullptr) return;
+    std::int64_t recipient = -1;
+    {
+        // The submitting entity may have been unloaded meanwhile; the hook then runs without one.
+        std::lock_guard lock(world.RegistryMutex());
+        const auto entity = static_cast<entt::entity>(static_cast<std::uint32_t>(job->recipient));
+        if (job->recipient >= 0 && world.Registry().valid(entity)) recipient = job->recipient;
+    }
+    CallbackScope scope(*this, recipient);
+    scope.module = job->module;
+    doneJob_ = job;
+    const auto tick = static_cast<std::int64_t>(world.CurrentTick());
+    const auto fault = creation::frust::RunGuarded(job->module, [&] { (void)hook(tick); });
+    doneJob_.reset();
+    if (fault) disableFaultedModule(job->module, *fault);
+}
+void EngineFrustHost::releaseModuleJobs(const std::string& key)
+{
+    for (auto it = gameJobs_.begin(); it != gameJobs_.end();) {
+        if (!key.empty() && it->second->module != key) { ++it; continue; }
+        it->second->cancelled.store(true);
+        while (it->second->phase.load() == 1) std::this_thread::yield();
+        ++jobCounts_.cancelled;
+        it = gameJobs_.erase(it);
+    }
+}
+void EngineFrustHost::unloadModule(const std::string& key)
+{
+    releaseModuleJobs(key);
+    runtime.unload(key);
+}
+EngineFrustHost::JobStats EngineFrustHost::jobStats() const
+{
+    auto stats = jobCounts_;
+    stats.outstanding = gameJobs_.size();
+    return stats;
+}
+std::int64_t EngineFrustHost::jobId() { return runningJob != nullptr ? runningJob->id : -1; }
+std::int64_t EngineFrustHost::jobInputCount() { return runningJob != nullptr ? static_cast<std::int64_t>(runningJob->input->size()) : -1; }
+double EngineFrustHost::jobInput(std::int64_t index)
+{
+    return runningJob != nullptr && index >= 0 && index < static_cast<std::int64_t>(runningJob->input->size())
+        ? (*runningJob->input)[static_cast<std::size_t>(index)] : 0.0;
+}
+bool EngineFrustHost::jobOutputFloats(const void* values)
+{
+    const auto read = runningJob != nullptr ? ReadVector<float>(values) : std::nullopt;
+    if (!read) return false;
+    runningJob->floats->assign(read->begin(), read->end());
+    return true;
+}
+bool EngineFrustHost::jobOutputInts(const void* values)
+{
+    const auto read = runningJob != nullptr ? ReadVector<std::int64_t>(values) : std::nullopt;
+    if (!read) return false;
+    runningJob->ints->assign(read->begin(), read->end());
+    return true;
+}
+std::int64_t EngineFrustHost::jobDoneId() { auto* host = callbackHost(); return host && host->doneJob_ ? host->doneJob_->id : -1; }
+std::int64_t EngineFrustHost::jobDoneTag() { auto* host = callbackHost(); return host && host->doneJob_ ? host->doneJob_->tag : 0; }
+std::int64_t EngineFrustHost::jobDoneStatus() { auto* host = callbackHost(); return host && host->doneJob_ ? host->doneJob_->status : 0; }
+std::int64_t EngineFrustHost::jobReadFloats(void* destination, std::int64_t count)
+{
+    auto* host = callbackHost();
+    if (!host || !host->doneJob_) return -1;
+    const auto& values = host->doneJob_->floats;
+    if (count == 0) return static_cast<std::int64_t>(values.size());
+    const auto target = WriteArray<float>(destination, count);
+    if (!target) return -1;
+    const auto n = std::min(target->size(), values.size());
+    std::copy_n(values.begin(), n, target->begin());
+    return static_cast<std::int64_t>(values.size());
+}
+std::int64_t EngineFrustHost::jobReadInts(void* destination, std::int64_t count)
+{
+    auto* host = callbackHost();
+    if (!host || !host->doneJob_) return -1;
+    const auto& values = host->doneJob_->ints;
+    if (count == 0) return static_cast<std::int64_t>(values.size());
+    const auto target = WriteArray<std::int64_t>(destination, count);
+    if (!target) return -1;
+    const auto n = std::min(target->size(), values.size());
+    std::copy_n(values.begin(), n, target->begin());
+    return static_cast<std::int64_t>(values.size());
+}
+bool EngineFrustHost::jobFieldMesh(const char* id, const char* material, std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ,
+                                   double spacing, double originX, double originY, double originZ, std::int64_t seams)
+{
+    auto* host = callbackHost();
+    if (!host || !host->doneJob_) return false;
+    return host->submitFieldMesh(id, material, host->doneJob_->floats, host->doneJob_->ints, cellsX, cellsY, cellsZ, spacing,
+                                 originX, originY, originZ, seams);
+}
 bool EngineFrustHost::terrainEdit(std::int64_t op, double x, double y, double z, double radius, double strength, std::int64_t material)
 {
     auto* host = callbackHost();
@@ -907,16 +2123,16 @@ std::int64_t EngineFrustHost::lodLevel(double distance, double baseDistance, std
     policy.hysteresis = hysteresis;
     return engine::SelectLodLevel(policy, std::isfinite(distance) ? std::max(distance, 0.0) : 0.0, static_cast<int>(std::clamp<std::int64_t>(current, -1, 16)));
 }
-std::int64_t EngineFrustHost::lodSkirtFaces(std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym, std::int64_t yp,
-                                            std::int64_t zm, std::int64_t zp)
+std::int64_t EngineFrustHost::lodSeams(std::int64_t level, const void* neighbours)
 {
-    return engine::LodSkirtFaces(static_cast<int>(std::clamp<std::int64_t>(level, 0, 16)), LodNeighboursOf(xm, xp, ym, yp, zm, zp));
-}
-double EngineFrustHost::lodSkirtDepth(double baseSpacing, std::int64_t level, std::int64_t xm, std::int64_t xp, std::int64_t ym,
-                                      std::int64_t yp, std::int64_t zm, std::int64_t zp)
-{
-    return engine::LodSkirtDepth(std::isfinite(baseSpacing) ? baseSpacing : 1.0, static_cast<int>(std::clamp<std::int64_t>(level, 0, 16)),
-                                 LodNeighboursOf(xm, xp, ym, yp, zm, zp));
+    const auto levels = ReadVector<std::int64_t>(neighbours);
+    if (!levels || levels->size() != 18) return -1;
+    const auto clampLevel = [](std::int64_t v) { return v < 0 ? -1 : static_cast<int>(std::min<std::int64_t>(v, 16)); };
+    engine::LodNeighbours faces;
+    engine::LodEdgeNeighbours edges;
+    for (int i = 0; i < 6; ++i) faces[i] = clampLevel((*levels)[i]);
+    for (int i = 0; i < 12; ++i) edges[i] = clampLevel((*levels)[6 + i]);
+    return engine::LodSeamsFor(static_cast<int>(std::clamp<std::int64_t>(level, 0, 16)), faces, edges).Pack();
 }
 bool EngineFrustHost::geometryRemove(const char* id, bool collision)
 {
@@ -1429,6 +2645,11 @@ double EngineFrustHost::clientPlayerPosition(std::int64_t axis)
     auto* const host = callbackHost();
     return host && host->client_.playerPosition ? host->client_.playerPosition(axis) : 0.0;
 }
+bool EngineFrustHost::clientLeaveGame()
+{
+    auto* const host = callbackHost();
+    return host && host->client_.leaveGame && host->client_.leaveGame();
+}
 
 std::int64_t EngineFrustHost::objectDefinitionCount()
 {
@@ -1468,6 +2689,31 @@ bool EngineFrustHost::playerOnline(const char* player)
 {
     auto* const host = callbackHost();
     return host && player && host->players_.online && host->players_.online(player);
+}
+
+bool EngineFrustHost::playerFlag(const char* player, const char* kind, std::int64_t weight, const char* detail)
+{
+    auto* const host = callbackHost();
+    return host && player && kind && host->players_.flag && host->players_.flag(player, kind, weight, detail ? detail : "");
+}
+
+std::int64_t EngineFrustHost::playerSuspicion(const char* player)
+{
+    auto* const host = callbackHost();
+    return host && player && host->players_.suspicion ? host->players_.suspicion(player) : 0;
+}
+
+bool EngineFrustHost::playerRemove(const char* player, const char* reason)
+{
+    auto* const host = callbackHost();
+    return host && player && host->players_.remove && host->players_.remove(player, reason ? reason : "");
+}
+
+bool EngineFrustHost::playerPlace(const char* player, double x, double y, double z)
+{
+    auto* const host = callbackHost();
+    return host && player && std::isfinite(x) && std::isfinite(y) && std::isfinite(z) && host->players_.place
+        && host->players_.place(player, x, y, z);
 }
 
 bool EngineFrustHost::scopePlayer(const char* player)
@@ -1705,6 +2951,108 @@ std::int64_t EngineFrustHost::setMaterialScalarParameter(std::int64_t entityId, 
     return 1;
 }
 
+std::int64_t EngineFrustHost::setMaterialOpacity(std::int64_t entityId, double opacity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || !std::isfinite(opacity)) return 0;
+
+    const auto entity = static_cast<entt::entity>(entityId);
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    if (!registry.valid(entity)) return 0;
+
+    registry.get_or_emplace<engine::Tint>(entity).opacity = static_cast<float>(juce::jlimit(0.0, 1.0, opacity));
+    return 1;
+}
+
+std::int64_t EngineFrustHost::clientLightSet(std::int64_t entityId, bool enabled, double intensity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || !std::isfinite(intensity) || intensity < 0.0) return 0;
+    const auto entity = static_cast<entt::entity>(entityId);
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    auto* light = registry.valid(entity) ? registry.try_get<scene::LightSource>(entity) : nullptr;
+    if (light == nullptr) return 0;
+    light->enabled = enabled;
+    light->intensity = static_cast<float>(intensity);
+    return 1;
+}
+
+std::int64_t EngineFrustHost::clientLightColor(std::int64_t entityId, double r, double g, double b)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || !std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) return 0;
+    const auto entity = static_cast<entt::entity>(entityId);
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    auto* light = registry.valid(entity) ? registry.try_get<scene::LightSource>(entity) : nullptr;
+    if (light == nullptr) return 0;
+    light->color = { static_cast<float>(std::max(0.0, r)), static_cast<float>(std::max(0.0, g)), static_cast<float>(std::max(0.0, b)) };
+    return 1;
+}
+
+std::int64_t EngineFrustHost::controlParticles(std::int64_t entityId, int action, int count, std::array<float, 3> position, double value)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0) return 0;
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    return scene::ControlParticles(host->world.Registry(), static_cast<entt::entity>(entityId), static_cast<scene::ParticleAction>(action),
+                                   count, position, value) ? 1 : 0;
+}
+
+std::int64_t EngineFrustHost::clientParticlesPlay(std::int64_t entityId, bool playing)
+{
+    return controlParticles(entityId, static_cast<int>(playing ? scene::ParticleAction::play : scene::ParticleAction::stop), 0, {}, 0.0);
+}
+
+std::int64_t EngineFrustHost::clientParticlesBurst(std::int64_t entityId, std::int64_t count)
+{
+    return controlParticles(entityId, static_cast<int>(scene::ParticleAction::burst), static_cast<int>(std::clamp<std::int64_t>(count, 0, 10000)), {}, 0.0);
+}
+
+std::int64_t EngineFrustHost::clientParticlesRestart(std::int64_t entityId)
+{
+    return controlParticles(entityId, static_cast<int>(scene::ParticleAction::restart), 0, {}, 0.0);
+}
+
+std::int64_t EngineFrustHost::clientDecalOpacity(std::int64_t entityId, double opacity)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || !std::isfinite(opacity)) return 0;
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    const auto entity = static_cast<entt::entity>(entityId);
+    auto* decal = registry.valid(entity) ? registry.try_get<scene::Decal>(entity) : nullptr;
+    if (decal == nullptr) return 0;
+    decal->opacity = static_cast<float>(std::clamp(opacity, 0.0, 1.0));
+    return 1;
+}
+
+std::int64_t EngineFrustHost::clientDecalFrame(std::int64_t entityId, std::int64_t frame)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || entityId < 0 || frame < 0) return 0;
+    std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+    auto& registry = host->world.Registry();
+    const auto entity = static_cast<entt::entity>(entityId);
+    auto* decal = registry.valid(entity) ? registry.try_get<scene::Decal>(entity) : nullptr;
+    if (decal == nullptr) return 0;
+    decal->frame = static_cast<int>(std::min<std::int64_t>(frame, 1 << 20));
+    return 1;
+}
+
+std::int64_t EngineFrustHost::clientParticlesRate(std::int64_t entityId, double rate)
+{
+    return controlParticles(entityId, static_cast<int>(scene::ParticleAction::rate), 0, {}, rate);
+}
+
+std::int64_t EngineFrustHost::clientParticlesSpawn(std::int64_t entityId, double x, double y, double z, std::int64_t count)
+{
+    return controlParticles(entityId, static_cast<int>(scene::ParticleAction::spawn), static_cast<int>(std::clamp<std::int64_t>(count, 0, 10000)),
+                            { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) }, 0.0);
+}
+
 std::int64_t EngineFrustHost::requestSceneTransition(const char* sceneReference)
 {
     auto* const host = callbackHost();
@@ -1731,9 +3079,9 @@ const char* EngineFrustHost::activeSceneId()
     return value.c_str();
 }
 
-std::string EngineFrustHost::behaviorKey(const std::string& podId)
+std::string EngineFrustHost::behaviorKey(const std::string& podId) const
 {
-    return "object-behavior:" + podId;
+    return runtimeKey("object-behavior:" + podId);
 }
 
 bool EngineFrustHost::isBehaviorPaused(std::int64_t entityId) const
@@ -1786,11 +3134,16 @@ void EngineFrustHost::invokeObjectHook(std::int64_t entityId, const std::string&
         return;
     }
 
-    const CallbackScope scope(*this, entityId);
+    CallbackScope scope(*this, entityId);
+    scope.module = key;
+    scope.hook = hookName;
+    const auto started = diagnostics::Profiler::Clock::now();
     const auto hook = reinterpret_cast<ObjectLifecycleHook>(runtime.getFunction(key, hookName));
     const auto fault = hook != nullptr
         ? creation::frust::RunGuarded(key, [&] { (void)hook(tick); })
         : creation::frust::RunGuarded(key, [&] { (void)runtime.callEvent(key, static_cast<std::int64_t>(fallbackEvent), tick); });
+    if (profiler_ != nullptr)
+        profiler_->Add(profileSection(key), std::chrono::duration<double, std::milli>(diagnostics::Profiler::Clock::now() - started).count());
     if (fault) disableFaultedModule(key, *fault);
 }
 } // namespace ce::frust

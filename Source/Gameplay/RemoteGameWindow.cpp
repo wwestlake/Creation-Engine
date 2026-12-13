@@ -1,4 +1,5 @@
 #include "RemoteGameWindow.h"
+#include "Scene/ParticleControl.h"
 
 #include "Input/InputActionSystem.h"
 #include "GameUi/GameUiSession.h"
@@ -74,21 +75,32 @@ public:
         // The game's client plugins (presentation scripting) come from the same content the world is read from.
         {
             juce::String pluginError;
-            const auto resources = deployment_ ? deployment_.package->resources : assets::ProjectResources(project_);
+            // An authored game presents its project's content layers in the saved load order, as its server runs them.
+            const auto resources = deployment_ ? deployment_.package->resources
+                : content::ProjectStack(assets::ProjectResources(project_), game).resources;
             if (resources && !presentation_.Start(runtime::FromResources(resources, game), pluginError)) {
                 error_ = pluginError;
                 juce::Logger::writeToLog(pluginError);
             }
         }
-        presentation_.SetEnvironmentSink([this](const std::string& key, double value) {
-            auto environment = viewport_.GetEnvironment();
-            if (key == "enabled") environment.enabled = value != 0.0;
-            else if (key == "time_of_day") environment.timeOfDay = static_cast<float>(value);
-            else if (key == "fog_density") environment.fogDensity = static_cast<float>(value);
-            else if (key == "overcast") environment.overcast = static_cast<float>(value);
-            viewport_.SetEnvironment(environment);
+        presentation_.SetEnvironmentSink([this](const std::string& key, double value) { viewport_.SetPresentationValue(key, value); });
+        presentation_.SetMarkSink([this](std::int64_t id, const std::string& decal, const std::array<float, 3>& point,
+                                         const std::array<float, 3>& normal, float size, float lifetime) {
+            viewport_.AddImpactMark(id, juce::String(decal), point, normal, size, lifetime);
+        });
+        presentation_.SetMarkClearSink([this] { viewport_.ClearImpactMarks(); });
+        viewport_.ConnectRuntimeTextures(presentation_); viewport_.ConnectMeshBounds(presentation_); viewport_.ConnectEnvironment(presentation_);
+        presentation_.SetHapticSink([this](int hand, float amplitude, float seconds) { return viewport_.QueueGameplayHaptic(hand, amplitude, seconds); });
+        presentation_.SetVfxSink([this](const std::string& action, const std::string& emitter, int count, const std::array<float, 3>& position) {
+            const auto parsed = scene::ParticleActionFromName(action);
+            if (!parsed) return;
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            const auto entity = scene::FindEntityByNameOrInstanceId(world_.Registry(), juce::String(emitter));
+            if (entity != entt::null)   // "rate" carries its value in the position slot
+                scene::ControlParticles(world_.Registry(), entity, *parsed, count, position, *parsed == scene::ParticleAction::rate ? position[0] : 0.0);
         });
         // A playing cinematic sequence takes the camera for as long as it has one active.
+        presentation_.SetLeaveSink([] { juce::JUCEApplication::getInstance()->systemRequestedQuit(); });
         presentation_.SetCameraSink([this](engine::Vec3 position, engine::Vec3 forward, bool active) {
             if (!active) return;
             const juce::Vector3D<float> eye(position.x, position.y, position.z);
@@ -138,6 +150,30 @@ private:
             const auto draw = viewport_.LastDrawStats();
             Put(snapshot, "drawCalls", draw.drawCalls);
             Put(snapshot, "instancedDraws", draw.instancedDraws);
+            Put(snapshot, "blendedDraws", draw.blendedDraws);
+            Put(snapshot, "lights", draw.lights);
+            Put(snapshot, "sceneLights", draw.sceneLights);
+            Put(snapshot, "sunShadows", draw.sunShadows);
+            Put(snapshot, "spotShadows", draw.spotShadows);
+            Put(snapshot, "shadowMs", draw.shadowMicros / 1000.0);
+            Put(snapshot, "post", draw.postMicros >= 0);
+            Put(snapshot, "postMs", draw.postMicros >= 0 ? draw.postMicros / 1000.0 : 0.0);
+            Put(snapshot, "particles", draw.particles);
+            Put(snapshot, "particleEmitters", draw.particleEmitters);
+            Put(snapshot, "particleColliders", draw.particleColliders);
+            Put(snapshot, "decals", draw.decals);
+            Put(snapshot, "vegetationNear", draw.vegetationNear);
+            Put(snapshot, "vegetationFar", draw.vegetationFar);
+            Put(snapshot, "vegetationCulled", draw.vegetationCulled);
+            Put(snapshot, "vegetationProblems", draw.vegetationProblems);
+            Put(snapshot, "waterSurfaces", draw.waterSurfaces);
+            Put(snapshot, "underwater", draw.underwater);
+            Put(snapshot, "volumes", viewport_.DescribeVolumes());
+            Put(snapshot, "animation", viewport_.DescribeAnimation());
+            Put(snapshot, "impactMarks", viewport_.ImpactMarkCount());
+            Put(snapshot, "runtimeTextures", viewport_.DescribeRuntimeTextures());
+            Put(snapshot, "textureStreaming", viewport_.DescribeTextureStreaming());
+            Put(snapshot, "assetMemory", viewport_.DescribeAssetMemory());
             Put(snapshot, "drawnObjects", draw.objects);
             Put(snapshot, "meshPassMicros", draw.meshPassMicros);
             Put(snapshot, "gameUi", gameUi_.inspect());
@@ -159,6 +195,7 @@ private:
             gameui::Definition ui;
             if (demo_) ui=gameui::demonstration(gameplayVr_.isSimulated());
             juce::String uiError;
+            gameUi_.useStrings(uiProject_);
             if (demo_ || uiProject_.load(ui,uiError))
                 gameUi_.open(std::move(ui),[this](const auto& ref,auto& data){return uiProject_.resolve(ref,data);},demo_,uiError);
             if (uiError.isNotEmpty()) juce::Logger::writeToLog(uiError);
@@ -187,10 +224,13 @@ private:
             if (deployment_ || project_.isValid()) viewport_.ResolveProjectAssets(project_, suite_);
             interactions_.select(entt::null);
             installed_ = client_.Baseline();
-            presentation_.Baseline(static_cast<std::int64_t>(client_.Tick()));
+            // Keyframes of the same scene arrive every few seconds: they rebuild the world but must not cut the sound.
+            const bool sceneChanged = client_.Scene() != installedScene_;
+            installedScene_ = client_.Scene();
+            presentation_.Baseline(static_cast<std::int64_t>(client_.Tick()), sceneChanged);
         }
 
-        const auto poses = client_.InterpolatedPoses();
+        const auto poses = client_.PredictedPoses();
         {
             std::lock_guard lock(world_.RegistryMutex());
             const auto view = world_.Registry().view<const scene::InstanceId, engine::Transform>();
@@ -219,6 +259,7 @@ private:
             const auto look = viewport_.CameraForward();
             presentation_.Listener({head.x, head.y, head.z}, {look.x, look.y, look.z});
         }
+        presentation_.Events(client_.TakeEvents());
         if (own != poses.end()) presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), own->second.position);
         else presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), {});
         std::optional<Input> immersive;
@@ -239,7 +280,15 @@ private:
         };
         const int x = level("MoveRight", 'D') - level("MoveLeft", 'A');
         const int z = level("MoveBackward", 'S') - level("MoveForward", 'W');
-        client_.Submit(immersive.value_or(Input{x, z, input_.IsActionActive("Jump")}));
+        Input desktop{x, z, input_.IsActionActive("Jump")};
+        // Developer drive (--commands): movement read from a file each frame instead of the keyboard, so a test can walk the
+        // player without anyone's hands on this machine.
+        if (commandsFile_ != juce::File{} && commandsFile_.existsAsFile() && commandsFile_.getSize() < 4096)
+            if (const auto command = Decode(commandsFile_.loadFileAsString().toStdString(), 4096)) {
+                const auto cx = Integer(Get(*command, "x"), -1000, 1000), cz = Integer(Get(*command, "z"), -1000, 1000);
+                desktop = {cx ? static_cast<int>(*cx) : 0, cz ? static_cast<int>(*cz) : 0, static_cast<bool>(Get(*command, "jump"))};
+            }
+        client_.Submit(immersive.value_or(desktop));
         if (!immersive && input_.WasActionPressed("Interact")) {
             juce::String target;
             {
@@ -262,6 +311,10 @@ private:
     creation::suite::SuiteSettings suite_;
     juce::String error_;
     juce::File diagnosticFile_;
+    juce::File commandsFile_;
+public:
+    void SetDeveloperDrive(juce::File commands, bool predict) { commandsFile_ = std::move(commands); client_.SetPrediction(predict); }
+private:
     unsigned diagnosticFrame_ = 0;
     engine::World world_;
     interaction::EditorInteraction interactions_{world_};
@@ -279,6 +332,7 @@ private:
     developer::RuntimeCommands developerCommands_{developerOperations()};
     std::unique_ptr<developer::DeveloperApi> developerApi_;
     std::int64_t installed_ = 0;
+    juce::String installedScene_;   // the scene of the installed baseline (a new one stops every sound)
 };
 
 class Window final : public juce::DocumentWindow {
@@ -304,7 +358,7 @@ std::unique_ptr<juce::Component> MakePackagedRemote(ClientSettings client,deploy
                                                      bool requestVr,gameui::Session::ApplicationBridge bridge)
 {
     const auto game=deploy.package->game;
-    client.game={deploy.package->profile.applicationId,deploy.package->profile.version,deploy.package->contentId};
+    client.game={deploy.package->profile.applicationId,deploy.package->profile.version,deploy.package->content,deploy.package->layers};
     const auto simulated=deploy.simulated;
     return std::make_unique<Content>(std::move(client),creation::assets::ProjectSession{},creation::suite::SuiteSettings{},
         game,std::move(output),false,requestVr || simulated,simulated,std::move(deploy),std::move(bridge));
@@ -335,14 +389,24 @@ std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& a
         });
         if (found == games.end()) { error = "The authored game was not found."; return {}; }
         game = *found;
+        // A --project server admits only clients with the same content layers (Content/ContentLayers.h).
+        const auto stack = content::ProjectStack(assets::ProjectResources(projectSession), game);
+        if (!stack.ok()) { error = stack.Error(); return {}; }
+        client.game = AuthoredCompatibility(id, game.id, stack.content, stack.identities);
     }
     const auto diagnostic = Option(arguments, "--client-output");
     const auto output = diagnostic.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(diagnostic);
     const bool simulated=arguments.containsOption("--vr-sim") && vr::SimulationEnabled();
-    return std::make_unique<Window>(
-        std::make_unique<Content>(std::move(client),std::move(projectSession),std::move(suite),game,output,
+    // Developer testing: --simulate-latency MS delays what the server sends, --no-prediction shows the server's poses only,
+    // --commands FILE drives movement from a file ({"x": -1000..1000, "z": ..., "jump": bool}).
+    client.simulatedLatencyMs = std::clamp(Option(arguments, "--simulate-latency").getIntValue(), 0, 1000);
+    auto content = std::make_unique<Content>(std::move(client),std::move(projectSession),std::move(suite),game,output,
             arguments.containsOption("--ui-fixture")
                 && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_GAME_UI_FIXTURE",{})=="1",
-            simulated || arguments.containsOption("--vr"),simulated));
+            simulated || arguments.containsOption("--vr"),simulated);
+    const auto commands = Option(arguments, "--commands");
+    content->SetDeveloperDrive(commands.isEmpty() ? juce::File{} : juce::File::getCurrentWorkingDirectory().getChildFile(commands),
+                               !arguments.containsOption("--no-prediction"));
+    return std::make_unique<Window>(std::move(content));
 }
 } // namespace ce::gameplay

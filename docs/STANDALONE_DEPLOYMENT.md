@@ -36,6 +36,16 @@ Specify the startup UI and entry scene in the profile. The startup UI uses the s
 
 Use `engine_ui_call` with `app.inspect`, `app.start-local`, `app.connect`, `app.menu` or `app.quit`. Local launch accepts a world ID and VR preference. Connect accepts host, port, world, player, optional credential and VR preference. `app.audio.play` takes a packaged resource reference and plays a single decoded clip. `app.audio.stop` stops it. FRust compiles packaged script modules through the linked runtime host. Script source is readable in the game archive. Keep private server rules and proprietary source requirements in mind when choosing what to distribute. Runtime signing, source concealment and store entitlements are outside ENG-011.
 
+## Hosting a local dedicated server from the client
+
+A game that lets the player host does not run a server inside the client. It launches the ordinary dedicated server as a separate, detached process (`Source/Hosting/LocalServerHost.h`), which keeps running when the client exits or crashes. The Engine provides configure, launch, monitor and terminate; the game provides the hosting settings and the UI.
+
+- From the game UI: `engine_ui_call("app.server.launch", {world, port, maxPlayers, provider, bind, trustedNetwork, credentials, arguments, waitMs})`, then `app.connect` to `127.0.0.1` on the reported `port`. `app.server.status {world}` reports `state` (`absent`, `starting`, `running`, `stopping`, `stopped`, `failed`, `unresponsive`), `port`, `pid`, `tick` and `error`. `app.server.stop {world, force}` asks the server to checkpoint and exit, and force-terminates it only if it does not exit in 15 seconds (or at once with `force`).
+- The server distribution is the `server` folder beside the client (a `combined` export) or `--server-package <dir>`. It must belong to the same application.
+- Each hosted world has a run directory under the data directory, `hosted-servers/<world>/`, holding `server.status.json` (written by the server), `server.stop` and `server.log`. A client that starts later finds and adopts a server that is still running. Worlds are stored under `hosted-worlds/`.
+- The server side of the contract is two launch options of the dedicated server: `--status-file <path>` (state, process id, port, tick, heartbeat about once a second; a final `stopped` or `failed`) and `--log-file <path>` (standard output and error). `--stop-file <path>` already requested a graceful stop.
+- C++ hosts use `ce::hosting::LocalServerHost` directly. `CreationEngineLocalServerHostSmoke` covers launch, a server outliving its host, adoption, graceful stop and force-termination.
+
 ## Run client and server
 
 Transfer the `client` and `server` folders independently. Pass `--data-dir` to choose a separate writable data location. By default the game uses the user's application data directory and the application ID. Saves, logs and caches stay outside the install directory.

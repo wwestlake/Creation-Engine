@@ -513,7 +513,9 @@ void ContentBrowserPanel::CreateNewObjectDefinition() {
 void ContentBrowserPanel::DeleteAsset(const creation::assets::AssetDescriptor& latest) {
     if (projectSession_ == nullptr) return;
 
-    const auto dependents = projectSession_->getManifest().assetCatalog.findDependents(latest.id);
+    // Computed dependents (a texture's compressed form) are not "users": they go with the asset (PerformDelete).
+    auto dependents = projectSession_->getManifest().assetCatalog.findDependents(latest.id);
+    dependents.removeIf([](const auto& d) { return d.derivationKind == creation::assets::AssetDerivationKind::computed; });
 
     if (dependents.isEmpty()) {
         juce::AlertWindow::showOkCancelBox(
@@ -558,6 +560,12 @@ void ContentBrowserPanel::PerformDelete(const creation::assets::AssetDescriptor&
     // stated intent (no recycle bin) means gone, not "gone except for the
     // reimport history nobody can see or reach anymore."
     bool anyFailure = false;
+    // What was computed from it has no reason to exist without it (docs/architecture/Suite-Asset-Pipeline-Model.md).
+    for (const auto& dependent : projectSession_->getManifest().assetCatalog.findDependents(latest.id))
+        if (dependent.derivationKind == creation::assets::AssetDerivationKind::computed) {
+            if (!projectSession_->removeEntry(dependent.logicalPath)) anyFailure = true;
+            if (!projectSession_->removeAssetDescriptorByVersionId(dependent.versionId)) anyFailure = true;
+        }
     for (const auto& version : projectSession_->getManifest().assetCatalog.findAllVersions(latest.id)) {
         if (!projectSession_->removeEntry(version.logicalPath)) anyFailure = true;
         if (!projectSession_->removeAssetDescriptorByVersionId(version.versionId)) anyFailure = true;

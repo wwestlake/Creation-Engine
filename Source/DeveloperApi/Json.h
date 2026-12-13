@@ -70,7 +70,7 @@ inline Value Canonical(const Value& value)
 
 struct Failure {
     const char* code;
-    const char* message;
+    std::string message;
     int httpStatus;
     Value details;
 };
@@ -82,7 +82,7 @@ struct Failure {
 
 inline Value Error(const Failure& error)
 {
-    auto value = Object({{"code", error.code}, {"message", error.message}});
+    auto value = Object({{"code", error.code}, {"message", Utf8(error.message)}});
     if (!error.details.isVoid())
         Put(value, "details", error.details);
     return value;

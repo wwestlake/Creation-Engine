@@ -2,7 +2,8 @@
 
 #include <vector>
 
-#include <JuceHeader.h>
+#include <juce_core/juce_core.h>
+#include <juce_opengl/juce_opengl.h>
 
 #include "Render/Scene/Animation.h"
 #include "Scene/Components.h"

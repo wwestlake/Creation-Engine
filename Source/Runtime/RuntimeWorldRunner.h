@@ -7,10 +7,12 @@
 #include "Material/MaterialAssets.h"
 #include "Plugins/GamePlugins.h"
 #include "Project/EngineGameDocument.h"
+#include "Content/ContentLayers.h"
+#include "Diagnostics/Profiler.h"
 
 namespace ce::assets { struct GameResources; }
 namespace ce::physics { class PhysicsWorld; }
-namespace ce::frust { class EngineFrustHost; class PodCatalog; }
+namespace ce::frust { class EngineFrustHost; class PodCatalog; struct PodEntry; }
 namespace ce::scene { class ObjectDefinitionCatalog; }
 
 namespace ce::runtime
@@ -36,14 +38,27 @@ struct RuntimeGameSource
     // The game's plugins (Plugins/GamePlugins.h), discovered and validated; a server runtime loads the server and shared ones.
     // Optional: a game with none has none.
     std::function<bool(plugins::Catalog&, juce::String&)> readPlugins;
-    // The raw bytes of a game sound (under the game's code root, audio/<name>), for the runtime mixer. Optional.
+    // The raw bytes of a game sound, for the runtime mixer. Optional. `asset:<id or version id>` names a registered audio asset
+    // (AssetKind::audio) in the game's catalog, by stable identity, whichever app published it; any other name is a file under
+    // the game's code root, audio/<name>.
     std::function<bool(const std::string&, std::vector<std::uint8_t>&)> readAudio;
     // A cinematic sequence document (cinematics/<name>.sequence.json under the code root), as JSON text. Optional.
     std::function<bool(const std::string&, std::string&)> readSequence;
+    // The content layers this source was composed from (Content/ContentLayers.h, docs/CONTENT_LAYERS.md). A non-empty
+    // contentError refuses the start: a stack with an unknown, invalid or out-of-order layer never runs. contentLayers is the
+    // report shown to the author and in inspection; the identity and layer identities go into the network compatibility check.
+    juce::String contentError, contentSummary, contentIdentity;
+    juce::StringArray contentLayerIdentities;
+    juce::var contentLayers;
 };
 
 RuntimeGameSource FromResources(assets::GameResources,project::GameDocumentInfo);
-RuntimeGameSource FromProject(creation::assets::ProjectSession session, project::GameDocumentInfo game);
+// An authored game with the project's content layers in its saved load order; `layersOption` ("a,b" or "none") overrides the
+// order for one run, so a combination can be tried without changing the project.
+RuntimeGameSource FromProject(creation::assets::ProjectSession session, project::GameDocumentInfo game,
+                              const juce::String& layersOption = {});
+// A composed layer stack and its report.
+RuntimeGameSource FromStack(const content::Stack& stack, project::GameDocumentInfo game);
 
 class RuntimeWorldRunner final
 {
@@ -80,6 +95,23 @@ public:
     // and skipped; it only fails the world when an entity actually attaches it.
     void SetPreloadAllBehaviors(bool enabled) noexcept { preloadAllBehaviors_ = enabled; }
 
+    // Live patching (docs/LIVE_PATCHING.md): re-reads the game's Behavior Pods and server/shared plugins from the source the world
+    // was started with and swaps every changed module into the running world (EngineFrustHost::patch*). A module whose new
+    // source does not compile keeps running as it was and is reported; a plugin the game now declares is loaded, and one it no
+    // longer declares is unloaded. Runs on the runtime owner's thread, between ticks.
+    struct PatchReport
+    {
+        bool running = false;
+        int patched = 0, unchanged = 0, failed = 0, added = 0, removed = 0;
+        juce::StringArray modules;    // "behavior <id>: patched", "plugin <name>: failed: <message>", ...
+        double milliseconds = 0.0;
+        std::uint64_t tick = 0;
+        [[nodiscard]] juce::var Describe() const;
+    };
+    PatchReport Patch();
+    [[nodiscard]] const PatchReport& LastPatch() const noexcept { return lastPatch_; }
+    [[nodiscard]] int PatchRuns() const noexcept { return patchRuns_; }
+
     [[nodiscard]] bool LoadTerrain(const std::string& name, std::vector<std::uint8_t>& raw, std::string& error) const
     {
         if (!source_.loadTerrain) { error = "This game has no terrain assets."; return false; }
@@ -95,18 +127,27 @@ public:
     // material with an unresolvable texture is reported here and in the log, and the rest of the world runs.
     [[nodiscard]] const material::MaterialLibrary& Materials() const noexcept { return materials_; }
     [[nodiscard]] juce::var MaterialDiagnostics() const { return materials_.Describe(); }
+    // Per-system cost of a simulation tick (docs/PROFILER.md) and the graph trace of what scripts did.
+    [[nodiscard]] juce::var DescribeProfile() const { return profiler_.Describe(); }
+    [[nodiscard]] juce::var DescribeNavigation() const;
+    [[nodiscard]] juce::var DescribeTrace(int limit, const std::string& function = {}, std::int64_t entity = -1) const;
 
 private:
+    // Records which nodes of a graph Pod call each host function, for the graph trace.
+    void NoteGraphNodes(const std::string& id, const frust::PodEntry& entry);
     bool LoadBehaviors();
     bool LoadPlugins();
     void LoadMaterials();
     material::MaterialLibrary materials_;
     bool preloadAllBehaviors_ = false;
+    PatchReport lastPatch_;
+    int patchRuns_ = 0;
     void ApplyTransition(const Hooks& hooks);
 
     engine::World& world_;
     physics::PhysicsWorld& physics_;
     frust::EngineFrustHost& frust_;
+    diagnostics::Profiler profiler_{ "tick" };
     const float stepSeconds_;
     const juce::String contextId_ = juce::Uuid().toString();
     RuntimeGameSource source_;

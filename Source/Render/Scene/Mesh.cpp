@@ -9,6 +9,8 @@ namespace ce {
 void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices) {
     vertexBuffer_.Upload(GL_ARRAY_BUFFER, vertices.data(), vertices.size() * sizeof(Vertex));
     indexBuffer_.Upload(GL_ELEMENT_ARRAY_BUFFER, indices.data(), indices.size() * sizeof(GLuint));
+    gpuBytes_ = vertices.size() * sizeof(Vertex) + indices.size() * sizeof(GLuint);
+    vertexCount_ = vertices.size();
 
     vertexArray_.Bind();
     vertexBuffer_.Bind(GL_ARRAY_BUFFER);
@@ -24,6 +26,8 @@ void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>
     vertexArray_.SetAttribute(4, 4, sizeof(Vertex), offsetof(Vertex, boneWeights));
     vertexArray_.SetAttribute(5, 4, sizeof(Vertex), offsetof(Vertex, materialIds));
     vertexArray_.SetAttribute(6, 4, sizeof(Vertex), offsetof(Vertex, materialWeights));
+    // Locations 7-10 are the per-instance model matrix (instanced draws only).
+    vertexArray_.SetAttribute(11, 4, sizeof(Vertex), offsetof(Vertex, color));
     gl::VertexArray::Unbind();
 
     indexCount_ = static_cast<GLsizei>(indices.size());

@@ -73,6 +73,29 @@ int main()
         Expect(std::abs(total - 1.0f) < 1.0e-5f, "decoded weights still sum to one");
     }
 
+    // White geometry stores no colours; coloured geometry round-trips them (exact: floats; compact: one byte step).
+    Expect(!exact.hasProperty("colors") && !compact.hasProperty("colors"), "white geometry stores no vertex colours");
+    for (const auto& vertex : small->vertices)
+        for (const auto c : vertex.color) Expect(c == 1.0f, "geometry without stored colours decodes white");
+    auto painted = source;
+    for (std::size_t i = 0; i < painted.vertices.size(); ++i) {
+        auto& c = painted.vertices[i].color;
+        c[0] = static_cast<float>(i % 7) / 6.0f; c[1] = 0.25f; c[2] = static_cast<float>(i % 3) / 2.0f; c[3] = i % 2 ? 0.5f : 1.0f;
+    }
+    for (const auto encoding : {GeometryEncoding::exact, GeometryEncoding::compact}) {
+        const auto written = WriteGeometry("GeneratedSurface", painted, encoding);
+        Expect(static_cast<int>(written.getProperty("colors", 0)) == 1, "coloured geometry flags its colours");
+        const auto read = ReadGeometry(written, error);
+        Expect(read != nullptr, error.toRawUTF8());
+        const float tolerance = encoding == GeometryEncoding::exact ? 0.0f : 0.5f / 255.0f + 1.0e-6f;
+        for (std::size_t i = 0; i < painted.vertices.size(); ++i)
+            for (int k = 0; k < 4; ++k)
+                Expect(std::abs(read->vertices[i].color[k] - painted.vertices[i].color[k]) <= tolerance, "vertex colours round-trip");
+    }
+    auto outside = painted;
+    outside.vertices[5].color[1] = 1.5f;
+    Expect(ReadGeometry(WriteGeometry("GeneratedSurface", outside), error) == nullptr, "a colour above 1 is refused");
+
     // A corrupt or truncated compact payload is refused, not trusted.
     auto damaged = compact.createCopy();
     damaged.setProperty("bytes", compact.getProperty("bytes").toString().substring(0, compactSize / 2), nullptr);
