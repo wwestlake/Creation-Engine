@@ -4,6 +4,7 @@
 #include "engine/vr_gameplay.h"
 #include <juce_gui_basics/juce_gui_basics.h>
 
+namespace ce::localization { class Localizer; }
 namespace ce::gameui
 {
 struct WorldPanel {
@@ -20,8 +21,14 @@ public:
     juce::Image image(const String& name);
     juce::Font font(const String& name,float size);
     var inspect() const;
+    // The game's string table (docs/LOCALIZATION.md). Shown text "@key" becomes the key's text in the current language,
+    // and text with no font of its own uses the language's font. No localizer: text is shown as written.
+    void setLocalizer(const localization::Localizer* localizer) { localizer_=localizer; }
+    String say(const String& value) const;
+    std::uint64_t textRevision() const;
 
 private:
+    const localization::Localizer* localizer_{};
     Read read_;
     std::map<String,juce::Image> images_;
     std::map<String,juce::Typeface::Ptr> fonts_;
@@ -68,6 +75,7 @@ private:
     ResolveAnchor anchors_;
     struct Raster { std::uint64_t revision{}; juce::Image image; };
     std::map<String,Raster> worldRaster_;
+    std::uint64_t textRevision_{};
     String active_;
     bool capturing_{};
     bool immersive_{};

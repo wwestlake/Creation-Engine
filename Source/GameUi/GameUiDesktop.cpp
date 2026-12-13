@@ -1,4 +1,5 @@
 #include "GameUiDesktop.h"
+#include "GameUi/Localization.h"
 
 #include <algorithm>
 #include <chrono>
@@ -70,9 +71,19 @@ juce::Image Resources::image(const String& name)
     images_.emplace(name,decoded);
     return decoded;
 }
-juce::Font Resources::font(const String& name,float height)
+String Resources::say(const String& value) const
+{
+    return localizer_ ? localizer_->Resolve(value) : value;
+}
+std::uint64_t Resources::textRevision() const
+{
+    return localizer_ ? localizer_->Revision() : 0;
+}
+juce::Font Resources::font(const String& requested,float height)
 {
     height=std::clamp(height,5.0f,150.0f);
+    auto name=requested;
+    if (name.isEmpty() && localizer_) name=localizer_->Font();
     if (name.isNotEmpty() && read_ && assetReference(name) && fonts_.size()<64) {
         if (!fonts_.contains(name)) {
             juce::MemoryBlock bytes;
@@ -129,7 +140,7 @@ void drawInterface(juce::Graphics& g,const Instance& item,Resources& resources)
         g.setColour(border.withMultipliedAlpha(alpha));
         if (borderWidth>0) g.drawRoundedRectangle(r.reduced(borderWidth/2),radius,borderWidth);
         g.setFont(resources.font(text(p,"font"),static_cast<float>(number(p,"fontSize",16))));
-        const auto label=text(p,"text");
+        const auto label=kind=="input" ? text(p,"text") : resources.say(text(p,"text"));   // typed text is never looked up
         g.setColour(fore.withMultipliedAlpha(alpha));
 
         if (kind=="slider" || kind=="progress") {
@@ -156,7 +167,7 @@ void drawInterface(juce::Graphics& g,const Instance& item,Resources& resources)
                     if (!r.intersects(row)) continue;
                     if (selected==i) fill(g,row.reduced(2),blue.withAlpha(.36f*alpha),4);
                     g.setColour(fore.withMultipliedAlpha(alpha));
-                    g.drawText((*rows)[i].toString(),row.reduced(8,2),juce::Justification::centredLeft,true);
+                    g.drawText(resources.say((*rows)[i].toString()),row.reduced(8,2),juce::Justification::centredLeft,true);
                 }
             }
         } else {
@@ -176,18 +187,18 @@ void drawInterface(juce::Graphics& g,const Instance& item,Resources& resources)
                 content.removeFromLeft(26);
             }
             if (kind=="input") {
-                if (value.isEmpty()) value=text(p,"placeholder");
+                if (value.isEmpty()) value=resources.say(text(p,"placeholder"));
                 else if (node->id==item.focus()) value+="|";
             }
             if (kind=="dropdown") {
                 g.setColour(fore.withMultipliedAlpha(alpha));
                 g.drawText(juce::String::charToString(0x25be),content.removeFromRight(20),juce::Justification::centred,true);
-                value=rowText(get(p,"items"),static_cast<int>(number(p,"selectedIndex")));
+                value=resources.say(rowText(get(p,"items"),static_cast<int>(number(p,"selectedIndex"))));
             }
             g.setColour(fore.withMultipliedAlpha(alpha));
             g.drawFittedText(value,content.getSmallestIntegerContainer(),align,1);
         }
-        if (item.hovered()==node->id) { tooltip=text(p,"tooltip"); tooltipAnchor=box.rect; }
+        if (item.hovered()==node->id) { tooltip=resources.say(text(p,"tooltip")); tooltipAnchor=box.rect; }
     }
     if (const auto bounds=item.popupBounds()) {
         if (const auto* n=item.find(item.popup())) {
@@ -202,7 +213,7 @@ void drawInterface(juce::Graphics& g,const Instance& item,Resources& resources)
                 if (!area.intersects(row)) break;
                 if (i==static_cast<int>(number(n->properties,"selectedIndex"))) fill(g,row,blue.withAlpha(.3f),3);
                 g.setColour(juce::Colours::white);
-                g.drawText(rows.getArray()->operator[](i).toString(),row.reduced(8,2),juce::Justification::centredLeft,true);
+                g.drawText(resources.say(rows.getArray()->operator[](i).toString()),row.reduced(8,2),juce::Justification::centredLeft,true);
             }
         }
     }
@@ -420,6 +431,7 @@ std::vector<WorldPanel> Surface::worldPanels()
 {
     std::vector<WorldPanel> result;
     std::set<String> used;
+    if (const auto revision=resources_.textRevision(); revision!=textRevision_) { worldRaster_.clear(); textRevision_=revision; }   // language changed
     for (const auto* item : runtime_.ordered()) {
         if ((item->interface().mode!="world" && !immersive_) || result.size()>=(keyboard_ ? 15u : 16u)) continue;
         const auto plane=worldPlane(*item);

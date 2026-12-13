@@ -46,7 +46,8 @@ developer::Value RuntimeDiagnostics(const RuntimeWorldRunner& runner, engine::Wo
                                {"sceneId", runner.Scene().id}, {"stepSeconds", runner.StepSeconds()},
                                {"runtimeError", runner.LastError()}, {"materials", runner.MaterialDiagnostics()},
                                {"livePatch", Object({{"runs", runner.PatchRuns()}, {"last", runner.LastPatch().Describe()}})},
-                               {"profile", runner.DescribeProfile()}, {"trace", runner.DescribeTrace(32)}});
+                               {"profile", runner.DescribeProfile()}, {"trace", runner.DescribeTrace(32)},
+                               {"navigation", runner.DescribeNavigation()}});
     if (!fixture || runner.Game().id != "runtime-fixture")
         return diagnostics;
 

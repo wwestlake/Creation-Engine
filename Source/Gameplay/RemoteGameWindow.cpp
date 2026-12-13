@@ -195,6 +195,7 @@ private:
             gameui::Definition ui;
             if (demo_) ui=gameui::demonstration(gameplayVr_.isSimulated());
             juce::String uiError;
+            gameUi_.useStrings(uiProject_);
             if (demo_ || uiProject_.load(ui,uiError))
                 gameUi_.open(std::move(ui),[this](const auto& ref,auto& data){return uiProject_.resolve(ref,data);},demo_,uiError);
             if (uiError.isNotEmpty()) juce::Logger::writeToLog(uiError);

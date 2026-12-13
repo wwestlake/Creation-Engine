@@ -58,6 +58,9 @@ public:
     std::array<std::string, 5> gameplayText;
     std::string address, membership, newEntity, instance, playerText, definitionText, dataText, sessionText;
     std::deque<std::string> keyedIds; // every keyed id returned in this callback stays valid until it returns
+    std::vector<engine::Vec3> navigationPath; // the last engine_nav_find_path / engine_nav_nearest result
+    bool navigationComplete = false;
+    float navigationLength = 0.0f;
     bool isDraftOwner = false;
     std::string module; // the plugin key of the code this callback runs (empty: inherited from the enclosing callback)
     [[nodiscard]] const std::string& Module() const { return module.empty() && previous != nullptr ? previous->Module() : module; }
@@ -197,6 +200,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     registerDataFunctions();
     registerSteamFunctions();
     registerEventFunctions();
+    registerNavigationFunctions();
     {
         std::size_t count = 0;
         const auto* functions = engine::dm::HostFunctions(count);
@@ -1012,6 +1016,7 @@ void EngineFrustHost::releaseLevel(std::int64_t tick)
     }
     objectLifecycles.clear();
     lastRaycastHit_ = {};
+    navigation_.Clear();   // the next level builds its own
     impactMarks_.clear();   // marks belong to the scene being left; clients clear theirs with the new scene
     impactCooldown_.clear();
 }
@@ -1328,6 +1333,66 @@ void EngineFrustHost::registerSteamFunctions()
     add("engine_steam_server_events", +[]() -> S { auto* b = bridge(); return text(b ? b->Events() : std::string("[]")); });
     add("engine_steam_server_error", +[]() -> S { auto* b = bridge(); return text(b ? b->Error() : std::string("Steam is not available to this game.")); });
     add("engine_steam_server_shutdown", +[]() -> I { if (auto* b = bridge()) b->ServerShutdown(); return 0; });
+}
+
+bool EngineFrustHost::navigationBuild()
+{
+    auto* host = callbackHost();
+    if (host == nullptr) return false;
+    const auto report = host->navigation_.BuildFromWorld(host->world, host->navigationAgent_);
+    if (!report.ok) juce::Logger::writeToLog("Navigation build failed: " + report.error);
+    return report.ok;
+}
+
+void EngineFrustHost::registerNavigationFunctions()
+{
+    const auto add = [this](const char* name, auto fn) { runtime.registerHostFunction(name, reinterpret_cast<void*>(fn)); };
+    runtime.registerHostFunction("engine_nav_build", Traced<&EngineFrustHost::navigationBuild>::Register("engine_nav_build"));
+    add("engine_nav_set_agent", +[](double radius, double height, double maxClimb, double maxSlopeDegrees) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || !(radius > 0.0 && radius <= 10.0 && height > 0.0 && height <= 20.0 && maxClimb >= 0.0 && maxClimb <= 5.0
+                                 && maxSlopeDegrees >= 0.0 && maxSlopeDegrees < 90.0)) return false;
+        host->navigationAgent_.radius = static_cast<float>(radius);
+        host->navigationAgent_.height = static_cast<float>(height);
+        host->navigationAgent_.maxClimb = static_cast<float>(maxClimb);
+        host->navigationAgent_.maxSlopeDegrees = static_cast<float>(maxSlopeDegrees);
+        return true;   // used by the next engine_nav_build
+    });
+    add("engine_nav_ready", +[]() -> bool { auto* host = callbackHost(); return host != nullptr && host->navigation_.Ready(); });
+    add("engine_nav_find_path", +[](double sx, double sy, double sz, double ex, double ey, double ez) -> std::int64_t {
+        auto* host = callbackHost();
+        if (host == nullptr || CallbackScope::current == nullptr) return 0;
+        if (!host->navigation_.Ready() && !navigationBuild()) return 0;
+        auto path = host->navigation_.FindPath({ static_cast<float>(sx), static_cast<float>(sy), static_cast<float>(sz) },
+                                               { static_cast<float>(ex), static_cast<float>(ey), static_cast<float>(ez) });
+        auto& scope = *CallbackScope::current;
+        scope.navigationPath = std::move(path.points);
+        scope.navigationComplete = path.complete;
+        scope.navigationLength = path.length;
+        return static_cast<std::int64_t>(scope.navigationPath.size());
+    });
+    add("engine_nav_nearest", +[](double x, double y, double z, double reach) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || CallbackScope::current == nullptr) return false;
+        if (!host->navigation_.Ready() && !navigationBuild()) return false;
+        engine::Vec3 nearest;
+        auto& scope = *CallbackScope::current;
+        scope.navigationPath.clear();
+        scope.navigationComplete = host->navigation_.Nearest({ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) },
+                                                             static_cast<float>(reach), nearest);
+        if (scope.navigationComplete) scope.navigationPath.push_back(nearest);
+        scope.navigationLength = 0.0f;
+        return scope.navigationComplete;
+    });
+    add("engine_nav_path_complete", +[]() -> bool { return CallbackScope::current != nullptr && CallbackScope::current->navigationComplete; });
+    add("engine_nav_path_length", +[]() -> double { return CallbackScope::current != nullptr ? CallbackScope::current->navigationLength : 0.0; });
+    add("engine_nav_point", +[](std::int64_t index, std::int64_t axis) -> double {
+        if (CallbackScope::current == nullptr) return 0.0;
+        const auto& path = CallbackScope::current->navigationPath;
+        if (index < 0 || index >= static_cast<std::int64_t>(path.size())) return 0.0;
+        const auto& point = path[static_cast<std::size_t>(index)];
+        return axis == 0 ? point.x : axis == 1 ? point.y : axis == 2 ? point.z : 0.0;
+    });
 }
 
 void EngineFrustHost::registerEventFunctions()

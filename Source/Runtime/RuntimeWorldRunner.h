@@ -129,6 +129,7 @@ public:
     [[nodiscard]] juce::var MaterialDiagnostics() const { return materials_.Describe(); }
     // Per-system cost of a simulation tick (docs/PROFILER.md) and the graph trace of what scripts did.
     [[nodiscard]] juce::var DescribeProfile() const { return profiler_.Describe(); }
+    [[nodiscard]] juce::var DescribeNavigation() const;
     [[nodiscard]] juce::var DescribeTrace(int limit, const std::string& function = {}, std::int64_t entity = -1) const;
 
 private:

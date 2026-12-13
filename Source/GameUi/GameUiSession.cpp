@@ -75,6 +75,32 @@ bool ProjectUi::load(Definition& document,String& error) const
     if (!found) { document={}; return true; }
     return decode(bytes.toString(),document,error);
 }
+bool ProjectUi::loadStrings(localization::StringTable& table,String& error) const
+{
+    table={};
+    const auto path=game_.assetRoot()+localization::StringTable::entryPath;
+    juce::MemoryBlock bytes;
+    if (project_.isValid()) {
+        bool found=false;
+        if (!project_.readOptionalEntry(path,bytes,found,error)) return false;
+        if (!found) return true;
+    } else {
+        if (!resources_ || !resources_.entries || !resources_.entries().contains(path)) return true;
+        if (!resources_.read(path,bytes)) { error="Could not read the string table."; return false; }
+    }
+    if (bytes.getSize()>16*1024*1024) { error="The string table exceeds 16 MB."; return false; }
+    return table.Parse(bytes.toString(),error);
+}
+bool ProjectUi::saveStrings(const localization::StringTable& table,String& error)
+{
+    if (!project_.isValid() || game_.id.isEmpty()) { error="Open a game project before saving."; return false; }
+    const auto json=table.ToJson();
+    if (!project_.writeEntry(game_.assetRoot()+localization::StringTable::entryPath,juce::MemoryBlock(json.toRawUTF8(),json.getNumBytesAsUTF8()))) {
+        error=project_.getLastWriteError();
+        return false;
+    }
+    return true;
+}
 bool ProjectUi::save(const Definition& document,String& error)
 {
     if (!project_.isValid() || game_.id.isEmpty()) { error="Open a game project before saving."; return false; }
@@ -135,13 +161,23 @@ bool ProjectUi::installDemo(Definition& document,String& error,bool immersive)
     return true;
 }
 
+void Session::useStrings(const ProjectUi& project)
+{
+    localization::StringTable table;
+    String error;
+    if (!project.loadStrings(table,error)) juce::Logger::writeToLog("Game UI string table: "+error);
+    localizer_.SetTable(std::move(table));
+}
 Session::Session()
 {
+    resources_.setLocalizer(&localizer_);
     script_.registerHostFunction("engine_ui_call",reinterpret_cast<void*>(&Session::hostCall));
     script_.registerHostFunction("engine_vr_call",reinterpret_cast<void*>(&Session::hostVr));
     script_.registerHostFunction("engine_ui_event",reinterpret_cast<void*>(&Session::hostEvent));
     runtime_.setHandler([this](const auto& name,const auto& event) {
         // "engine.*" handlers belong to Engine-supplied canvases (the VR system menu); FRust names cannot contain dots.
+        // A language menu needs no script: a control whose handler is "engine.language.<code>" switches to that language.
+        if (name.startsWith("engine.language.")) { localizer_.SetLanguage(name.fromFirstOccurrenceOf("engine.language.",false,false)); return; }
         if (name.startsWith("engine.")) { if (systemHandler_) systemHandler_(name,event); return; }
         call(name);
     });
@@ -278,6 +314,11 @@ var Session::command(const String& operation,const var& a)
     if (operation.startsWith("app.") && applicationBridge_) return applicationBridge_(operation.substring(4),a);
     if (operation=="instantiate") return answer(runtime_.instantiate(text(a,"definition"),name));
     if (operation=="dispose") return answer(runtime_.destroy(name));
+    // Localization (docs/LOCALIZATION.md): a language menu calls language.set; text looks a key up in the current language.
+    if (operation=="language.set") return answer(localizer_.SetLanguage(text(a,"language")));
+    if (operation=="language.get") return answer(localizer_.Language());
+    if (operation=="language.list") return answer(get(localizer_.Describe(),"languages"));
+    if (operation=="text") return answer(localizer_.Text(text(a,"key")));
     if (operation=="submit") return answer(runtime_.submit(text(a,"action"),text(a,"target")));
     if (operation=="state.read") return answer(runtime_.value(text(a,"key")));
     if (operation=="state.write") return answer(runtime_.putValue(text(a,"key"),get(a,"value"),flag(a,"editable",true)));
@@ -312,6 +353,18 @@ var Session::inspect() const
 {
     auto values=surface_.inspect();
     put(values,"scriptError",error_);
+    // What each "@key" text shows in the current language, as the drawing resolves it (docs/LOCALIZATION.md).
+    auto shown=object();
+    if (const auto* instances=get(values,"instances").getArray())
+        for (const auto& instance : *instances)
+            if (const auto* components=get(instance,"components").getArray())
+                for (const auto& component : *components) {
+                    const auto text=get(get(component,"properties"),"text").toString();
+                    if (text.startsWithChar('@')) put(shown,get(instance,"id").toString()+"/"+get(component,"id").toString(),localizer_.Resolve(text));
+                }
+    auto localization=localizer_.Describe();
+    put(localization,"shown",shown);
+    put(values,"localization",localization);
     put(values,"worldTextures",viewport_ ? viewport_->GameUiTextures() : 0);
     put(values,"callbacks",static_cast<juce::int64>(calls_));
     return values;

@@ -329,6 +329,7 @@ private:
         auto panel=std::make_unique<Menu>();
         menu_=&panel->ui;
         menu_->setApplicationBridge(Bridge());
+        menu_->useStrings(uiResources_);
         gameui::Definition definition;
         String error;
         if (!uiResources_.loadAt(launch_.package->profile.startup,definition,error) ||

@@ -13,6 +13,7 @@
 #include "Frust/EngineFrustHost.h"
 #include "Frust/PodCatalog.h"
 #include "Input/InputActionSystem.h"
+#include "Input/XInputControllerBackend.h"
 #include "Input/InputBindingDocumentStore.h"
 #include "Interaction/EditorInteraction.h"
 #include "Render/ViewportComponent.h"
@@ -334,7 +335,7 @@ private:
     class EditInputWatcher;
     std::unique_ptr<EditInputWatcher> editInputWatcher_;
     ce::frust::EngineFrustHost frustHost_ { world_ };
-    ce::input::InputActionSystem inputActionSystem_;
+    ce::input::InputActionSystem inputActionSystem_{ ce::input::MakePlatformControllerBackend() };   // gamepads: docs/GAMEPAD.md
     ce::runtime::PossessionService possessionService_ { world_, physicsWorld_, inputActionSystem_ };
     ce::runtime::CameraDirector cameraDirector_;
     ce::frust::EngineFrustHost runtimeFrustHost_ { world_ };

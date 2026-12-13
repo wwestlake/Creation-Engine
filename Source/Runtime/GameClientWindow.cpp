@@ -185,6 +185,19 @@ juce::var GameClientContent::Inspect() const
         developer::Put(result,"performance",performance);
         // Per-system cost (docs/PROFILER.md): this window's drawn frame; the tick and trace come with RuntimeDiagnostics.
         developer::Put(result,"renderProfile",viewport_.DescribeRenderProfile());
+        // The gamepad this client reads (docs/GAMEPAD.md): connected, its XInput slot, and what it reports this tick.
+        {
+            const auto& pad=inputActionSystem_.Controller();
+            auto gamepad=developer::Object();
+            developer::Put(gamepad,"connected",pad.IsConnected());
+            if(const auto* xinput=dynamic_cast<const input::XInputControllerBackend*>(&pad)) developer::Put(gamepad,"slot",xinput->Slot());
+            juce::Array<juce::var> buttons, axes;
+            for(int i=0;i<input::XInputControllerBackend::kButtons;++i) if(pad.Button(i)) buttons.add(input::ControllerButtonName(i));
+            for(int i=0;i<input::XInputControllerBackend::kAxes;++i) if(pad.AxisPerMille(i)>0) axes.add(input::ControllerAxisName(i)+" "+juce::String(pad.AxisPerMille(i)));
+            developer::Put(gamepad,"buttons",buttons);
+            developer::Put(gamepad,"axes",axes);
+            developer::Put(result,"gamepad",gamepad);
+        }
     }
     if (authority_) {
         developer::Put(result,"gameplay",authority_->Diagnostics());
@@ -372,6 +385,11 @@ bool GameClientContent::Start(developer::Source requested)
     if (gameplayVr_.wantsSystemMenu()) {
         if (!loaded) ui=gameui::Definition{};
         vr::SystemMenu::AddTo(ui);
+    }
+    gameUi_.useStrings(*assets);
+    if (demo && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_STRINGS_FIXTURE",{})=="1") {
+        gameui::localizeDemonstration(ui);
+        gameUi_.localizer().SetTable(gameui::demonstrationStrings());
     }
     if (loaded || gameplayVr_.wantsSystemMenu()) {
         if (!gameUi_.open(std::move(ui),[assets](const auto& ref,auto& data){return assets->resolve(ref,data);},demo,uiError))

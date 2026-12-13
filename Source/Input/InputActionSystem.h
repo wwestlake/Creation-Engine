@@ -33,6 +33,7 @@ class InputControllerBackend
 {
 public:
     virtual ~InputControllerBackend() = default;
+    virtual void Poll() {}   // once per InputActionSystem::PollOncePerFrame, before any Button/AxisPerMille
     virtual bool IsConnected() const = 0;
     virtual bool Button(int index) const = 0;
     virtual int AxisPerMille(int index) const = 0; // -1000..1000 (or 0..1000 for a trigger-style axis).
@@ -110,6 +111,7 @@ public:
     // a reload (LoadForGame) discards unsaved edits.
     [[nodiscard]] InputBindingSet& Bindings() { return bindings_; }
     [[nodiscard]] const InputBindingSet& Bindings() const { return bindings_; }
+    [[nodiscard]] const InputControllerBackend& Controller() const { return *controllerBackend_; }
 
 private:
     struct ActionState { bool active = false; int valuePerMille = 0; };
