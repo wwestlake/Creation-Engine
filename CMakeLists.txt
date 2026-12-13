@@ -92,6 +92,12 @@ set(Jolt_DIR "${CREATION_ENGINE_SUITE_DIR}/third_party/jolt-vcpkg/vcpkg_installe
     CACHE PATH "Directory containing the prebuilt JoltConfig.cmake")
 find_package(Jolt CONFIG REQUIRED)
 
+# Navigation meshes and pathfinding (docs/NAVIGATION.md): Recast/Detour, prebuilt with vcpkg in classic mode
+# (LOCAL_ENVIRONMENT.md). Never through this app's manifest.
+set(CREATION_ENGINE_RECAST_ROOT "D:/vcpkg/packages/recastnavigation_x64-windows"
+    CACHE PATH "Prebuilt recastnavigation package root")
+find_package(recastnavigation CONFIG REQUIRED PATHS "${CREATION_ENGINE_RECAST_ROOT}" NO_DEFAULT_PATH)
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -425,6 +431,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/GameUi/GameUiDesktop.cpp
     Source/GameUi/GameUiPlaneRenderer.cpp
     Source/GameUi/GameUiSession.cpp
+    Source/GameUi/Localization.h
+    Source/GameUi/Localization.cpp
     Source/VR/GameplayVr.cpp
     Source/VR/SystemMenu.cpp
     Source/GameUi/GameUiDemo.cpp
@@ -466,6 +474,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Input/InputBindingDocumentStore.cpp
     Source/Input/InputActionSystem.h
     Source/Input/InputActionSystem.cpp
+    Source/Input/XInputControllerBackend.h
+    Source/Input/XInputControllerBackend.cpp
     Source/Input/RawMouseInput.h
     Source/Input/RawMouseInput.cpp
     Source/Interaction/EditorInteraction.h
@@ -554,6 +564,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Diagnostics/EngineLogVfsWriter.cpp
     Source/Diagnostics/Profiler.h
     Source/Diagnostics/Profiler.cpp
+    Source/Navigation/NavigationMesh.cpp
     Source/Views/ProfilerPanel.h
     Source/Views/ProfilerPanel.cpp
     Source/Views/BehaviorAttachmentPanel.h
@@ -752,6 +763,7 @@ add_executable(CreationEngineFrustPluginSmoke
     tests/EngineFrustPluginSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Diagnostics/Profiler.cpp
+    Source/Navigation/NavigationMesh.cpp
     Source/Scene/ParticleControl.cpp
     Source/Input/InputActionSystem.cpp
     Source/Input/InputBindingDocumentStore.cpp
@@ -800,6 +812,7 @@ add_executable(CreationEngineObjectBehaviorSmoke
     tests/EngineObjectBehaviorSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Diagnostics/Profiler.cpp
+    Source/Navigation/NavigationMesh.cpp
     Source/Scene/ParticleControl.cpp
     Source/Input/InputActionSystem.cpp
     Source/Input/InputBindingDocumentStore.cpp
@@ -1228,6 +1241,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Scene/FieldGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Diagnostics/Profiler.cpp
+    Source/Navigation/NavigationMesh.cpp
     Source/Scene/ParticleControl.cpp
     Source/Frust/PodCatalog.cpp
     Source/Frust/PodCompiler.cpp
@@ -1315,7 +1329,7 @@ if(WIN32)
     set(player_only_sources ${player_sources})
     list(REMOVE_ITEM player_only_sources ${shared_runtime_sources})
     target_sources(CreationEnginePlayer PRIVATE Source/Deployment/PlayerMain.cpp Source/Project/EngineGameDocument.cpp
-        Source/Diagnostics/EngineLog.cpp Source/Diagnostics/Profiler.cpp ${player_only_sources})
+        Source/Diagnostics/EngineLog.cpp Source/Diagnostics/Profiler.cpp Source/Navigation/NavigationMesh.cpp ${player_only_sources})
     target_include_directories(CreationEnginePlayer PRIVATE Source third_party)
     target_compile_definitions(CreationEnginePlayer PRIVATE
         CE_STANDALONE_RUNTIME=1 CE_HAS_OPENXR=${CREATION_ENGINE_HAS_OPENXR}
@@ -1627,5 +1641,13 @@ foreach(engine_pch_target IN LISTS engine_pch_targets)
             # Faster Debug links: do not merge full type information into the PDB at link time (still incremental).
             target_link_options(${engine_pch_target} PRIVATE "$<$<CONFIG:Debug>:/DEBUG:FASTLINK>")
         endif()
+    endif()
+endforeach()
+
+# Every program that compiles Source/Navigation/NavigationMesh.cpp links Recast and Detour.
+foreach(navigation_target CreationEngineEditor CreationEngineServer CreationEnginePlayer CreationEngineFrustPluginSmoke
+        CreationEngineObjectBehaviorSmoke)
+    if(TARGET ${navigation_target})
+        target_link_libraries(${navigation_target} PRIVATE RecastNavigation::Recast RecastNavigation::Detour)
     endif()
 endforeach()

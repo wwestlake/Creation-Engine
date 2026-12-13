@@ -121,6 +121,7 @@ void InputActionSystem::PollOncePerFrame(bool acceptLocalInput)
     previous_ = current_;
     current_.clear();
     firedCombos_.clear();
+    controllerBackend_->Poll();
     if (!acceptLocalInput) {
         previousRawKeysDown_.clear();
         recentKeyDownEvents_.clear();

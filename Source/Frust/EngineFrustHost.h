@@ -21,6 +21,7 @@
 #include "node_system/node_library.h"
 #include "Frust/DataBridge.h"
 #include "Diagnostics/Profiler.h"
+#include "Navigation/NavigationMesh.h"
 #include "Frust/SteamBridge.h"
 
 namespace ce { struct Vertex; }
@@ -90,6 +91,10 @@ public:
 
     // Profiling and tracing (docs/PROFILER.md). Each hook call's time is charged to "FRust <module>" in `profiler`.
     void setProfiler(diagnostics::Profiler* profiler) noexcept { profiler_ = profiler; }
+    // This world's navigation mesh (docs/NAVIGATION.md): built from static collision by engine_nav_build or the first query,
+    // dropped when the level is released.
+    [[nodiscard]] navigation::NavigationMesh& navigation() noexcept { return navigation_; }
+    [[nodiscard]] const navigation::NavigationMesh& navigation() const noexcept { return navigation_; }
     // Graph trace (O-8-c): every call a script makes that changes the world or emits something is recorded with the
     // module, hook, entity and tick it came from, and for a graph Pod the node(s) that make that call (setModuleNodes).
     struct TracedEffect {
@@ -373,6 +378,9 @@ private:
     void registerDataFunctions();
     // engine_steam_*: Steamworks through steam::Runtime (Steam/SteamRuntime.h).
     void registerSteamFunctions();
+    // engine_nav_*: navigation mesh and pathfinding (docs/NAVIGATION.md).
+    void registerNavigationFunctions();
+    static bool navigationBuild();
     // engine_gameplay_event_* (server) and engine_client_event_* (client).
     void registerEventFunctions();
     // Request arguments. Reads outside the request, out of range, or of the wrong kind return 0 / false / "" / -1.
@@ -682,6 +690,8 @@ private:
     std::uint64_t patchGeneration_ = 0;
     std::uint64_t patchCount_ = 0;
     diagnostics::Profiler* profiler_ = nullptr;
+    navigation::NavigationMesh navigation_;
+    navigation::AgentSettings navigationAgent_;
     std::unordered_map<std::string, int> profileSections_;   // runtime key -> profiler section
     int profileSection(const std::string& key);
     static constexpr std::size_t kTracedEffects = 512;

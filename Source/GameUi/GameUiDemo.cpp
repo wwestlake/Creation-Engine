@@ -111,6 +111,41 @@ Definition demonstration(bool immersive)
     }
     return d;
 }
+void localizeDemonstration(Definition& definition)
+{
+    for (auto& canvas : definition.interfaces) {
+        if (canvas.id!="main") continue;
+        for (auto& node : canvas.nodes) {
+            if (node.id=="menu") put(node.properties,"height",262);
+            if (node.id=="title") put(node.properties,"text","@demo.title");
+            if (node.id=="settings") { put(node.properties,"text","@demo.settings"); put(node.properties,"tooltip","@demo.settings.tip"); }
+            if (node.id=="send") put(node.properties,"text","@demo.send");
+        }
+        auto english=widget("language-en","button",24,182,125,42,"@language.en","menu");
+        put(english.events,"activate","engine.language.en");
+        auto german=widget("language-de","button",159,182,125,42,"@language.de","menu");
+        put(german.events,"activate","engine.language.de");
+        canvas.nodes.push_back(english);
+        canvas.nodes.push_back(german);
+    }
+}
+
+localization::StringTable demonstrationStrings()
+{
+    localization::StringTable table;
+    String error;
+    // JSON escapes, so the fixture also shows characters outside ASCII.
+    const auto json=String::fromUTF8(R"({"defaultLanguage":"en","languages":[{"code":"en","name":"English"},{"code":"de","name":"Deutsch"}],
+        "strings":{"demo.title":{"en":"Djehuti Interface Lab","de":"Djehuti Oberfl\u00e4chenlabor"},
+                   "demo.settings":{"en":"Settings","de":"Einstellungen"},
+                   "demo.settings.tip":{"en":"Open the local settings dialog","de":"Lokale Einstellungen \u00f6ffnen"},
+                   "demo.send":{"en":"Send Gameplay Request","de":"Spielanfrage senden"},
+                   "language.en":{"en":"English","de":"English"},
+                   "language.de":{"en":"Deutsch","de":"Deutsch"}}})");
+    if (!table.Parse(json,error)) jassertfalse;
+    return table;
+}
+
 String demonstrationScript(bool immersive)
 {
     const String base=R"frust(manifest "{\"name\":\"game-ui-demonstration\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";

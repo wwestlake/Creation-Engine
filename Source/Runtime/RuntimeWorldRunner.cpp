@@ -487,6 +487,8 @@ void RuntimeWorldRunner::NoteGraphNodes(const std::string& id, const frust::PodE
     frust_.setModuleNodes(id, std::move(nodes));
 }
 
+juce::var RuntimeWorldRunner::DescribeNavigation() const { return frust_.navigation().Describe(); }
+
 juce::var RuntimeWorldRunner::DescribeTrace(int limit, const std::string& function, std::int64_t entity) const
 {
     juce::Array<juce::var> rows;

@@ -1,4 +1,5 @@
 #include "Views/InputBindingsPanel.h"
+#include "Input/XInputControllerBackend.h"
 
 #include <algorithm>
 
@@ -10,6 +11,11 @@ using input::InputAction;
 using input::InputBinding;
 using input::InputCombo;
 using input::InputSourceKind;
+using input::ControllerAxisName;
+using input::ControllerButtonName;
+using input::InputControllerBackend;
+using input::MakePlatformControllerBackend;
+using input::XInputControllerBackend;
 
 namespace
 {
@@ -21,9 +27,11 @@ juce::String Describe(const InputBinding& binding)
         case InputSourceKind::MouseButton:
             return juce::String("Mouse: ") + (binding.code == 0 ? "Left" : binding.code == 1 ? "Right" : "Middle");
         case InputSourceKind::ControllerButton:
-            return "Controller Button " + juce::String(binding.code);
+            return "Gamepad: " + (ControllerButtonName(binding.code).isNotEmpty() ? ControllerButtonName(binding.code)
+                                                                                 : "button " + juce::String(binding.code));
         case InputSourceKind::ControllerAxis:
-            return "Controller Axis " + juce::String(binding.code);
+            return "Gamepad: " + (ControllerAxisName(binding.code).isNotEmpty() ? ControllerAxisName(binding.code)
+                                                                               : "axis " + juce::String(binding.code));
         case InputSourceKind::ModifierKey:
             return binding.code == 0 ? "Shift" : binding.code == 1 ? "Ctrl" : "Alt";
     }
@@ -62,15 +70,17 @@ juce::String DescribeCombo(const juce::Array<ComboKeyPress>& keys)
 // JUCE's routed keyPressed/mouseDown ARE reliable (FreeCamera.cpp's own
 // comment explains the unreliability is specific to a hidden-cursor
 // continuous-look moment, not an ordinary click-to-capture).
-class InputBindingsPanel::CaptureOverlay final : public juce::Component
+class InputBindingsPanel::CaptureOverlay final : public juce::Component, private juce::Timer
 {
 public:
     explicit CaptureOverlay(InputBindingsPanel& owner) : owner_(owner)
     {
         setWantsKeyboardFocus(true);
         setInterceptsMouseClicks(true, false);
-        label_.setText("Press a key, hold Shift/Ctrl/Alt, or click a mouse button to bind (Esc to cancel)...",
+        label_.setText("Press a key, hold Shift/Ctrl/Alt, click a mouse button, or press a gamepad button, stick or trigger "
+                       "to bind (Esc to cancel)...",
                         juce::dontSendNotification);
+        startTimerHz(30);   // the gamepad is polled: it sends no events
         label_.setJustificationType(juce::Justification::centred);
         label_.setColour(juce::Label::textColourId, juce::Colours::white);
         addAndMakeVisible(label_);
@@ -115,8 +125,20 @@ public:
     }
 
 private:
+    // A gamepad button, or a stick or trigger pushed past half way, binds (docs/GAMEPAD.md for the codes).
+    void timerCallback() override
+    {
+        controller_->Poll();
+        if (!controller_->IsConnected()) return;
+        for (int button = 0; button < XInputControllerBackend::kButtons; ++button)
+            if (controller_->Button(button)) { stopTimer(); owner_.FinishCapture({ InputSourceKind::ControllerButton, button, 1000 }); return; }
+        for (int axis = 0; axis < XInputControllerBackend::kAxes; ++axis)
+            if (controller_->AxisPerMille(axis) > 500) { stopTimer(); owner_.FinishCapture({ InputSourceKind::ControllerAxis, axis, 1000 }); return; }
+    }
+
     InputBindingsPanel& owner_;
     juce::Label label_;
+    std::unique_ptr<InputControllerBackend> controller_ = MakePlatformControllerBackend();
 };
 
 class InputBindingsPanel::BindingRow final : public juce::Component

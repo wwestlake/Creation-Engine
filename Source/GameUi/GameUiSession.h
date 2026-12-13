@@ -1,6 +1,7 @@
 #pragma once
 
 #include "GameUiDesktop.h"
+#include "GameUi/Localization.h"
 #include "Assets/GameResources.h"
 #include <creation/assets/ProjectSession.h>
 #include <creation/frust/PluginRuntime.h>
@@ -18,6 +19,9 @@ public:
     bool loadAt(const String& path,Definition& document,String& error) const;
     bool save(const Definition& document,String& error);
     bool resolve(const String& reference,juce::MemoryBlock& data) const;
+    // The game's string table (localization/strings.json, docs/LOCALIZATION.md). A game without one gets an empty table.
+    bool loadStrings(localization::StringTable& table,String& error) const;
+    bool saveStrings(const localization::StringTable& table,String& error);
     juce::StringArray resources() const;
     bool installDemo(Definition& document,String& error,bool immersive=false);
 private:
@@ -27,6 +31,10 @@ private:
 };
 Definition demonstration(bool immersive=false);
 String demonstrationScript(bool immersive=false);
+// Developer fixture (DJEHUTI_DEV_STRINGS_FIXTURE=1 with the UI fixture, docs/LOCALIZATION.md): the demonstration's menu with its
+// texts as @keys and English / Deutsch buttons, and the string table for them.
+void localizeDemonstration(Definition& definition);
+localization::StringTable demonstrationStrings();
 
 class Session final {
 public:
@@ -48,6 +56,11 @@ public:
     // Receives events whose handler name starts with "engine." (Engine-supplied canvases), instead of FRust.
     using SystemHandler=std::function<void(const String&,const Event&)>;
     void setSystemHandler(SystemHandler handler) { systemHandler_=std::move(handler); }
+    // The language this game's interfaces show (docs/LOCALIZATION.md). Kept across open/clear.
+    localization::Localizer& localizer() { return localizer_; }
+    const localization::Localizer& localizer() const { return localizer_; }
+    // Loads the game's string table and logs a broken one; the language the player chose stays if the table has it.
+    void useStrings(const ProjectUi& project);
 private:
     bool compile(const String& name,const String& source,String& error);
     void call(const String& handler);
@@ -61,6 +74,7 @@ private:
     static const char* returnString(String value);
 
     Runtime runtime_;
+    localization::Localizer localizer_;
     Resources resources_;
     Surface surface_{runtime_,resources_};
     Resources::Read provider_;

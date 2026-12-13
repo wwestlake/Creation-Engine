@@ -13,6 +13,7 @@
 #include "Audio/RuntimeAudioOutput.h"
 #include "Plugins/ClientPresentation.h"
 #include "Input/InputActionSystem.h"
+#include "Input/XInputControllerBackend.h"
 #include "Physics/PhysicsWorld.h"
 #include "Render/ViewportComponent.h"
 #include "Runtime/RuntimeDeveloperInspection.h"
@@ -82,7 +83,7 @@ private:
     ce::physics::PhysicsWorld physicsWorld_;
     interaction::EditorInteraction interactions_{ world_ };
     ce::frust::EngineFrustHost frustHost_{ world_ };
-    ce::input::InputActionSystem inputActionSystem_;
+    ce::input::InputActionSystem inputActionSystem_{ ce::input::MakePlatformControllerBackend() };   // gamepads: docs/GAMEPAD.md
     RuntimeWorldRunner runtimeWorldRunner_{ world_, physicsWorld_, frustHost_ };
     CameraDirector cameraDirector_;
     std::int64_t cameraTarget_ = -1;

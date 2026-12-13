@@ -3,6 +3,7 @@
 #include "Assets/AssetReport.h"
 #include "Content/ContentLayers.h"
 #include "Deployment/ExportProfile.h"
+#include "GameUi/GameUiSession.h"
 #include "MainComponent.h"
 #include "Material/MaterialAssets.h"
 #include "Scene/ParticleControl.h"
@@ -82,6 +83,9 @@ bool ReadOnly(SceneAction action)
         case SceneAction::viewGet: case SceneAction::viewSet: case SceneAction::viewFocus: case SceneAction::snapSet:
         case SceneAction::profile:
             return true;   // the editor's view and snapping, not the scene (editor.pointer edits it, as the mouse does)
+        case SceneAction::uiDocument: case SceneAction::uiDocumentSet: case SceneAction::localization:
+        case SceneAction::localizationSet:
+            return true;   // the editor's view and snapping, not the scene (editor.pointer edits it, as the mouse does)
         default: return false;
     }
 }
@@ -107,7 +111,9 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                             action != SceneAction::graphReplace && action != SceneAction::graphUndo && action != SceneAction::graphRedo &&
                             action != SceneAction::podOpen && action != SceneAction::podSource && action != SceneAction::podSave &&
                             action != SceneAction::viewGet && action != SceneAction::viewSet && action != SceneAction::snapSet &&
-                            action != SceneAction::profile;
+                            action != SceneAction::profile && action != SceneAction::uiDocument &&
+                            action != SceneAction::uiDocumentSet && action != SceneAction::localization &&
+                            action != SceneAction::localizationSet;
     if (needsScene && activeScene_.id.isEmpty()) Fail("unavailable", "No scene is open. scene.open or scene.create opens one.", 409);
 
     // A command that changed the scene is one undo step, recorded when it returns (a command that failed records what it
@@ -817,6 +823,32 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                               {"lastSurfaceSnap", viewport_.DescribeLastSurfaceSnap()}});
         if (!framed.isVoid()) Put(result, "framed", framed);
         return result;
+    }
+    case SceneAction::uiDocument: case SceneAction::uiDocumentSet: {
+        if (activeGame_.id.isEmpty()) Fail("unavailable", "No game is open.", 409);
+        ce::gameui::ProjectUi ui(projectSession_, activeGame_);
+        juce::String error;
+        ce::gameui::Definition document;
+        if (action == SceneAction::uiDocumentSet) {
+            if (!ce::gameui::decode(juce::JSON::toString(Get(arguments, "document")), document, error) || !ui.save(document, error))
+                Fail("invalid_arguments", error, 400);
+        }
+        if (!ui.load(document, error)) Fail("operation_failed", error, 500);
+        return juce::JSON::parse(ce::gameui::encode(document));
+    }
+    case SceneAction::localization: case SceneAction::localizationSet: {
+        if (activeGame_.id.isEmpty()) Fail("unavailable", "No game is open.", 409);
+        ce::gameui::ProjectUi ui(projectSession_, activeGame_);
+        juce::String error;
+        ce::localization::StringTable table;
+        if (action == SceneAction::localizationSet) {
+            if (!table.Parse(juce::JSON::toString(Get(arguments, "table")), error) || !ui.saveStrings(table, error))
+                Fail("invalid_arguments", error, 400);
+        }
+        if (!ui.loadStrings(table, error)) Fail("operation_failed", error, 500);
+        juce::Array<juce::var> problems;
+        for (const auto& problem : table.Problems()) problems.add(problem);
+        return Object({{"table", table.ToVar()}, {"problems", problems}});
     }
     case SceneAction::profile: {
         if (static_cast<bool>(Get(arguments, "open"))) EnsureProfilerPanelOpen();

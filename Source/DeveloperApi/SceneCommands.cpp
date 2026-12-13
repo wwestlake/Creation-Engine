@@ -112,6 +112,8 @@ Value SceneCommands::Parameters(SceneAction action)
             return Fields({{"mode", Pick({"perspective", "top", "front", "right"})}, {"position", Vector3()}, {"target", Vector3()},
                            {"halfHeight", Object({{"type", "number"}, {"minimum", 0.05}, {"maximum", 20000}})}}, {});
         case SceneAction::viewFocus: return Fields({{"entity", AnyStr()}}, {});
+        case SceneAction::uiDocumentSet: return Fields({{"document", Any()}}, {"document"});
+        case SceneAction::localizationSet: return Fields({{"table", Any()}}, {"table"});
         case SceneAction::profile:
             return Fields({{"traceLimit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 512}})}, {"function", AnyStr()},
                            {"entity", AnyStr()}, {"open", Kind("boolean")}}, {});
@@ -166,6 +168,10 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::graphRedo: return "Redoes the last undone edit in a node-graph panel.";
         case SceneAction::podOpen: return "Opens a Behavior Pod in the Pod editor, as opening it from the Content Browser does; create (graph or source) makes the Pod first when the project has none of that name.";
         case SceneAction::podSource: return "Replaces the open Source Pod's FRust text in its editor, as typing it does (Save persists it).";
+        case SceneAction::uiDocument: return "The open game's interface package (ui/interfaces.json, docs/GAME_UI.md) as the Interface Designer saves it.";
+        case SceneAction::uiDocumentSet: return "Validates and saves the open game's interface package (document: the package object), as the Interface Designer's Save does.";
+        case SceneAction::localization: return "The open game's string table (localization/strings.json, docs/LOCALIZATION.md) and its problems.";
+        case SceneAction::localizationSet: return "Validates and saves the open game's string table (table: the string table object). Returns it as read back, with its problems.";
         case SceneAction::profile: return "The Profiler window's data: frame times, the cost of each pass of a drawn frame (render) and of each stretch of a simulation tick with every script module's own cost (tick, while the game runs), and the graph trace: the newest world-changing calls scripts made, with module, hook, entity and node (filter by function substring or entity). open true also opens the window.";
         case SceneAction::viewGet: return "The editor view: mode (perspective, top, front, right), position (the eye, or a parallel view's centre), forward, up, halfHeight (a parallel view's half size in metres), whether it is still gliding, the snap settings, and the last surface snap.";
         case SceneAction::viewSet: return "Sets the editor view: mode, and optionally position with target (perspective) or halfHeight (parallel).";

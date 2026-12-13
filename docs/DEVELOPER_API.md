@@ -188,6 +188,10 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | editor.snap.set | Read | Optional grid, gridMeters, surface, angle, angleDegrees. The Transform panel's snap settings. |
 | editor.pointer | Control | x, y (viewport pixels) or world {x,y,z}; down true/false. Moves the mouse pointer over the viewport as the user would, so picking, gizmo drags and surface snap run on the real path. |
 | editor.profile | Read | Optional traceLimit (1-512, default 40), function, entity, open. Frame times, the cost of each pass of a drawn frame and of each stretch of a simulation tick with every script module's own cost, and the graph trace. open true also opens View > Profiler. See docs/PROFILER.md. |
+| editor.ui.document | Read | The open game's interface package (ui/interfaces.json), as the Interface Designer saves it. docs/GAME_UI.md. |
+| editor.ui.document.set | Control | document (the package object). Validates and saves it, as the Interface Designer's Save does. |
+| editor.localization | Read | The open game's string table (localization/strings.json) and its problems. docs/LOCALIZATION.md. |
+| editor.localization.set | Control | table (the string table object). Validates and saves it; returns it as read back, with its problems. |
 | scene.particles | Control | entity, action (play, stop, burst, restart, spawn, rate), optional count, position, value. Controls a particle emitter in the editor's live preview; see docs/PARTICLES.md. Play, stop and rate change the component (saved like an edit); burst, restart and spawn do not. |
 | scene.capture | Control | Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path. |
 | scene.textures | Read | The editor viewport's runtime textures (`runtime:<name>`): size, revision, source, state, count and timing. See docs/RUNTIME_TEXTURES.md. |
