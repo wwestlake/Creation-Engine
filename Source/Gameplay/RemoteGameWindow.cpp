@@ -47,7 +47,15 @@ public:
         gameUi_.attach(viewport_,world_);
         gameUi_.setApplicationBridge(std::move(bridge));
         addAndMakeVisible(gameUi_.surface());
-        gameUi_.runtime().setRequest([this](const auto& action,const auto& target){return client_.Request(action,target);});
+        gameUi_.runtime().setRequest([this](const auto& action,const auto& target,const juce::var& arguments){
+            gameplay::Arguments decoded;
+            if (!arguments.isVoid()) {
+                auto parsed=gameplay::DecodeArguments(arguments,{});
+                if (!parsed) return false;
+                decoded=std::move(*parsed);
+            }
+            return client_.Request(action,target,decoded);
+        });
         try {
             auto config=(!deployment_ || (deployment::developmentRuntime && deployment_.package->profile.diagnostics))
                 ? developer::ReadSettings() : developer::Settings{};

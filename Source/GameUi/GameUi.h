@@ -157,7 +157,7 @@ private:
 class Runtime final {
 public:
     using Handler = std::function<void(const String&, const Event&)>;
-    using Request = std::function<bool(const String&, const String&)>;
+    using Request = std::function<bool(const String&, const String&, const var&)>;
     bool load(Definition definition, String& error);
     void reset();
     String instantiate(const String& definition, const String& instance = {});
@@ -169,7 +169,7 @@ public:
     void emit(const Event& event);
     void setHandler(Handler handler) { handler_ = std::move(handler); }
     void setRequest(Request request) { request_ = std::move(request); }
-    bool submit(const String& action, const String& target) const;
+    bool submit(const String& action, const String& target, const var& arguments = {}) const;
     bool putValue(const String& key, var value, bool editable = true);
     void setPublished(const var& entries);
     var value(const String& key) const;

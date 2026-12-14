@@ -319,7 +319,10 @@ var Session::command(const String& operation,const var& a)
     if (operation=="language.get") return answer(localizer_.Language());
     if (operation=="language.list") return answer(get(localizer_.Describe(),"languages"));
     if (operation=="text") return answer(localizer_.Text(text(a,"key")));
-    if (operation=="submit") return answer(runtime_.submit(text(a,"action"),text(a,"target")));
+    if (operation=="submit") {
+        const auto arguments=a.hasProperty("arguments") ? get(a,"arguments") : get(a,"args");
+        return answer(runtime_.submit(text(a,"action"),text(a,"target"),arguments));
+    }
     if (operation=="state.read") return answer(runtime_.value(text(a,"key")));
     if (operation=="state.write") return answer(runtime_.putValue(text(a,"key"),get(a,"value"),flag(a,"editable",true)));
 

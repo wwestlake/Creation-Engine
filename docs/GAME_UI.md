@@ -47,7 +47,7 @@ A UI script declares engine_ui_call(operation, arguments) and engine_ui_event().
 | bind | instance, component, property, and binding |
 | state.read | key |
 | state.write | key, value, and optional editable |
-| submit | action and target |
+| submit | action, target, and optional typed arguments array (`arguments` or `args`; supports `$event.value`, `$event.int`, `$event.component`, and `$state.<key>` placeholders) |
 
 Bindings name a source and a type. Writable bindings must match the destination property type and refer to an editable local source. Explicit text conversion supports displaying a numeric or Boolean source in a text property. Local interfaces can also dispatch a normal gameplay request by assigning action and target to a button in the designer. The authority still checks player permissions, request target, and other gameplay rules.
 
