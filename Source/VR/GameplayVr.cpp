@@ -159,7 +159,10 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
     if (!requested_) return {};
     const auto begin=Clock::now();
     frame_=viewport_.GameplayVRFrame();
+    const auto wasDisplayed=display_;
     display_=frame_.state==v::SessionState::running;
+    // The headset is put on after the game starts: calibrate to where the player stands then, not to where the headset lay.
+    if (display_ && !wasDisplayed) rig_.recenter();
     const auto period=lastUpdate_==Clock::time_point{} ? 1.0f/30.0f : std::chrono::duration<float>(begin-lastUpdate_).count();
     lastUpdate_=begin;
     controls_=rig_.update(frame_.tracking,anchor,yaw,std::clamp(period,0.001f,0.1f));
@@ -219,7 +222,11 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
     if (!controls_.active || ui_.surface().blocksGameplay()) return gameplay::Input{};
     // The session scales a full-strength (1000) input to the character's run speed (Character/CharacterMotion.h).
     const auto perMille=[](float metres){return juce::jlimit(-1000,1000,juce::roundToInt(metres/character::kRunSpeed*1000));};
-    return gameplay::Input{perMille(controls_.movement.x),perMille(controls_.movement.z),false};
+    // The stick's movement and the room-scale follow (the body walking to where the player physically stepped) are one
+    // authoritative movement, collision-checked like any other, limited to the run speed.
+    auto movement=v::Add(controls_.movement,controls_.follow);
+    if (const auto speed=v::Length(movement); speed>character::kRunSpeed) movement=v::Scale(movement,character::kRunSpeed/speed);
+    return gameplay::Input{perMille(movement.x),perMille(movement.z),false};
 }
 
 var GameplayVr::inspect() const
@@ -235,7 +242,7 @@ var GameplayVr::inspect() const
     put(out,"leftTracked",controls_.tracking.aim[0].has_value());
     put(out,"rightTracked",controls_.tracking.aim[1].has_value());
     put(out,"tracking",gameplay::EncodeTracking(controls_.tracking));
-    put(out,"origin",Vector(controls_.origin.position)); put(out,"yaw",controls_.origin.yaw);
+    put(out,"origin",Vector(controls_.origin.position)); put(out,"yaw",controls_.origin.yaw); put(out,"follow",Vector(controls_.follow));
     put(out,"leftEye",Dimensions(raw.leftEye)); put(out,"rightEye",Dimensions(raw.rightEye));
     put(out,"displayPeriodMs",raw.displayPeriodSeconds*1000);
     put(out,"predictedDisplayTime",raw.predictedDisplayTimeSeconds);
