@@ -34,12 +34,12 @@ int main()
 
     frame.head.position.x+=.2f;
     state=rig.update(frame,{16,0,-6},0,.02f);
-    if (!near(state.tracking.head.position.x,16.2f)) return 2;
+    if (!near(state.tracking.head.position.x,16)) return 2;   // the 4 m anchor jump is a placement: view over the body
     right.thumbstick.x=.9f;
     left.primaryPressed=true;
     state=rig.update(frame,{16,0,-6},0,.02f);
     if (!near(state.origin.yaw,-30*v::radians) || !state.selectPressed[0] ||
-        !near(state.tracking.head.position.x,16.2f)) return 3;
+        !near(state.tracking.head.position.x,16)) return 3;
     state=rig.update(frame,{16,0,-6},0,.02f);
     if (!near(state.origin.yaw,-30*v::radians) || state.selectPressed[0]) return 4;
     frame.headTracked=false;
@@ -120,5 +120,36 @@ int main()
     if (!state.menuPressed) return 23;
     state=rig.update(frame,{0,0,0},0,.05f);
     if (state.menuPressed) return 24;                                                          // one press, one toggle
-    std::cout << "VR tracking, action mapping, snap pivot, region continuity, recovery and stick tuning passed\n";
+    // Room scale (standing): the view is the body's eyes. Calibrated with the head away from the stage centre (the
+    // 2026-12-14 Quest 2 report), the view starts over the body; a physical step moves the view and the body follows it;
+    // a server placement re-places the view; a wall holds the view within reach of the body.
+    {
+        v::GameplaySettings standing;
+        standing.accelerationTime=0; standing.decelerationTime=0;
+        v::Rig room;
+        room.configure(standing);
+        v::FrameState stage;
+        stage.headTracked=stage.floorOrigin=true;
+        stage.head={{.6f,1.7f,-.7f},{}};
+        ce::engine::Vec3 body{10,0,5};
+        auto s=room.update(stage,body,0,.02f);
+        if (!near(s.tracking.head.position.x,10) || !near(s.tracking.head.position.z,5) || !near(s.tracking.head.position.y,1.7f)
+            || v::Length(s.follow)!=0) return 25;
+        stage.head.position.x+=.3f;                                   // one step to the right
+        s=room.update(stage,body,0,.02f);
+        if (!near(s.tracking.head.position.x,10.3f) || s.follow.x<=0) return 26;
+        for (int i=0;i<300 && v::Length(s.follow)>0;++i) {           // the body walks under the head (as the server moves it)
+            body=v::Add(body,v::Scale(s.follow,.02f));
+            s=room.update(stage,body,0,.02f);
+            if (!near(s.tracking.head.position.x,10.3f)) return 27;   // the view itself stays where the head is
+        }
+        if (std::abs(body.x-10.3f)>.031f || v::Length(s.follow)!=0) return 28;
+        body={40,0,40};                                               // a server placement (teleport, scene change)
+        s=room.update(stage,body,0,.02f);
+        if (!near(s.tracking.head.position.x,40) || !near(s.tracking.head.position.z,40)) return 29;
+        stage.head.position.z-=2.0f;                                  // walks into a wall: the body does not move
+        for (int i=0;i<10;++i) s=room.update(stage,body,0,.02f);
+        if (std::abs(v::Length(v::Subtract({s.tracking.head.position.x,0,s.tracking.head.position.z},body))-.45f)>.001f) return 30;
+    }
+    std::cout << "VR tracking, action mapping, snap pivot, region continuity, recovery, stick tuning and room-scale body follow passed\n";
 }

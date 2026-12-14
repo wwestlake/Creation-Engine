@@ -139,6 +139,7 @@ struct Controls {
     Tracking tracking;
     Origin origin;
     Vec3 movement;  // requested horizontal stick velocity, metres per second
+    Vec3 follow;    // room scale: horizontal velocity that brings the body under the headset, metres per second
     std::array<bool,2> select{}, selectPressed{}, selectReleased{}, grabPressed{}, grabReleased{}, teleportPressed{};
     std::array<float,2> scroll{};
     std::array<bool,2> pointing{};   // the hand shows a pointer and may select, grab and teleport
@@ -200,7 +201,7 @@ public:
             pivot_=head.position;
             seatHeight_=settings_.seated || !frame.floorOrigin ? settings_.height-head.position.y : 0.0f;
             centerYaw_=-PlanarYaw(head.orientation)-turn_;
-            turnOffset_={};
+            placed_=false;
             calibrated_=true;
             recenter_=false;
             spaceGeneration_=frame.referenceSpaceGeneration;
@@ -222,13 +223,38 @@ public:
         }
         turn_=std::remainder(turn_,2.0f*std::numbers::pi_v<float>);
         result.origin.yaw=baseYaw_+centerYaw_+turn_;
-        auto offset=settings_.roomScale ? Vec3{-pivot_.x,seatHeight_,-pivot_.z}
-            : Vec3{-head.position.x,seatHeight_,-head.position.z};
-        if (settings_.roomScale && oldYaw!=result.origin.yaw) {
-            const Vec3 movement{head.position.x-pivot_.x,0,head.position.z-pivot_.z};
-            turnOffset_=Add(turnOffset_,Subtract(Rotate(Yaw(oldYaw),movement),Rotate(Yaw(result.origin.yaw),movement)));
+        // The view is the player's eyes: the headset must stay over the player's body. Without room scale the head's
+        // horizontal tracking position is ignored, so the view is always over the anchor. With room scale the play space
+        // is a world-space origin of its own (stage_): physical steps move the view, and the body follows the head
+        // (Controls::follow, an authoritative, collision-checked movement), so they never part. Before 2026-12-14 the
+        // body did not follow, so a step, or a session calibrated before the headset was put on, left the view ahead of
+        // the body (Bill's Quest 2 report: "forward and to the right, my own body standing behind me").
+        const Vec3 flatHead{head.position.x,0,head.position.z};
+        if (!settings_.roomScale) {
+            result.origin.position=Add(anchor,Rotate(Yaw(result.origin.yaw),Vec3{-head.position.x,seatHeight_,-head.position.z}));
+        } else {
+            // Placed: the head over the anchor. On calibration, and when the body is moved by something other than this
+            // rig (a server placement, teleport, respawn or scene change), which shows as a jump of the anchor.
+            const Vec3 jump{anchor.x-lastAnchor_.x,0,anchor.z-lastAnchor_.z};
+            if (!placed_ || Length(jump)>kPlacementJump)
+                stage_=Subtract(Vec3{anchor.x,0,anchor.z},Rotate(Yaw(result.origin.yaw),flatHead));
+            placed_=true;
+            // Turning pivots around the headset: the head keeps its place in the world.
+            if (oldYaw!=result.origin.yaw)
+                stage_=Add(stage_,Subtract(Rotate(Yaw(oldYaw),flatHead),Rotate(Yaw(result.origin.yaw),flatHead)));
+            // The body cannot be where the head is (a wall, a ledge): the view is held within reach of the body.
+            const auto headWorld=Add(stage_,Rotate(Yaw(result.origin.yaw),flatHead));
+            const Vec3 apart{headWorld.x-anchor.x,0,headWorld.z-anchor.z};
+            const auto distance=Length(apart);
+            if (distance>kHeadReach) stage_=Subtract(stage_,Scale(apart,1.0f-kHeadReach/distance));
+            result.origin.position={stage_.x,anchor.y+seatHeight_,stage_.z};
+            const auto gap=std::min(distance,kHeadReach);
+            if (gap>kFollowDeadzone && dt>0.0f) {
+                const auto speed=std::min(gap*kFollowRate,kFollowSpeed);
+                result.follow=Scale(Unit(apart),speed);
+            }
         }
-        result.origin.position=Add(Add(anchor,settings_.roomScale ? turnOffset_ : Vec3{}),Rotate(Yaw(result.origin.yaw),offset));
+        lastAnchor_=anchor;
         result.tracking.headValid=true;
         result.tracking.head=ToWorld(result.origin,head);
 
@@ -277,14 +303,19 @@ public:
         const auto limit=time>0.0f ? std::max(settings_.moveSpeed,0.01f)/time*dt : distance;
         velocity_=distance<=limit ? target : Add(velocity_,Scale(change,limit/distance));
         result.movement=velocity_;
+        // The play space travels with the stick, as the body does; the follow then corrects what the body really did.
+        if (settings_.roomScale) stage_=Add(stage_,Scale(velocity_,dt));
         return result;
     }
 private:
     GameplaySettings settings_;
     std::array<std::array<bool,4>,2> previous_{};
-    Vec3 pivot_{}, turnOffset_{}, velocity_{};
+    // Room scale tuning: the body follows the head beyond kFollowDeadzone at kFollowRate (per second) up to kFollowSpeed;
+    // the view is held within kHeadReach of the body; an anchor jump over kPlacementJump in one frame re-places the view.
+    static constexpr float kFollowDeadzone=0.03f, kFollowRate=4.0f, kFollowSpeed=2.5f, kHeadReach=0.45f, kPlacementJump=1.5f;
+    Vec3 pivot_{}, stage_{}, lastAnchor_{}, velocity_{};
     float seatHeight_{}, centerYaw_{}, turn_{}, snapWait_{}, baseYaw_{};
     std::uint64_t spaceGeneration_{};
-    bool tracking_{}, calibrated_{}, snapHeld_{}, recenter_{};
+    bool tracking_{}, calibrated_{}, snapHeld_{}, recenter_{}, placed_{};
 };
 }
