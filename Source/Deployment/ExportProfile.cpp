@@ -136,6 +136,11 @@ Profile DefaultProfile(const project::GameDocumentInfo& game)
     p.applicationId="game."+game.id;
     p.title=game.name;
     p.publisher="Independent developer";
+    if (game.spatial.regionSize.isNotEmpty()) {
+        p.regionSize = game.spatial.regionSize;
+        if (game.spatial.streamRadius.isNotEmpty()) p.streamRadius = game.spatial.streamRadius;
+        if (game.spatial.neighborhood.isNotEmpty()) p.neighborhood = game.spatial.neighborhood;
+    }
     return p;
 }
 bool LoadProfiles(const creation::assets::ProjectSession& session,const project::GameDocumentInfo& game,

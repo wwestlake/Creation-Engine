@@ -326,21 +326,30 @@ int main(int argc, char* argv[]) {
             const auto value=GameplayOption(args,key);
             return value.isEmpty() ? fallback : value;
         };
-        const auto regionSize=setting("--region-size",package ? package->profile.regionSize : juce::String{});
-        const auto streamRadius=setting("--stream-radius",package ? package->profile.streamRadius : juce::String{});
-        const auto shape=setting("--stream-shape",package ? package->profile.neighborhood : juce::String{});
-        if (package) policy.game={package->profile.applicationId,package->profile.version,package->content,package->layers};
-        else if (config.projectId.isNotEmpty() && fixturePath.isEmpty()) {
+        ce::gameplay::SpatialConfigStrings gameSpatial;
+        if (package) {
+            policy.game={package->profile.applicationId,package->profile.version,package->content,package->layers};
+            gameSpatial = {package->game.spatial.regionSize, package->game.spatial.streamRadius, package->game.spatial.neighborhood};
+        } else if (config.projectId.isNotEmpty() && fixturePath.isEmpty()) {
             // An authored game: the project's content layers (its saved load order, or --layers) are part of what a client must share.
             ce::assets::GameResources base;
             ce::project::GameDocumentInfo game;
             juce::String unusedStore;
             if (!OpenProjectResources(config,base,game,unusedStore,loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+            gameSpatial = {game.spatial.regionSize, game.spatial.streamRadius, game.spatial.neighborhood};
             const auto stack=ce::content::ProjectStack(base,game,config.layers);
             std::cout << "[server] " << stack.Summary() << std::endl;
             if (!stack.ok()) { std::cerr << "[server] " << stack.Error() << std::endl; return 2; }
             policy.game=ce::gameplay::AuthoredCompatibility(config.projectId,game.id,stack.content,stack.identities);
         }
+        const ce::gameplay::SpatialConfigStrings profileSpatial = package
+            ? ce::gameplay::SpatialConfigStrings{package->profile.regionSize, package->profile.streamRadius, package->profile.neighborhood}
+            : ce::gameplay::SpatialConfigStrings{};
+        const auto resolvedSpatial = ce::gameplay::ResolveSpatialConfig(
+            gameSpatial, package ? &profileSpatial : nullptr, nullptr);
+        const auto regionSize=setting("--region-size", resolvedSpatial.regionSize);
+        const auto streamRadius=setting("--stream-radius", resolvedSpatial.streamRadius);
+        const auto shape=setting("--stream-shape", resolvedSpatial.neighborhood);
         if (regionSize.isNotEmpty()) {
             if (!ce::gameplay::ConfigureSpatialSettings(policy.spatial,regionSize,streamRadius,shape)) {
                 std::cerr << "[server] Invalid spatial streaming settings." << std::endl;

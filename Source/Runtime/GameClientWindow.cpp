@@ -272,12 +272,25 @@ bool GameClientContent::Start(developer::Source requested)
             policy.presentCharacter = [this](std::int64_t entity, float x, float z, float dt) {
                 character::PresentCharacter(world_, physicsWorld_, entity, x, z, dt);
             };
-            const auto regionSize=profile ? profile->regionSize : environment("DJEHUTI_LOCAL_REGION_SIZE");
-            const auto radius=profile ? profile->streamRadius : environment("DJEHUTI_LOCAL_STREAM_RADIUS");
-            if (regionSize.isNotEmpty()) {
-                if (!gameplay::ConfigureSpatialSettings(policy.spatial, regionSize, radius,
-                        profile ? profile->neighborhood : environment("DJEHUTI_LOCAL_STREAM_SHAPE"))) {
-                    hud_.setText("Invalid spatial streaming settings.", juce::dontSendNotification);
+            const gameplay::SpatialConfigStrings gameSpatial{ game_.spatial.regionSize, game_.spatial.streamRadius, game_.spatial.neighborhood };
+            const gameplay::SpatialConfigStrings profileSpatial = profile
+                ? gameplay::SpatialConfigStrings{ profile->regionSize, profile->streamRadius, profile->neighborhood }
+                : gameplay::SpatialConfigStrings{};
+            const gameplay::SpatialConfigStrings envSpatial{
+                environment("DJEHUTI_LOCAL_REGION_SIZE"),
+                environment("DJEHUTI_LOCAL_STREAM_RADIUS"),
+                environment("DJEHUTI_LOCAL_STREAM_SHAPE")
+            };
+            const auto spatialConfig = gameplay::ResolveSpatialConfig(
+                gameSpatial, profile ? &profileSpatial : nullptr, &envSpatial);
+            if (spatialConfig.regionSize.isNotEmpty()) {
+                if (!gameplay::ConfigureSpatialSettings(policy.spatial, spatialConfig.regionSize,
+                        spatialConfig.streamRadius, spatialConfig.neighborhood)) {
+                    launchError_ = "Invalid spatial streaming settings (regionSize='" + spatialConfig.regionSize
+                        + "', streamRadius='" + spatialConfig.streamRadius
+                        + "', neighborhood='" + spatialConfig.neighborhood + "').";
+                    juce::Logger::writeToLog(launchError_);
+                    ShowSceneStatus();
                     return false;
                 }
             }

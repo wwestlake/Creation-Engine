@@ -48,6 +48,15 @@ struct PlayerSlotInfo
     juce::String defaultInstanceAssetId;
 };
 
+// Authoritative game-level spatial streaming configuration stored in engine/games.xml (<Spatial .../>).
+// Empty regionSize means spatial streaming is not enabled by the game document itself.
+struct SpatialConfigInfo
+{
+    juce::String regionSize;
+    juce::String streamRadius{ "1" };
+    juce::String neighborhood{ "cube" };
+};
+
 struct GameDocumentInfo
 {
     juce::String id;
@@ -57,6 +66,7 @@ struct GameDocumentInfo
     juce::Array<RequiredPackInfo> requiredPacks;
     juce::Array<PlayerSlotInfo> playerSlots;
     engine::vr::GameplaySettings vr;
+    SpatialConfigInfo spatial;
 
     // Input mappings are suite assets. A new Game pins the packaged mapping
     // it was created with; a designer edit publishes a project-owned asset

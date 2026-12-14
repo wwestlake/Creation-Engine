@@ -451,9 +451,12 @@ bool ExportGame(const ExportRequest& r,bool validateOnly,juce::var& result,Strin
     const auto start=Clock::now();
     const auto progress=[&](const String& state) { if (report) report(state); };
     if (!Validate(r.profile,error)) return false;
-    if (r.profile.regionSize.isNotEmpty()) {
+    const gameplay::SpatialConfigStrings gameSpatial{ r.game.spatial.regionSize, r.game.spatial.streamRadius, r.game.spatial.neighborhood };
+    const gameplay::SpatialConfigStrings profileSpatial{ r.profile.regionSize, r.profile.streamRadius, r.profile.neighborhood };
+    const auto effectiveSpatial = gameplay::ResolveSpatialConfig(gameSpatial, &profileSpatial, nullptr);
+    if (effectiveSpatial.regionSize.isNotEmpty()) {
         gameplay::SpatialSettings settings;
-        if (!gameplay::ConfigureSpatialSettings(settings,r.profile.regionSize,r.profile.streamRadius,r.profile.neighborhood)) {
+        if (!gameplay::ConfigureSpatialSettings(settings, effectiveSpatial.regionSize, effectiveSpatial.streamRadius, effectiveSpatial.neighborhood)) {
             error="Invalid export spatial streaming settings.";
             return false;
         }

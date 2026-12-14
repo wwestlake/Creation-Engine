@@ -255,6 +255,7 @@ WorldSession::~WorldSession()
     frust_.setGameplayBindings({});
     frust_.setKeyedBindings({});
     frust_.setArgumentBindings({});
+    frust_.setObjectBindings({});
     frust_.setSpatialBindings({});
     frust_.setTerrainBindings({});
     frust_.setEventBindings({});
@@ -271,6 +272,8 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
 {
     if (runner_.IsPlaying()) return false;
     error_.clear();
+    spatialDiagnostic_.clear();
+    missingSpatialLogged_.clear();
     terrain_.reset();
     objects_ = {};
     if (source.readObjectDefinitions && !source.readObjectDefinitions(objects_, error_)) return false;
@@ -1272,7 +1275,8 @@ Message WorldSession::Diagnostics() const
         {"provider", store_.Settings().provider}, {"revision", count(store_.Revision())}, {"checkpoints", count(checkpoints_)},
         {"checkpointMillis", Object({{"snapshot", checkpointTiming_.snapshot}, {"regions", checkpointTiming_.regions},
                                      {"commit", checkpointTiming_.commit}, {"total", checkpointTiming_.total}, {"slowest", checkpointTiming_.slowest}})},
-        {"rejected", count(rejected_)}, {"syncFailures", count(syncFailures_)}, {"error", error_},
+        {"rejected", count(rejected_)}, {"syncFailures", count(syncFailures_)}, {"error", Error()},
+        {"spatialDiagnostic", spatialDiagnostic_},
         {"eventsSent", count(eventsSent_)}, {"eventsRefused", count(eventsRefused_)}, {"eventsDropped", count(eventsDropped_)},
         {"sentPackets", count(transport.sentPackets)}, {"receivedPackets", count(transport.receivedPackets)},
         {"sentBytes", count(transport.sentBytes)}, {"receivedBytes", count(transport.receivedBytes)},
