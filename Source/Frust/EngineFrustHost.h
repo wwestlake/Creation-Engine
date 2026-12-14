@@ -232,7 +232,8 @@ public:
     // and creates decorative objects that exist only on this client; nothing here reaches the authoritative world.
     struct ClientBindings {
         std::function<std::int64_t(const std::string&)> appLength;                  // elements of a replicated value (1 for a scalar, -1 if absent)
-        std::function<double(const std::string&, std::int64_t)> appValue;            // element i of a replicated value
+        std::function<double(const std::string&, std::int64_t)> appValue;            // element i of a replicated value (as f64)
+        std::function<std::int64_t(const std::string&, std::int64_t)> appInt;        // element i of a replicated scalar or i64 array (lossless i64)
         std::function<std::int64_t(const std::string&, double, double, double)> decorSpawn; // a local decorative object, or -1
         std::function<bool(std::int64_t, double, double, double)> decorMove;
         std::function<bool(std::int64_t)> decorDestroy;
@@ -370,6 +371,7 @@ private:
     static bool keyedWriteFloats(const char* key, const void* values);
     static bool keyedWriteInts(const char* key, const void* values);
     static bool keyedPublishFloats(const char* key, const void* values);
+    static bool keyedPublishInts(const char* key, const void* values);
     static std::int64_t keyedReadFloats(const char* key, void* destination, std::int64_t count);
     static std::int64_t keyedReadInts(const char* key, void* destination, std::int64_t count);
     static std::int64_t keyedLength(const char* key);
@@ -474,6 +476,8 @@ private:
     ClientBindings client_;
     static std::int64_t clientAppLength(const char* key);
     static double clientAppValue(const char* key, std::int64_t index);
+    static std::int64_t clientAppInt(const char* key, std::int64_t index);
+    static std::int64_t clientAppReadInts(const char* key, void* destination, std::int64_t count);
     static std::int64_t clientDecorSpawn(const char* definition, double x, double y, double z);
     static bool clientDecorMove(std::int64_t handle, double x, double y, double z);
     static bool clientDecorDestroy(std::int64_t handle);

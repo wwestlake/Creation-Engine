@@ -303,6 +303,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     persistent_ = std::move(restored.application);
     published_.clear();
     publishedArrays_.clear();
+    publishedIntArrays_.clear();
     keyed_ = std::move(restored.keyed);
     dirtyKeyed_.clear();
     erasedKeyed_.clear();
@@ -978,7 +979,10 @@ bool WorldSession::SetApplication(const juce::String& key, std::int64_t value, b
 {
     if (!Identifier(key, 64)) return false;
     if (replicate) {
-        if (published_.size() + publishedArrays_.size() >= 64 && !published_.contains(key)) return false;
+        const bool exists = published_.contains(key) || publishedArrays_.contains(key) || publishedIntArrays_.contains(key);
+        if (PublishedKeyCount() >= 64 && !exists) return false;
+        publishedArrays_.erase(key);
+        publishedIntArrays_.erase(key);
         published_[key] = value;
         return true;
     }
@@ -1034,19 +1038,29 @@ bool WorldSession::WriteKeyed(const juce::String& key, std::int64_t kind, std::v
     if (array.bytes.size() % array.ElementSize() != 0) return false;
 
     if (publish) {
-        // Replicated to every client with each state message, so small: a few hundred numbers, never persisted.
+        // Replicated to every client with each state message, so small: a few hundred numbers or exact 64-bit integers, never persisted.
         constexpr std::size_t maximumPublishedElements = 256;
-        if (kind != StoredArray::floats || array.Count() > maximumPublishedElements
-            || (!publishedArrays_.contains(key) && published_.size() + publishedArrays_.size() >= 64)) return false;
-        std::vector<float> floats(array.Count());
-        std::memcpy(floats.data(), array.bytes.data(), array.bytes.size());
-        std::vector<double> values;
-        values.reserve(floats.size());
-        for (const float value : floats) {
-            if (!std::isfinite(value)) return false;
-            values.push_back(value);
+        const bool exists = published_.contains(key) || publishedArrays_.contains(key) || publishedIntArrays_.contains(key);
+        if (array.Count() > maximumPublishedElements || (!exists && PublishedKeyCount() >= 64)) return false;
+        if (kind == StoredArray::floats) {
+            std::vector<float> floats(array.Count());
+            std::memcpy(floats.data(), array.bytes.data(), array.bytes.size());
+            std::vector<double> values;
+            values.reserve(floats.size());
+            for (const float value : floats) {
+                if (!std::isfinite(value)) return false;
+                values.push_back(value);
+            }
+            published_.erase(key);
+            publishedIntArrays_.erase(key);
+            publishedArrays_[key] = std::move(values);
+            return true;
         }
-        publishedArrays_[key] = std::move(values);
+        std::vector<std::int64_t> ints(array.Count());
+        std::memcpy(ints.data(), array.bytes.data(), array.bytes.size());
+        published_.erase(key);
+        publishedArrays_.erase(key);
+        publishedIntArrays_[key] = std::move(ints);
         return true;
     }
 
@@ -1064,7 +1078,7 @@ bool WorldSession::WriteKeyed(const juce::String& key, std::int64_t kind, std::v
         const auto prefix = ApplicationKeyFor(currentPlayer_, {});
         for (auto it = keyed_.lower_bound(prefix); it != keyed_.end() && it->first.startsWith(prefix); ++it)
             if (OwnerVisible(it->first.substring(prefix.length())) && it->first != scoped) ++owned;
-        if (published_.size() + publishedArrays_.size() + owned + 1 > maximumApplicationKeys) return false;
+        if (PublishedKeyCount() + owned + 1 > maximumApplicationKeys) return false;
     }
     const auto found = keyed_.find(scoped);
     const std::size_t existing = found == keyed_.end() ? 0 : found->second.bytes.size();
@@ -1100,6 +1114,10 @@ bool WorldSession::EraseKeyed(const juce::String& key)
 {
     if (const auto published = publishedArrays_.find(key); published != publishedArrays_.end()) {
         publishedArrays_.erase(published);
+        return true;
+    }
+    if (const auto published = publishedIntArrays_.find(key); published != publishedIntArrays_.end()) {
+        publishedIntArrays_.erase(published);
         return true;
     }
     const auto scoped = ApplicationKey(key);
@@ -1218,9 +1236,7 @@ Message WorldSession::InspectLocal() const
     Put(result, "entity", LocalEntity());
     Put(result, "tick", juce::String(static_cast<juce::uint64>(world_.CurrentTick())));
     Put(result, "poses", EncodePoses(CapturePoses()));
-    auto app = Object();
-    for (const auto& [key, value] : published_)
-        app.getDynamicObject()->setProperty(key, juce::var(static_cast<juce::int64>(value)));
+    auto app = PublishedApplication();
     Put(result, "application", app);
     return result;
 }

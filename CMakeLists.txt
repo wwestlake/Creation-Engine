@@ -984,6 +984,20 @@ target_compile_definitions(CreationEngineDeterministicMathSmoke PRIVATE
     CE_DETERMINISTIC_MATH_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/DeterministicMath.frust")
 add_test(NAME creation_engine_deterministic_math_smoke COMMAND CreationEngineDeterministicMathSmoke)
 
+add_executable(CreationEngineWorldDefAndJitSmoke
+    tests/WorldDefAndJitSmoke.cpp
+    Source/Gameplay/GameplayProtocol.cpp
+)
+target_include_directories(CreationEngineWorldDefAndJitSmoke PRIVATE Source)
+target_link_libraries(CreationEngineWorldDefAndJitSmoke PRIVATE
+    engine_core
+    creation_suite_frust_plugin_runtime
+    ZLIB::ZLIB
+    juce::juce_core
+    juce::juce_cryptography
+)
+add_test(NAME creation_engine_worlddef_and_jit_smoke COMMAND CreationEngineWorldDefAndJitSmoke)
+
 add_executable(CreationEngineScalarFieldMesherSmoke tests/ScalarFieldMesherSmoke.cpp)
 target_link_libraries(CreationEngineScalarFieldMesherSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_scalar_field_mesher_smoke COMMAND CreationEngineScalarFieldMesherSmoke)
