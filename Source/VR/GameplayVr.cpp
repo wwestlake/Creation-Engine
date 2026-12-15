@@ -229,7 +229,7 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
     return gameplay::Input{perMille(movement.x),perMille(movement.z),false};
 }
 
-var GameplayVr::inspect() const
+var GameplayVr::inspect(bool includeUi) const
 {
     auto out=object();
     const auto& raw=frame_.tracking;
@@ -270,7 +270,37 @@ var GameplayVr::inspect() const
     }
     put(out,"actions",actions);
     put(out,"controls",WriteSettings(rig_.settings()).toXmlString());   // the settings in effect, after player choices
-    put(out,"ui",ui_.surface().inspect());
+    put(out,"uiSummary",ui_.surface().inspectSummary());
+    if (includeUi) put(out,"ui",ui_.surface().inspect());
+    return out;
+}
+
+var GameplayVr::inspectSummary() const
+{
+    auto out=object();
+    const auto& raw=frame_.tracking;
+    put(out,"requested",requested_); put(out,"simulated",simulated_);
+    put(out,"presentation",display_ ? "vr" : "desktop");
+    put(out,"session",String(v::Description(frame_.state).data()));
+    if (!frame_.error.empty()) put(out,"error",String(frame_.error));
+    put(out,"headTracked",controls_.tracking.headValid);
+    put(out,"leftTracked",controls_.tracking.aim[0].has_value());
+    put(out,"rightTracked",controls_.tracking.aim[1].has_value());
+    put(out,"origin",Vector(controls_.origin.position));
+    put(out,"yaw",controls_.origin.yaw);
+    put(out,"frames",static_cast<juce::int64>(frame_.frames));
+    juce::Array<var> actions;
+    for (int i=0;i<2;++i) {
+        const auto j=static_cast<std::size_t>(i);
+        const auto& hand=i==0 ? raw.leftController : raw.rightController;
+        auto a=object();
+        put(a,"select",controls_.select[j]);
+        put(a,"trigger",hand.trigger);
+        put(a,"grip",hand.squeeze);
+        actions.add(a);
+    }
+    put(out,"actions",actions);
+    put(out,"uiSummary",ui_.surface().inspectSummary());
     return out;
 }
 

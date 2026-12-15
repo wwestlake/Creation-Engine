@@ -176,6 +176,7 @@ public:
     const Definition& definitions() const { return definitions_; }
     const Event* currentEvent() const { return event_ ? &*event_ : nullptr; }
     var inspect() const;
+    var inspectSummary() const;
     void recordInput(std::int64_t us);
     void recordPaint(std::int64_t us);
 

@@ -372,6 +372,13 @@ var Session::inspect() const
     put(values,"callbacks",static_cast<juce::int64>(calls_));
     return values;
 }
+var Session::inspectSummary() const
+{
+    auto values=surface_.inspectSummary();
+    put(values,"callbacks",static_cast<juce::int64>(calls_));
+    if (error_.isNotEmpty()) put(values,"scriptError",error_);
+    return values;
+}
 bool Session::inject(const var& command)
 {
     return surface_.inject(command);

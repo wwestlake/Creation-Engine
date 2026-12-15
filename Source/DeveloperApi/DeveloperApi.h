@@ -72,7 +72,7 @@ public:
     int Start();
     void Stop();
     void PumpOwner();
-    Value Discovery(Access access) const;
+    Value Discovery(Access access, const std::string& detail = {}, const std::string& prefix = {}, const std::string& command = {}) const;
     Value OpenApi() const;
 
     // Direct agent/UI bridges can enqueue exactly the same named commands.

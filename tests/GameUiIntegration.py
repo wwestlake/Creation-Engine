@@ -15,7 +15,7 @@ from GameplayIntegration import client_args, load, poll, server
 
 
 def ui(control):
-    return result(control, "ui.inspect")
+    return result(control, "ui.inspect", {"detail": "full"})
 
 
 def instance(report, name):

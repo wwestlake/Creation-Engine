@@ -43,7 +43,9 @@ Value SceneCommands::Execute(SceneAction action, const Value& arguments)
 
 Value SceneCommands::Parameters(SceneAction action)
 {
-    const auto placement = [](std::initializer_list<std::pair<const char*, Value>> extra, std::initializer_list<Value> required) {
+    const auto detailOpt = [] { return Pick({"summary", "full"}); };
+    const auto strList = [] { return Object({{"type", "array"}, {"items", Str(128)}, {"maxItems", 64}}); };
+    const auto placement = [&](std::initializer_list<std::pair<const char*, Value>> extra, std::initializer_list<Value> required) {
         auto schema = Fields(extra, required);
         auto properties = Get(schema, "properties");
         Put(properties, "name", Str());
@@ -51,16 +53,28 @@ Value SceneCommands::Parameters(SceneAction action)
         Put(properties, "position", Vector3());
         Put(properties, "rotationDegrees", Vector3());
         Put(properties, "scale", Vector3());
+        Put(properties, "detail", detailOpt());
         return schema;
     };
     switch (action) {
-        case SceneAction::open: return Fields({{"sceneId", Str()}, {"gameId", Str()}}, {"sceneId"});
-        case SceneAction::remove: return Fields({{"sceneId", Str()}, {"gameId", Str()}}, {"sceneId"});
-        case SceneAction::create: return Fields({{"name", Str(128)}, {"template", Str()}}, {"name"});
-        case SceneAction::assets: return Fields({{"kind", Pick({"render", "objectDefinition"})}, {"search", AnyStr()}}, {});
-        case SceneAction::entities: return Fields({{"name", AnyStr()}, {"under", Str()}}, {});
+        case SceneAction::list: return Fields({{"gameId", AnyStr()}}, {});
+        case SceneAction::open: return Fields({{"sceneId", Str()}, {"gameId", Str()}, {"detail", detailOpt()}}, {"sceneId"});
+        case SceneAction::remove: return Fields({{"sceneId", Str()}, {"gameId", Str()}, {"detail", detailOpt()}}, {"sceneId"});
+        case SceneAction::create: return Fields({{"name", Str(128)}, {"template", Str()}, {"detail", detailOpt()}}, {"name"});
+        case SceneAction::save: return Fields({{"detail", detailOpt()}}, {});
+        case SceneAction::assets: return Fields({{"kind", Pick({"render", "objectDefinition"})}, {"search", AnyStr()},
+                                                 {"limit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 500}})},
+                                                 {"offset", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}})}}, {});
+        case SceneAction::entities:
+            return Fields({{"name", AnyStr()}, {"under", Str()}, {"component", Str(64)}, {"builtIn", Str(64)},
+                           {"rootOnly", Kind("boolean")}, {"fields", strList()},
+                           {"limit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 500}})},
+                           {"offset", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}})}}, {});
         case SceneAction::entityGet:
+            return Fields({{"entity", Str()}, {"detail", detailOpt()}, {"components", strList()},
+                           {"attributes", strList()}, {"properties", strList()}}, {"entity"});
         case SceneAction::entityDuplicate:
+            return Fields({{"entity", Str()}, {"detail", detailOpt()}}, {"entity"});
         case SceneAction::entityRemove: return Fields({{"entity", Str()}}, {"entity"});
         case SceneAction::select: return Fields({{"entity", AnyStr()}}, {"entity"});
         case SceneAction::entityCreate:
@@ -69,7 +83,10 @@ Value SceneCommands::Parameters(SceneAction action)
         case SceneAction::entityInstantiate: return placement({{"asset", Str()}, {"version", Str()}}, {"asset"});
         case SceneAction::entitySet:
             return Fields({{"entity", Str()}, {"attributes", Free()}, {"components", Free()}, {"parent", Any()},
-                           {"position", Vector3()}, {"rotationDegrees", Vector3()}, {"scale", Vector3()}}, {"entity"});
+                           {"position", Vector3()}, {"rotationDegrees", Vector3()}, {"scale", Vector3()},
+                           {"detail", detailOpt()}}, {"entity"});
+        case SceneAction::components:
+            return Fields({{"detail", detailOpt()}, {"component", Str(64)}, {"attribute", Str(64)}}, {});
         case SceneAction::materialAssign: return Fields({{"meshAsset", Str()}, {"material", Str()}}, {"meshAsset", "material"});
         case SceneAction::materialSave:
             return Fields({{"name", Str(64)}, {"graph", Object({{"type", "string"}, {"minLength", 1}, {"maxLength", 1048576}})},
@@ -77,7 +94,7 @@ Value SceneCommands::Parameters(SceneAction action)
                            {"links", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 1024}})}}, {"name"});
         case SceneAction::presentationSet:
             return Fields({{"sun", Free()}, {"pointLights", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 16}})},
-                           {"environment", Free()}, {"shadows", Free()}, {"post", Free()}}, {});
+                           {"environment", Free()}, {"shadows", Free()}, {"post", Free()}, {"detail", detailOpt()}}, {});
         case SceneAction::particles:
             return Fields({{"entity", Str()}, {"action", Pick({"play", "stop", "burst", "restart", "spawn", "rate"})},
                            {"count", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 10000}})},
@@ -89,7 +106,11 @@ Value SceneCommands::Parameters(SceneAction action)
                            {"pixels", Object({{"type", "array"}, {"items", Kind("number")}, {"maxItems", 262144}})},
                            {"data", Kind("boolean")}}, {"name"});
         case SceneAction::assetReport:
-            return Fields({{"kind", AnyStr()}, {"search", AnyStr()}, {"limit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 5000}})}}, {});
+            return Fields({{"kind", AnyStr()}, {"search", AnyStr()}, {"detail", detailOpt()},
+                           {"include", Object({{"type", "array"}, {"items", Pick({"assets", "largest", "unused", "missing", "packs",
+                                                                                  "editorMemory", "editorTextureStreaming", "textureBuilder"})}})},
+                           {"limit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 5000}})},
+                           {"offset", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}})}}, {});
         case SceneAction::texturesCompress:
             return Fields({{"everything", Kind("boolean")}, {"wait", Kind("boolean")}}, {});
         case SceneAction::contentLayersSet:
@@ -112,8 +133,14 @@ Value SceneCommands::Parameters(SceneAction action)
             return Fields({{"mode", Pick({"perspective", "top", "front", "right"})}, {"position", Vector3()}, {"target", Vector3()},
                            {"halfHeight", Object({{"type", "number"}, {"minimum", 0.05}, {"maximum", 20000}})}}, {});
         case SceneAction::viewFocus: return Fields({{"entity", AnyStr()}}, {});
-        case SceneAction::uiDocumentSet: return Fields({{"document", Any()}}, {"document"});
-        case SceneAction::localizationSet: return Fields({{"table", Any()}}, {"table"});
+        case SceneAction::uiDocument:
+            return Fields({{"detail", detailOpt()}, {"interface", Str(128)}, {"component", Str(128)}}, {});
+        case SceneAction::uiDocumentSet: return Fields({{"document", Any()}, {"detail", detailOpt()}}, {"document"});
+        case SceneAction::localization:
+            return Fields({{"detail", detailOpt()}, {"language", Str(32)}, {"prefix", AnyStr()},
+                           {"limit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 5000}})},
+                           {"offset", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}})}}, {});
+        case SceneAction::localizationSet: return Fields({{"table", Any()}, {"detail", detailOpt()}}, {"table"});
         case SceneAction::profile:
             return Fields({{"traceLimit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 512}})}, {"function", AnyStr()},
                            {"entity", AnyStr()}, {"open", Kind("boolean")}}, {});
@@ -130,19 +157,19 @@ Value SceneCommands::Parameters(SceneAction action)
 const char* SceneCommands::Describe(SceneAction action)
 {
     switch (action) {
-        case SceneAction::list: return "The project's games and the open game's scenes, with which scene is open.";
-        case SceneAction::open: return "Opens a scene (of the open game, or of gameId), saving the current one first, as choosing it in the editor does.";
-        case SceneAction::create: return "Creates a scene in the open game from a scene template (default DefaultScene) and opens it.";
-        case SceneAction::save: return "Saves the open scene to the project, as Save in the editor does.";
-        case SceneAction::assets: return "Placeable project assets: render assets (models) and object definitions.";
-        case SceneAction::entities: return "Summaries of the open scene's entities; name filters by substring, under lists one entity's subtree.";
-        case SceneAction::entityGet: return "One entity in full: attributes and components as the scene save writes them.";
-        case SceneAction::entityCreate: return "Creates an entity: an empty one, a folder, or one of the editor's built-ins (Player Start, Spawner, markers).";
-        case SceneAction::entityInstantiate: return "Places a render asset or object definition through its object definition, as dropping it in the viewport does.";
-        case SceneAction::entityDuplicate: return "Duplicates an entity and its descendants beside it, with fresh instance ids.";
+        case SceneAction::list: return "The project's games and scenes (optional gameId filter) with which scene is open.";
+        case SceneAction::open: return "Opens a scene (of the open game, or of gameId), saving the current one first. Returns concise {gameId,gameName,sceneId,sceneName} (detail:'full' for full list).";
+        case SceneAction::create: return "Creates a scene from a template (default DefaultScene) and opens it. Returns concise {gameId,gameName,sceneId,sceneName} (detail:'full' for full list).";
+        case SceneAction::save: return "Saves the open scene to the project. Returns concise {saved,gameId,sceneId,sceneName,projectRevision} (detail:'full' for full list).";
+        case SceneAction::assets: return "Placeable project assets (render models and object definitions), paginated (limit default 50, offset default 0) with kind/search filters.";
+        case SceneAction::entities: return "Paginated summaries of the open scene's entities (limit default 50, offset default 0). Filters: name (substring), under (subtree root), component, builtIn, rootOnly, fields.";
+        case SceneAction::entityGet: return "Reads one entity: full by default, detail:'summary' for names/position only, or targeted components:[...], attributes:[...], properties:['Transform.posX',...] slices.";
+        case SceneAction::entityCreate: return "Creates an entity (empty, folder, or built-in). Returns concise summary (detail:'full' for full entity).";
+        case SceneAction::entityInstantiate: return "Places a render asset or object definition. Returns concise summary (detail:'full' for full entity).";
+        case SceneAction::entityDuplicate: return "Duplicates an entity and its descendants with fresh instance ids. Returns concise summary (detail:'full' for full entity).";
         case SceneAction::entityRemove: return "Removes an entity and its descendants.";
-        case SceneAction::entitySet: return "Edits an entity: attributes, components (object merges, null removes), parent (ref or null) and transform (undoable).";
-        case SceneAction::components: return "Every persisted component and attribute with defaults and enumerations: what entity.set accepts.";
+        case SceneAction::entitySet: return "Edits an entity: attributes, components (object merges, null removes), parent and transform (undoable). Returns concise ack (detail:'full' for full entity).";
+        case SceneAction::components: return "Persisted component/attribute catalog: concise name lists by default, targeted component/attribute schema, or detail:'full' for the full catalog.";
         case SceneAction::materials: return "The materials the editor has installed and the project's material library diagnostics.";
         case SceneAction::materialAssign: return "Points a mesh asset's material slot at a named material, as the Material Graph panel's Assign does.";
         case SceneAction::materialSave: return "Saves a named material graph asset into the open game's project (materials/<name>.material) and installs it, as the Material Graph panel's Compile and Save does: the graph must compile and its textures (asset:<id>) resolve. Give graph (the shared .frgraph text) or nodes [{id, type, values: {pin: number | bool | string | [r, g, b]}}] with links [{from: \"node.outputPin\", to: \"node.inputPin\"}]. Set an entity's materialName attribute to use it.";
@@ -153,7 +180,7 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::textures: return "The editor viewport's runtime textures (runtime:<name>): size, revision, source, state and timing.";
         case SceneAction::textureSet: return "Makes the runtime texture name: from graph (an Image Graph asset, asset:<id>) with params and output, or from width x height linear RGBA pixels (data = not colour). Graphs run on a worker thread; poll scene.textures.";
         case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
-        case SceneAction::assetReport: return "Size, memory and dependency report of the project's assets: stored and compressed bytes, what each depends on and what uses it, unused and missing assets, totals by kind, and what the editor view holds in video memory.";
+        case SceneAction::assetReport: return "Project asset size, memory and dependency report: concise summary by default (totals, counts, memory summary); use include:[assets,largest,unused,missing,packs,editorMemory,editorTextureStreaming,textureBuilder] with limit/offset, or detail:'full'.";
         case SceneAction::texturesCompress: return "Builds the compressed (BC1/BC3/BC4, full mip chain) form of every texture asset that lacks an up-to-date one (everything: all of them). wait: build now on the editor thread and return the results; otherwise queue for the background builder and return its state.";
         case SceneAction::contentLayers: return "The open game's content layers (engine/games/<game>/layers/<id>/: layer.json and files/<logical path>): every layer found, the saved load order (lowest priority first), conflicts (paths two enabled layers provide, with the winner), base resources replaced, resources added, problems (any refuses the stack) and the content identity the network check uses.";
         case SceneAction::contentLayersSet: return "Saves the open game's load order (enabled layer ids, lowest priority first) after composing it: an order with an unknown, invalid or out-of-order layer is refused with its problems. Takes effect at the next play or client start; nothing is rebuilt.";
@@ -168,10 +195,10 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::graphRedo: return "Redoes the last undone edit in a node-graph panel.";
         case SceneAction::podOpen: return "Opens a Behavior Pod in the Pod editor, as opening it from the Content Browser does; create (graph or source) makes the Pod first when the project has none of that name.";
         case SceneAction::podSource: return "Replaces the open Source Pod's FRust text in its editor, as typing it does (Save persists it).";
-        case SceneAction::uiDocument: return "The open game's interface package (ui/interfaces.json, docs/GAME_UI.md) as the Interface Designer saves it.";
-        case SceneAction::uiDocumentSet: return "Validates and saves the open game's interface package (document: the package object), as the Interface Designer's Save does.";
-        case SceneAction::localization: return "The open game's string table (localization/strings.json, docs/LOCALIZATION.md) and its problems.";
-        case SceneAction::localizationSet: return "Validates and saves the open game's string table (table: the string table object). Returns it as read back, with its problems.";
+        case SceneAction::uiDocument: return "The open game's interface package (ui/interfaces.json): concise interface summaries by default, targeted interface/component lookup, or detail:'full' for the complete JSON.";
+        case SceneAction::uiDocumentSet: return "Validates and saves the open game's interface package. Returns concise ack (detail:'full' to echo full document).";
+        case SceneAction::localization: return "The open game's string table (localization/strings.json): summary (languages, keyCount, problems) by default; filter by language/prefix with limit/offset, or detail:'full'.";
+        case SceneAction::localizationSet: return "Validates and saves the open game's string table. Returns concise ack with problems (detail:'full' to echo table).";
         case SceneAction::profile: return "The Profiler window's data: frame times, the cost of each pass of a drawn frame (render) and of each stretch of a simulation tick with every script module's own cost (tick, while the game runs), and the graph trace: the newest world-changing calls scripts made, with module, hook, entity and node (filter by function substring or entity). open true also opens the window.";
         case SceneAction::viewGet: return "The editor view: mode (perspective, top, front, right), position (the eye, or a parallel view's centre), forward, up, halfHeight (a parallel view's half size in metres), whether it is still gliding, the snap settings, and the last surface snap.";
         case SceneAction::viewSet: return "Sets the editor view: mode, and optionally position with target (perspective) or halfHeight (parallel).";

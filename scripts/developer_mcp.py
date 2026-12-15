@@ -36,7 +36,7 @@ class Adapter:
         tools = [
             {
                 "name": command["id"],
-                "description": command["id"] + " on the Engine " + discovery["processMode"],
+                "description": command.get("description") or (command["id"] + " on the Engine " + discovery["processMode"]),
                 "inputSchema": command["parameters"],
                 "outputSchema": command["result"],
             }
@@ -74,7 +74,7 @@ class Adapter:
             failed, content = True, {"error": error.error}
         except (ValueError, TypeError):
             raise RpcError(-32602, "Invalid Developer API job or request identifier.") from None
-        return {"content": [{"type": "text", "text": json.dumps(content)}], "structuredContent": content, "isError": failed}
+        return {"content": [{"type": "text", "text": json.dumps(content, separators=(",", ":"))}], "structuredContent": content, "isError": failed}
 
     def dispatch(self, method, params):
         if method == "initialize":

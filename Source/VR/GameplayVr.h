@@ -27,7 +27,8 @@ public:
     [[nodiscard]] const engine::vr::Tracking& tracking() const noexcept { return controls_.tracking; }
     [[nodiscard]] bool isDisplayed() const noexcept { return display_; }
     std::optional<gameplay::Input> update(engine::Vec3 anchor,float yaw,const Hooks& hooks={});
-    juce::var inspect() const;
+    juce::var inspect(bool includeUi=false) const;
+    juce::var inspectSummary() const;
     bool isSimulated() const { return simulated_; }
     bool inject(const juce::var&);
     // The player's own control choices, kept apart from the game's defaults. load returns saved text (empty when none);

@@ -16,6 +16,7 @@
 
 #include <cmath>
 #include <mutex>
+#include <set>
 #include <unordered_map>
 
 namespace ce::runtime
@@ -784,10 +785,117 @@ bool GameClientContent::InjectDesktop(const juce::var& command)
     return phase_ == developer::Phase::running;
 }
 
-juce::var GameClientContent::InspectClient() const
+juce::var GameClientContent::InspectClient(const developer::Value& arguments) const
 {
-    auto result = Inspect();
+    const bool full = developer::Get(arguments, "detail").toString() == "full";
+    std::set<std::string> include;
+    if (const auto* list = developer::Get(arguments, "include").getArray())
+        for (const auto& item : *list) include.insert(item.toString().toStdString());
+    const auto wants = [&](const char* name) { return full || include.contains(name); };
+
     const auto vector = [](auto v) { return juce::var(juce::Array<juce::var>{ v.x, v.y, v.z }); };
+    auto result = full ? Inspect() : developer::Object();
+
+    if (!full) {
+        developer::Put(result, "gameId", runtimeWorldRunner_.Game().id);
+        developer::Put(result, "sceneId", runtimeWorldRunner_.Scene().id);
+        developer::Put(result, "tick", static_cast<juce::int64>(world_.CurrentTick()));
+        if (const auto err = LastError(); err.isNotEmpty())
+            developer::Put(result, "lastError", err);
+
+        // Concise VR and UI summaries by default (eliminates ~160 KB of duplicated UI trees on every poll).
+        developer::Put(result, "vr", wants("vr") ? gameplayVr_.inspect(false) : gameplayVr_.inspectSummary());
+        if (wants("ui") || wants("gameUi"))
+            developer::Put(result, "gameUi", gameUi_.inspect());
+        else
+            developer::Put(result, "ui", gameUi_.inspectSummary());
+
+        const auto draw = viewport_.LastDrawStats();
+        auto counts = developer::Object();
+        developer::Put(counts, "generatedMeshes", viewport_.GeneratedMeshCount());
+        developer::Put(counts, "drawCalls", draw.drawCalls);
+        developer::Put(counts, "lights", draw.lights);
+        developer::Put(result, "counts", counts);
+
+        const auto frame = viewport_.FrameTimes();
+        const auto memory = ReadProcessMemory();
+        auto performance = developer::Object();
+        developer::Put(performance, "fps", frame.fps);
+        developer::Put(performance, "frameMsAverage", frame.frameMsAverage);
+        developer::Put(performance, "workingSetMB", static_cast<double>(memory.workingSetBytes) / 1048576.0);
+        if (wants("performance")) {
+            developer::Put(performance, "frameMsP99", frame.frameMsP99);
+            developer::Put(performance, "frameMsMax", frame.frameMsMax);
+            developer::Put(performance, "renderCpuMsAverage", frame.cpuMsAverage);
+            developer::Put(performance, "renderCpuMsMax", frame.cpuMsMax);
+            developer::Put(performance, "samples", frame.samples);
+            developer::Put(performance, "frames", static_cast<juce::int64>(frame.frames));
+            developer::Put(performance, "simulationMsAverage", tickMsAverage_.load());
+            developer::Put(performance, "privateMB", static_cast<double>(memory.privateBytes) / 1048576.0);
+            developer::Put(performance, "peakWorkingSetMB", static_cast<double>(memory.peakWorkingSetBytes) / 1048576.0);
+        }
+        developer::Put(result, "performance", performance);
+
+        if (wants("draw")) {
+            auto d = developer::Object();
+            developer::Put(d, "drawCalls", draw.drawCalls);
+            developer::Put(d, "instancedDraws", draw.instancedDraws);
+            developer::Put(d, "blendedDraws", draw.blendedDraws);
+            developer::Put(d, "lights", draw.lights);
+            developer::Put(d, "sceneLights", draw.sceneLights);
+            developer::Put(d, "sunShadows", draw.sunShadows);
+            developer::Put(d, "spotShadows", draw.spotShadows);
+            developer::Put(d, "shadowCasterDraws", draw.shadowCasterDraws);
+            developer::Put(d, "shadowMs", draw.shadowMicros / 1000.0);
+            developer::Put(d, "post", draw.postMicros >= 0);
+            developer::Put(d, "postMs", draw.postMicros >= 0 ? draw.postMicros / 1000.0 : 0.0);
+            developer::Put(d, "drawnObjects", draw.objects);
+            developer::Put(d, "meshPassMicros", draw.meshPassMicros);
+            developer::Put(d, "particles", draw.particles);
+            developer::Put(d, "decals", draw.decals);
+            developer::Put(d, "waterSurfaces", draw.waterSurfaces);
+            developer::Put(d, "underwater", draw.underwater);
+            developer::Put(result, "draw", d);
+        }
+        if (wants("materials")) developer::Put(result, "materials", viewport_.MaterialDiagnostics());
+        if (wants("presentation")) developer::Put(result, "presentation", presentation_.Inspect());
+        if (wants("profile")) developer::Put(result, "profile", runtimeWorldRunner_.DescribeProfile());
+        if (wants("renderProfile")) developer::Put(result, "renderProfile", viewport_.DescribeRenderProfile());
+        if (wants("trace")) developer::Put(result, "trace", runtimeWorldRunner_.DescribeTrace(32));
+        if (wants("navigation")) developer::Put(result, "navigation", runtimeWorldRunner_.DescribeNavigation());
+        if (wants("livePatch")) {
+            developer::Put(result, "livePatch", developer::Object({
+                {"runs", runtimeWorldRunner_.PatchRuns()},
+                {"last", runtimeWorldRunner_.LastPatch().Describe()}
+            }));
+        }
+        if (wants("volumes")) developer::Put(result, "volumes", viewport_.DescribeVolumes());
+        if (wants("animation")) developer::Put(result, "animation", viewport_.DescribeAnimation());
+        if (wants("runtimeTextures")) developer::Put(result, "runtimeTextures", viewport_.DescribeRuntimeTextures());
+        if (wants("textureStreaming")) developer::Put(result, "textureStreaming", viewport_.DescribeTextureStreaming());
+        if (wants("assetMemory")) developer::Put(result, "assetMemory", viewport_.DescribeAssetMemory());
+        if (wants("contentLayers")) developer::Put(result, "contentLayers", contentLayers_);
+        if (wants("gamepad")) {
+            const auto& pad = inputActionSystem_.Controller();
+            auto gamepad = developer::Object();
+            developer::Put(gamepad, "connected", pad.IsConnected());
+            if (const auto* xinput = dynamic_cast<const input::XInputControllerBackend*>(&pad))
+                developer::Put(gamepad, "slot", xinput->Slot());
+            juce::Array<juce::var> buttons, axes;
+            for (int i = 0; i < input::XInputControllerBackend::kButtons; ++i)
+                if (pad.Button(i)) buttons.add(input::ControllerButtonName(i));
+            for (int i = 0; i < input::XInputControllerBackend::kAxes; ++i)
+                if (pad.AxisPerMille(i) > 0) axes.add(input::ControllerAxisName(i) + " " + juce::String(pad.AxisPerMille(i)));
+            developer::Put(gamepad, "buttons", buttons);
+            developer::Put(gamepad, "axes", axes);
+            developer::Put(result, "gamepad", gamepad);
+        }
+        if (authority_) {
+            if (wants("gameplay")) developer::Put(result, "gameplay", authority_->Diagnostics());
+            if (wants("world")) developer::Put(result, "world", authority_->InspectLocal());
+        }
+    }
+
     auto camera = developer::Object();
     developer::Put(camera, "position", vector(viewport_.CameraPosition()));
     developer::Put(camera, "forward", vector(viewport_.CameraForward()));
@@ -823,7 +931,7 @@ juce::var GameClientContent::InspectClient() const
                 developer::Put(pose, "crouch", body->crouch);
                 developer::Put(pose, "lean", body->lean);
                 developer::Put(pose, "headError", body->headError);
-                developer::Put(pose, "problem", body->problem);
+                if (body->problem.isNotEmpty()) developer::Put(pose, "problem", body->problem);
                 developer::Put(player, "bodyPose", pose);
             }
             if (const auto* inst = registry.try_get<scene::CharacterInstanceRef>(entity)) {
@@ -831,9 +939,12 @@ juce::var GameClientContent::InspectClient() const
                 developer::Put(appearance, "bodyAssetId", inst->state.getWithDefault("bodyAssetId", inst->definitionAssetId).toString());
                 developer::Put(appearance, "heightScale", static_cast<double>(inst->state.getWithDefault("bodyHeightScale", 1.0)));
                 developer::Put(appearance, "widthScale", static_cast<double>(inst->state.getWithDefault("bodyWidthScale", 1.0)));
-                developer::Put(appearance, "partHide", inst->state.getWithDefault("partHide", "").toString());
-                developer::Put(appearance, "partTint", inst->state.getWithDefault("partTint", "").toString());
-                developer::Put(appearance, "parts", character::CharacterPartNames(registry, entity));
+                if (const auto ph = inst->state.getWithDefault("partHide", "").toString(); ph.isNotEmpty())
+                    developer::Put(appearance, "partHide", ph);
+                if (const auto pt = inst->state.getWithDefault("partTint", "").toString(); pt.isNotEmpty())
+                    developer::Put(appearance, "partTint", pt);
+                if (wants("appearance"))
+                    developer::Put(appearance, "parts", character::CharacterPartNames(registry, entity));
                 developer::Put(player, "appearance", appearance);
             }
         }

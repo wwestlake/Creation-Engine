@@ -55,7 +55,9 @@ public:
     // lookX/lookY mouse counts. InspectClient: Inspect() plus the camera and the local player. Capture: the next drawn
     // frame is written as a PNG under logs/captures beside the executable; the path is returned at once.
     bool InjectDesktop(const juce::var& command);
-    juce::var InspectClient() const;
+    juce::var InspectClient(const developer::Value& arguments = developer::Object()) const;
+    juce::var InspectUiRaw() const { return gameUi_.inspect(); }
+    juce::var InspectVrRaw() const { return gameplayVr_.inspect(false); }
     juce::var Capture();
     // Records the next `seconds` of this client's sound mix to logs/captures/client-N-audio-*.wav (written once complete).
     juce::var CaptureAudio(double seconds);
