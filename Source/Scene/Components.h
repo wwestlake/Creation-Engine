@@ -395,12 +395,54 @@ struct PossessionSpawn {
     // The spawned entity is runtime-only; the marker remains the sole scene
     // object that records the player's initial character choice.
     juce::String characterAssetId;
+    // The arrival area, in metres, centred on the marker and turned with its yaw: width across the facing, depth along
+    // it. 0 x 0 is the marker's point. Characters spawned here take free spots inside it (Character/CharacterSpawn.h).
+    float areaWidth = 0.0f;
+    float areaDepth = 0.0f;
 };
 
 // Runtime-only identity for a character created by a PossessionSpawn. It is
-// deliberately not serialized: Stop restores the authored scene snapshot.
+// deliberately not serialized: Stop restores the authored scene snapshot. A
+// world checkpoint keeps the character's root (its place and its appearance,
+// CharacterInstanceRef.state "runtimeSpawned") and never its body parts; the
+// restored root gets this back and a fresh body (Character/CharacterSpawn.h).
 struct RuntimeSpawnedCharacter {
     juce::String playerSlotId;
+};
+
+// Runtime-only: one drawn part of a spawned character's body, a child of the
+// character root. `node` is the source model node's name (what appearance
+// part patterns match); `basis` is its imported model basis at body scale 1.
+// Never written to a persistent document: the body is rebuilt from its asset.
+struct CharacterBodyPart {
+    juce::String node;
+    juce::Matrix3D<float> basis;   // the imported model basis as built; body scale is folded into ImportedModelSpace
+};
+
+// Runtime-only, on a spawned character root: the appearance serial last applied
+// to its body (CharacterInstanceRef.state "appearanceSerial").
+struct CharacterBodyApplied {
+    std::int64_t serial = -1;
+    juce::String bodyAssetId;
+};
+
+// Runtime-only, on a character root, written every frame by the client that
+// looks out of this character's eyes (docs/PLAYER_BODY.md). After the
+// character's animation, its body is posed so the head reaches `head`: the
+// pelvis drops and the legs bend over planted feet to crouch, the spine bends
+// to lean, the neck and head turn to `look`, and the torso turns to `facing`.
+// `hideHead` collapses the head for this viewer only (first person, VR).
+struct BodyPose {
+    bool active = false;
+    engine::Vec3 head{};                 // world point the head joint should reach
+    engine::Vec3 look{ 0.0f, 0.0f, -1.0f };
+    engine::Vec3 facing{ 0.0f, 0.0f, -1.0f };
+    bool hideHead = false;
+    float maxCrouch = 0.6f;              // metres the pelvis may drop
+    float maxLean = 0.35f;               // metres the head may move sideways or forward from the body
+    // Results of the last evaluation, for inspection.
+    float crouch = 0.0f, lean = 0.0f, headError = -1.0f;
+    juce::String problem;
 };
 
 // Compatibility reader for scenes saved before PossessionSpawn existed.

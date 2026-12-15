@@ -1,5 +1,6 @@
 #include "Frust/EngineFrustHost.h"
 #include "Animation/AnimationRig.h"
+#include "Character/CharacterAppearance.h"
 #include "Scene/ParticleControl.h"
 #include "Frust/HostBuffers.h"
 #include "Frust/SteamBridge.h"
@@ -1728,6 +1729,49 @@ void EngineFrustHost::registerEventFunctions()
     add("engine_client_event_arg_length", &EngineFrustHost::argumentLength);
     add("engine_client_event_arg_read_floats", &EngineFrustHost::argumentReadFloats);
     add("engine_client_event_arg_read_ints", &EngineFrustHost::argumentReadInts);
+
+    // Character appearance (docs/PLAYER_BODY.md): server-authoritative appearance on spawned player characters.
+    add("engine_character_set_body", +[](std::int64_t entityId, const char* assetId) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0 || assetId == nullptr) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        return character::SetCharacterBody(host->world.Registry(), static_cast<entt::entity>(entityId), juce::String::fromUTF8(assetId));
+    });
+    add("engine_character_set_scale", +[](std::int64_t entityId, double height, double width) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        return character::SetCharacterScale(host->world.Registry(), static_cast<entt::entity>(entityId),
+                                            static_cast<float>(height), static_cast<float>(width));
+    });
+    add("engine_character_set_part_visible", +[](std::int64_t entityId, const char* pattern, bool visible) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0 || pattern == nullptr) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        return character::SetCharacterPartVisible(host->world.Registry(), static_cast<entt::entity>(entityId),
+                                                  juce::String::fromUTF8(pattern), visible);
+    });
+    add("engine_character_set_part_tint", +[](std::int64_t entityId, const char* pattern, double r, double g, double b) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0 || pattern == nullptr) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        return character::SetCharacterPartTint(host->world.Registry(), static_cast<entt::entity>(entityId),
+                                               juce::String::fromUTF8(pattern), static_cast<float>(r), static_cast<float>(g), static_cast<float>(b));
+    });
+    add("engine_character_clear_appearance", +[](std::int64_t entityId) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        return character::ClearCharacterAppearance(host->world.Registry(), static_cast<entt::entity>(entityId));
+    });
+    add("engine_character_part_names", +[](std::int64_t entityId) -> const char* {
+        auto* host = callbackHost();
+        if (host == nullptr || CallbackScope::current == nullptr || entityId < 0) return "";
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        auto& value = CallbackScope::current->gameplayText[3];
+        value = character::CharacterPartNames(host->world.Registry(), static_cast<entt::entity>(entityId)).toStdString();
+        return value.c_str();
+    });
 }
 
 std::int64_t EngineFrustHost::argumentCount()

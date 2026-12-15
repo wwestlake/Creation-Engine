@@ -63,6 +63,8 @@ inline std::vector<InputMappingPreset> GetStarterInputMappingPresets() {
     const InputBinding jump{ InputSourceKind::KeyboardKey, juce::KeyPress::spaceKey, 1000 };
     const InputBinding sprint{ InputSourceKind::ModifierKey, 0 /*Shift*/, 1000 };
     const InputBinding crouch{ InputSourceKind::ModifierKey, 1 /*Ctrl*/, 1000 };
+    const InputBinding leanLeft{ InputSourceKind::KeyboardKey, 'Z', 1000 };
+    const InputBinding leanRight{ InputSourceKind::KeyboardKey, 'X', 1000 };
 
     InputMappingPreset standard;
     standard.name = "Standard (WASD)";
@@ -75,6 +77,8 @@ inline std::vector<InputMappingPreset> GetStarterInputMappingPresets() {
         MakeDigitalAction("Jump", jump),
         MakeDigitalAction("Sprint", sprint),
         MakeDigitalAction("Crouch", crouch),
+        MakeDigitalAction("LeanLeft", leanLeft),
+        MakeDigitalAction("LeanRight", leanRight),
         // Possessable Designer Character plan, Phase 3 -- the one real,
         // previously-confirmed-absent gap. 'E' is the entrenched PC-gaming
         // interact/use convention (same era as WASD itself).
@@ -92,6 +96,8 @@ inline std::vector<InputMappingPreset> GetStarterInputMappingPresets() {
         MakeDigitalAction("Jump", jump),
         MakeDigitalAction("Sprint", sprint),
         MakeDigitalAction("Crouch", crouch),
+        MakeDigitalAction("LeanLeft", leanLeft),
+        MakeDigitalAction("LeanRight", leanRight),
         // 'E' is MoveForward in this scheme -- 'R' is the next free key
         // continuing the same one-column-right shift this preset already
         // applies to movement.
@@ -109,6 +115,8 @@ inline std::vector<InputMappingPreset> GetStarterInputMappingPresets() {
         MakeDigitalAction("Jump", jump),
         MakeDigitalAction("Sprint", sprint),
         MakeDigitalAction("Crouch", crouch),
+        MakeDigitalAction("LeanLeft", leanLeft),
+        MakeDigitalAction("LeanRight", leanRight),
         MakeDigitalAction("Interact", { InputSourceKind::KeyboardKey, 'E', 1000 }),
     };
 

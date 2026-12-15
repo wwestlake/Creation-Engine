@@ -1,4 +1,5 @@
 #include "RemoteGameWindow.h"
+#include "Character/CharacterSpawn.h"
 #include "Scene/ParticleControl.h"
 
 #include "Input/InputActionSystem.h"
@@ -34,7 +35,7 @@ public:
     Content(ClientSettings client, creation::assets::ProjectSession project, creation::suite::SuiteSettings suite,
             const project::GameDocumentInfo& game, juce::File diagnosticFile, bool demo,bool requestVr,bool simulated,
             deployment::ClientLaunch deploy={},gameui::Session::ApplicationBridge bridge={})
-        : client_(std::move(client)), project_(std::move(project)), suite_(std::move(suite)), diagnosticFile_(std::move(diagnosticFile)), uiProject_(deploy ? gameui::ProjectUi(deploy.package->resources,game) : gameui::ProjectUi(project_,game)),
+        : client_(std::move(client)), project_(std::move(project)), suite_(std::move(suite)), vrSettings_(game.vr), diagnosticFile_(std::move(diagnosticFile)), uiProject_(deploy ? gameui::ProjectUi(deploy.package->resources,game) : gameui::ProjectUi(project_,game)),
           deployment_(std::move(deploy)),demo_(demo)
     {
         if (deployment_) {
@@ -240,6 +241,8 @@ private:
             }
             presentation_.RestoreLocalTerrainAfterRestore(preservedTerrain, client_.Origin());
             if (deployment_ || project_.isValid()) viewport_.ResolveProjectAssets(project_, suite_);
+            character::SpawnPlayerCharacters(world_, viewport_.Catalog(), [](const juce::String& problem) { juce::Logger::writeToLog(problem); });
+            character::RefreshCharacterBodies(world_, viewport_.Catalog(), [](const juce::String& problem) { juce::Logger::writeToLog(problem); });
             interactions_.select(entt::null);
             installed_ = client_.Baseline();
             // Keyframes of the same scene arrive every few seconds: they rebuild the world but must not cut the sound or flicker client terrain.
@@ -260,25 +263,22 @@ private:
                 transform.eulerRotationRadians = pose->second.rotation;
             }
         }
+        character::RefreshCharacterBodies(world_, viewport_.Catalog(), [](const juce::String& problem) { juce::Logger::writeToLog(problem); });
         const auto own = poses.find(client_.Entity());
+        entt::entity ownEntity = entt::null;
+        character::EyePoint ownEye{ 1.55f + vrSettings_.eyeUp, vrSettings_.eyeAhead };
+        float ownEyeUp = vrSettings_.eyeUp;
         if (own != poses.end()) {
-            const auto feet = scene::ToJuceVector3D(own->second.position);
-            const auto forward = viewport_.CameraForward();
-            const auto target = feet + juce::Vector3D<float>(0.0f, 1.3f, 0.0f);
-            viewport_.SetPossessedFeetPosition(feet);
-            viewport_.SetDirectedCameraPose(target - forward * 5.0f + juce::Vector3D<float>(0.0f, 1.0f, 0.0f), target);
+            std::lock_guard lock(world_.RegistryMutex());
+            const auto& registry = world_.Registry();
+            for (const auto entity : registry.view<const scene::InstanceId>())
+                if (registry.get<const scene::InstanceId>(entity).value == client_.Entity()) { ownEntity = entity; break; }
+            if (ownEntity != entt::null && character::CharacterEye(registry, ownEntity, vrSettings_.eyeUp, vrSettings_.eyeAhead, ownEye)) {
+                if (const auto* inst = registry.try_get<scene::CharacterInstanceRef>(ownEntity))
+                    ownEyeUp = vrSettings_.eyeUp * juce::jlimit(0.8f, 1.25f, static_cast<float>(inst->state.getWithDefault("bodyHeightScale", 1.0)));
+            }
         }
-        gameUi_.runtime().setPublished(client_.PublishedApplication());
-        // The sound device is claimed only once a plugin has something to play.
-        if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();
-        if (own != poses.end()) {
-            const auto head = scene::ToJuceVector3D(own->second.position) + juce::Vector3D<float>(0.0f, 1.6f, 0.0f);
-            const auto look = viewport_.CameraForward();
-            presentation_.Listener({head.x, head.y, head.z}, {look.x, look.y, look.z});
-        }
-        presentation_.Events(client_.TakeEvents());
-        if (own != poses.end()) presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), own->second.position);
-        else presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), {});
+        gameplayVr_.setEyeAhead(ownEye.ahead);
         std::optional<Input> immersive;
         if (own!=poses.end())
             immersive=gameplayVr_.update(own->second.position,own->second.rotation.y,{
@@ -286,6 +286,65 @@ private:
                 [this](auto command,int hand,const auto& pose){return client_.RequestVr(command,hand,pose);},
                 [this]{return client_.VrResult();}
             });
+        if (own != poses.end()) {
+            const auto feet = scene::ToJuceVector3D(own->second.position);
+            const auto forward = viewport_.CameraForward();
+            const bool vrRunning = gameplayVr_.isDisplayed() && viewport_.GameplayVRFrame().state == engine::vr::SessionState::running;
+            const bool eyes = vrSettings_.desktopFirstPerson || vrRunning;
+            viewport_.SetSelfEntity((eyes && !vrSettings_.firstPersonBody && ownEntity != entt::null)
+                ? static_cast<std::int64_t>(entt::to_integral(ownEntity)) : -1);
+            viewport_.SetPossessedFeetPosition(feet);
+            if (eyes) {
+                const auto levelRaw = juce::Vector3D<float>{ forward.x, 0.0f, forward.z };
+                const auto level = levelRaw.length() > 1.0e-4f ? levelRaw.normalised() : juce::Vector3D<float>{ 0.0f, 0.0f, -1.0f };
+                const auto eyePos = juce::Vector3D<float>{ feet.x, feet.y + ownEye.height, feet.z } + level * ownEye.ahead;
+                viewport_.SetDirectedCameraPose(eyePos, eyePos + forward, false);
+            } else {
+                const auto target = feet + juce::Vector3D<float>(0.0f, 1.3f, 0.0f);
+                viewport_.SetDirectedCameraPose(target - forward * 5.0f + juce::Vector3D<float>(0.0f, 1.0f, 0.0f), target);
+            }
+            if (ownEntity != entt::null) {
+                std::lock_guard lock(world_.RegistryMutex());
+                auto& registry = world_.Registry();
+                if (registry.valid(ownEntity)) {
+                    auto& body = registry.get_or_emplace<scene::BodyPose>(ownEntity);
+                    if (!eyes || !vrSettings_.firstPersonBody) {
+                        body.active = false;
+                        body.hideHead = false;
+                    } else if (vrRunning && gameplayVr_.tracking().headValid) {
+                        const auto& h = gameplayVr_.tracking().head;
+                        const auto hmdForward = engine::vr::Rotate(h.orientation, { 0.0f, 0.0f, -1.0f });
+                        const auto hmdLevel = engine::vr::Rotate(engine::vr::Yaw(engine::vr::PlanarYaw(h.orientation)), { 0.0f, 0.0f, -1.0f });
+                        body.active = true;
+                        body.hideHead = true;
+                        body.maxCrouch = 0.75f;
+                        body.maxLean = 0.45f;
+                        body.head = { h.position.x - hmdLevel.x * ownEye.ahead, h.position.y - ownEyeUp, h.position.z - hmdLevel.z * ownEye.ahead };
+                        body.look = hmdForward;
+                        body.facing = hmdLevel;
+                    } else {
+                        const auto levelRaw = juce::Vector3D<float>{ forward.x, 0.0f, forward.z };
+                        const auto level = levelRaw.length() > 1.0e-4f ? levelRaw.normalised() : juce::Vector3D<float>{ 0.0f, 0.0f, -1.0f };
+                        body.active = true;
+                        body.hideHead = true;
+                        body.head = { feet.x, feet.y + (ownEye.height - ownEyeUp), feet.z };
+                        body.look = { forward.x, forward.y, forward.z };
+                        body.facing = { level.x, 0.0f, level.z };
+                    }
+                }
+            }
+        }
+        gameUi_.runtime().setPublished(client_.PublishedApplication());
+        // The sound device is claimed only once a plugin has something to play.
+        if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();
+        if (own != poses.end()) {
+            const auto head = scene::ToJuceVector3D(own->second.position) + juce::Vector3D<float>(0.0f, ownEye.height, 0.0f);
+            const auto look = viewport_.CameraForward();
+            presentation_.Listener({head.x, head.y, head.z}, {look.x, look.y, look.z});
+        }
+        presentation_.Events(client_.TakeEvents());
+        if (own != poses.end()) presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), own->second.position);
+        else presentation_.Frame(static_cast<std::int64_t>(client_.Tick()), client_.PublishedApplication(), {});
         gameUi_.update();
         const bool focused = !gameUi_.surface().blocksGameplay()
             && juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
@@ -326,6 +385,7 @@ private:
     GameplayClient client_;
     creation::assets::ProjectSession project_;
     creation::suite::SuiteSettings suite_;
+    engine::vr::GameplaySettings vrSettings_;
     juce::String error_;
     juce::File diagnosticFile_;
     juce::File commandsFile_;

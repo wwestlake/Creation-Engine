@@ -47,10 +47,14 @@ struct GameplaySettings {
     // lookSensitivity: degrees of turn per mouse count while the mouse looks (click the game to look, Escape releases).
     bool desktopFirstPerson = true;
     float lookSensitivity = 0.15f;
-    // First-person eye, relative to the character's feet: eyeHeight metres up, eyeForward metres ahead along the
-    // level view direction, so the camera sits just in front of the face (never inside the head) and looking down
-    // shows the character's own body.
-    float eyeHeight = 1.55f, eyeForward = 0.0f;
+    // First-person body (docs/PLAYER_BODY.md). firstPersonBody: the player sees their own animated body in first person
+    // and VR, with the head the view is inside left undrawn for them; false hides the whole body from its own player.
+    // eyeUp / eyeAhead: the eyes relative to the character's head joint, metres (the view is placed there, scaled with the
+    // body). crouchDepth: how far the desktop Crouch action lowers the eyes; leanDistance: how far LeanLeft / LeanRight
+    // move them sideways. The body follows the eyes through IK in every mode, the headset's own height and lean in VR.
+    bool firstPersonBody = true;
+    float eyeUp = 0.04f, eyeAhead = 0.09f;
+    float crouchDepth = 0.45f, leanDistance = 0.3f;
 };
 
 // Maps a stick axis magnitude (0..1) through a deadzone and a response exponent to 0..1.
@@ -159,6 +163,8 @@ class Rig final {
 public:
     void configure(GameplaySettings settings) { *this=Rig{}; settings_=settings; }
     void recenter() { recenter_=true; }
+    // How far the possessed body's eyes are ahead of its centre, metres (from the body itself, docs/PLAYER_BODY.md).
+    void setEyeAhead(float metres) { eyeAhead_=std::isfinite(metres) ? std::clamp(metres,-0.5f,0.6f) : 0.0f; }
     void setLocomotion(const GameplaySettings& settings)
     {
         settings_.continuous=settings.continuous;
@@ -234,11 +240,11 @@ public:
         // body did not follow, so a step, or a session calibrated before the headset was put on, left the view ahead of
         // the body (Bill's Quest 2 report: "forward and to the right, my own body standing behind me").
         const Vec3 flatHead{head.position.x,0,head.position.z};
-        // The eyes are eyeForward ahead of the body's centre, the way the headset faces (level): the view sits in front
-        // of the avatar's face rather than inside its head, and looking down shows the body.
+        // The eyes are eyeAhead_ ahead of the body's centre (the avatar's own eye point, setEyeAhead), the way the headset
+        // faces (level): the body stands behind the view the way a body stands behind its eyes.
         auto facing=result.origin;
         facing.position={};
-        const auto ahead=Rotate(Yaw(PlanarYaw(ToWorld(facing,head).orientation)),Vec3{0,0,-settings_.eyeForward});
+        const auto ahead=Rotate(Yaw(PlanarYaw(ToWorld(facing,head).orientation)),Vec3{0,0,-eyeAhead_});
         const Vec3 eye{anchor.x+ahead.x,anchor.y,anchor.z+ahead.z};
         if (!settings_.roomScale) {
             result.origin.position=Add(eye,Rotate(Yaw(result.origin.yaw),Vec3{-head.position.x,seatHeight_,-head.position.z}));
@@ -319,6 +325,7 @@ public:
     }
 private:
     GameplaySettings settings_;
+    float eyeAhead_{};
     std::array<std::array<bool,4>,2> previous_{};
     // Room scale tuning: the body follows the head beyond kFollowDeadzone at kFollowRate (per second) up to kFollowSpeed;
     // the view is held within kHeadReach of the body; an anchor jump over kPlacementJump in one frame re-places the view.

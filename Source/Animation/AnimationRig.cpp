@@ -4,6 +4,7 @@
 #include "Scene/TransformHierarchy.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 
@@ -469,6 +470,116 @@ entt::entity AnimatedEntity(const entt::registry& registry, entt::entity entity)
     return entt::null;
 }
 
+namespace
+{
+// The character root above a drawn part that carries a BodyPose, or entt::null.
+entt::entity BodyPoseRoot(const entt::registry& registry, entt::entity entity)
+{
+    for (int depth = 0; depth < 8 && entity != entt::null && registry.valid(entity); ++depth) {
+        if (registry.all_of<scene::BodyPose>(entity)) return entity;
+        const auto* parent = registry.try_get<const scene::Parent>(entity);
+        entity = parent != nullptr ? parent->value : entt::null;
+    }
+    return entt::null;
+}
+
+float SignedYaw(Vec3 from, Vec3 to)   // world: the turn about +Y from one level direction to another
+{
+    from.y = 0.0f; to.y = 0.0f;
+    if (from.lengthSquared() < 1e-8f || to.lengthSquared() < 1e-8f) return 0.0f;
+    from = from.normalized(); to = to.normalized();
+    return std::atan2(Cross(from, to).y, Dot(from, to));
+}
+
+// docs/PLAYER_BODY.md. Humanoid joints by the Engine's humanoid names (Character/HumanoidLocomotionClips.h). Everything is
+// solved in skeleton space; `model` maps skeleton space to the world, `rootWorld` is the character root's world matrix.
+void ApplyBodyPose(const scene::Skeleton& skeleton, Pose& pose, const juce::Matrix3D<float>& model,
+                   const juce::Matrix3D<float>& rootWorld, scene::BodyPose& body)
+{
+    const auto joint = [&](const char* name) { return FindJoint(skeleton, name); };
+    const int pelvis = joint("pelvis"), head = joint("head"), neck = joint("neck_01");
+    if (pelvis < 0 || head < 0) { body.problem = "no pelvis or head joint"; return; }
+    body.problem = {};
+    const auto inverse = AffineInverse(model);
+    const auto toSkeleton = [&](Vec3 world) { return Point(inverse, world); };
+    const auto toWorld = [&](Vec3 local) { return Point(model, local); };
+    const Vec3 rootForward = Direction(rootWorld, { 0.0f, 0.0f, -1.0f });
+    const Vec3 facing = ToAnimation(body.facing);
+    const Vec3 upSkeleton = Direction(inverse, { 0.0f, 1.0f, 0.0f }).normalized();
+
+    // 1. The torso turns to the facing, about the pelvis: legs and all, so the body stands the way the viewer looks.
+    if (const float turn = SignedYaw(rootForward, facing); std::abs(turn) > 1e-4f) {
+        const auto m = JointModelMatrices(skeleton, pose);
+        RotateJointInModel(skeleton, pose, m, pelvis, Quaternion::fromAxisAngle(upSkeleton, turn));
+    }
+    const Vec3 forwardSkeleton = Direction(inverse, Vec3{ facing.x, 0.0f, facing.z }.normalized()).normalized();
+
+    // Feet stay where the animation put them.
+    struct Leg { int thigh = -1, calf = -1, foot = -1; Vec3 at{}; Quaternion rotation{}; };
+    std::array<Leg, 2> legs{ Leg{ joint("thigh_l"), joint("calf_l"), joint("foot_l") }, Leg{ joint("thigh_r"), joint("calf_r"), joint("foot_r") } };
+    auto m = JointModelMatrices(skeleton, pose);
+    for (auto& leg : legs)
+        if (leg.foot >= 0) { leg.at = Translation(m[static_cast<std::size_t>(leg.foot)]); leg.rotation = RotationOf(m[static_cast<std::size_t>(leg.foot)]); }
+
+    // 2. Crouch: the pelvis drops by how far the head target is below the animated head, at most maxCrouch.
+    const Vec3 target = ToAnimation(body.head);
+    const Vec3 headWorld = toWorld(Translation(m[static_cast<std::size_t>(head)]));
+    const float drop = std::clamp(headWorld.y - target.y, 0.0f, std::max(0.0f, body.maxCrouch));
+    body.crouch = drop;
+    if (drop > 1e-4f) {
+        const auto parent = ParentModel(skeleton, m, pelvis);
+        const Vec3 down = Direction(inverse, { 0.0f, -drop, 0.0f });
+        pose[static_cast<std::size_t>(pelvis)].t = pose[static_cast<std::size_t>(pelvis)].t + Direction(AffineInverse(parent), down);
+        // The legs bend over the planted feet, knees toward the facing.
+        for (const auto& leg : legs) {
+            if (leg.thigh < 0 || leg.calf < 0 || leg.foot < 0) continue;
+            SolveChain(skeleton, pose, { leg.thigh, leg.calf, leg.foot }, leg.at, forwardSkeleton, 1);
+            const auto solved = JointModelMatrices(skeleton, pose);
+            pose[static_cast<std::size_t>(leg.foot)].r = Mul(Conj(RotationOf(solved[static_cast<std::size_t>(leg.calf)])), leg.rotation).normalized();
+        }
+    }
+
+    // 3. Lean: the spine bends so the head follows the target sideways and forward, at most maxLean.
+    m = JointModelMatrices(skeleton, pose);
+    Vec3 reach = target - toWorld(Translation(m[static_cast<std::size_t>(head)]));
+    reach.y = 0.0f;
+    const float lean = reach.length();
+    body.lean = std::min(lean, body.maxLean);
+    if (lean > 0.01f) {
+        if (lean > body.maxLean) reach = reach * (body.maxLean / lean);
+        std::vector<int> spine;
+        for (const char* name : { "spine_01", "spine_02", "spine_03" })
+            if (const int j = joint(name); j >= 0) spine.push_back(j);
+        if (neck >= 0) spine.push_back(neck);
+        spine.push_back(head);
+        if (spine.size() >= 3) {
+            const auto goal = Translation(m[static_cast<std::size_t>(head)]) + Direction(inverse, reach);
+            SolveChain(skeleton, pose, spine, goal, forwardSkeleton, 12);
+        }
+    }
+
+    // 4. The neck and head turn to look.
+    {
+        std::vector<int> chain;
+        if (neck >= 0) chain.push_back(neck);
+        chain.push_back(head);
+        const auto bind = JointModelMatrices(skeleton, BindPose(skeleton));
+        const Vec3 bindForward = Direction(inverse, rootForward).normalized();
+        std::vector<Vec3> axes;
+        for (const int j : chain) axes.push_back(Conj(RotationOf(bind[static_cast<std::size_t>(j)])).rotate(bindForward));
+        m = JointModelMatrices(skeleton, pose);
+        const Vec3 look = Direction(inverse, ToAnimation(body.look)).normalized();
+        SolveLookAt(skeleton, pose, chain, axes, Translation(m[static_cast<std::size_t>(head)]) + look * 10.0f, 80.0f * kPi / 180.0f);
+    }
+
+    m = JointModelMatrices(skeleton, pose);
+    body.headError = (toWorld(Translation(m[static_cast<std::size_t>(head)])) - target).length();
+    // 5. First person and VR: the viewer is inside this head, which is collapsed (with everything it carries) for them.
+    if (body.hideHead) pose[static_cast<std::size_t>(head)].s = { 1.0e-3f, 1.0e-3f, 1.0e-3f };
+    (void)toSkeleton;
+}
+} // namespace
+
 std::vector<juce::Matrix3D<float>> EvaluateEntityAnimation(entt::registry& registry, entt::entity entity, const scene::Skeleton& skeleton,
                                                           scene::Animator* animator, scene::AnimationRig* rig, float dt,
                                                           const juce::Matrix3D<float>& model, const juce::Matrix3D<float>& entityWorld)
@@ -536,7 +647,15 @@ std::vector<juce::Matrix3D<float>> EvaluateEntityAnimation(entt::registry& regis
         }
     }
 
-    if (state == nullptr || clips == nullptr) return LocalMatrices(pose);
+    // The viewer's own body (docs/PLAYER_BODY.md), after everything the animation does.
+    const auto posed = [&](Pose& out) {
+        if (const auto root = BodyPoseRoot(registry, entity); root != entt::null) {
+            auto& body = registry.get<scene::BodyPose>(root);
+            if (body.active) ApplyBodyPose(skeleton, out, model, scene::WorldModelMatrix(registry, root), body);
+        }
+        return LocalMatrices(out);
+    };
+    if (state == nullptr || clips == nullptr) return posed(pose);
 
     // Layers, in order, each over the result of those below.
     for (std::size_t i = 0; i < rig->layers.size() && i < state->parsed.size(); ++i) {
@@ -678,7 +797,7 @@ std::vector<juce::Matrix3D<float>> EvaluateEntityAnimation(entt::registry& regis
         const float scale = Direction(entityWorld, { 1.0f, 0.0f, 0.0f }).length();
         hs.radius = rig->hitBoxes[i].radius * (scale > 0.0f ? scale : 1.0f);
     }
-    return LocalMatrices(pose);
+    return posed(pose);
 }
 
 namespace

@@ -471,25 +471,9 @@ void GameClientContent::PrepareScene()
 
 void GameClientContent::SpawnPlayerCharacters()
 {
-    // A Player Start records which character its player uses; the character itself exists only at runtime. Build one for
-    // every slot that has none yet, the same way Play in Editor does (Character/CharacterSpawn).
-    std::lock_guard<std::mutex> lock(world_.RegistryMutex());
-    auto& registry = world_.Registry();
-    const auto spawns = registry.view<scene::PossessionSpawn, engine::Transform>();
-    for (const auto marker : spawns) {
-        const auto& config = spawns.get<scene::PossessionSpawn>(marker);
-        if (config.characterAssetId.isEmpty() || config.playerSlotId.isEmpty()
-            || character::FindSpawnedCharacter(registry, config.playerSlotId) != entt::null)
-            continue;
-        character::SpawnRequest request;
-        request.characterAssetId = config.characterAssetId;
-        request.slotId = config.playerSlotId;
-        request.displayName = config.playerSlotId;
-        request.marker = spawns.get<engine::Transform>(marker);
-        juce::String error;
-        if (character::SpawnCharacter(world_, viewport_.Catalog(), request, error) == entt::null)
-            juce::Logger::writeToLog("Player character for " + config.playerSlotId + ": " + error);
-    }
+    // One character per player slot: restored roots get their body again, Player Starts without one spawn it
+    // (Character/CharacterSpawn.h), the same way Play in Editor does.
+    character::SpawnPlayerCharacters(world_, viewport_.Catalog(), [](const juce::String& problem) { juce::Logger::writeToLog(problem); });
 }
 
 void GameClientContent::ShowSceneStatus()
@@ -588,15 +572,22 @@ void GameClientContent::Tick()
     const float yaw = std::atan2(view.x, -view.z);
     engine::Vec3 anchor{};
     float playerYaw{};
+    float vrEyeAhead = game_.vr.eyeAhead;
     const auto handle=authority_->LocalHandle();
     {
         std::lock_guard lock(world_.RegistryMutex());
-        if (handle>=0)
-            if (const auto* transform=world_.Registry().try_get<engine::Transform>(static_cast<entt::entity>(handle))) {
+        if (handle>=0) {
+            const auto entity = static_cast<entt::entity>(handle);
+            if (const auto* transform=world_.Registry().try_get<engine::Transform>(entity)) {
                 anchor=transform->position;
                 playerYaw=transform->eulerRotationRadians.y;
             }
+            character::EyePoint eye;
+            if (character::CharacterEye(world_.Registry(), entity, game_.vr.eyeUp, game_.vr.eyeAhead, eye))
+                vrEyeAhead = eye.ahead;
+        }
     }
+    gameplayVr_.setEyeAhead(vrEyeAhead);
     const auto immersive=gameplayVr_.update(anchor,playerYaw,{
         [this](const auto& tracking){authority_->SubmitLocalTracking(tracking);},
         [this](auto command,int hand,const auto&){return authority_->SubmitLocalVrRequest(command,hand);},
@@ -618,6 +609,7 @@ void GameClientContent::Tick()
         if (target.isNotEmpty()) authority_->SubmitLocalRequest("interact", target);
     }
     authority_->Tick(hooks);
+    character::RefreshCharacterBodies(world_, viewport_.Catalog(), [](const juce::String& problem) { juce::Logger::writeToLog(problem); });
     gameUi_.runtime().setPublished(authority_->PublishedApplication());
     // Drained every frame. Engine events (effects, impact marks, sounds, haptics) are handled with or without client
     // plugins; the plugins' own hooks run only when there are some.
@@ -643,27 +635,81 @@ void GameClientContent::updatePlayerCamera()
     if (subject < 0) return;
     if (subject != cameraTarget_) {
         cameraTarget_ = subject;
+        crouchBlend_ = 0.0f;
+        leanBlend_ = 0.0f;
         // Desktop play: first person with mouse look by default (the game's desktopCamera setting chooses follow).
         cameraDirector_.setMode(game_.vr.desktopFirstPerson ? CameraMode::firstPerson : CameraMode::follow);
-        cameraDirector_.setFirstPersonEye(game_.vr.eyeHeight, game_.vr.eyeForward);
         cameraDirector_.attach(subject);
         viewport_.EnterPossessedMode();
         viewport_.SetGameLook(true, game_.vr.lookSensitivity);
     }
-    {
-        // First person and VR look out of the player's own eyes: their own body is not drawn.
-        const bool eyes = cameraDirector_.mode() == CameraMode::firstPerson || viewport_.GameplayVRFrame().state == engine::vr::SessionState::running;
-        viewport_.SetSelfEntity(eyes ? subject : -1);
-    }
     if (inputActionSystem_.WasActionPressed("CameraMode")) cameraDirector_.cycleMode();
 
+    const bool vrRunning = gameplayVr_.isDisplayed() && viewport_.GameplayVRFrame().state == engine::vr::SessionState::running;
+    const bool eyes = cameraDirector_.mode() == CameraMode::firstPerson || vrRunning;
+    // First-person body visibility (docs/PLAYER_BODY.md): when firstPersonBody is true, the local player sees their own
+    // animated body with only the head collapsed by BodyPose::hideHead; when false, the whole body is hidden locally.
+    viewport_.SetSelfEntity((eyes && !game_.vr.firstPersonBody) ? subject : -1);
+
+    const auto approach = [](float current, float target, float step) {
+        return current < target ? std::min(target, current + step) : std::max(target, current - step);
+    };
+    const float crouchTarget = (!vrRunning && inputActionSystem_.IsActionActive("Crouch")) ? 1.0f : 0.0f;
+    const float leanTarget = vrRunning ? 0.0f
+        : (inputActionSystem_.IsActionActive("LeanRight") ? 1.0f : 0.0f) - (inputActionSystem_.IsActionActive("LeanLeft") ? 1.0f : 0.0f);
+    crouchBlend_ = approach(crouchBlend_, crouchTarget, 0.25f);
+    leanBlend_ = approach(leanBlend_, leanTarget, 0.25f);
+    const float crouchMeters = crouchBlend_ * game_.vr.crouchDepth;
+    const float leanMeters = leanBlend_ * game_.vr.leanDistance;
+
+    character::EyePoint eye{ 1.55f + game_.vr.eyeUp, game_.vr.eyeAhead };
+    float eyeUpScaled = game_.vr.eyeUp;
     {
         std::lock_guard lock(world_.RegistryMutex());
         const auto entity = static_cast<entt::entity>(subject);
-        const auto& registry = world_.Registry();
-        if (const auto* transform = registry.try_get<engine::Transform>(entity))
-            viewport_.SetPossessedFeetPosition(scene::ToJuceVector3D(transform->position));
+        auto& registry = world_.Registry();
+        if (registry.valid(entity)) {
+            if (character::CharacterEye(registry, entity, game_.vr.eyeUp, game_.vr.eyeAhead, eye)) {
+                if (const auto* inst = registry.try_get<scene::CharacterInstanceRef>(entity)) {
+                    const float hs = juce::jlimit(0.8f, 1.25f, static_cast<float>(inst->state.getWithDefault("bodyHeightScale", 1.0)));
+                    eyeUpScaled = game_.vr.eyeUp * hs;
+                }
+            }
+            if (const auto* transform = registry.try_get<engine::Transform>(entity)) {
+                const auto feet = transform->position;
+                viewport_.SetPossessedFeetPosition(scene::ToJuceVector3D(feet));
+                auto& body = registry.get_or_emplace<scene::BodyPose>(entity);
+                if (!eyes || !game_.vr.firstPersonBody) {
+                    body.active = false;
+                    body.hideHead = false;
+                } else if (vrRunning && gameplayVr_.tracking().headValid) {
+                    const auto& h = gameplayVr_.tracking().head;
+                    const auto hmdForward = engine::vr::Rotate(h.orientation, { 0.0f, 0.0f, -1.0f });
+                    const auto hmdLevel = engine::vr::Rotate(engine::vr::Yaw(engine::vr::PlanarYaw(h.orientation)), { 0.0f, 0.0f, -1.0f });
+                    body.active = true;
+                    body.hideHead = true;
+                    body.maxCrouch = 0.75f;
+                    body.maxLean = 0.45f;
+                    body.head = { h.position.x - hmdLevel.x * eye.ahead, h.position.y - eyeUpScaled, h.position.z - hmdLevel.z * eye.ahead };
+                    body.look = hmdForward;
+                    body.facing = hmdLevel;
+                } else {
+                    const auto camFwd = viewport_.CameraForward();
+                    const auto levelRaw = juce::Vector3D<float>{ camFwd.x, 0.0f, camFwd.z };
+                    const auto level = levelRaw.length() > 1.0e-4f ? levelRaw.normalised() : juce::Vector3D<float>{ 0.0f, 0.0f, -1.0f };
+                    const auto right = juce::Vector3D<float>{ -level.z, 0.0f, level.x };
+                    body.active = true;
+                    body.hideHead = true;
+                    body.maxCrouch = std::max(0.6f, game_.vr.crouchDepth + 0.15f);
+                    body.maxLean = std::max(0.35f, game_.vr.leanDistance + 0.05f);
+                    body.head = { feet.x + right.x * leanMeters, feet.y + (eye.height - eyeUpScaled) - crouchMeters, feet.z + right.z * leanMeters };
+                    body.look = { camFwd.x, camFwd.y, camFwd.z };
+                    body.facing = { level.x, 0.0f, level.z };
+                }
+            }
+        }
     }
+    cameraDirector_.setFirstPersonEye(eye.height - crouchMeters, eye.ahead, leanMeters);
     juce::Vector3D<float> position, target;
     if (cameraDirector_.update(world_, physicsWorld_, viewport_.CameraForward(), position, target))
         viewport_.SetDirectedCameraPose(position, target, cameraDirector_.mode() != CameraMode::firstPerson);
@@ -755,11 +801,42 @@ juce::var GameClientContent::InspectClient() const
         developer::Put(player, "handle", static_cast<juce::int64>(handle));
         std::lock_guard lock(const_cast<engine::World&>(world_).RegistryMutex());
         const auto& registry = const_cast<engine::World&>(world_).Registry();
-        if (handle >= 0 && registry.valid(static_cast<entt::entity>(handle)))
-            if (const auto* transform = registry.try_get<engine::Transform>(static_cast<entt::entity>(handle))) {
+        int characterCount = 0;
+        for (const auto e : registry.view<const scene::CharacterInstanceRef>()) { (void)e; ++characterCount; }
+        developer::Put(player, "characterCount", characterCount);
+        developer::Put(player, "firstPersonBody", game_.vr.firstPersonBody);
+        if (handle >= 0 && registry.valid(static_cast<entt::entity>(handle))) {
+            const auto entity = static_cast<entt::entity>(handle);
+            if (const auto* transform = registry.try_get<engine::Transform>(entity)) {
                 developer::Put(player, "position", juce::var(juce::Array<juce::var>{ transform->position.x, transform->position.y, transform->position.z }));
                 developer::Put(player, "yaw", transform->eulerRotationRadians.y);
             }
+            character::EyePoint eye;
+            if (character::CharacterEye(registry, entity, game_.vr.eyeUp, game_.vr.eyeAhead, eye)) {
+                developer::Put(player, "eyeHeight", eye.height);
+                developer::Put(player, "eyeAhead", eye.ahead);
+            }
+            if (const auto* body = registry.try_get<scene::BodyPose>(entity)) {
+                auto pose = developer::Object();
+                developer::Put(pose, "active", body->active);
+                developer::Put(pose, "hideHead", body->hideHead);
+                developer::Put(pose, "crouch", body->crouch);
+                developer::Put(pose, "lean", body->lean);
+                developer::Put(pose, "headError", body->headError);
+                developer::Put(pose, "problem", body->problem);
+                developer::Put(player, "bodyPose", pose);
+            }
+            if (const auto* inst = registry.try_get<scene::CharacterInstanceRef>(entity)) {
+                auto appearance = developer::Object();
+                developer::Put(appearance, "bodyAssetId", inst->state.getWithDefault("bodyAssetId", inst->definitionAssetId).toString());
+                developer::Put(appearance, "heightScale", static_cast<double>(inst->state.getWithDefault("bodyHeightScale", 1.0)));
+                developer::Put(appearance, "widthScale", static_cast<double>(inst->state.getWithDefault("bodyWidthScale", 1.0)));
+                developer::Put(appearance, "partHide", inst->state.getWithDefault("partHide", "").toString());
+                developer::Put(appearance, "partTint", inst->state.getWithDefault("partTint", "").toString());
+                developer::Put(appearance, "parts", character::CharacterPartNames(registry, entity));
+                developer::Put(player, "appearance", appearance);
+            }
+        }
         developer::Put(result, "player", player);
     }
     developer::Put(result, "phase", phase_ == developer::Phase::running ? "running" : phase_ == developer::Phase::paused ? "paused" : "stopped");

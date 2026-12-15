@@ -17,7 +17,7 @@ enum class Access : unsigned char { read, control };
 
 struct Limits {
     int requestBytes = 65536;
-    int responseBytes = 262144;
+    int responseBytes = 524288;
     int pageEntries = 32;
     int outstanding = 32;
     int queueDepth = 16;
