@@ -33,6 +33,17 @@ bool ValidVertex(const Vertex& vertex)
 }
 } // namespace
 
+void WorldSession::ReportMissingSpatial(const char* capability)
+{
+    const std::string name = capability != nullptr ? capability : "spatial";
+    if (!missingSpatialLogged_.insert(name).second) return;
+    const juce::String message = "Spatial streaming is not configured for this game (add <Spatial regionSize=\"...\" /> "
+        "to engine/games.xml or set DJEHUTI_LOCAL_REGION_SIZE); " + juce::String(name)
+        + " requires spatial streaming and was refused.";
+    if (spatialDiagnostic_.isEmpty()) spatialDiagnostic_ = message;
+    juce::Logger::writeToLog("[spatial] " + message);
+}
+
 void WorldSession::BindSpatial()
 {
     frust_.setJobBindings({[this](std::function<void()> run, std::function<void()> deliver) {
@@ -40,7 +51,45 @@ void WorldSession::BindSpatial()
         jobs_.Submit(1, [run = std::move(run)](const engine::JobCancellation&) { run(); }, std::move(deliver));
         return true;
     }});
-    if (!spatial_) return;
+    if (!spatial_) {
+        frust_.setObjectBindings({
+            [this](const std::string&, double, double, double) {
+                ReportMissingSpatial("engine_object_spawn");
+                return std::string{};
+            },
+            [this] {
+                std::vector<std::string> ids;
+                for (const auto& id : objects_.ids()) ids.push_back(id.toStdString());
+                return ids;
+            }
+        });
+        frust_.setSpatialBindings({
+            [this](double, double, double) { ReportMissingSpatial("engine_region_at"); return std::string{}; },
+            [this](const std::string&) { ReportMissingSpatial("engine_entity_region"); return std::string{}; },
+            [this](const std::string&, double, double, double, const std::string&, const std::string& wanted) {
+                ReportMissingSpatial(wanted.empty() ? "engine_runtime_entity_create" : "engine_runtime_entity_create_keyed");
+                return std::string{};
+            },
+            [this](const std::string&) { ReportMissingSpatial("engine_runtime_entity_destroy"); return false; },
+            [this](const std::string&, double, double, double) { ReportMissingSpatial("engine_runtime_entity_set_position"); return false; },
+            [this](const std::string&, std::int64_t, const std::string&) { ReportMissingSpatial("engine_geometry_begin"); return false; },
+            [](const Vertex&) { return false; },
+            [](std::int64_t) { return false; },
+            [](bool) { return false; },
+            [this](const std::string&, bool) { ReportMissingSpatial("engine_geometry_clear"); return false; },
+            [this](const std::string&, const std::string&, std::vector<float>&&, std::vector<std::uint16_t>&&,
+                   std::array<int, 3>, double, std::array<double, 3>, const engine::LodSeams&) {
+                ReportMissingSpatial("engine_field_mesh");
+                return false;
+            },
+            [this](const std::string&, std::int64_t, const std::string&, std::vector<Vertex>&&, std::vector<std::uint32_t>&&) {
+                ReportMissingSpatial("engine_geometry_submit");
+                return false;
+            },
+            [this](const std::string&, bool) { ReportMissingSpatial("engine_runtime_entity_set_reconstructible"); return false; }
+        });
+        return;
+    }
     frust_.setObjectBindings({
         [this](const std::string& definition, double x, double y, double z) {
             const auto position = Position(x, y, z);

@@ -108,7 +108,8 @@ public:
     juce::String LocalEntity() const;
     std::int64_t LocalHandle() const;
     [[nodiscard]] int Port() const { return transport_.Port(); }
-    [[nodiscard]] const juce::String& Error() const noexcept { return error_; }
+    [[nodiscard]] const juce::String& Error() const noexcept { return error_.isNotEmpty() ? error_ : spatialDiagnostic_; }
+    [[nodiscard]] const juce::String& SpatialDiagnostic() const noexcept { return spatialDiagnostic_; }
     [[nodiscard]] Message Diagnostics() const;
     [[nodiscard]] Message InspectLocal() const;
 
@@ -264,7 +265,9 @@ private:
     std::set<juce::String> dirtyKeyed_, erasedKeyed_;
     std::size_t keyedBytes_ = 0;
     std::map<juce::String, std::vector<double>> publishedArrays_;
-    juce::String currentPlayer_, currentRequest_, currentTarget_, error_;
+    juce::String currentPlayer_, currentRequest_, currentTarget_, error_, spatialDiagnostic_;
+    std::set<std::string> missingSpatialLogged_;
+    void ReportMissingSpatial(const char* capability);
     const Arguments* currentArguments_ = nullptr;
     struct EventDraft { std::string name; Arguments arguments; };
     std::optional<EventDraft> eventDraft_;

@@ -97,6 +97,31 @@ std::optional<Region> ParseRegion(const juce::String& value)
     return region;
 }
 
+SpatialConfigStrings ResolveSpatialConfig(const SpatialConfigStrings& gameConfig,
+                                          const SpatialConfigStrings* profileConfig,
+                                          const SpatialConfigStrings* envOverride)
+{
+    const auto firstNonEmpty = [](const juce::String& primary, const juce::String& fallback) {
+        return primary.isNotEmpty() ? primary : fallback;
+    };
+
+    const bool profileDefinesSpatial = profileConfig != nullptr && profileConfig->regionSize.isNotEmpty();
+    SpatialConfigStrings resolved{
+        profileDefinesSpatial ? profileConfig->regionSize : gameConfig.regionSize,
+        profileDefinesSpatial ? profileConfig->streamRadius : gameConfig.streamRadius,
+        profileDefinesSpatial ? profileConfig->neighborhood : gameConfig.neighborhood
+    };
+
+    if (profileConfig == nullptr && envOverride != nullptr) {
+        if (envOverride->regionSize.equalsIgnoreCase("none") || envOverride->regionSize.equalsIgnoreCase("off"))
+            return {};
+        resolved.regionSize = firstNonEmpty(envOverride->regionSize, resolved.regionSize);
+        resolved.streamRadius = firstNonEmpty(envOverride->streamRadius, resolved.streamRadius);
+        resolved.neighborhood = firstNonEmpty(envOverride->neighborhood, resolved.neighborhood);
+    }
+    return resolved;
+}
+
 bool ConfigureSpatialSettings(SpatialSettings& settings, const juce::String& edge,
                               const juce::String& radius, const juce::String& shape)
 {

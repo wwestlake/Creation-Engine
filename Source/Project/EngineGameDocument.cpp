@@ -58,6 +58,15 @@ GameDocumentInfo ReadGameInfo(const juce::ValueTree& node)
     game.entrySceneId = node.getProperty("entrySceneId").toString();
     game.catalogAssetId = node.getProperty("catalogAssetId").toString();
     game.vr = ce::vr::ReadSettings(node.getChildWithName("GameplayPresentation"));
+    if (const auto spatialNode = node.getChildWithName("Spatial"); spatialNode.isValid()) {
+        game.spatial.regionSize = spatialNode.getProperty("regionSize").toString().trim();
+        if (spatialNode.hasProperty("streamRadius"))
+            game.spatial.streamRadius = spatialNode.getProperty("streamRadius").toString().trim();
+        if (spatialNode.hasProperty("neighborhood"))
+            game.spatial.neighborhood = spatialNode.getProperty("neighborhood").toString().trim();
+        else if (spatialNode.hasProperty("shape"))
+            game.spatial.neighborhood = spatialNode.getProperty("shape").toString().trim();
+    }
     game.inputMappingPackId = node.getProperty("inputMappingPackId").toString();
     game.inputMappingPackVersion = node.getProperty("inputMappingPackVersion").toString();
     game.inputMappingEntryPath = node.getProperty("inputMappingEntryPath").toString();
@@ -192,6 +201,15 @@ juce::ValueTree WriteGameInfo(const GameDocumentInfo& game)
     node.setProperty("entrySceneId", game.entrySceneId, nullptr);
     node.setProperty("catalogAssetId", game.catalogAssetId, nullptr);
     if (game.vr.presentation!=engine::vr::Presentation::desktop) node.appendChild(ce::vr::WriteSettings(game.vr),nullptr);
+    if (game.spatial.regionSize.isNotEmpty()) {
+        juce::ValueTree spatialNode("Spatial");
+        spatialNode.setProperty("regionSize", game.spatial.regionSize, nullptr);
+        if (game.spatial.streamRadius.isNotEmpty())
+            spatialNode.setProperty("streamRadius", game.spatial.streamRadius, nullptr);
+        if (game.spatial.neighborhood.isNotEmpty())
+            spatialNode.setProperty("neighborhood", game.spatial.neighborhood, nullptr);
+        node.appendChild(spatialNode, nullptr);
+    }
     node.setProperty("inputMappingPackId", game.inputMappingPackId, nullptr);
     node.setProperty("inputMappingPackVersion", game.inputMappingPackVersion, nullptr);
     node.setProperty("inputMappingEntryPath", game.inputMappingEntryPath, nullptr);

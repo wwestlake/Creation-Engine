@@ -25,6 +25,22 @@ struct SpatialSettings {
     engine::RegionNeighborhood neighborhood = engine::RegionNeighborhood::cube;
 };
 
+struct SpatialConfigStrings {
+    juce::String regionSize;
+    juce::String streamRadius;
+    juce::String neighborhood;
+};
+
+// Resolves effective spatial configuration strings from game-level config (engine/games.xml <Spatial>),
+// an optional deployment profile (packaged games), and optional environment variable overrides (editor/dev).
+// Precedence:
+//   - Packaged game (profile != nullptr): profile (when regionSize is non-empty) -> game-level <Spatial>.
+//   - Editor-hosted game (profile == nullptr): environment overrides -> game-level <Spatial>.
+// Setting envOverride.regionSize to "none" or "off" disables spatial streaming explicitly for diagnostics.
+SpatialConfigStrings ResolveSpatialConfig(const SpatialConfigStrings& gameConfig,
+                                          const SpatialConfigStrings* profileConfig,
+                                          const SpatialConfigStrings* envOverride);
+
 bool ConfigureSpatialSettings(SpatialSettings& settings, const juce::String& edge,
                               const juce::String& radius, const juce::String& shape);
 
