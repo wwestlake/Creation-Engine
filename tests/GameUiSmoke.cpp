@@ -50,11 +50,48 @@ int main()
     assert(ui.value("name").toString()=="Test UI");
     assert(!main->set("bar","value","bad"));
     int events=0, requests=0;
+    var lastArgs;
     ui.setHandler([&](const auto& name,const auto& e) { assert(name=="handle" && e.component=="st"); ++events; });
-    ui.setRequest([&](const auto& name,const auto& target) { assert(name=="use" && target=="probe"); ++requests; return false; });
+    ui.setRequest([&](const auto& name,const auto& target,const auto& args) {
+        assert(name=="use" && target=="probe");
+        lastArgs=args;
+        ++requests;
+        return !args.isVoid();
+    });
     assert(main->pointer(Pointer::down,{40,24},0,event));
     assert(main->pointer(Pointer::up,{40,24},0,event));
-    assert(events==1 && requests==1 && number(ui.inspect(),"submitted")==0);
+    assert(events==1 && requests==1 && lastArgs.isVoid() && number(ui.inspect(),"submitted")==0);
+    juce::Array<var> typedArgs;
+    typedArgs.add(var(static_cast<juce::int64>(42)));
+    typedArgs.add(var(23.5));
+    typedArgs.add(var(true));
+    typedArgs.add(var("alpine"));
+    assert(ui.submit("use","probe",var(typedArgs)));
+    assert(requests==2 && lastArgs.isArray() && lastArgs.getArray()->size()==4);
+    assert(!ui.submit("use","probe",var(123))); // non-array arguments rejected
+    // Dynamic $event.value / $event.int / $state.<key> substitution on slider change
+    Definition sliderDef;
+    assert(decode(R"({"version":1,"interfaces":[{"id":"panel","extent":[400,200],"nodes":[
+        {"id":"sl","kind":"slider","properties":{"x":0,"y":0,"width":200,"height":30,"minimum":10,"maximum":90,"value":50,
+            "request":"set_val","target":"console","arguments":[3,"$event.int","$event.value","$state.name"]}}
+    ]}]})",sliderDef,error));
+    Runtime sliderUi;
+    assert(sliderUi.load(sliderDef,error));
+    assert(sliderUi.putValue("name","Ocean"));
+    var sliderArgs;
+    sliderUi.setRequest([&](const auto& name,const auto& target,const auto& args) {
+        assert(name=="set_val" && target=="console");
+        sliderArgs=args;
+        return true;
+    });
+    auto* sp=sliderUi.find("panel");
+    sp->pointer(Pointer::down,{150,15},0,[&](const Event& e){ sliderUi.emit(e); });
+    sp->pointer(Pointer::up,{150,15},0,[&](const Event& e){ sliderUi.emit(e); });
+    assert(sliderArgs.isArray() && sliderArgs.getArray()->size()==4);
+    assert(static_cast<juce::int64>((*sliderArgs.getArray())[0])==3);
+    assert(static_cast<juce::int64>((*sliderArgs.getArray())[1])==70);
+    assert(std::abs(static_cast<double>((*sliderArgs.getArray())[2])-70.0)<0.01);
+    assert((*sliderArgs.getArray())[3].toString()=="Ocean");
     auto copy=ui.instantiate("main","independent");
     assert(copy=="independent" && ui.find(copy)->set("a.title","text","Changed"));
     assert(text(main->find("a.title")->properties,"text")=="First");

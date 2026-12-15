@@ -504,9 +504,13 @@ void Runtime::emit(const Event& event)
         putValue(source,event.value);
 
     String request, target;
-    if (event.name=="activate") {
+    var arguments;
+    if (event.name=="activate" || event.name=="value" || event.name=="selectedIndex"
+        || event.name=="checked" || event.name=="text" || event.name=="change") {
         request=text(leaf->properties,"request");
         target=text(leaf->properties,"target");
+        arguments=get(leaf->properties,"arguments");
+        if (arguments.isVoid()) arguments=get(leaf->properties,"args");
     }
     std::vector<String> handlers;
     for (const auto* n=leaf; n; n=ui->find(n->parent)) {
@@ -515,15 +519,48 @@ void Runtime::emit(const Event& event)
         const auto handler=exact.isEmpty() ? fallback : exact;
         if (handler.isNotEmpty()) handlers.push_back(handler);
     }
-    if (request.isNotEmpty()) { ++requests_; if (submit(request,target)) ++accepted_; }
     const auto prior=event_;
     event_=event;
+    if (request.isNotEmpty()) { ++requests_; if (submit(request,target,arguments)) ++accepted_; }
     for (const auto& name : handlers) if (handler_) handler_(name,event);
     event_=prior;
 }
-bool Runtime::submit(const String& action,const String& target) const
+bool Runtime::submit(const String& action,const String& target,const var& arguments) const
 {
-    return request_ && checkId(action) && checkId(target) && request_(action,target);
+    if (!request_ || !checkId(action) || !checkId(target)) return false;
+    if (arguments.isVoid()) return request_(action,target,{});
+    const auto* list=arguments.getArray();
+    if (list==nullptr) return false;
+    juce::Array<var> resolved;
+    resolved.ensureStorageAllocated(list->size());
+    for (const auto& item : *list) {
+        if (item.isString()) {
+            const auto token=item.toString();
+            if (token=="$event.value") {
+                if (!event_) return false;
+                resolved.add(event_->value);
+                continue;
+            }
+            if (token=="$event.int") {
+                if (!event_ || !compatible("number",event_->value)) return false;
+                resolved.add(var(static_cast<juce::int64>(std::llround(static_cast<double>(event_->value)))));
+                continue;
+            }
+            if (token=="$event.component") {
+                if (!event_) return false;
+                resolved.add(var(event_->component));
+                continue;
+            }
+            if (token.startsWith("$state.")) {
+                const auto v=value(token.substring(7));
+                if (v.isVoid()) return false;
+                resolved.add(v);
+                continue;
+            }
+        }
+        resolved.add(item);
+    }
+    return request_(action,target,var(resolved));
 }
 bool Runtime::putValue(const String& key,var value,bool editable)
 {

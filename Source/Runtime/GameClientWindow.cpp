@@ -49,8 +49,15 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
     hud_.setVisible(!deployment_);
     gameUi_.attach(viewport_,world_);
     addAndMakeVisible(gameUi_.surface());
-    gameUi_.runtime().setRequest([this](const auto& action,const auto& target){
-        return authority_ && !fixture_ && authority_->SubmitLocalRequest(action,target);
+    gameUi_.runtime().setRequest([this](const auto& action,const auto& target,const juce::var& arguments){
+        if (!authority_ || fixture_) return false;
+        gameplay::Arguments decoded;
+        if (!arguments.isVoid()) {
+            auto parsed=gameplay::DecodeArguments(arguments,{});
+            if (!parsed) return false;
+            decoded=std::move(*parsed);
+        }
+        return authority_->SubmitLocalRequest(action,target,std::move(decoded));
     });
 
     // Starting waits for the GL context (see timerCallback) so the asset catalog is populated when the scene loads and
