@@ -236,6 +236,7 @@ public:
         std::function<std::int64_t(const std::string&)> appLength;                  // elements of a replicated value (1 for a scalar, -1 if absent)
         std::function<double(const std::string&, std::int64_t)> appValue;            // element i of a replicated value (as f64)
         std::function<std::int64_t(const std::string&, std::int64_t)> appInt;        // element i of a replicated scalar or i64 array (lossless i64)
+        std::function<std::string(const std::string&)> appText;                      // replicated UTF-8 string value (empty if absent)
         std::function<std::int64_t(const std::string&, double, double, double)> decorSpawn; // a local decorative object, or -1
         std::function<bool(std::int64_t, double, double, double)> decorMove;
         std::function<bool(std::int64_t)> decorDestroy;
@@ -381,10 +382,14 @@ private:
     // return the stored element count, so a caller sizes its Array with engine_gameplay_length first.
     static bool keyedWriteFloats(const char* key, const void* values);
     static bool keyedWriteInts(const char* key, const void* values);
+    static bool keyedWriteText(const char* key, const char* value);
     static bool keyedPublishFloats(const char* key, const void* values);
     static bool keyedPublishInts(const char* key, const void* values);
+    static bool keyedPublishText(const char* key, const char* value);
     static std::int64_t keyedReadFloats(const char* key, void* destination, std::int64_t count);
     static std::int64_t keyedReadInts(const char* key, void* destination, std::int64_t count);
+    static const char* keyedReadText(const char* key);
+    static std::int64_t textByte(const char* value, std::int64_t index);
     static std::int64_t keyedLength(const char* key);
     static bool keyedErase(const char* key);
     // engine_data_*: see Frust/DataBridge.h. Registered by registerDataFunctions().
@@ -489,6 +494,7 @@ private:
     static std::int64_t clientAppLength(const char* key);
     static double clientAppValue(const char* key, std::int64_t index);
     static std::int64_t clientAppInt(const char* key, std::int64_t index);
+    static const char* clientAppText(const char* key);
     static std::int64_t clientAppReadInts(const char* key, void* destination, std::int64_t count);
     static bool clientFieldMesh(const char* chunkKey, const char* material, const void* field, const void* materials,
                                 std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ, double spacing,

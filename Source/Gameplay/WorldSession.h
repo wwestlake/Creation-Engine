@@ -266,7 +266,8 @@ private:
     std::size_t keyedBytes_ = 0;
     std::map<juce::String, std::vector<double>> publishedArrays_;
     std::map<juce::String, std::vector<std::int64_t>> publishedIntArrays_;
-    [[nodiscard]] std::size_t PublishedKeyCount() const noexcept { return published_.size() + publishedArrays_.size() + publishedIntArrays_.size(); }
+    std::map<juce::String, juce::String> publishedTexts_;
+    [[nodiscard]] std::size_t PublishedKeyCount() const noexcept { return published_.size() + publishedArrays_.size() + publishedIntArrays_.size() + publishedTexts_.size(); }
     juce::String currentPlayer_, currentRequest_, currentTarget_, error_, spatialDiagnostic_;
     std::set<std::string> missingSpatialLogged_;
     void ReportMissingSpatial(const char* capability);

@@ -358,10 +358,14 @@ Poses GameplayClient::PredictedPoses()
 bool GameplayClient::ReadApplication(const Message& value)
 {
     const auto* object = value.getDynamicObject();
-    if (object == nullptr || object->getProperties().size() > 64) return false;
+    if (object == nullptr || object->getProperties().size() > 128) return false;
     for (const auto& field : object->getProperties()) {
         if (!Identifier(field.name.toString())) return false;
         if (field.value.isInt() || field.value.isInt64()) continue;
+        if (field.value.isString()) {
+            if (field.value.toString().getNumBytesAsUTF8() > 512) return false;
+            continue;
+        }
         // A published float or exact 64-bit integer array: a few hundred finite numbers or i64 values.
         const auto* list = field.value.getArray();
         if (list == nullptr || list->size() > 256) return false;

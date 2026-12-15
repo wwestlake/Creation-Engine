@@ -123,6 +123,12 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
             if (value.isDouble()) return static_cast<std::int64_t>(static_cast<double>(value));
             return 0;
         },
+        [this](const std::string& key) -> std::string {
+            const auto* object = application_.getDynamicObject();
+            if (object == nullptr) return {};
+            const auto value = object->getProperty(juce::Identifier(key.c_str()));
+            return value.isString() ? value.toString().toStdString() : std::string{};
+        },
         [this](const std::string& definition, double x, double y, double z) -> std::int64_t {
             if (decor_.size() >= decorLimit) return -1;
             juce::String error;
