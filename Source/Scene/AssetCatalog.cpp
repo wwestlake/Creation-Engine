@@ -265,6 +265,7 @@ bool AssetCatalog::LoadAssetPackFiles(const assets::AssetPackStore::Manifest& ma
                                                               sourceNode.localEulerRotationRadians.z };
                 node.localTransform.scale = { sourceNode.localScale.x, sourceNode.localScale.y, sourceNode.localScale.z };
                 node.hasMesh = sourceNode.meshIndex >= 0;
+                node.name = sourceNode.name;
                 hierarchy.nodes.push_back(node);
                 if (!node.hasMesh) continue;
 

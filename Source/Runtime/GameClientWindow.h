@@ -87,6 +87,8 @@ private:
     RuntimeWorldRunner runtimeWorldRunner_{ world_, physicsWorld_, frustHost_ };
     CameraDirector cameraDirector_;
     std::int64_t cameraTarget_ = -1;
+    float crouchBlend_ = 0.0f;
+    float leanBlend_ = 0.0f;
     std::optional<std::array<float, 6>> automationCamera_;   // Developer API game.client.input camera
     creation::assets::ProjectSession projectSession_;
     creation::suite::SuiteSettings suiteSettings_;

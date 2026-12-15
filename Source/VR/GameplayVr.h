@@ -23,6 +23,9 @@ public:
     void stop();
     // Re-reads the player's facing and position on the next frame (after a scene change or a server-placed spawn).
     void recenter() { rig_.recenter(); }
+    void setEyeAhead(float metres) { rig_.setEyeAhead(metres); }
+    [[nodiscard]] const engine::vr::Tracking& tracking() const noexcept { return controls_.tracking; }
+    [[nodiscard]] bool isDisplayed() const noexcept { return display_; }
     std::optional<gameplay::Input> update(engine::Vec3 anchor,float yaw,const Hooks& hooks={});
     juce::var inspect() const;
     bool isSimulated() const { return simulated_; }

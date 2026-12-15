@@ -421,7 +421,9 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
     const auto possessionSlotId = entityNode.getProperty("possessionPlayerSlotId").toString();
     if (possessionSlotId.isNotEmpty())
         reg.emplace<PossessionSpawn>(entity, PossessionSpawn{
-            possessionSlotId, entityNode.getProperty("possessionCharacterAssetId").toString() });
+            possessionSlotId, entityNode.getProperty("possessionCharacterAssetId").toString(),
+            juce::jlimit(0.0f, 100.0f, static_cast<float>(entityNode.getProperty("possessionAreaWidth", 0.0))),
+            juce::jlimit(0.0f, 100.0f, static_cast<float>(entityNode.getProperty("possessionAreaDepth", 0.0))) });
 
     if (entityNode.hasProperty("builtInKind"))
         reg.emplace<SceneBuiltIn>(entity, SceneBuiltIn{
@@ -792,6 +794,8 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
     if (auto* possessionSpawn = reg.try_get<PossessionSpawn>(entity)) {
         entityNode.setProperty("possessionPlayerSlotId", possessionSpawn->playerSlotId, nullptr);
         entityNode.setProperty("possessionCharacterAssetId", possessionSpawn->characterAssetId, nullptr);
+        if (possessionSpawn->areaWidth > 0.0f) entityNode.setProperty("possessionAreaWidth", possessionSpawn->areaWidth, nullptr);
+        if (possessionSpawn->areaDepth > 0.0f) entityNode.setProperty("possessionAreaDepth", possessionSpawn->areaDepth, nullptr);
     }
 
     if (auto* builtIn = reg.try_get<SceneBuiltIn>(entity))
@@ -1012,6 +1016,8 @@ juce::ValueTree EngineSceneSerializer::serializeScene(ce::engine::World& world, 
         if (!reg.valid(entity) || reg.all_of<SceneRoot>(entity)) continue;
         // Terrain chunks belong to the editor's terrain tool, which rebuilds them from its volume; they are not scene content.
         if (reg.all_of<TerrainChunk>(entity)) continue;
+        // A spawned character's body is rebuilt from its asset; a world save keeps only the character root.
+        if (mode == SceneWriteMode::persistent && reg.all_of<CharacterBodyPart>(entity)) continue;
         entitiesNode.addChild(writeEntity(reg, entity, mode), -1, nullptr);
     }
 

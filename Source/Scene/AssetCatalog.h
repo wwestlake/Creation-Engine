@@ -62,6 +62,7 @@ public:
         int parentIndex = -1;
         engine::Transform localTransform;
         bool hasMesh = false;
+        juce::String name;   // the source node's authored name
     };
 
     struct ModelHierarchy {

@@ -37,10 +37,11 @@ bool CameraDirector::update(engine::World& world, physics::PhysicsWorld& physics
     const juce::Vector3D<float> pivot{ feet.x, feet.y + 1.55f, feet.z };
     const auto flat = juce::Vector3D<float>{ forward.x, 0.0f, forward.z }.normalised();
     if (mode_ == CameraMode::firstPerson) {
-        // The eye sits in front of the face along the level view direction, so the head is always behind the camera.
-        const auto level = juce::Vector3D<float>{ forward.x, 0.0f, forward.z };
-        const auto ahead = level.length() > 1.0e-4f ? level.normalised() * eyeForward_ : juce::Vector3D<float>{};
-        position = juce::Vector3D<float>{ feet.x, feet.y + eyeHeight_, feet.z } + ahead;
+        // The eye sits in front of the face along the level view direction, plus sideways lean along right = (-z, 0, x).
+        const auto levelRaw = juce::Vector3D<float>{ forward.x, 0.0f, forward.z };
+        const auto level = levelRaw.length() > 1.0e-4f ? levelRaw.normalised() : juce::Vector3D<float>{ 0.0f, 0.0f, -1.0f };
+        const auto right = juce::Vector3D<float>{ -level.z, 0.0f, level.x };
+        position = juce::Vector3D<float>{ feet.x, feet.y + eyeHeight_, feet.z } + level * eyeForward_ + right * eyeSide_;
         target = position + forward;
         return true;
     }

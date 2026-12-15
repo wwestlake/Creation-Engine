@@ -83,8 +83,11 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
     if (token("desktopCamera")=="follow") output.desktopFirstPerson=false;
     if (token("desktopCamera")=="first") output.desktopFirstPerson=true;
     output.lookSensitivity=number("lookSensitivity",output.lookSensitivity,0.02f,1.0f);
-    output.eyeHeight=number("eyeHeight",output.eyeHeight,0.5f,2.5f);
-    output.eyeForward=number("eyeForward",output.eyeForward,-0.5f,0.6f);
+    output.firstPersonBody=boolean("firstPersonBody",output.firstPersonBody);
+    output.eyeUp=number("eyeUp",output.eyeUp,-0.3f,0.4f);
+    output.eyeAhead=number("eyeAhead",output.eyeAhead,-0.3f,0.4f);
+    output.crouchDepth=number("crouchDepth",output.crouchDepth,0.0f,0.8f);
+    output.leanDistance=number("leanDistance",output.leanDistance,0.0f,0.6f);
     output.select=button("select",output.select);
     output.grab=button("grab",output.grab);
     output.teleport=button("teleportButton",output.teleport);
@@ -122,7 +125,9 @@ inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
     write("pointerHand",s.pointerHand==Hands::left ? "left" : s.pointerHand==Hands::right ? "right" : "both");
     write("desktopCamera",s.desktopFirstPerson ? "first" : "follow");
     write("lookSensitivity",s.lookSensitivity);
-    write("eyeHeight",s.eyeHeight); write("eyeForward",s.eyeForward);
+    write("firstPersonBody",s.firstPersonBody);
+    write("eyeUp",s.eyeUp); write("eyeAhead",s.eyeAhead);
+    write("crouchDepth",s.crouchDepth); write("leanDistance",s.leanDistance);
     return node;
 }
 }

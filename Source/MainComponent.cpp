@@ -1286,6 +1286,8 @@ bool MainComponent::beginAutomaticPlayerPossession(bool placeAtSpawn, juce::Stri
             spawnRequest.slotId = slot.id;
             spawnRequest.displayName = slot.displayName;
             spawnRequest.marker = spawns.get<ce::engine::Transform>(spawn);
+            spawnRequest.areaWidth = spawnConfig.areaWidth;
+            spawnRequest.areaDepth = spawnConfig.areaDepth;
             character = ce::character::SpawnCharacter(world_, viewport_.Catalog(), spawnRequest, error);
             if (character == entt::null) return false;
         }
@@ -1802,6 +1804,10 @@ void MainComponent::UpdatePossessedCharacter(float physicsElapsedSeconds)
 {
     if (!possessionService_.isPossessing())
         return;
+
+    ce::character::RefreshCharacterBodies(world_, viewport_.Catalog(), [](const juce::String& problem) {
+        juce::Logger::writeToLog(problem);
+    });
 
     if (inputActionSystem_.WasActionPressed("CameraMode"))
         cameraDirector_.cycleMode();
