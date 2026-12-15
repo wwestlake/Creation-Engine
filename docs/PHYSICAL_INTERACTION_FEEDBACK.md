@@ -1,5 +1,7 @@
 # Physical Interaction and Sensory Feedback: survey and design
 
+> This survey records the December 9, 2026 pre-implementation baseline. Follow [Engine PR #192](https://github.com/wwestlake/Creation-Engine/pull/192) for the later rendering, VFX, contact and audio implementation now in `master`. The capability and verification statements below describe the original survey branch.
+
 Engineering Order (Chief Engineer, 2026-12-09) "Material-Dependent Physical Interaction and Sensory Feedback".
 Status: **survey complete, design proposed, nothing implemented yet.** Surveyed against branch
 `claude/terrain-absolute-orientation` (PR 178 line, includes merged PRs 180, 181, 182). Nothing here was built or run;
