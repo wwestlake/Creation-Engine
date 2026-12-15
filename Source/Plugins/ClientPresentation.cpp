@@ -4,8 +4,10 @@
 #include "Steam/SteamBridgeImpl.h"
 #include "Steam/SteamConfig.h"
 #include "Scene/Components.h"
+#include "Scene/GeometryDocument.h"
 #include "Scene/TransformHierarchy.h"
 #include "Physics/PhysicsComponents.h"
+#include "engine/scalar_field_mesher.h"
 
 #include <juce_events/juce_events.h>
 
@@ -169,7 +171,8 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
                 { "exposure", { -16.0, 16.0 } }, { "tonemapper", { 0.0, 1.0 } }, { "bloom", { 0.0, 4.0 } },
                 { "bloom_threshold", { 0.0, 64.0 } }, { "contrast", { 0.0, 4.0 } }, { "saturation", { 0.0, 4.0 } },
                 { "tint_r", { 0.0, 4.0 } }, { "tint_g", { 0.0, 4.0 } }, { "tint_b", { 0.0, 4.0 } }, { "vignette", { 0.0, 1.0 } },
-                { "ao_radius", { 0.05, 5.0 } }, { "ao_intensity", { 0.0, 1.0 } }, { "volumetric_quality", { 0.0, 3.0 } } };
+                { "ao_radius", { 0.05, 5.0 } }, { "ao_intensity", { 0.0, 1.0 } }, { "volumetric_quality", { 0.0, 3.0 } },
+                { "sky_exposure", { 0.0, 1.0 } } };
             static const std::set<std::string> switches{ "enabled", "shadows", "post", "fxaa", "ao" };
             const auto range = ranges.find(key);
             if (key != "time_of_day" && range == ranges.end() && switches.count(key) == 0) return false;
@@ -247,7 +250,160 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
         },
         [this](const std::string& name) -> std::int64_t {
             return std::find(listenerVolumes_.begin(), listenerVolumes_.end(), name) != listenerVolumes_.end() ? 1 : 0;
+        },
+        [this](const std::string& chunkKey, const std::string& material, std::vector<float>&& field,
+               std::vector<std::uint16_t>&& materialIds, std::array<int, 3> cells, double spacing,
+               std::array<double, 3> origin, const engine::LodSeams& seams) -> bool {
+            if (!active_ || chunkKey.empty() || chunkKey.size() > 96 || material.size() > 256
+                || !std::isfinite(spacing) || spacing <= 0.0 || spacing > 1000.0) return false;
+            if (localFields_.size() >= localFieldLimit && !localFields_.contains(chunkKey)) return false;
+            for (const auto value : origin) if (!std::isfinite(value)) return false;
+            const auto count = static_cast<std::size_t>(engine::FieldSamplesPerAxis(cells[0])) * engine::FieldSamplesPerAxis(cells[1])
+                * engine::FieldSamplesPerAxis(cells[2]);
+            if (field.size() != count || (!materialIds.empty() && materialIds.size() != count)) return false;
+            for (const auto value : field) if (!std::isfinite(value)) return false;
+            const auto seq = ++localFieldSeq_;
+            localFieldJobs_[chunkKey] = seq;
+            clientJobs_.Submit<scene::Geometry>(0,
+                [field = std::move(field), materialIds = std::move(materialIds), cells, spacing, origin, material, seams](const engine::JobCancellation& cancel) -> scene::Geometry {
+                    if (cancel.Requested()) return {};
+                    engine::FieldChunk chunk;
+                    chunk.cells = cells;
+                    chunk.spacing = static_cast<float>(spacing);
+                    chunk.origin = origin;
+                    chunk.values = field;
+                    std::vector<std::uint16_t> unpackedMats;
+                    std::vector<float> unpackedSky;
+                    bool hasSky = false;
+                    for (const auto raw : materialIds) if ((raw >> 8) != 0) { hasSky = true; break; }
+                    if (hasSky) {
+                        unpackedMats.resize(materialIds.size());
+                        unpackedSky.resize(materialIds.size());
+                        for (std::size_t i = 0; i < materialIds.size(); ++i) {
+                            const auto raw = materialIds[i];
+                            unpackedMats[i] = static_cast<std::uint16_t>(raw & 0xFFu);
+                            const auto sb = static_cast<unsigned int>(raw >> 8);
+                            unpackedSky[i] = sb == 0 ? 1.0f : static_cast<float>(sb - 1u) / 254.0f;
+                        }
+                        chunk.materials = unpackedMats;
+                        chunk.skyVisibility = unpackedSky;
+                    } else {
+                        chunk.materials = materialIds;
+                    }
+                    chunk.faceCoarsening = seams.faces;
+                    chunk.lineCoarsening = seams.lines;
+                    engine::FieldMesh mesh;
+                    std::string err;
+                    if (!engine::MeshScalarField(chunk, mesh, err) || mesh.indices.empty()) return {};
+                    scene::GeometryData data;
+                    data.material = material;
+                    data.vertices.resize(mesh.VertexCount());
+                    for (std::size_t i = 0; i < data.vertices.size(); ++i) {
+                        auto& v = data.vertices[i];
+                        for (int a = 0; a < 3; ++a) { v.position[a] = mesh.positions[i * 3 + a]; v.normal[a] = mesh.normals[i * 3 + a]; }
+                        v.uv[0] = v.position[0]; v.uv[1] = v.position[2];
+                        if (!mesh.materials.empty()) {
+                            for (int s = 0; s < 4; ++s) { v.materialIds[s] = static_cast<float>(mesh.materials[i].ids[s]); v.materialWeights[s] = mesh.materials[i].weights[s]; }
+                        }
+                        if (!mesh.skyVisibility.empty()) v.color[3] = std::clamp(mesh.skyVisibility[i], 0.0f, 1.0f);
+                    }
+                    data.indices = std::move(mesh.indices);
+                    juce::String validation;
+                    return scene::ValidateGeometry(std::move(data), validation);
+                },
+                [this, chunkKey, seq, origin](scene::Geometry&& surface) {
+                    const auto job = localFieldJobs_.find(chunkKey);
+                    if (job == localFieldJobs_.end() || job->second != seq) return;
+                    localFieldJobs_.erase(job);
+                    std::lock_guard lock(world_.RegistryMutex());
+                    auto& reg = world_.Registry();
+                    if (!surface) {
+                        if (const auto it = localFields_.find(chunkKey); it != localFields_.end()) {
+                            if (reg.valid(it->second)) world_.DestroyEntity(it->second);
+                            localFields_.erase(it);
+                        }
+                        return;
+                    }
+                    entt::entity e = entt::null;
+                    if (const auto it = localFields_.find(chunkKey); it != localFields_.end() && reg.valid(it->second)) {
+                        e = it->second;
+                    } else {
+                        e = reg.create();
+                        localFields_[chunkKey] = e;
+                    }
+                    const engine::DVec3 worldPos{origin[0], origin[1], origin[2]};
+                    const auto localOffset = worldPos - clientFrameOrigin_;
+                    reg.emplace_or_replace<engine::Transform>(e).position = {static_cast<float>(localOffset.x), static_cast<float>(localOffset.y), static_cast<float>(localOffset.z)};
+                    reg.emplace_or_replace<scene::GeneratedSurface>(e, scene::GeneratedSurface{std::move(surface)});
+                    reg.emplace_or_replace<scene::ClientLocalTerrain>(e, scene::ClientLocalTerrain{chunkKey, worldPos});
+                    reg.emplace_or_replace<scene::Name>(e, scene::Name{juce::String("ClientChunk:" + chunkKey)});
+                },
+                [this, chunkKey, seq](const std::string&) {
+                    if (const auto job = localFieldJobs_.find(chunkKey); job != localFieldJobs_.end() && job->second == seq)
+                        localFieldJobs_.erase(job);
+                });
+            return true;
+        },
+        [this](const std::string& chunkKey) -> bool {
+            localFieldJobs_.erase(chunkKey);
+            const auto it = localFields_.find(chunkKey);
+            if (it == localFields_.end()) return false;
+            {
+                std::lock_guard lock(world_.RegistryMutex());
+                if (world_.Registry().valid(it->second)) world_.DestroyEntity(it->second);
+            }
+            localFields_.erase(it);
+            return true;
+        },
+        [this]() -> std::int64_t { return static_cast<std::int64_t>(localFields_.size()); },
+        [this](const std::string& key, const std::vector<std::int64_t>& values) -> bool {
+            if (cacheDir_ == juce::File{} || key.empty() || key.size() > 64 || values.size() > 524288) return false;
+            if (key.front() == '.' || key.find("..") != std::string::npos) return false;
+            for (unsigned char c : key) if (!std::isalnum(c) && c != '_' && c != '-' && c != '.') return false;
+            cacheDir_.createDirectory();
+            const auto file = cacheDir_.getChildFile(juce::String(key) + ".bin");
+            const auto tmp = cacheDir_.getChildFile(juce::String(key) + ".tmp");
+            std::ofstream out(tmp.getFullPathName().toStdString(), std::ios::binary | std::ios::trunc);
+            if (!out) return false;
+            const std::uint64_t magic = 0x43414348455631ULL;
+            const std::uint64_t n = values.size();
+            out.write(reinterpret_cast<const char*>(&magic), sizeof(magic));
+            out.write(reinterpret_cast<const char*>(&n), sizeof(n));
+            if (n > 0) out.write(reinterpret_cast<const char*>(values.data()), static_cast<std::streamsize>(n * sizeof(std::int64_t)));
+            out.close();
+            return tmp.moveFileTo(file);
+        },
+        [this](const std::string& key, std::int64_t* dest, std::int64_t maxCount) -> std::int64_t {
+            if (cacheDir_ == juce::File{} || key.empty() || key.size() > 64) return -1;
+            if (key.front() == '.' || key.find("..") != std::string::npos) return -1;
+            for (unsigned char c : key) if (!std::isalnum(c) && c != '_' && c != '-' && c != '.') return -1;
+            const auto file = cacheDir_.getChildFile(juce::String(key) + ".bin");
+            if (!file.existsAsFile()) return -1;
+            std::ifstream in(file.getFullPathName().toStdString(), std::ios::binary);
+            if (!in) return -1;
+            std::uint64_t magic = 0, n = 0;
+            in.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+            in.read(reinterpret_cast<char*>(&n), sizeof(n));
+            if (!in || magic != 0x43414348455631ULL || n > 524288) return -1;
+            if (dest != nullptr && maxCount > 0 && n > 0) {
+                const auto take = static_cast<std::size_t>(std::min<std::uint64_t>(n, static_cast<std::uint64_t>(maxCount)));
+                in.read(reinterpret_cast<char*>(dest), static_cast<std::streamsize>(take * sizeof(std::int64_t)));
+                if (!in) return -1;
+            }
+            return static_cast<std::int64_t>(n);
+        },
+        [this](const std::string& key) -> bool {
+            if (cacheDir_ == juce::File{} || key.empty() || key.size() > 64) return false;
+            if (key.front() == '.' || key.find("..") != std::string::npos) return false;
+            for (unsigned char c : key) if (!std::isalnum(c) && c != '_' && c != '-' && c != '.') return false;
+            const auto file = cacheDir_.getChildFile(juce::String(key) + ".bin");
+            return !file.existsAsFile() || file.deleteFile();
         }});
+    host_.setJobBindings({[this](std::function<void()> run, std::function<void()> deliver) {
+        if (!active_) return false;
+        clientJobs_.Submit(1, [run = std::move(run)](const engine::JobCancellation&) { run(); }, std::move(deliver));
+        return true;
+    }});
     // The event an on_client_event hook is handling: its name, and its values through the request-argument accessors
     // (engine_client_event_arg_*). Outside a hook there is no current event and every read is empty.
     host_.setClientEventName([this] { return currentEvent_ ? currentEvent_->name : std::string{}; });
@@ -368,14 +524,21 @@ ClientPresentation::PatchCounts ClientPresentation::Patch(const runtime::Runtime
 void ClientPresentation::Stop()
 {
     steamActive_ = false;
-    if (!decor_.empty()) {
+    host_.cancelGameJobs();
+    localFieldJobs_.clear();
+    if (!decor_.empty() || !localFields_.empty()) {
         std::lock_guard lock(world_.RegistryMutex());
         for (const auto& [handle, entity] : decor_) {
             (void)handle;
             if (world_.Registry().valid(entity)) world_.DestroyEntity(entity);
         }
+        for (const auto& [key, entity] : localFields_) {
+            (void)key;
+            if (world_.Registry().valid(entity)) world_.DestroyEntity(entity);
+        }
     }
     decor_.clear();
+    localFields_.clear();
     mixer_.StopAll();
     emitterVoices_.clear();
     if (sequence_) sequence_->Stop();
@@ -388,9 +551,48 @@ void ClientPresentation::Stop()
     active_ = false;
 }
 
+std::vector<ClientPresentation::PreservedLocalChunk> ClientPresentation::PreserveLocalTerrainBeforeRestore()
+{
+    std::vector<PreservedLocalChunk> out;
+    if (localFields_.empty()) return out;
+    std::lock_guard lock(world_.RegistryMutex());
+    auto& reg = world_.Registry();
+    out.reserve(localFields_.size());
+    for (const auto& [key, entity] : localFields_) {
+        if (!reg.valid(entity)) continue;
+        const auto* surf = reg.try_get<scene::GeneratedSurface>(entity);
+        const auto* tag = reg.try_get<scene::ClientLocalTerrain>(entity);
+        if (surf && surf->data && tag) {
+            out.push_back({tag->chunkKey, tag->worldOrigin, surf->data});
+        }
+    }
+    localFields_.clear();
+    return out;
+}
+
+void ClientPresentation::RestoreLocalTerrainAfterRestore(const std::vector<PreservedLocalChunk>& chunks, engine::DVec3 clientFrameOrigin)
+{
+    clientFrameOrigin_ = clientFrameOrigin;
+    if (chunks.empty()) return;
+    std::lock_guard lock(world_.RegistryMutex());
+    auto& reg = world_.Registry();
+    for (const auto& c : chunks) {
+        const auto e = reg.create();
+        const auto localOffset = c.worldOrigin - clientFrameOrigin_;
+        reg.emplace<engine::Transform>(e).position = {static_cast<float>(localOffset.x), static_cast<float>(localOffset.y), static_cast<float>(localOffset.z)};
+        reg.emplace<scene::GeneratedSurface>(e, scene::GeneratedSurface{c.surface});
+        reg.emplace<scene::ClientLocalTerrain>(e, scene::ClientLocalTerrain{c.chunkKey, c.worldOrigin});
+        reg.emplace<scene::Name>(e, scene::Name{juce::String("ClientChunk:" + c.chunkKey)});
+        localFields_[c.chunkKey] = e;
+    }
+}
+
 void ClientPresentation::Baseline(std::int64_t tick, bool sceneChanged)
 {
     if (sceneChanged) {
+        host_.cancelGameJobs();
+        localFieldJobs_.clear();
+        localFields_.clear();
         mixer_.StopAll();
         emitterVoices_.clear();
     }
@@ -531,6 +733,7 @@ void ClientPresentation::Events(std::vector<TransientEvent> events)
 void ClientPresentation::Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition)
 {
     if (!active_) return;
+    clientJobs_.PumpCompletions(8);
     application_ = application;
     player_ = playerPosition;
     host_.pluginEvent("on_client_frame", tick);
@@ -861,6 +1064,19 @@ juce::var ClientPresentation::Inspect() const
     auto* environment = new juce::DynamicObject();
     for (const auto& [key, value] : environment_) environment->setProperty(juce::Identifier(key.c_str()), value);
     object->setProperty("environment", juce::var(environment));
+    object->setProperty("localFields", static_cast<int>(localFields_.size()));
+    std::int64_t localTris = 0;
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        const auto& reg = world_.Registry();
+        for (const auto& [k, ent] : localFields_) {
+            (void)k;
+            if (!reg.valid(ent)) continue;
+            if (const auto* gs = reg.try_get<scene::GeneratedSurface>(ent); gs && gs->data)
+                localTris += static_cast<std::int64_t>(gs->data->indices.size() / 3);
+        }
+    }
+    object->setProperty("localFieldTriangles", localTris);
     return juce::var(object);
 }
 } // namespace ce::gameplay

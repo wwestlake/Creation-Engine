@@ -37,9 +37,14 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
         game_.vr=deployment::Presentation(deployment_.package->profile,game_.vr);
         const auto& package=*deployment_.package;
         viewport_.UsePackageAssets(package.resources,deployment_.data.getChildFile("cache").getChildFile(package.contentId.substring(0,16)));
+        presentation_.SetCacheDirectory(deployment_.data.getChildFile("world-cache"));
         inputActionSystem_.LoadForGame(package.resources,game_,inputMappingError_,"gameplay");
-    } else if (projectSession_.isValid())
+    } else if (projectSession_.isValid()) {
+        const auto envCache = juce::SystemStats::getEnvironmentVariable("DJEHUTI_CLIENT_CACHE_DIR", {});
+        if (envCache.isNotEmpty()) presentation_.SetCacheDirectory(juce::File(envCache));
+        else presentation_.SetCacheDirectory(juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("world-cache"));
         inputActionSystem_.LoadForGame(projectSession_, game_, inputMappingError_, "gameplay");
+    }
 
     addAndMakeVisible(viewport_);
     hud_.setColour(juce::Label::textColourId, juce::Colours::white);

@@ -180,7 +180,26 @@ void WorldSession::BindSpatial()
                     chunk.spacing = static_cast<float>(spacing);
                     chunk.origin = origin;
                     chunk.values = field;
-                    chunk.materials = materialIds;
+                    // Optional per-sample sky visibility packed into bits 8..15 of materialIds:
+                    // skyByte == 0 means unspecified (1.0 outdoors); skyByte in [1..255] -> (skyByte - 1) / 254.0f.
+                    std::vector<std::uint16_t> unpackedMats;
+                    std::vector<float> unpackedSky;
+                    bool hasSky = false;
+                    for (const auto raw : materialIds) if ((raw >> 8) != 0) { hasSky = true; break; }
+                    if (hasSky) {
+                        unpackedMats.resize(materialIds.size());
+                        unpackedSky.resize(materialIds.size());
+                        for (std::size_t i = 0; i < materialIds.size(); ++i) {
+                            const auto raw = materialIds[i];
+                            unpackedMats[i] = static_cast<std::uint16_t>(raw & 0xFFu);
+                            const auto sb = static_cast<unsigned int>(raw >> 8);
+                            unpackedSky[i] = sb == 0 ? 1.0f : static_cast<float>(sb - 1u) / 254.0f;
+                        }
+                        chunk.materials = unpackedMats;
+                        chunk.skyVisibility = unpackedSky;
+                    } else {
+                        chunk.materials = materialIds;
+                    }
                     chunk.faceCoarsening = seams.faces;
                     chunk.lineCoarsening = seams.lines;
                     return scene::BuildFieldGeometry(chunk, material);
@@ -231,6 +250,10 @@ void WorldSession::BindSpatial()
             if (!runner_.IsPlaying() || !spatial_->SetReconstructible(juce::String(id), reconstructible)) return false;
             if (reconstructible) geometryRequested_.try_emplace(juce::String(id), world_.CurrentTick());
             return true;
+        },
+        [this](const std::string& id, bool clientReconstructed) {
+            if (!runner_.IsPlaying()) return false;
+            return spatial_->SetClientReconstructed(juce::String(id), clientReconstructed);
         }
     });
 }
@@ -276,7 +299,7 @@ std::optional<engine::Vec3> WorldSession::PlayerAnchor(const juce::String& id) c
 void WorldSession::UpdateSpatial(bool waitForPreparation)
 {
     if (!spatial_) return;
-    jobs_.PumpCompletions(2); // finished terrain chunks install here, on the simulation thread
+    jobs_.PumpCompletions(8); // finished terrain chunks install here, on the simulation thread
     std::vector<engine::DVec3> anchors;
     for (const auto& [id, client] : clients_) {
         (void)id;

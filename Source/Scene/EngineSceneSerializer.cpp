@@ -661,8 +661,10 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
     if (reg.all_of<RuntimeCreated>(entity))
         entityNode.setProperty("runtimeCreated", true, nullptr);
     const bool reconstructible = reg.all_of<ReconstructibleGeometry>(entity);
+    const bool clientReconstructed = reg.all_of<ClientReconstructedGeometry>(entity);
     if (reconstructible) entityNode.setProperty("reconstructible", true, nullptr);
-    const bool withGeometry = !(mode == SceneWriteMode::persistent && reconstructible);
+    const bool withGeometry = !(mode == SceneWriteMode::persistent && reconstructible)
+                              && !(mode == SceneWriteMode::replication && clientReconstructed);
     if (auto* surface = reg.try_get<GeneratedSurface>(entity); withGeometry && surface && surface->data)
         entityNode.addChild(mode == SceneWriteMode::replication ? CompactSurface(surface->data)
                                                                  : WriteGeometry("GeneratedSurface", *surface->data), -1, nullptr);

@@ -3,6 +3,7 @@
 #include "Gameplay/GameplayClient.h"
 #include "Frust/PodCatalog.h"
 #include "Plugins/ClientPresentation.h"
+#include "Scene/EngineSceneSerializer.h"
 #include "Scene/ObjectDefinitions.h"
 #include "Content/ContentLayers.h"
 #include "Project/EngineGameDocument.h"
@@ -236,6 +237,8 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
     // of their own (the probe has no renderer; decorative objects are counted instead of drawn).
     engine::World presentationWorld;
     gameplay::ClientPresentation presentation(presentationWorld);
+    if (const auto cacheDir = juce::SystemStats::getEnvironmentVariable("DJEHUTI_CLIENT_CACHE_DIR", {}); cacheDir.isNotEmpty())
+        presentation.SetCacheDirectory(juce::File(cacheDir));
     if (const auto fixture = GameplayOption(arguments, "--client-fixture"); fixture.isNotEmpty()) {
         if (!presentation.Start(AuthoredGameplayFixture(juce::File::getCurrentWorkingDirectory().getChildFile(fixture)), error)) {
             std::cerr << error << std::endl;
@@ -243,6 +246,7 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
         }
     }
     std::int64_t presentedBaseline = 0;
+    juce::String presentedScene;
     float peak = 0.0f;
     float cameraX = -1.0f;
     bool cameraSeen = false;
@@ -298,11 +302,23 @@ int RunGameplayClientProbe(const juce::ArgumentList& arguments)
             gameplay::Put(snapshot, "shown", juce::Array<juce::var>{own->second.position.x, own->second.position.y, own->second.position.z});
         if (client.ConnectionState() == State::active && presentation.Active()) {
             if (client.Baseline() != presentedBaseline) {
+                const bool sceneChanged = presentedBaseline > 0 && client.Scene() != presentedScene;
                 presentedBaseline = client.Baseline();
-                presentation.Baseline(static_cast<std::int64_t>(client.Tick()));
+                presentedScene = client.Scene();
+                std::vector<gameplay::ClientPresentation::PreservedLocalChunk> preserved;
+                if (!sceneChanged) preserved = presentation.PreserveLocalTerrainBeforeRestore();
+                if (client.Document().isValid()) scene::EngineSceneSerializer::restoreScene(presentationWorld, client.Document());
+                if (!sceneChanged) presentation.RestoreLocalTerrainAfterRestore(preserved, client.Origin());
+                else presentation.SetClientFrameOrigin(client.Origin());
+                presentation.Baseline(static_cast<std::int64_t>(client.Tick()), sceneChanged);
             }
-            presentation.Listener({0, 1.6f, 0}, {0, 0, -1});
-            presentation.Frame(static_cast<std::int64_t>(client.Tick()), client.PublishedApplication(), {});
+            engine::Vec3 ownPos{0, 0, 0};
+            if (const auto own = shown.find(client.Entity()); own != shown.end()) ownPos = own->second.position;
+            presentation.Listener({ownPos.x, ownPos.y + 1.6f, ownPos.z}, {0, 0, -1});
+            const engine::Vec3 absPos{static_cast<float>(ownPos.x + client.Origin().x),
+                                      static_cast<float>(ownPos.y + client.Origin().y),
+                                      static_cast<float>(ownPos.z + client.Origin().z)};
+            presentation.Frame(static_cast<std::int64_t>(client.Tick()), client.PublishedApplication(), absPos);
             // No device here: render what a speaker would be given, and report how loud it was.
             juce::AudioBuffer<float> block(2, 480);
             block.clear();

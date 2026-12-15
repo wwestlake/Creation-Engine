@@ -14,7 +14,7 @@ constexpr std::size_t maximumPacketBytes = 64 * 1024;
 constexpr std::size_t maximumPendingBytes = 512 * 1024;
 constexpr int maximumConnections = 32;
 constexpr int maximumPlayers = 256;
-constexpr int maximumEntities = 512;
+constexpr int maximumEntities = 4096;
 constexpr int maximumRequestsPerTick = 4;
 constexpr int maximumEventsPerPump = 96;
 // Transient server-to-client events: how many one tick may send to one client, and how many a client holds undelivered.

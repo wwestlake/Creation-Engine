@@ -232,7 +232,7 @@ bool GameplayClient::Synchronize(const Message& message, std::size_t limit)
     // The gameplay serializer emits shallow XML with bounded object counts.
     // Reject doctypes and excessively large tag counts before parsing it.
     if (xml->containsIgnoreCase("<!DOCTYPE") || xml->containsIgnoreCase("<!ENTITY")
-        || xml->retainCharacters("<").length() > 8000) return false;
+        || xml->retainCharacters("<").length() > 64000) return false;
     const auto document = juce::ValueTree::fromXml(*xml);
     if (!document.hasType("CreationEngineScene") || !ReadApplication(Get(message, "application"))) return false;
     scene_ = *scene;

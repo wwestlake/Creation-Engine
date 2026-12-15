@@ -63,6 +63,23 @@ void AllocateArray(unsigned int texture, int resolution, int layers)
     glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 }
 
+void AllocateCube(unsigned int texture, int resolution)
+{
+    glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
+    for (int face = 0; face < 6; ++face) {
+        glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_DEPTH_COMPONENT32F, resolution, resolution, 0,
+                     GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    }
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_COMPARE_MODE, GL_COMPARE_REF_TO_TEXTURE);
+    glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+}
+
 const juce::String& IndexedName(const char* base, int index)
 {
     static std::map<std::pair<std::string, int>, juce::String> names;   // render thread only
@@ -77,9 +94,17 @@ void ShadowRenderer::Ensure(const Settings& settings)
     if (framebuffer_ == 0) glGenFramebuffers(1, &framebuffer_);
     if (sunMaps_ == 0) glGenTextures(1, &sunMaps_);
     if (spotMaps_ == 0) glGenTextures(1, &spotMaps_);
-    const int sun = std::clamp(settings.sunResolution, 256, 8192), spot = std::clamp(settings.spotResolution, 256, 4096);
+    for (auto& cube : pointMaps_)
+        if (cube == 0) glGenTextures(1, &cube);
+    const int sun = std::clamp(settings.sunResolution, 256, 8192);
+    const int spot = std::clamp(settings.spotResolution, 256, 4096);
+    const int point = std::clamp(settings.pointResolution, 128, 2048);
     if (sun != sunResolution_) { AllocateArray(sunMaps_, sun, kCascades); sunResolution_ = sun; }
     if (spot != spotResolution_) { AllocateArray(spotMaps_, spot, kMaxSpotShadows); spotResolution_ = spot; }
+    if (point != pointResolution_) {
+        for (auto cube : pointMaps_) AllocateCube(cube, point);
+        pointResolution_ = point;
+    }
 }
 
 juce::OpenGLShaderProgram* ShadowRenderer::DepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool textured)
@@ -90,6 +115,18 @@ juce::OpenGLShaderProgram* ShadowRenderer::DepthProgram(ShaderComposer& composer
         if (skinned) defines.push_back("USE_SKINNING");
         if (textured) defines.push_back("USE_ALBEDO_TEXTURE");
         slot = composer.GetProgram(context, "programs/shadow_depth.vert", "programs/shadow_depth.frag", defines);
+    }
+    return slot;
+}
+
+juce::OpenGLShaderProgram* ShadowRenderer::PointDepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool textured)
+{
+    auto& slot = pointDepthPrograms_[static_cast<std::size_t>((skinned ? 1 : 0) + (textured ? 2 : 0))];
+    if (slot == nullptr) {
+        std::vector<juce::String> defines;
+        if (skinned) defines.push_back("USE_SKINNING");
+        if (textured) defines.push_back("USE_ALBEDO_TEXTURE");
+        slot = composer.GetProgram(context, "programs/shadow_point_depth.vert", "programs/shadow_point_depth.frag", defines);
     }
     return slot;
 }
@@ -188,6 +225,40 @@ ShadowRenderer::Frame ShadowRenderer::Render(ShaderComposer& composer, const juc
         ++frame.spotCount;
     }
 
+    // Omnidirectional point lights (torches, lanterns, campfires) that ask for shadows, best-ranked first.
+    // Renders 6 cubemap faces at 90 deg FOV with linear distance depth for true 360-degree geological occlusion.
+    const auto pointProgram = [&](bool skinned, bool textured) { return PointDepthProgram(composer, context, skinned, textured); };
+    static const std::array<std::pair<Vec, Vec>, 6> cubeFaces{{
+        { Vec{ 1, 0, 0 }, Vec{ 0, -1, 0 } },  // +X
+        { Vec{ -1, 0, 0 }, Vec{ 0, -1, 0 } }, // -X
+        { Vec{ 0, 1, 0 }, Vec{ 0, 0, 1 } },   // +Y
+        { Vec{ 0, -1, 0 }, Vec{ 0, 0, -1 } }, // -Y
+        { Vec{ 0, 0, 1 }, Vec{ 0, -1, 0 } },  // +Z
+        { Vec{ 0, 0, -1 }, Vec{ 0, -1, 0 } }, // -Z
+    }};
+    for (auto& light : lights) {
+        if (frame.pointCount >= kMaxPointShadows) break;
+        if (!light.castsShadows || light.cosOuter >= -1.0f) continue;
+        const float farPlane = light.range > 0.0f ? light.range : 32.0f;
+        const auto proj = Perspective(3.1415926535f * 0.5f, 0.05f, farPlane);
+        const int pIdx = frame.pointCount;
+        frame.pointPositions[static_cast<std::size_t>(pIdx)] = light.position;
+        frame.pointRanges[static_cast<std::size_t>(pIdx)] = farPlane;
+        light.shadowIndex = kPointShadowIndexBase + pIdx;
+        for (int face = 0; face < 6; ++face) {
+            const auto vp = Multiply(proj, LookAt(light.position, light.position + cubeFaces[static_cast<std::size_t>(face)].first,
+                                                  cubeFaces[static_cast<std::size_t>(face)].second));
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face,
+                                   pointMaps_[static_cast<std::size_t>(pIdx)], 0);
+            glViewport(0, 0, pointResolution_, pointResolution_);
+            glClear(GL_DEPTH_BUFFER_BIT);
+            if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+                frame.casterDraws += drawCasters(DepthPass{ vp, pointProgram, true, light.position, farPlane });
+            }
+        }
+        ++frame.pointCount;
+    }
+
     glDisable(GL_POLYGON_OFFSET_FILL);
     if (culling) glEnable(GL_CULL_FACE);
     glBindFramebuffer(GL_FRAMEBUFFER, static_cast<GLuint>(previousFramebuffer));
@@ -198,11 +269,18 @@ ShadowRenderer::Frame ShadowRenderer::Render(ShaderComposer& composer, const juc
 
 void ShadowRenderer::Bind(juce::OpenGLShaderProgram& program, const Frame& frame, const Camera& camera) const
 {
+    glActiveTexture(GL_TEXTURE0 + kPointUnit0);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, pointMaps_[0]);
+    glActiveTexture(GL_TEXTURE0 + kPointUnit1);
+    glBindTexture(GL_TEXTURE_CUBE_MAP, pointMaps_[1]);
     glActiveTexture(GL_TEXTURE0 + kSunUnit);
     glBindTexture(GL_TEXTURE_2D_ARRAY, sunMaps_);
     glActiveTexture(GL_TEXTURE0 + kSpotUnit);
     glBindTexture(GL_TEXTURE_2D_ARRAY, spotMaps_);
     glActiveTexture(GL_TEXTURE0);
+    program.setUniform("uPointShadowMap0", kPointUnit0);
+    program.setUniform("uPointShadowMap1", kPointUnit1);
+    program.setUniform("uPointShadowCount", frame.pointCount);
     program.setUniform("uSunShadowMap", kSunUnit);
     program.setUniform("uSpotShadowMap", kSpotUnit);
     program.setUniform("uSunShadows", frame.sun ? 1 : 0);
@@ -217,6 +295,11 @@ void ShadowRenderer::Bind(juce::OpenGLShaderProgram& program, const Frame& frame
     }
     for (int s = 0; s < frame.spotCount; ++s)
         program.setUniformMat4(IndexedName("uSpotShadowMatrices", s).toRawUTF8(), frame.spotMatrices[static_cast<std::size_t>(s)].data(), 1, GL_FALSE);
+    for (int p = 0; p < frame.pointCount; ++p) {
+        const auto& pos = frame.pointPositions[static_cast<std::size_t>(p)];
+        program.setUniform(IndexedName("uPointShadowPos", p).toRawUTF8(), pos.x, pos.y, pos.z);
+        program.setUniform(IndexedName("uPointShadowRange", p).toRawUTF8(), frame.pointRanges[static_cast<std::size_t>(p)]);
+    }
 }
 
 void ShadowRenderer::Release()
@@ -224,9 +307,14 @@ void ShadowRenderer::Release()
     if (framebuffer_ != 0) glDeleteFramebuffers(1, &framebuffer_);
     if (sunMaps_ != 0) glDeleteTextures(1, &sunMaps_);
     if (spotMaps_ != 0) glDeleteTextures(1, &spotMaps_);
+    for (auto& cube : pointMaps_) {
+        if (cube != 0) glDeleteTextures(1, &cube);
+        cube = 0;
+    }
     framebuffer_ = sunMaps_ = spotMaps_ = 0;
-    sunResolution_ = spotResolution_ = 0;
-    depthPrograms_ = {};   // owned by the composer, which dies with the context
+    sunResolution_ = spotResolution_ = pointResolution_ = 0;
+    depthPrograms_ = {};        // owned by the composer, which dies with the context
+    pointDepthPrograms_ = {};
 }
 
 } // namespace ce

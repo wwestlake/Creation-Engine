@@ -1,13 +1,75 @@
 #include "Render/Scene/Mesh.h"
 
+#include <algorithm>
+#include <cmath>
 #include <limits>
+#include <unordered_map>
 
 using namespace juce::gl;
 
 namespace ce {
 
 void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices) {
-    vertexBuffer_.Upload(GL_ARRAY_BUFFER, vertices.data(), vertices.size() * sizeof(Vertex));
+    // Preserve legacy 0..7 identity mapping with zero overhead when no vertex addresses layer >= 8.
+    // When a volumetric terrain mesh addresses layers in 8..63, build a compact 16-slot per-mesh palette
+    // so material_host smoothly interpolates up to 16 active layers per chunk from a 64-layer Texture2DArray.
+    bool needsPalette = false;
+    for (const auto& vertex : vertices) {
+        for (int slot = 0; slot < 4; ++slot) {
+            if (vertex.materialWeights[slot] > 0.0f && vertex.materialIds[slot] >= 8.0f) {
+                needsPalette = true;
+                break;
+            }
+        }
+        if (needsPalette) break;
+    }
+
+    useLayerPalette_ = needsPalette;
+    layerPalette_ = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+
+    const Vertex* uploadPtr = vertices.data();
+    std::vector<Vertex> remapped;
+    if (needsPalette) {
+        std::unordered_map<int, int> globalToLocal;
+        int nextSlot = 0;
+        // Count frequency so if a mesh ever exceeds 16 distinct layers, the 16 most common get exact slots.
+        std::unordered_map<int, std::size_t> freq;
+        for (const auto& v : vertices) {
+            for (int s = 0; s < 4; ++s) {
+                if (v.materialWeights[s] > 0.0f) {
+                    const int id = std::clamp(static_cast<int>(std::lround(v.materialIds[s])), 0, 63);
+                    ++freq[id];
+                }
+            }
+        }
+        std::vector<std::pair<std::size_t, int>> ordered;
+        ordered.reserve(freq.size());
+        for (const auto& [id, count] : freq) ordered.emplace_back(count, id);
+        std::sort(ordered.begin(), ordered.end(), [](const auto& a, const auto& b) {
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
+        });
+        for (const auto& [count, id] : ordered) {
+            (void)count;
+            if (nextSlot >= kMaxMeshPaletteSlots) break;
+            layerPalette_[static_cast<std::size_t>(nextSlot)] = id;
+            globalToLocal[id] = nextSlot++;
+        }
+        remapped = vertices;
+        for (auto& v : remapped) {
+            for (int s = 0; s < 4; ++s) {
+                if (v.materialWeights[s] > 0.0f) {
+                    const int id = std::clamp(static_cast<int>(std::lround(v.materialIds[s])), 0, 63);
+                    const auto it = globalToLocal.find(id);
+                    v.materialIds[s] = static_cast<float>(it != globalToLocal.end() ? it->second : (kMaxMeshPaletteSlots - 1));
+                } else {
+                    v.materialIds[s] = 0.0f;
+                }
+            }
+        }
+        uploadPtr = remapped.data();
+    }
+
+    vertexBuffer_.Upload(GL_ARRAY_BUFFER, uploadPtr, vertices.size() * sizeof(Vertex));
     indexBuffer_.Upload(GL_ELEMENT_ARRAY_BUFFER, indices.data(), indices.size() * sizeof(GLuint));
     gpuBytes_ = vertices.size() * sizeof(Vertex) + indices.size() * sizeof(GLuint);
     vertexCount_ = vertices.size();
@@ -69,6 +131,16 @@ void Mesh::DrawInstanced(const float* matrices, std::size_t count) {
         glDisableVertexAttribArray(7 + column);
     }
     gl::VertexArray::Unbind();
+}
+
+void Mesh::BindLayerPalette(juce::OpenGLShaderProgram& program) const {
+    const GLint useLoc = glGetUniformLocation(program.getProgramID(), "uUseLayerPalette");
+    if (useLoc < 0) return;
+    glUniform1i(useLoc, useLayerPalette_ ? 1 : 0);
+    if (useLayerPalette_) {
+        const GLint palLoc = glGetUniformLocation(program.getProgramID(), "uLayerPalette[0]");
+        if (palLoc >= 0) glUniform1iv(palLoc, kMaxMeshPaletteSlots, layerPalette_.data());
+    }
 }
 
 void Mesh::Draw() {

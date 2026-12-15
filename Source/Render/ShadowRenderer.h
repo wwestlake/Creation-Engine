@@ -28,13 +28,18 @@ class ShadowRenderer final {
 public:
     static constexpr int kCascades = 3;
     static constexpr int kMaxSpotShadows = 4;
-    static constexpr int kSunUnit = 14;   // texture units the maps are bound to; material textures count up from 0
+    static constexpr int kMaxPointShadows = 2;
+    static constexpr int kPointShadowIndexBase = 100; // LocalLight.shadowIndex >= 100 selects omnidirectional point shadow (index - 100)
+    static constexpr int kPointUnit0 = 12;            // texture units 12 & 13 hold omnidirectional point-light shadow cubemaps
+    static constexpr int kPointUnit1 = 13;
+    static constexpr int kSunUnit = 14;               // texture units the maps are bound to; material textures count up from 0
     static constexpr int kSpotUnit = 15;
 
     struct Settings {
         bool enabled = true;
         int sunResolution = 2048;
         int spotResolution = 1024;
+        int pointResolution = 512;
         float sunDistance = 60.0f;   // metres from the camera the sun's shadows reach
     };
 
@@ -44,6 +49,9 @@ public:
     struct DepthPass {
         const Matrix& viewProjection;
         std::function<juce::OpenGLShaderProgram*(bool skinned, bool textured)> program;
+        bool isPoint = false;
+        juce::Vector3D<float> lightPos{};
+        float lightFar = 50.0f;
     };
 
     struct Frame {
@@ -52,6 +60,9 @@ public:
         std::array<float, kCascades> cascadeEnds{};   // view depth where each cascade ends
         int spotCount = 0;
         std::array<Matrix, kMaxSpotShadows> spotMatrices{};
+        int pointCount = 0;
+        std::array<juce::Vector3D<float>, kMaxPointShadows> pointPositions{};
+        std::array<float, kMaxPointShadows> pointRanges{};
         float milliseconds = 0.0f;                    // CPU time of the depth passes
         int casterDraws = 0;
     };
@@ -71,10 +82,13 @@ public:
 private:
     void Ensure(const Settings& settings);
     juce::OpenGLShaderProgram* DepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool textured);
+    juce::OpenGLShaderProgram* PointDepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool textured);
 
     unsigned int framebuffer_ = 0, sunMaps_ = 0, spotMaps_ = 0;
-    int sunResolution_ = 0, spotResolution_ = 0;
+    std::array<unsigned int, kMaxPointShadows> pointMaps_{};
+    int sunResolution_ = 0, spotResolution_ = 0, pointResolution_ = 0;
     std::array<juce::OpenGLShaderProgram*, 4> depthPrograms_{};
+    std::array<juce::OpenGLShaderProgram*, 4> pointDepthPrograms_{};
 };
 
 } // namespace ce

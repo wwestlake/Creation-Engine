@@ -663,6 +663,18 @@ bool SpatialWorld::SetReconstructible(const juce::String& id, bool reconstructib
     return true;
 }
 
+bool SpatialWorld::SetClientReconstructed(const juce::String& id, bool clientReconstructed)
+{
+    std::lock_guard lock(world_.RegistryMutex());
+    auto& registry = world_.Registry();
+    const auto entity = Find(id);
+    if (entity == entt::null || !registry.all_of<scene::RuntimeCreated>(entity)) return false;
+    if (!clientReconstructed) registry.remove<scene::ClientReconstructedGeometry>(entity);
+    else if (!registry.all_of<scene::ClientReconstructedGeometry>(entity))
+        registry.emplace<scene::ClientReconstructedGeometry>(entity);
+    return true;
+}
+
 bool SpatialWorld::SubmitCollider(const juce::String& id, scene::GeometryData* data, scene::GeneratedCollisionKind kind,
                                   physics::PhysicsWorld::CookedCollisionPtr cooked)
 {
