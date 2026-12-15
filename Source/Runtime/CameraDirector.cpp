@@ -36,7 +36,14 @@ bool CameraDirector::update(engine::World& world, physics::PhysicsWorld& physics
     }
     const juce::Vector3D<float> pivot{ feet.x, feet.y + 1.55f, feet.z };
     const auto flat = juce::Vector3D<float>{ forward.x, 0.0f, forward.z }.normalised();
-    if (mode_ == CameraMode::firstPerson) { position = pivot; target = pivot + forward; return true; }
+    if (mode_ == CameraMode::firstPerson) {
+        // The eye sits in front of the face along the level view direction, so the head is always behind the camera.
+        const auto level = juce::Vector3D<float>{ forward.x, 0.0f, forward.z };
+        const auto ahead = level.length() > 1.0e-4f ? level.normalised() * eyeForward_ : juce::Vector3D<float>{};
+        position = juce::Vector3D<float>{ feet.x, feet.y + eyeHeight_, feet.z } + ahead;
+        target = position + forward;
+        return true;
+    }
     if (mode_ == CameraMode::detachedFly) {
         if (!detachedPoseCaptured_) { detachedPosition_ = pivot - flat * 4.0f + juce::Vector3D<float>{ 0, 2.0f, 0 }; detachedPoseCaptured_ = true; }
         position = detachedPosition_; target = pivot; return true;

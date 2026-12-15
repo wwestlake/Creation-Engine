@@ -47,6 +47,10 @@ struct GameplaySettings {
     // lookSensitivity: degrees of turn per mouse count while the mouse looks (click the game to look, Escape releases).
     bool desktopFirstPerson = true;
     float lookSensitivity = 0.15f;
+    // First-person eye, relative to the character's feet: eyeHeight metres up, eyeForward metres ahead along the
+    // level view direction, so the camera sits just in front of the face (never inside the head) and looking down
+    // shows the character's own body.
+    float eyeHeight = 1.55f, eyeForward = 0.0f;
 };
 
 // Maps a stick axis magnitude (0..1) through a deadzone and a response exponent to 0..1.
@@ -230,21 +234,27 @@ public:
         // body did not follow, so a step, or a session calibrated before the headset was put on, left the view ahead of
         // the body (Bill's Quest 2 report: "forward and to the right, my own body standing behind me").
         const Vec3 flatHead{head.position.x,0,head.position.z};
+        // The eyes are eyeForward ahead of the body's centre, the way the headset faces (level): the view sits in front
+        // of the avatar's face rather than inside its head, and looking down shows the body.
+        auto facing=result.origin;
+        facing.position={};
+        const auto ahead=Rotate(Yaw(PlanarYaw(ToWorld(facing,head).orientation)),Vec3{0,0,-settings_.eyeForward});
+        const Vec3 eye{anchor.x+ahead.x,anchor.y,anchor.z+ahead.z};
         if (!settings_.roomScale) {
-            result.origin.position=Add(anchor,Rotate(Yaw(result.origin.yaw),Vec3{-head.position.x,seatHeight_,-head.position.z}));
+            result.origin.position=Add(eye,Rotate(Yaw(result.origin.yaw),Vec3{-head.position.x,seatHeight_,-head.position.z}));
         } else {
             // Placed: the head over the anchor. On calibration, and when the body is moved by something other than this
             // rig (a server placement, teleport, respawn or scene change), which shows as a jump of the anchor.
             const Vec3 jump{anchor.x-lastAnchor_.x,0,anchor.z-lastAnchor_.z};
             if (!placed_ || Length(jump)>kPlacementJump)
-                stage_=Subtract(Vec3{anchor.x,0,anchor.z},Rotate(Yaw(result.origin.yaw),flatHead));
+                stage_=Subtract(Vec3{eye.x,0,eye.z},Rotate(Yaw(result.origin.yaw),flatHead));
             placed_=true;
             // Turning pivots around the headset: the head keeps its place in the world.
             if (oldYaw!=result.origin.yaw)
                 stage_=Add(stage_,Subtract(Rotate(Yaw(oldYaw),flatHead),Rotate(Yaw(result.origin.yaw),flatHead)));
             // The body cannot be where the head is (a wall, a ledge): the view is held within reach of the body.
             const auto headWorld=Add(stage_,Rotate(Yaw(result.origin.yaw),flatHead));
-            const Vec3 apart{headWorld.x-anchor.x,0,headWorld.z-anchor.z};
+            const Vec3 apart{headWorld.x-eye.x,0,headWorld.z-eye.z};
             const auto distance=Length(apart);
             if (distance>kHeadReach) stage_=Subtract(stage_,Scale(apart,1.0f-kHeadReach/distance));
             result.origin.position={stage_.x,anchor.y+seatHeight_,stage_.z};
