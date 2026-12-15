@@ -192,10 +192,14 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_submit", Traced<&EngineFrustHost::gameplaySubmit>::Register("engine_gameplay_submit"));
     runtime.registerHostFunction("engine_gameplay_write_floats", Traced<&EngineFrustHost::keyedWriteFloats>::Register("engine_gameplay_write_floats"));
     runtime.registerHostFunction("engine_gameplay_write_ints", Traced<&EngineFrustHost::keyedWriteInts>::Register("engine_gameplay_write_ints"));
+    runtime.registerHostFunction("engine_gameplay_write_text", Traced<&EngineFrustHost::keyedWriteText>::Register("engine_gameplay_write_text"));
     runtime.registerHostFunction("engine_gameplay_publish_floats", Traced<&EngineFrustHost::keyedPublishFloats>::Register("engine_gameplay_publish_floats"));
     runtime.registerHostFunction("engine_gameplay_publish_ints", Traced<&EngineFrustHost::keyedPublishInts>::Register("engine_gameplay_publish_ints"));
+    runtime.registerHostFunction("engine_gameplay_publish_text", Traced<&EngineFrustHost::keyedPublishText>::Register("engine_gameplay_publish_text"));
     runtime.registerHostFunction("engine_gameplay_read_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedReadFloats));
     runtime.registerHostFunction("engine_gameplay_read_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedReadInts));
+    runtime.registerHostFunction("engine_gameplay_read_text", reinterpret_cast<void*>(&EngineFrustHost::keyedReadText));
+    runtime.registerHostFunction("engine_text_byte", reinterpret_cast<void*>(&EngineFrustHost::textByte));
     runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
     runtime.registerHostFunction("engine_gameplay_erase", Traced<&EngineFrustHost::keyedErase>::Register("engine_gameplay_erase"));
     registerDataFunctions();
@@ -315,6 +319,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_client_app_length", reinterpret_cast<void*>(&EngineFrustHost::clientAppLength));
     runtime.registerHostFunction("engine_client_app_value", reinterpret_cast<void*>(&EngineFrustHost::clientAppValue));
     runtime.registerHostFunction("engine_client_app_int", reinterpret_cast<void*>(&EngineFrustHost::clientAppInt));
+    runtime.registerHostFunction("engine_client_app_text", reinterpret_cast<void*>(&EngineFrustHost::clientAppText));
     runtime.registerHostFunction("engine_client_app_read_ints", reinterpret_cast<void*>(&EngineFrustHost::clientAppReadInts));
     runtime.registerHostFunction("engine_client_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::clientFieldMesh));
     runtime.registerHostFunction("engine_client_job_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::clientJobFieldMesh));
@@ -1217,6 +1222,15 @@ bool EngineFrustHost::keyedWriteInts(const char* key, const void* values)
     const auto* host = callbackHost();
     return host != nullptr && WriteKeyed<std::int64_t>(host->keyed_, key, 1, values, false);
 }
+bool EngineFrustHost::keyedWriteText(const char* key, const char* value)
+{
+    const auto* host = callbackHost();
+    if (host == nullptr || key == nullptr || value == nullptr || !host->keyed_.write) return false;
+    const std::string_view sv(value);
+    if (sv.size() > 4096) return false;
+    std::vector<std::uint8_t> bytes(sv.begin(), sv.end());
+    return host->keyed_.write(key, 2, std::move(bytes), false);
+}
 bool EngineFrustHost::keyedPublishFloats(const char* key, const void* values)
 {
     const auto* host = callbackHost();
@@ -1227,6 +1241,15 @@ bool EngineFrustHost::keyedPublishInts(const char* key, const void* values)
     const auto* host = callbackHost();
     return host != nullptr && WriteKeyed<std::int64_t>(host->keyed_, key, 1, values, true);
 }
+bool EngineFrustHost::keyedPublishText(const char* key, const char* value)
+{
+    const auto* host = callbackHost();
+    if (host == nullptr || key == nullptr || value == nullptr || !host->keyed_.write) return false;
+    const std::string_view sv(value);
+    if (sv.size() > 512) return false;
+    std::vector<std::uint8_t> bytes(sv.begin(), sv.end());
+    return host->keyed_.write(key, 2, std::move(bytes), true);
+}
 std::int64_t EngineFrustHost::keyedReadFloats(const char* key, void* destination, std::int64_t count)
 {
     const auto* host = callbackHost();
@@ -1236,6 +1259,22 @@ std::int64_t EngineFrustHost::keyedReadInts(const char* key, void* destination, 
 {
     const auto* host = callbackHost();
     return host != nullptr ? ReadKeyed<std::int64_t>(host->keyed_, key, 1, destination, count) : -1;
+}
+const char* EngineFrustHost::keyedReadText(const char* key)
+{
+    const auto* host = callbackHost();
+    if (host == nullptr || CallbackScope::current == nullptr || key == nullptr || !host->keyed_.read) return "";
+    const auto len = host->keyed_.read(key, 2, nullptr, 0);
+    if (len <= 0 || len > 4096) return "";
+    std::string text(static_cast<std::size_t>(len), '\0');
+    if (host->keyed_.read(key, 2, reinterpret_cast<std::uint8_t*>(text.data()), len) < 0) return "";
+    return CallbackScope::current->keyedIds.emplace_back(std::move(text)).c_str();
+}
+std::int64_t EngineFrustHost::textByte(const char* value, std::int64_t index)
+{
+    if (value == nullptr || index < 0) return -1;
+    const std::string_view sv(value);
+    return static_cast<std::size_t>(index) < sv.size() ? static_cast<std::int64_t>(static_cast<unsigned char>(sv[static_cast<std::size_t>(index)])) : -1;
 }
 std::int64_t EngineFrustHost::keyedLength(const char* key)
 {
@@ -2589,6 +2628,12 @@ std::int64_t EngineFrustHost::clientAppInt(const char* key, std::int64_t index)
 {
     auto* const host = callbackHost();
     return host && key && host->client_.appInt ? host->client_.appInt(key, index) : 0;
+}
+const char* EngineFrustHost::clientAppText(const char* key)
+{
+    auto* const host = callbackHost();
+    if (!host || !CallbackScope::current || !key || !host->client_.appText) return "";
+    return CallbackScope::current->keyedIds.emplace_back(host->client_.appText(key)).c_str();
 }
 std::int64_t EngineFrustHost::clientAppReadInts(const char* key, void* destination, std::int64_t count)
 {

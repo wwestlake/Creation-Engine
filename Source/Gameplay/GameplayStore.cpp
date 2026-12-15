@@ -368,7 +368,7 @@ bool GameplayStore::Restore(Checkpoint& checkpoint, juce::String& error)
     }) && InspectCollection(*session_, keyedValues, error, [&](const auto& entry) {
         const auto* kind = Field<std::int64_t>(entry, "kind");
         const juce::String key(entry.id.value);
-        if (kind == nullptr || (*kind != StoredArray::floats && *kind != StoredArray::ints) || !entry.data.binary
+        if (kind == nullptr || (*kind != StoredArray::floats && *kind != StoredArray::ints && *kind != StoredArray::text) || !entry.data.binary
             || !Identifier(key, 160)) return false;
         StoredArray array{*kind, *entry.data.binary};
         if (array.bytes.empty() || array.bytes.size() % array.ElementSize() != 0 || array.Count() > maximumKeyedElements) return false;

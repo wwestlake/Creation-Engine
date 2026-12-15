@@ -32,7 +32,7 @@ const std::set<std::string>& SharedCapabilities()
         "engine_job_submit", "engine_job_id", "engine_job_input_count", "engine_job_input",
         "engine_job_output_floats", "engine_job_output_ints", "engine_job_done_id",
         "engine_job_done_tag", "engine_job_done_status", "engine_job_read_floats", "engine_job_read_ints",
-        "engine_runtime_keyed_id"};
+        "engine_runtime_keyed_id", "engine_text_byte"};
     return names;
 }
 } // namespace

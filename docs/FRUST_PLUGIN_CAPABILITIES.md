@@ -87,6 +87,18 @@ Known limitations: local play's client decor lives in the same world as the loca
 or persisted); the fixture-only local mode (no authority) does not run client plugins; the plugin discovery smoke test
 (`CreationEngineGamePluginsSmoke`) currently fails to link (zlib symbols missing from its link line), independent of this change.
 
+## Gameplay text
+
+| FRust function | Signature | Purpose |
+| --- | --- | --- |
+| `engine_gameplay_write_text` | `(key: String, value: String) -> bool` | Stores up to 4,096 UTF-8 bytes in the current gameplay key scope. An empty value erases the stored key. Durable sessions include this value in their normal checkpoint. |
+| `engine_gameplay_read_text` | `(key: String) -> String` | Reads persistent text in the current gameplay key scope. An absent key returns an empty string. |
+| `engine_gameplay_publish_text` | `(key: String, value: String) -> bool` | Publishes up to 512 UTF-8 bytes in the application snapshot. Game UI can bind the value with type `text` to `published.<key>`. |
+| `engine_client_app_text` | `(key: String) -> String` | Reads a published text value from a client plugin. |
+| `engine_text_byte` | `(value: String, index: i64) -> i64` | Reads a zero-based UTF-8 byte or returns `-1` when the index is outside the string. |
+
+Use an application-specific length bound for display names. Owner-visible stored values use the same per-player publication limits as other keyed data.
+
 ## Managing a game's plugin files from the Developer API
 
 `project.code.list`, `project.code.read`, `project.code.write` and `project.code.remove` (editor, with a game open) work on the open game's code files (`plugins/`, `audio/`, `cinematics/`), with paths relative to the code root. Writes and removals go to the project in the VFS and take effect the next time the game starts, so a plugin can be added, changed or removed with no Engine rebuild.

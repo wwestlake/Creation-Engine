@@ -304,6 +304,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     published_.clear();
     publishedArrays_.clear();
     publishedIntArrays_.clear();
+    publishedTexts_.clear();
     keyed_ = std::move(restored.keyed);
     dirtyKeyed_.clear();
     erasedKeyed_.clear();
@@ -979,10 +980,11 @@ bool WorldSession::SetApplication(const juce::String& key, std::int64_t value, b
 {
     if (!Identifier(key, 64)) return false;
     if (replicate) {
-        const bool exists = published_.contains(key) || publishedArrays_.contains(key) || publishedIntArrays_.contains(key);
-        if (PublishedKeyCount() >= 64 && !exists) return false;
+        const bool exists = published_.contains(key) || publishedArrays_.contains(key) || publishedIntArrays_.contains(key) || publishedTexts_.contains(key);
+        if (PublishedKeyCount() >= 128 && !exists) return false;
         publishedArrays_.erase(key);
         publishedIntArrays_.erase(key);
+        publishedTexts_.erase(key);
         published_[key] = value;
         return true;
     }
@@ -1002,7 +1004,7 @@ std::int64_t WorldSession::GetApplication(const juce::String& key) const
 namespace
 {
 constexpr std::size_t maximumPrivateElements = 256;
-constexpr std::size_t maximumApplicationKeys = 64;
+constexpr std::size_t maximumApplicationKeys = 128;
 bool OwnerVisible(const juce::String& key) { return key.startsWith("my_"); }
 } // namespace
 
@@ -1016,6 +1018,10 @@ Message WorldSession::WithPrivateState(const Message& shared, const juce::String
         const auto key = it->first.substring(prefix.length());
         if (!OwnerVisible(key) || result.getDynamicObject()->getProperties().size() >= maximumApplicationKeys) continue;
         const auto& array = it->second;
+        if (array.kind == StoredArray::text) {
+            result.getDynamicObject()->setProperty(key, juce::var(juce::String::fromUTF8(reinterpret_cast<const char*>(array.bytes.data()), static_cast<int>(array.bytes.size()))));
+            continue;
+        }
         juce::Array<juce::var> list;
         if (array.kind == StoredArray::floats) {
             std::vector<float> values(array.Count());
@@ -1033,15 +1039,38 @@ Message WorldSession::WithPrivateState(const Message& shared, const juce::String
 
 bool WorldSession::WriteKeyed(const juce::String& key, std::int64_t kind, std::vector<std::uint8_t>&& bytes, bool publish)
 {
-    if (!Identifier(key, 64) || (kind != StoredArray::floats && kind != StoredArray::ints) || bytes.empty()) return false;
+    if (!Identifier(key, 64) || (kind != StoredArray::floats && kind != StoredArray::ints && kind != StoredArray::text)) return false;
+    if (bytes.empty()) {
+        if (kind != StoredArray::text) return false;
+        if (publish) {
+            const bool exists = published_.contains(key) || publishedArrays_.contains(key) || publishedIntArrays_.contains(key) || publishedTexts_.contains(key);
+            if (!exists && PublishedKeyCount() >= maximumApplicationKeys) return false;
+            published_.erase(key);
+            publishedArrays_.erase(key);
+            publishedIntArrays_.erase(key);
+            publishedTexts_[key] = {};
+            return true;
+        }
+        return EraseKeyed(key);
+    }
     StoredArray array{kind, std::move(bytes)};
     if (array.bytes.size() % array.ElementSize() != 0) return false;
 
     if (publish) {
-        // Replicated to every client with each state message, so small: a few hundred numbers or exact 64-bit integers, never persisted.
+        // Replicated to every client with each state message, so small: a few hundred numbers, exact 64-bit integers, or UTF-8 text (<= 512 B).
         constexpr std::size_t maximumPublishedElements = 256;
-        const bool exists = published_.contains(key) || publishedArrays_.contains(key) || publishedIntArrays_.contains(key);
-        if (array.Count() > maximumPublishedElements || (!exists && PublishedKeyCount() >= 64)) return false;
+        constexpr std::size_t maximumPublishedTextBytes = 512;
+        const bool exists = published_.contains(key) || publishedArrays_.contains(key) || publishedIntArrays_.contains(key) || publishedTexts_.contains(key);
+        if (!exists && PublishedKeyCount() >= maximumApplicationKeys) return false;
+        if (kind == StoredArray::text) {
+            if (array.bytes.size() > maximumPublishedTextBytes) return false;
+            published_.erase(key);
+            publishedArrays_.erase(key);
+            publishedIntArrays_.erase(key);
+            publishedTexts_[key] = juce::String::fromUTF8(reinterpret_cast<const char*>(array.bytes.data()), static_cast<int>(array.bytes.size()));
+            return true;
+        }
+        if (array.Count() > maximumPublishedElements) return false;
         if (kind == StoredArray::floats) {
             std::vector<float> floats(array.Count());
             std::memcpy(floats.data(), array.bytes.data(), array.bytes.size());
@@ -1053,6 +1082,7 @@ bool WorldSession::WriteKeyed(const juce::String& key, std::int64_t kind, std::v
             }
             published_.erase(key);
             publishedIntArrays_.erase(key);
+            publishedTexts_.erase(key);
             publishedArrays_[key] = std::move(values);
             return true;
         }
@@ -1060,6 +1090,7 @@ bool WorldSession::WriteKeyed(const juce::String& key, std::int64_t kind, std::v
         std::memcpy(ints.data(), array.bytes.data(), array.bytes.size());
         published_.erase(key);
         publishedArrays_.erase(key);
+        publishedTexts_.erase(key);
         publishedIntArrays_[key] = std::move(ints);
         return true;
     }

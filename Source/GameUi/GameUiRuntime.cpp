@@ -577,12 +577,13 @@ void Runtime::setPublished(const var& values)
     if (const auto* props=values.getDynamicObject())
         for (const auto& row : props->getProperties()) {
             const auto key="published."+row.name.toString();
-            if (checkId(key) && compatible("number",row.value)) published_.emplace(key,row.value);
+            if (checkId(key) && (compatible("number",row.value) || compatible("text",row.value))) published_.emplace(key,row.value);
             // A private or published array (an inventory, a stats block) is read element by element: key.0, key.1 ... and key.length.
             else if (const auto* list=row.value.getArray(); list && checkId(key)) {
                 published_.emplace(key+".length",var(list->size()));
                 for (int i=0;i<list->size() && i<256;++i)
-                    if (compatible("number",list->getReference(i))) published_.emplace(key+"."+String(i),list->getReference(i));
+                    if (compatible("number",list->getReference(i)) || compatible("text",list->getReference(i)))
+                        published_.emplace(key+"."+String(i),list->getReference(i));
             }
         }
 }

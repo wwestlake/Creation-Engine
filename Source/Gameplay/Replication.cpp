@@ -222,6 +222,8 @@ Message WorldSession::PublishedApplication() const
         for (const auto value : values) list.add(juce::var(static_cast<juce::int64>(value)));
         application.getDynamicObject()->setProperty(key,juce::var(list));
     }
+    for (const auto& [key,value] : publishedTexts_)
+        application.getDynamicObject()->setProperty(key,juce::var(value));
     return application;
 }
 
