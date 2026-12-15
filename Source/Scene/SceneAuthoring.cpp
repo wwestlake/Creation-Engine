@@ -126,10 +126,8 @@ juce::var Summary(entt::registry& registry, entt::entity entity)
     auto row = juce::DynamicObject::Ptr(new juce::DynamicObject());
     row->setProperty("entity", Reference(registry, entity));
     if (const auto* name = registry.try_get<Name>(entity)) row->setProperty("name", name->value);
-    juce::var parent;
     if (const auto* p = registry.try_get<Parent>(entity); p != nullptr && p->value != entt::null && Authorable(registry, p->value))
-        parent = Reference(registry, p->value);
-    row->setProperty("parent", parent);
+        row->setProperty("parent", Reference(registry, p->value));
     static const char* builtIns[] = { "spawner", "playerStart", "cameraMarker", "triggerVolume", "waypoint", "audioEmitter", "pointLight", "spotLight", "particleEmitter", "decal", "impactResponse", "audioZone" };
     constexpr int builtInCount = static_cast<int>(sizeof(builtIns) / sizeof(builtIns[0]));
     if (const auto* builtIn = registry.try_get<SceneBuiltIn>(entity)) row->setProperty("builtIn", builtIns[static_cast<int>(builtIn->kind) % builtInCount]);

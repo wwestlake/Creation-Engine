@@ -217,6 +217,27 @@ Value PlanSchema()
 
 Value Parameters(const Command& command, const Settings& settings)
 {
+    if (command.action == Action{RuntimeAction::inspect})
+        return Struct({{"detail", Choice({"summary", "full"})},
+                       {"include", List(Choice({"materials", "livePatch", "profile", "trace", "navigation",
+                                                "performance", "gameplay", "gameUi", "vr"}))}}, {});
+    if (command.action == Action{RuntimeAction::uiInspect})
+        return Struct({{"detail", Choice({"summary", "full"})},
+                       {"instance", Type("string")}, {"component", Type("string")},
+                       {"kind", Type("string")}, {"search", Type("string")},
+                       {"visibleOnly", Type("boolean")},
+                       {"include", List(Choice({"components", "localization", "resources", "timing"}))},
+                       {"limit", Integer(1, 500)}, {"offset", Integer(0, 100000)}}, {});
+    if (command.action == Action{RuntimeAction::vrInspect})
+        return Struct({{"detail", Choice({"summary", "full"})},
+                       {"include", List(Choice({"tracking", "actions", "eyes", "timing", "controls", "interaction", "ui"}))}}, {});
+    if (command.action == Action{RuntimeAction::clientInspect})
+        return Struct({{"detail", Choice({"summary", "full"})},
+                       {"include", List(Choice({"camera", "player", "appearance", "performance", "draw", "vr",
+                                                "ui", "gameUi", "world", "gameplay", "presentation", "materials",
+                                                "profile", "renderProfile", "trace", "navigation", "livePatch",
+                                                "volumes", "animation", "runtimeTextures", "textureStreaming",
+                                                "assetMemory", "contentLayers", "gamepad"}))}}, {});
     if (command.action == Action{RuntimeAction::start}) {
         const auto source = settings.allowFixture && settings.allowAuthored ? Choice({"authored", "fixture"})
                            : settings.allowFixture ? Choice({"fixture"}) : Choice({"authored"});
@@ -552,19 +573,58 @@ struct DeveloperApi::Impl {
         return !storage || persistence.Supports(*storage);
     }
 
-    Value Describe(const Command& command, Access access) const
+    static const char* DescribeRuntime(RuntimeAction action)
     {
+        switch (action) {
+            case RuntimeAction::inspect: return "Runtime state and summary diagnostics (use detail:'full' or include:[...] for materials, trace, profile, navigation, livePatch, gameUi, vr).";
+            case RuntimeAction::start: return "Starts the runtime (source: authored or fixture) and returns concise state.";
+            case RuntimeAction::pause: return "Pauses a running runtime and returns concise state.";
+            case RuntimeAction::step: return "Advances a paused runtime by ticks (1..120) and returns concise state.";
+            case RuntimeAction::resume: return "Resumes a paused runtime and returns concise state.";
+            case RuntimeAction::stop: return "Stops the runtime and returns concise state.";
+            case RuntimeAction::uiInspect: return "Inspects game UI (summary by default; filter by instance/component/kind/search/visibleOnly, paginate with limit/offset, or use include/detail:'full').";
+            case RuntimeAction::uiInput: return "Injects UI click, key, or 3D ray input.";
+            case RuntimeAction::vrInspect: return "Inspects VR state (summary by default without duplicate UI; use include:[tracking,actions,eyes,timing,controls,interaction,ui] or detail:'full').";
+            case RuntimeAction::vrInput: return "Injects simulated VR pose/controller sample or recenter.";
+            case RuntimeAction::patch: return "Live-patches changed Behavior Pods and plugins into the running game.";
+            case RuntimeAction::clientOpen: return "Opens a game client window (optional vr:true).";
+            case RuntimeAction::clientClose: return "Closes all open game client windows.";
+            case RuntimeAction::clientInspect: return "Inspects newest game client (concise summary by default: phase, tick, camera, player, vr/ui summaries, counts, performance; use include:[...] or detail:'full' for subsystems).";
+            case RuntimeAction::clientInput: return "Injects desktop actions, look delta, or automation camera into the newest game client.";
+            case RuntimeAction::clientCapture: return "Captures the newest game client's next frame to PNG and returns its path.";
+            case RuntimeAction::clientAudioCapture: return "Records the newest game client's audio mix for seconds (0.1..30) to WAV.";
+        }
+        return "";
+    }
+
+    Value Describe(const Command& command, Access access, bool summary = false) const
+    {
+        const char* description = std::holds_alternative<RuntimeAction>(command.action)
+            ? DescribeRuntime(std::get<RuntimeAction>(command.action))
+            : std::holds_alternative<GameDataAction>(command.action)
+            ? GameDataCommands::Describe(std::get<GameDataAction>(command.action))
+            : std::holds_alternative<ProjectFileAction>(command.action)
+            ? ProjectFileCommands::Describe(std::get<ProjectFileAction>(command.action))
+            : std::holds_alternative<SteamAction>(command.action)
+            ? SteamCommands::Describe(std::get<SteamAction>(command.action))
+            : std::holds_alternative<SceneAction>(command.action)
+            ? SceneCommands::Describe(std::get<SceneAction>(command.action)) : "";
+        if (summary) {
+            std::string_view desc(description);
+            if (const auto dot = desc.find(". "); dot != std::string_view::npos && dot < 120)
+                desc = desc.substr(0, dot + 1);
+            else if (desc.size() > 120)
+                desc = desc.substr(0, 120);
+            auto row = Object({{"id", command.name}, {"available", Available(command)},
+                               {"allowed", access == Access::control || command.permission == Access::read},
+                               {"permission", command.permission == Access::read ? "read" : "control"}});
+            if (!desc.empty()) Put(row, "description", Utf8(std::string(desc)));
+            return row;
+        }
         return Object({{"id", command.name}, {"version", 1}, {"available", Available(command)},
                        {"allowed", access == Access::control || command.permission == Access::read},
                        {"permission", command.permission == Access::read ? "read" : "control"},
-                       {"description", std::holds_alternative<GameDataAction>(command.action)
-                                       ? GameDataCommands::Describe(std::get<GameDataAction>(command.action))
-                                       : std::holds_alternative<ProjectFileAction>(command.action)
-                                       ? ProjectFileCommands::Describe(std::get<ProjectFileAction>(command.action))
-                                       : std::holds_alternative<SteamAction>(command.action)
-                                       ? SteamCommands::Describe(std::get<SteamAction>(command.action))
-                                       : std::holds_alternative<SceneAction>(command.action)
-                                       ? SceneCommands::Describe(std::get<SceneAction>(command.action)) : ""},
+                       {"description", description},
                        {"parameters", Parameters(command, settings)}, {"result", ResultSchema(command)},
                        {"execution", OwnerThread(command) ? "engine_owner" : "persistence_worker"},
                        {"runningCancellation", command.cooperativeCancellation}});
@@ -648,14 +708,14 @@ struct DeveloperApi::Impl {
         try {
             if (const auto* command = std::get_if<RuntimeAction>(&job.command->action)) {
                 const auto source = Get(job.arguments, "source").toString() == "fixture" ? Source::fixture : Source::authored;
-                if (*command==RuntimeAction::uiInspect) result=runtime.InspectUi();
+                if (*command==RuntimeAction::uiInspect) result=runtime.InspectUi(job.arguments);
                 else if (*command==RuntimeAction::uiInput) result=Object({{"handled",runtime.InjectUi(job.arguments)}});
-                else if (*command==RuntimeAction::vrInspect) result=runtime.InspectVr();
+                else if (*command==RuntimeAction::vrInspect) result=runtime.InspectVr(job.arguments);
                 else if (*command==RuntimeAction::vrInput) result=Object({{"handled",runtime.InjectVr(job.arguments)}});
                 else if (*command==RuntimeAction::patch) result=runtime.Patch();
                 else if (*command>=RuntimeAction::clientOpen) result=runtime.Client(*command,job.arguments);
                 else {
-                    result = runtime.Execute(*command, source, static_cast<int>(Get(job.arguments, "ticks")));
+                    result = runtime.Execute(*command, source, static_cast<int>(Get(job.arguments, "ticks")), job.arguments);
                     Put(result, "executionMode", mode);
                 }
             } else if (const auto* data = std::get_if<GameDataAction>(&job.command->action)) {
@@ -786,10 +846,16 @@ void DeveloperApi::SetSceneAuthoring(SceneOperations operations) { impl_->scene.
 
 const Limits& DeveloperApi::GetLimits() const noexcept { return impl_->settings.limits; }
 
-Value DeveloperApi::Discovery(Access access) const
+Value DeveloperApi::Discovery(Access access, const std::string& detail, const std::string& prefix, const std::string& commandFilter) const
 {
+    const bool summary = detail == "summary";
     juce::Array<Value> catalog;
-    for (const auto& command : commands) catalog.add(impl_->Describe(command, access));
+    for (const auto& command : commands) {
+        const std::string_view name(command.name);
+        if (!commandFilter.empty() && name != commandFilter) continue;
+        if (!prefix.empty() && !name.starts_with(prefix)) continue;
+        catalog.add(impl_->Describe(command, access, summary));
+    }
     auto capabilities = Array({"runtime", "jobs"});
     if (impl_->settings.allowAuthored) capabilities.append("authored_runtime");
     if (impl_->settings.allowFixture) capabilities.append("synthetic_runtime");

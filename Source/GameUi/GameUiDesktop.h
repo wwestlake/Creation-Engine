@@ -48,6 +48,7 @@ public:
     bool ray(int hand,Pointer,Ray,double wheel=0);
     std::vector<WorldPanel> worldPanels();
     var inspect() const;
+    var inspectSummary() const;
     bool inject(const var& command);
 
     void paint(juce::Graphics&) override;

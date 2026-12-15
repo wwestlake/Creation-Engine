@@ -172,7 +172,7 @@ def multiplayer(player,server,root):
             diagnostics=result(server_api,"runtime.inspect").get("diagnostics",{}).get("gameplay",{})
             return diagnostics if diagnostics.get("port")==port else None
         poll(ready,duration=60,process=active)
-        material_ok(result(server_api,"runtime.inspect").get("diagnostics",{}).get("materials",{}), "server")
+        material_ok(result(server_api,"runtime.inspect",{"include":["materials"]}).get("diagnostics",{}).get("materials",{}), "server")
         latency=(time.monotonic()-begun)*1000
         server_bytes=working_set(active)
         def join(name,simulated=False,suffix=""):

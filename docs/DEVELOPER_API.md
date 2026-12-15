@@ -3,6 +3,28 @@
 See [common runtime inspection](RUNTIME_PARITY.md#inspection-and-verification) for execution context diagnostics. Dedicated gameplay hosts also expose [read-only world session diagnostics and persistence](AUTHORITATIVE_GAMEPLAY.md#frust-and-inspection).
 ENG-004 adds a local development interface for the graphical editor and the dedicated server. A typed command dispatcher owns validation, permissions and job state. Runtime commands execute on the Engine owner thread and use the editor’s Play transport or the dedicated server’s simulation loop. Persistence inspection uses the native persistence contract on a separate serial worker. HTTP, the CLI and the MCP adapter use the same command identifiers and contracts. Commands execute directly without model invocation.
 
+## Token efficiency and targeted queries (LLM guide)
+
+The Developer API returns **minimal, non-redundant summaries by default** and emits compact JSON on both HTTP and CLI (`scripts/developer_api.py`). Comprehensive state dumps remain available on demand via `"detail": "full"` or targeted `"include"` / filter arguments.
+
+- **Discovery filtering:** Use `GET /v1/discovery?detail=summary` (or `developer_api.py discover --summary`) to list available commands and descriptions without full JSON schemas, or `?prefix=scene.` / `?command=game.client.inspect` to inspect only the schemas you need.
+- **Subsystem targeting (`detail` & `include`):**
+  - `game.client.inspect` defaults to a concise summary (`phase`, `tick`, `gameId`, `sceneId`, `camera`, `player`, compact `vr` and `ui` summaries, `counts`, `performance`). Pass `{"include": ["world", "gameplay", ...]}` to fetch specific subsystems, or `{"detail": "full"}` for comprehensive state (never duplicating UI inside `vr`).
+  - `ui.inspect` defaults to instance summaries (`id`, `mode`, `visible`, `anchor`, `componentCount`). Target one instance or widget with `{"instance": "hud", "component": "title"}` or filter with `kind`, `search`, `visibleOnly`, `limit`, `offset`, `include: ["components", "localization", "resources", "timing"]`, or `{"detail": "full"}`.
+  - `vr.inspect` defaults to tracking flags, origin/yaw, frame count, compact per-hand `actions`, and `uiSummary` (never duplicating the full UI tree, even in `detail: "full"`). Pass `include: ["tracking", "actions", "eyes", "timing", "controls", "interaction", "ui"]` to opt in.
+  - `runtime.inspect` defaults to core status and summary diagnostics. Pass `{"include": ["materials", "trace", "profile", "navigation", "livePatch", "performance", "gameUi", "vr"]}` or `{"detail": "full"}` for extended diagnostics.
+- **Targeted entity, component and property reads:**
+  - `scene.entity.get` accepts `"detail": "summary"` (attribute/component name lists and position only), `"components": ["Transform", "Collider"]`, `"attributes": ["name", "materialName"]`, or dot-path `"properties": ["Transform.posX", "attributes.name"]`.
+  - `scene.components` defaults to component and attribute name lists; pass `{"component": "Transform"}` or `{"attribute": "name"}` for one schema, or `{"detail": "full"}` for the full catalog.
+- **Filtering and pagination of large collections:**
+  - `scene.entities` paginates (`limit` default `50`, max `500`; `offset` default `0`; returns `total`, `count`, `hasMore`, `nextOffset`) and filters by `name`, `under`, `component`, `builtIn`, `rootOnly`, and `fields`.
+  - `scene.assets` paginates (`limit` default `50`, `offset` default `0`) with `kind` and `search`.
+  - `assets.report` defaults to totals, counts and a compact memory summary; pass `include: ["assets", "largest", "unused", "missing", "packs", "editorMemory", "editorTextureStreaming", "textureBuilder"]` with `limit`/`offset`, or `{"detail": "full"}`.
+  - `editor.ui.document` defaults to interface summaries; target `{"interface": "<id>", "component": "<id>"}` or pass `{"detail": "full"}`.
+  - `editor.localization` defaults to languages, key count and problems; filter by `language`, `prefix`, `limit`, `offset`, or pass `{"detail": "full"}`.
+- **Concise command acknowledgments:** Mutations (`scene.entity.set`, `scene.entity.create`/`instantiate`/`duplicate`, `scene.save`/`open`/`create`/`delete`, `scene.presentation.set`, `editor.ui.document.set`, `editor.localization.set`, `runtime.start`/`pause`/`step`/`resume`/`stop`) return concise confirmations by default. Pass `"detail": "full"` on scene/UI/localization mutations to echo the full object.
+- **CLI flags:** `scripts/developer_api.py` prints compact JSON by default; pass `--result-only` on `run` to omit the job envelope, or `--pretty` for indented output.
+
 ## Enable and connect
 
 The listener is disabled by default. Set the following environment variables in the Engine process’s launch environment. Generate each credential independently with a cryptographic random generator. For example, Python’s secrets.token_hex(32) returns a suitable value. Keep the two values in your local secret store or process environment.
@@ -39,12 +61,16 @@ The headless process begins stopped when launched with the Developer API enabled
 
 | Command | Permission | Arguments and result |
 | --- | --- | --- |
-| runtime.inspect | Read | Empty arguments. Reports session, execution mode, source, phase, tick and diagnostics. |
-| runtime.start | Control | source is authored or fixture, subject to discovery and launch configuration. |
-| runtime.pause | Control | Empty arguments. Running to paused. |
-| runtime.step | Control | ticks from 1 through 120. Advances the simulation while paused and returns advanced. |
-| runtime.resume | Control | Empty arguments. Paused to running. |
-| runtime.stop | Control | Empty arguments. Running or paused to stopped. |
+| runtime.inspect | Read | Optional `detail` (`summary` default, `full`), `include` (`[materials, livePatch, profile, trace, navigation, performance, gameplay, gameUi, vr]`). Reports session, execution mode, source, phase, tick and summary or requested diagnostics. |
+| runtime.start | Control | source is authored or fixture, subject to discovery and launch configuration. Returns concise summary state. |
+| runtime.pause | Control | Empty arguments. Running to paused. Returns concise summary state. |
+| runtime.step | Control | ticks from 1 through 120. Advances the simulation while paused and returns concise state with `advanced`. |
+| runtime.resume | Control | Empty arguments. Paused to running. Returns concise summary state. |
+| runtime.stop | Control | Empty arguments. Running or paused to stopped. Returns concise summary state. |
+| ui.inspect | Read | Optional `detail` (`summary` default, `full`), `instance`, `component`, `kind`, `search`, `visibleOnly`, `include` (`[components, localization, resources, timing]`), `limit` (1..500), `offset`. |
+| ui.input | Control | `action` (`click`, `key`, `ray`) and coordinates/key/ray vectors. Returns `{handled}`. |
+| vr.inspect | Read | Optional `detail` (`summary` default, `full`), `include` (`[tracking, actions, eyes, timing, controls, interaction, ui]`). Never duplicates full UI unless `"ui"` is explicitly included. |
+| vr.input | Control | `action` (`sample`, `recenter`) and optional simulated poses/buttons. Returns `{handled}`. |
 | runtime.patch | Control | Empty arguments. Live patching (docs/LIVE_PATCHING.md): swaps every changed Behavior Pod and plugin into the running game. The editor answers `{editor, clients}` (its Play world, then each game client); a server answers one report: `running`, `patched`, `unchanged`, `failed`, `added`, `removed`, `modules` (one line per module that did something) and `milliseconds`. `runtime.inspect` keeps the last one under `diagnostics.livePatch`. |
 | persistence.info | Read | Empty arguments. Provider, capabilities, mounted session, latest revision and history floor. |
 | persistence.snapshot.open | Read | Empty arguments. Opens a pinned snapshot and returns its token and revision. |
@@ -155,19 +181,19 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 
 | Command | Permission | Arguments and result |
 | --- | --- | --- |
-| scene.list | Read | The project's games and the open game's scenes; which is open. |
-| scene.open | Control | sceneId, optional gameId. Saves the open scene, then opens the chosen one. |
-| scene.create | Control | name, optional template (scene template id, default DefaultScene). Saves the open scene, creates and opens the new one. |
-| scene.save | Control | Saves the open scene and commits the project. |
-| scene.assets | Read | Optional kind (render, objectDefinition) and search. Placeable assets with ids and versions. |
-| scene.entities | Read | Optional name (substring) and under (an entity: its subtree). Entity summaries. |
-| scene.entity.get | Read | entity. The entity in full. |
-| scene.entity.create | Control | kind (empty, folder, spawner, playerStart, cameraMarker, triggerVolume, waypoint, audioEmitter, pointLight, spotLight, particleEmitter, decal, impactResponse, audioZone), optional name, parent, position, rotationDegrees, scale. |
-| scene.entity.instantiate | Control | asset (render asset id or object definition id), optional version and the placement fields. Places it through its object definition, as a viewport drop does. |
-| scene.entity.duplicate | Control | entity. Copies it and its descendants with fresh instance and spawn ids; joints and attachments inside the copy follow it. |
-| scene.entity.remove | Control | entity. Removes it and its descendants, as Delete does. |
-| scene.entity.set | Control | entity and any of attributes (null removes one), components (an object merges, null removes), parent (a reference, or null for the root), position, rotationDegrees, scale. Transform changes go on the editor's undo stack. A locked entity must be unlocked in the same call. A field the entity's components do not have (a misspelling, a field of another component) fails the whole call with `invalid_input` naming each one, and nothing is changed; `scene.components` lists the fields. Fields of free-form components (ObjectState, CharacterInstance) are not checked. |
-| scene.components | Read | The component and attribute catalog. |
+| scene.list | Read | Optional `gameId`. The project's games and scenes, and which scene is open. |
+| scene.open | Control | `sceneId`, optional `gameId`, `detail` (`summary` default, `full`). Saves the open scene, then opens the chosen one. Returns concise `{gameId, gameName, sceneId, sceneName}` by default. |
+| scene.create | Control | `name`, optional `template` (default `DefaultScene`), `detail` (`summary` default, `full`). Saves the open scene, creates and opens the new one. |
+| scene.save | Control | Optional `detail` (`summary` default, `full`). Saves the open scene and commits the project. Returns concise `{saved, gameId, sceneId, sceneName, projectRevision}` by default. |
+| scene.assets | Read | Optional `kind` (`render`, `objectDefinition`), `search`, `limit` (1..500, default 50), `offset` (default 0). Paginated placeable assets with totals and `hasMore`. |
+| scene.entities | Read | Optional `name` (substring), `under` (subtree root), `component`, `builtIn`, `rootOnly`, `fields`, `limit` (1..500, default 50), `offset` (default 0). Paginated entity summaries with `total`, `count`, `hasMore`, `nextOffset`. |
+| scene.entity.get | Read | `entity`, plus optional `detail` (`full` default, `summary`), `components` (`["Transform", ...]`), `attributes` (`["name", ...]`), `properties` (`["Transform.posX", "attributes.name", ...]`). |
+| scene.entity.create | Control | `kind`, optional `name`, `parent`, `position`, `rotationDegrees`, `scale`, `detail` (`summary` default, `full`). Returns concise entity summary by default. |
+| scene.entity.instantiate | Control | `asset`, optional `version`, placement fields, `detail` (`summary` default, `full`). Returns concise entity summary by default. |
+| scene.entity.duplicate | Control | `entity`, optional `detail` (`summary` default, `full`). Copies it and its descendants with fresh instance/spawn ids. Returns concise entity summary by default. |
+| scene.entity.remove | Control | `entity`. Removes it and its descendants, returning `{removed}`. |
+| scene.entity.set | Control | `entity` and any of `attributes`, `components`, `parent`, `position`, `rotationDegrees`, `scale`, plus optional `detail` (`summary` default, `full`). Returns concise `{entity, name, updated, changed}` by default. |
+| scene.components | Read | Optional `detail` (`summary` default, `full`), `component`, `attribute`. Returns concise name lists by default, a single component/attribute schema when targeted, or the full catalog. |
 | scene.materials | Read | Installed materials and the project's material library diagnostics. |
 | scene.material.save | Control | name, and graph (the shared .frgraph text) or nodes `[{id, type, values: {pin: number, bool, string or [r, g, b]}}]` with links `[{from: "node.outputPin", to: "node.inputPin"}]`. Saves the named material asset in the open game (`materials/<name>.material`) and installs it, as Compile and Save in the Material Graph panel does: the graph must compile and every `asset:<id>` texture must resolve, else nothing is written. Returns the asset id, version, dependencies (the textures) and any problems. An entity uses it through its `materialName` attribute, which the scene saves. Example: `{"name": "Test", "nodes": [{"id": "t", "type": "material.texture.sample2d", "values": {"texture": "asset:<id>"}}, {"id": "out", "type": "material.surface.output"}], "links": [{"from": "t.color", "to": "out.baseColor"}]}`. |
 | scene.material.assign | Control | meshAsset, material. Points the mesh asset's material slot at the material, as the Material Graph panel does. Returns persisted false: the editor keeps this assignment for the session only. |
@@ -188,15 +214,15 @@ An entity is named by its instance id, or `#<id>` for one without. Its JSON form
 | editor.snap.set | Read | Optional grid, gridMeters, surface, angle, angleDegrees. The Transform panel's snap settings. |
 | editor.pointer | Control | x, y (viewport pixels) or world {x,y,z}; down true/false. Moves the mouse pointer over the viewport as the user would, so picking, gizmo drags and surface snap run on the real path. |
 | editor.profile | Read | Optional traceLimit (1-512, default 40), function, entity, open. Frame times, the cost of each pass of a drawn frame and of each stretch of a simulation tick with every script module's own cost, and the graph trace. open true also opens View > Profiler. See docs/PROFILER.md. |
-| editor.ui.document | Read | The open game's interface package (ui/interfaces.json), as the Interface Designer saves it. docs/GAME_UI.md. |
-| editor.ui.document.set | Control | document (the package object). Validates and saves it, as the Interface Designer's Save does. |
-| editor.localization | Read | The open game's string table (localization/strings.json) and its problems. docs/LOCALIZATION.md. |
-| editor.localization.set | Control | table (the string table object). Validates and saves it; returns it as read back, with its problems. |
+| editor.ui.document | Read | Optional `detail` (`summary` default, `full`), `interface`, `component`. Concise interface summaries by default, targeted interface/component read, or the full `ui/interfaces.json` document. docs/GAME_UI.md. |
+| editor.ui.document.set | Control | `document`, optional `detail` (`summary` default, `full`). Validates and saves it; returns concise `{saved, interfaces}` by default. |
+| editor.localization | Read | Optional `detail` (`summary` default, `full`), `language`, `prefix`, `limit`, `offset`. Summary (`languages`, `keyCount`, `problems`) by default; filtered/paginated entries or full string table on demand. docs/LOCALIZATION.md. |
+| editor.localization.set | Control | `table`, optional `detail` (`summary` default, `full`). Validates and saves it; returns concise `{saved, defaultLanguage, languages, keyCount, problems}` by default. |
 | scene.particles | Control | entity, action (play, stop, burst, restart, spawn, rate), optional count, position, value. Controls a particle emitter in the editor's live preview; see docs/PARTICLES.md. Play, stop and rate change the component (saved like an edit); burst, restart and spawn do not. |
 | scene.capture | Control | Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path. |
 | scene.textures | Read | The editor viewport's runtime textures (`runtime:<name>`): size, revision, source, state, count and timing. See docs/RUNTIME_TEXTURES.md. |
 | scene.texture.set | Control | name, plus graph (Image Graph asset), optional output and params; or width, height, pixels (linear RGBA, up to 256 x 256) and optional data. Makes a runtime texture; allowed while the runtime plays. |
-| assets.report | Read | Optional kind, search, limit. The project's size, memory and dependency report: every asset's stored bytes, versions, what it depends on and what uses it, compressed-texture state, unused assets, references that name nothing, totals by kind, the pack assets the open scene places, and what the editor view holds in video memory. See docs/ASSET_PIPELINE.md. |
+| assets.report | Read | Optional `kind`, `search`, `detail` (`summary` default, `full`), `include` (`[assets, largest, unused, missing, packs, editorMemory, editorTextureStreaming, textureBuilder]`), `limit` (default 25 when assets included), `offset`. Returns totals, counts and compact memory summary by default. See docs/ASSET_PIPELINE.md. |
 | content.layers | Read | None. The open game's content layers (`engine/games/<game>/layers/<id>/`): every layer with version, kind, files, digest and problems; the saved load order (lowest priority first); conflicts (`path`, `winner`, `overridden`); base paths replaced and paths added; problems (any refuses the stack); the content identity the connect check uses; and a one-line summary. See docs/CONTENT_LAYERS.md. |
 | content.layers.set | Control | enabled (layer ids, lowest priority first). Composes the order and saves it as the game's load order, or refuses it with its problems (unknown layer, requirement not loaded first, invalid layer). The next play or client start uses it. Returns the report. |
 | content.layer.write | Control | layer, path (`layer.json` or `files/<logical path>`), text or base64. Writes one file of a layer in the open game. Returns the report. |
@@ -212,7 +238,7 @@ operator's mouse or keyboard, so a change can be checked in the running game whi
 | --- | --- | --- | --- |
 | `game.client.open` | control | `vr` (boolean) | Opens a client for the editor's open game and scene, as the Game menu does. The game's catalog is read again from the project first. |
 | `game.client.close` | control | | Closes every game client. |
-| `game.client.inspect` | read | | The newest client's diagnostics plus `phase`, `camera` (`position`, `forward`, `mode`) and `player` (`handle`, `position`, `yaw`). `textureStreaming` and `assetMemory` give the client's streamed textures and video memory by asset (docs/ASSET_PIPELINE.md). `gameplay.integrity` is the implausible-behaviour record (docs/AUTHORITATIVE_GAMEPLAY.md). |
+| `game.client.inspect` | read | Optional `detail` (`summary` default, `full`), `include` (`[camera, player, appearance, performance, draw, vr, ui, gameUi, world, gameplay, presentation, materials, profile, renderProfile, trace, navigation, livePatch, volumes, animation, runtimeTextures, textureStreaming, assetMemory, contentLayers, gamepad]`) | Concise summary by default (`phase`, `tick`, `gameId`, `sceneId`, `camera`, `player`, `vr` summary, `ui` summary, `counts`, compact `performance`). Pass `include` for targeted subsystems or `detail: "full"` for comprehensive state (without duplicating UI inside `vr`). |
 | `game.client.input` | control | `actions` (`{name: perMille}`), `lookX`, `lookY` | Holds the named input actions until the next call that sends `actions` (`{}` releases all); adds mouse-look counts. Works without the window having the keyboard. |
 | `game.client.capture` | control | | Writes the next drawn frame of the newest client to `logs/captures/*.png` beside the executable and returns its `path` (the file appears when the frame is drawn). |
 | `game.client.audio.capture` | control | `seconds` (0.1..30) | Records the next `seconds` of the newest client's sound mix to `logs/captures/client-N-audio-*.wav` and returns its `path` (the file appears when complete). Needs an open sound device. See [AUDIO.md](AUDIO.md). |
@@ -224,9 +250,12 @@ With `DJEHUTI_DEV_VR_FIXTURE=1`, **Run in VR** uses the simulated headset for th
 Both tools use Python 3.9 or later and the standard library. Set DJEHUTI_DEV_URL and inject one credential as DJEHUTI_DEV_TOKEN in the tool process. The client connects directly to literal IPv4 loopback.
 
 ~~~powershell
-python -B scripts/developer_api.py discover
-python -B scripts/developer_api.py openapi
-python -B scripts/developer_api.py run runtime.inspect
+python -B scripts/developer_api.py discover --summary
+python -B scripts/developer_api.py discover --command game.client.inspect
+python -B scripts/developer_api.py run runtime.inspect --result-only
+python -B scripts/developer_api.py run game.client.inspect '{"include":["gameplay","world"]}' --result-only
+python -B scripts/developer_api.py run scene.entities '{"name":"Portal","limit":20}' --result-only
+python -B scripts/developer_api.py --pretty run scene.entity.get '{"entity":"SF_Arrival","components":["Transform"]}'
 python -B scripts/developer_api.py job 748ab91755a848e5a0fd41759c78527ba
 ~~~
 

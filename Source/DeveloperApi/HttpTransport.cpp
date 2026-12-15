@@ -76,7 +76,10 @@ struct HttpTransport::Impl {
             return Result::Unhandled;
         });
         server.Get("/v1/discovery", [this](const httplib::Request& req, httplib::Response& res) {
-            Write(res, {200, this->api.Discovery(*Authenticate(req))});
+            const auto detail = req.has_param("detail") ? req.get_param_value("detail") : std::string{};
+            const auto prefix = req.has_param("prefix") ? req.get_param_value("prefix") : std::string{};
+            const auto command = req.has_param("command") ? req.get_param_value("command") : std::string{};
+            Write(res, {200, this->api.Discovery(*Authenticate(req), detail, prefix, command)});
         });
         server.Get("/v1/openapi", [this](const httplib::Request&, httplib::Response& res) {
             Write(res, {200, this->api.OpenApi()});

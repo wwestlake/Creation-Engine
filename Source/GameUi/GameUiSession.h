@@ -47,6 +47,7 @@ public:
     void clear();
     void update();
     var inspect() const;
+    var inspectSummary() const;
     bool inject(const var& command);
     void setVrBridge(std::function<var(const String&,const var&)> bridge) { vrBridge_=std::move(bridge); }
     using ApplicationBridge=std::function<var(const String&,const var&)>;

@@ -6,9 +6,13 @@
 #include "GameUi/GameUiSession.h"
 #include "MainComponent.h"
 #include "Material/MaterialAssets.h"
+#include "Scene/EngineSceneSerializer.h"
 #include "Scene/ParticleControl.h"
 
 #include "Scene/SceneAuthoring.h"
+
+#include <algorithm>
+#include <set>
 
 namespace
 {
@@ -169,9 +173,21 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         }
         return WithTransform(arguments, patch);
     };
-    const auto sceneState = [this] {
+    const auto summarize = [this](entt::entity entity) {
+        std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+        return authoring::Summary(world_.Registry(), entity);
+    };
+    const auto isFullDetail = [&arguments]() {
+        return Get(arguments, "detail").toString() == "full";
+    };
+    const auto sceneAck = [this] {
+        return Object({{"gameId", activeGame_.id}, {"gameName", activeGame_.name},
+                       {"sceneId", activeScene_.id}, {"sceneName", activeScene_.name}});
+    };
+    const auto sceneState = [this](const juce::String& gameFilter = {}) {
         juce::Array<juce::var> games;
         for (const auto& game : games_) {
+            if (gameFilter.isNotEmpty() && game.id != gameFilter) continue;
             juce::Array<juce::var> scenes;
             for (const auto& scene : game.scenes) scenes.add(Object({{"id", scene.id}, {"name", scene.name}}));
             games.add(Object({{"id", game.id}, {"name", game.name}, {"entrySceneId", game.entrySceneId}, {"scenes", scenes}}));
@@ -183,7 +199,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
 
     switch (action) {
     case SceneAction::list:
-        return sceneState();
+        return sceneState(Get(arguments, "gameId").toString());
 
     case SceneAction::open: {
         const auto gameId = Has(arguments, "gameId") ? Get(arguments, "gameId").toString() : activeGame_.id;
@@ -201,7 +217,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         }
         juce::String error;
         if (!LoadGameAndScene(chosenGame, chosenScene, error)) Fail("failed", "The scene could not be opened: " + error, 500);
-        return sceneState();
+        return isFullDetail() ? sceneState() : sceneAck();
     }
 
     case SceneAction::create: {
@@ -211,14 +227,14 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             Fail("conflict", "The open scene could not be saved before creating another: " + error, 409);
         const auto templateId = Has(arguments, "template") ? Get(arguments, "template").toString() : juce::String("DefaultScene");
         if (!CreateAndOpenScene(Get(arguments, "name").toString(), templateId, scene, error)) Fail("failed", error, 500);
-        return sceneState();
+        return isFullDetail() ? sceneState() : sceneAck();
     }
 
     case SceneAction::remove: {
         const auto gameId = Has(arguments, "gameId") ? Get(arguments, "gameId").toString() : activeGame_.id;
         juce::String error;
         if (!DeleteScene(gameId, Get(arguments, "sceneId").toString(), error)) Fail("failed", error, 409);
-        auto state = sceneState();
+        auto state = isFullDetail() ? sceneState() : sceneAck();
         Put(state, "deleted", Get(arguments, "sceneId").toString());
         return state;
     }
@@ -227,7 +243,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         juce::String error;
         if (!SaveActiveScene(error)) Fail("failed", error, 500);
         headerBar_.setStatusText("Saved " + activeGame_.name + " / " + activeScene_.name);
-        auto state = sceneState();
+        auto state = isFullDetail() ? sceneState() : sceneAck();
         Put(state, "saved", true);
         Put(state, "projectRevision", projectSession_.getManifest().revision);
         return state;
@@ -236,27 +252,44 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
     case SceneAction::assets: {
         const auto kind = Get(arguments, "kind").toString();
         const auto search = Get(arguments, "search").toString();
-        juce::Array<juce::var> render, definitions;
+        const int limit = Has(arguments, "limit") ? std::clamp(static_cast<int>(Get(arguments, "limit")), 1, 500) : 50;
+        const int offset = Has(arguments, "offset") ? std::max(0, static_cast<int>(Get(arguments, "offset"))) : 0;
+        juce::Array<juce::var> allRender, allDefinitions;
         if (kind.isEmpty() || kind == "render")
             for (const auto& asset : projectSession_.getManifest().assetCatalog.assets) {
                 if (asset.kind != creation::assets::AssetKind::render) continue;
                 if (search.isNotEmpty() && !asset.displayName.containsIgnoreCase(search) && !asset.logicalPath.containsIgnoreCase(search)) continue;
-                if (render.size() >= 500) break;
-                render.add(Object({{"asset", asset.id}, {"version", asset.versionId}, {"name", asset.displayName}, {"path", asset.logicalPath}}));
+                allRender.add(Object({{"asset", asset.id}, {"version", asset.versionId}, {"name", asset.displayName}, {"path", asset.logicalPath}}));
             }
         if (kind.isEmpty() || kind == "objectDefinition")
             for (const auto& id : objectDefinitions_.ids()) {
                 if (search.isNotEmpty() && !id.containsIgnoreCase(search)) continue;
-                if (definitions.size() >= 500) break;
                 const auto* definition = objectDefinitions_.find(id);
-                definitions.add(Object({{"asset", id}, {"name", definition != nullptr ? definition->displayName : id}}));
+                allDefinitions.add(Object({{"asset", id}, {"name", definition != nullptr ? definition->displayName : id}}));
             }
-        return Object({{"render", render}, {"objectDefinitions", definitions}});
+        juce::Array<juce::var> render, definitions;
+        for (int i = offset; i < allRender.size() && render.size() < limit; ++i) render.add(allRender[i]);
+        for (int i = offset; i < allDefinitions.size() && definitions.size() < limit; ++i) definitions.add(allDefinitions[i]);
+        const bool hasMore = (offset + render.size() < allRender.size()) || (offset + definitions.size() < allDefinitions.size());
+        auto out = Object({{"totalRender", allRender.size()}, {"totalObjectDefinitions", allDefinitions.size()},
+                           {"offset", offset}, {"limit", limit}, {"hasMore", hasMore},
+                           {"render", render}, {"objectDefinitions", definitions}});
+        if (hasMore) Put(out, "nextOffset", offset + limit);
+        return out;
     }
 
     case SceneAction::entities: {
         const auto name = Get(arguments, "name").toString();
-        juce::Array<juce::var> rows;
+        const auto componentFilter = Get(arguments, "component").toString();
+        const auto builtInFilter = Get(arguments, "builtIn").toString();
+        const bool rootOnly = Has(arguments, "rootOnly") && static_cast<bool>(Get(arguments, "rootOnly"));
+        const int limit = Has(arguments, "limit") ? std::clamp(static_cast<int>(Get(arguments, "limit")), 1, 500) : 50;
+        const int offset = Has(arguments, "offset") ? std::max(0, static_cast<int>(Get(arguments, "offset"))) : 0;
+        std::set<juce::String> fields;
+        if (const auto* list = Get(arguments, "fields").getArray())
+            for (const auto& f : *list) fields.insert(f.toString());
+
+        juce::Array<juce::var> matched;
         {
             std::lock_guard<std::mutex> lock(world_.RegistryMutex());
             auto& registry = world_.Registry();
@@ -270,18 +303,112 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             }
             for (const auto entity : candidates) {
                 if (!authoring::Authorable(registry, entity)) continue;
+                if (rootOnly) {
+                    const auto* p = registry.try_get<ce::scene::Parent>(entity);
+                    if (p != nullptr && p->value != entt::null && authoring::Authorable(registry, p->value)) continue;
+                }
                 if (name.isNotEmpty()) {
                     const auto* label = registry.try_get<ce::scene::Name>(entity);
                     if (label == nullptr || !label->value.containsIgnoreCase(name)) continue;
                 }
-                rows.add(authoring::Summary(registry, entity));
+                if (componentFilter.isNotEmpty()) {
+                    const auto serialized = ce::scene::EngineSceneSerializer::writeEntity(registry, entity);
+                    if (!serialized.getChildWithName(juce::Identifier(componentFilter)).isValid()) continue;
+                }
+                auto row = authoring::Summary(registry, entity);
+                if (builtInFilter.isNotEmpty() && !Get(row, "builtIn").toString().equalsIgnoreCase(builtInFilter)) continue;
+                if (!fields.empty()) {
+                    auto filtered = Object();
+                    if (const auto* obj = row.getDynamicObject())
+                        for (const auto& prop : obj->getProperties())
+                            if (fields.contains(prop.name.toString()))
+                                filtered.getDynamicObject()->setProperty(prop.name, prop.value);
+                    row = std::move(filtered);
+                }
+                matched.add(std::move(row));
             }
         }
-        return Object({{"count", rows.size()}, {"entities", rows}});
+        const int total = matched.size();
+        juce::Array<juce::var> page;
+        for (int i = offset; i < total && page.size() < limit; ++i) page.add(matched[i]);
+        const bool hasMore = offset + page.size() < total;
+        auto out = Object({{"total", total}, {"count", page.size()}, {"offset", offset}, {"limit", limit},
+                           {"hasMore", hasMore}, {"entities", page}});
+        if (hasMore) Put(out, "nextOffset", offset + page.size());
+        return out;
     }
 
-    case SceneAction::entityGet:
-        return describe(findEntity(Get(arguments, "entity")));
+    case SceneAction::entityGet: {
+        const auto entity = findEntity(Get(arguments, "entity"));
+        const auto full = describe(entity);
+        const bool wantSummary = Get(arguments, "detail").toString() == "summary";
+        const auto* compList = Get(arguments, "components").getArray();
+        const auto* attrList = Get(arguments, "attributes").getArray();
+        const auto* propList = Get(arguments, "properties").getArray();
+        const bool targeted = (compList != nullptr) || (attrList != nullptr) || (propList != nullptr);
+        if (!wantSummary && !targeted) return full;
+
+        auto out = Object({{"entity", Get(full, "entity")}});
+        if (Has(full, "parent") && !Get(full, "parent").isVoid()) Put(out, "parent", Get(full, "parent"));
+        if (wantSummary && !targeted) {
+            if (const auto* attrs = Get(full, "attributes").getDynamicObject()) {
+                if (attrs->hasProperty("name")) Put(out, "name", attrs->getProperty("name"));
+                juce::Array<juce::var> attrNames;
+                for (const auto& p : attrs->getProperties()) attrNames.add(p.name.toString());
+                Put(out, "attributeNames", attrNames);
+            }
+            if (const auto* comps = Get(full, "components").getDynamicObject()) {
+                juce::Array<juce::var> compNames;
+                for (const auto& p : comps->getProperties()) compNames.add(p.name.toString());
+                Put(out, "componentNames", compNames);
+                if (const auto tr = comps->getProperty("Transform"); tr.isObject())
+                    Put(out, "position", juce::Array<juce::var>{ Get(tr, "posX"), Get(tr, "posY"), Get(tr, "posZ") });
+            }
+            return out;
+        }
+        if (attrList != nullptr) {
+            auto attrsOut = Object();
+            const auto* src = Get(full, "attributes").getDynamicObject();
+            for (const auto& nameVar : *attrList) {
+                const auto k = juce::Identifier(nameVar.toString());
+                if (src != nullptr && src->hasProperty(k)) attrsOut.getDynamicObject()->setProperty(k, src->getProperty(k));
+            }
+            Put(out, "attributes", attrsOut);
+        }
+        if (compList != nullptr) {
+            auto compsOut = Object();
+            const auto* src = Get(full, "components").getDynamicObject();
+            for (const auto& nameVar : *compList) {
+                const auto k = juce::Identifier(nameVar.toString());
+                if (src != nullptr && src->hasProperty(k)) compsOut.getDynamicObject()->setProperty(k, src->getProperty(k));
+            }
+            Put(out, "components", compsOut);
+        }
+        if (propList != nullptr) {
+            auto propsOut = Object();
+            const auto* srcAttrs = Get(full, "attributes").getDynamicObject();
+            const auto* srcComps = Get(full, "components").getDynamicObject();
+            for (const auto& pathVar : *propList) {
+                const auto path = pathVar.toString();
+                const auto dot = path.indexOfChar('.');
+                if (dot > 0) {
+                    const auto head = path.substring(0, dot);
+                    const auto tail = path.substring(dot + 1);
+                    if (head == "attributes" && srcAttrs != nullptr && srcAttrs->hasProperty(juce::Identifier(tail))) {
+                        Put(propsOut, path.toRawUTF8(), srcAttrs->getProperty(juce::Identifier(tail)));
+                    } else if (srcComps != nullptr && srcComps->hasProperty(juce::Identifier(head))) {
+                        const auto comp = srcComps->getProperty(juce::Identifier(head));
+                        if (const auto* co = comp.getDynamicObject(); co != nullptr && co->hasProperty(juce::Identifier(tail)))
+                            Put(propsOut, path.toRawUTF8(), co->getProperty(juce::Identifier(tail)));
+                    }
+                } else if (srcAttrs != nullptr && srcAttrs->hasProperty(juce::Identifier(path))) {
+                    Put(propsOut, path.toRawUTF8(), srcAttrs->getProperty(juce::Identifier(path)));
+                }
+            }
+            Put(out, "properties", propsOut);
+        }
+        return out;
+    }
 
     case SceneAction::entityCreate: {
         const auto kind = Get(arguments, "kind").toString();
@@ -308,7 +435,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             if (auto* object = patch.getDynamicObject(); object != nullptr && object->getProperties().size() > 0) apply(entity, patch);
         }
         changed();
-        return describe(entity);
+        return isFullDetail() ? describe(entity) : summarize(entity);
     }
 
     case SceneAction::entityInstantiate: {
@@ -334,7 +461,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         auto patch = placementPatch();
         if (auto* object = patch.getDynamicObject(); object != nullptr && object->getProperties().size() > 0) apply(root, patch);
         changed();
-        auto result = describe(root);
+        auto result = isFullDetail() ? describe(root) : summarize(root);
         if (message.isNotEmpty()) Put(result, "note", message);
         return result;
     }
@@ -345,7 +472,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         const auto copy = authoring::Duplicate(world_, original, error);
         if (copy == entt::null) Fail("failed", error, 500);
         changed();
-        return describe(copy);
+        return isFullDetail() ? describe(copy) : summarize(copy);
     }
 
     case SceneAction::entityRemove: {
@@ -365,19 +492,61 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
     case SceneAction::entitySet: {
         const auto entity = findEntity(Get(arguments, "entity"));
         auto patch = Object();
-        if (Has(arguments, "attributes")) Put(patch, "attributes", Get(arguments, "attributes"));
-        if (Has(arguments, "components")) Put(patch, "components", Get(arguments, "components"));
+        juce::Array<juce::var> changedFields;
+        if (Has(arguments, "attributes")) {
+            Put(patch, "attributes", Get(arguments, "attributes"));
+            if (const auto* obj = Get(arguments, "attributes").getDynamicObject())
+                for (const auto& p : obj->getProperties()) changedFields.add("attributes." + p.name.toString());
+        }
+        if (Has(arguments, "components")) {
+            Put(patch, "components", Get(arguments, "components"));
+            if (const auto* obj = Get(arguments, "components").getDynamicObject())
+                for (const auto& p : obj->getProperties()) changedFields.add("components." + p.name.toString());
+        }
         if (Has(arguments, "parent")) {
             const auto parent = Get(arguments, "parent");
             Put(patch, "parent", parent.isVoid() || parent.toString().isEmpty() ? juce::var() : juce::var(parent.toString()));
+            changedFields.add("parent");
         }
+        for (const auto* tf : { "position", "rotationDegrees", "scale" })
+            if (Has(arguments, tf)) changedFields.add(tf);
         apply(entity, WithTransform(arguments, patch));
         changed();
-        return describe(entity);
+        if (isFullDetail()) return describe(entity);
+        auto ack = Object({{"updated", true}, {"changed", changedFields}});
+        {
+            std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+            Put(ack, "entity", authoring::Reference(world_.Registry(), entity));
+            if (const auto* label = world_.Registry().try_get<ce::scene::Name>(entity))
+                Put(ack, "name", label->value);
+        }
+        return ack;
     }
 
-    case SceneAction::components:
-        return authoring::Catalog();
+    case SceneAction::components: {
+        const auto catalog = authoring::Catalog();
+        const auto compName = Get(arguments, "component").toString();
+        const auto attrName = Get(arguments, "attribute").toString();
+        if (compName.isNotEmpty()) {
+            const auto* comps = Get(catalog, "components").getDynamicObject();
+            if (comps == nullptr || !comps->hasProperty(juce::Identifier(compName)))
+                Fail("not_found", "Unknown component \"" + compName + "\".", 404);
+            return Object({{"component", compName}, {"schema", comps->getProperty(juce::Identifier(compName))}});
+        }
+        if (attrName.isNotEmpty()) {
+            const auto* attrs = Get(catalog, "attributes").getDynamicObject();
+            if (attrs == nullptr || !attrs->hasProperty(juce::Identifier(attrName)))
+                Fail("not_found", "Unknown attribute \"" + attrName + "\".", 404);
+            return Object({{"attribute", attrName}, {"schema", attrs->getProperty(juce::Identifier(attrName))}});
+        }
+        if (isFullDetail()) return catalog;
+        juce::Array<juce::var> attrNames, compNames;
+        if (const auto* attrs = Get(catalog, "attributes").getDynamicObject())
+            for (const auto& p : attrs->getProperties()) attrNames.add(p.name.toString());
+        if (const auto* comps = Get(catalog, "components").getDynamicObject())
+            for (const auto& p : comps->getProperties()) compNames.add(p.name.toString());
+        return Object({{"attributes", attrNames}, {"components", compNames}});
+    }
 
     case SceneAction::materials: {
         juce::Array<juce::var> installed;
@@ -597,7 +766,8 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         }
         lightPanel_.RefreshFromViewport();
         viewport_.MarkFrameSnapshotDirty();
-        return ExecuteSceneCommand(SceneAction::presentationGet, Object());
+        return isFullDetail() ? ExecuteSceneCommand(SceneAction::presentationGet, Object())
+                              : Object({{"updated", true}, {"persisted", false}});
     }
 
     case SceneAction::select: {
@@ -626,10 +796,19 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         return Object({{"textures", viewport_.DescribeRuntimeTextures()}});
 
     case SceneAction::assetReport: {
+        const bool full = isFullDetail();
+        std::set<std::string> include;
+        if (const auto* list = Get(arguments, "include").getArray())
+            for (const auto& item : *list) include.insert(item.toString().toStdString());
+        const auto wants = [&](const char* name) { return full || include.contains(name); };
+        const bool wantAssets = wants("assets") || Has(arguments, "kind") || Has(arguments, "search") || Has(arguments, "limit") || Has(arguments, "offset");
+        const int limit = Has(arguments, "limit") ? std::clamp(static_cast<int>(Get(arguments, "limit")), 1, 5000) : (full ? 500 : 25);
+        const int offset = Has(arguments, "offset") ? std::max(0, static_cast<int>(Get(arguments, "offset"))) : 0;
+
         ce::assets::AssetReportOptions options;
         options.kind = Get(arguments, "kind").toString();
         options.search = Get(arguments, "search").toString();
-        if (Has(arguments, "limit")) options.limit = static_cast<int>(Get(arguments, "limit"));
+        options.limit = wantAssets ? std::min(5000, offset + limit) : 0;
         {
             // Pack assets the open scene places: the catalog of the project does not list them.
             std::map<juce::String, ce::assets::PackUse> uses;
@@ -644,11 +823,57 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             }
             for (auto& [key, use] : uses) options.packUses.push_back(use);
         }
-        auto report = ce::assets::BuildAssetReport(projectSession_, options);
-        Put(report, "editorMemory", viewport_.DescribeAssetMemory());
-        Put(report, "editorTextureStreaming", viewport_.DescribeTextureStreaming());
-        if (textureBuilder_) Put(report, "textureBuilder", textureBuilder_->Describe());
-        return report;
+        auto fullReport = ce::assets::BuildAssetReport(projectSession_, options);
+        if (full) {
+            Put(fullReport, "editorMemory", viewport_.DescribeAssetMemory());
+            Put(fullReport, "editorTextureStreaming", viewport_.DescribeTextureStreaming());
+            if (textureBuilder_) Put(fullReport, "textureBuilder", textureBuilder_->Describe());
+            return fullReport;
+        }
+        auto out = Object({{"project", Get(fullReport, "project")},
+                           {"revision", Get(fullReport, "revision")},
+                           {"totals", Get(fullReport, "totals")}});
+        const auto arraySize = [&](const char* key) {
+            const auto* a = Get(fullReport, key).getArray();
+            return a != nullptr ? a->size() : 0;
+        };
+        Put(out, "counts", Object({{"unused", arraySize("unused")}, {"missing", arraySize("missing")}, {"packs", arraySize("packs")}}));
+        if (wants("largest")) Put(out, "largest", Get(fullReport, "largest"));
+        if (wants("unused")) Put(out, "unused", Get(fullReport, "unused"));
+        if (wants("missing")) Put(out, "missing", Get(fullReport, "missing"));
+        if (wants("packs")) Put(out, "packs", Get(fullReport, "packs"));
+        if (wantAssets) {
+            juce::Array<juce::var> page;
+            if (const auto* rows = Get(fullReport, "assets").getArray()) {
+                for (int i = offset; i < rows->size() && page.size() < limit; ++i) page.add((*rows)[i]);
+            }
+            const int matching = static_cast<int>(Get(Get(fullReport, "totals"), "matching"));
+            Put(out, "offset", offset);
+            Put(out, "limit", limit);
+            Put(out, "count", page.size());
+            Put(out, "hasMore", offset + page.size() < matching);
+            if (offset + page.size() < matching) Put(out, "nextOffset", offset + page.size());
+            Put(out, "assets", page);
+        }
+        const auto mem = viewport_.DescribeAssetMemory();
+        if (wants("editorMemory")) {
+            Put(out, "editorMemory", mem);
+        } else {
+            auto memSummary = Object();
+            if (const auto* mo = mem.getDynamicObject()) {
+                for (const auto* k : { "totalBytes", "meshBytes", "textureBytes", "totalMB", "assets", "meshes", "textures" }) {
+                    if (mo->hasProperty(k)) {
+                        const auto v = mo->getProperty(k);
+                        if (v.isArray()) Put(memSummary, k, v.getArray()->size());
+                        else Put(memSummary, k, v);
+                    }
+                }
+            }
+            Put(out, "editorMemorySummary", memSummary);
+        }
+        if (wants("editorTextureStreaming")) Put(out, "editorTextureStreaming", viewport_.DescribeTextureStreaming());
+        if (wants("textureBuilder") && textureBuilder_) Put(out, "textureBuilder", textureBuilder_->Describe());
+        return out;
     }
 
     case SceneAction::texturesCompress: {
@@ -832,9 +1057,46 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         if (action == SceneAction::uiDocumentSet) {
             if (!ce::gameui::decode(juce::JSON::toString(Get(arguments, "document")), document, error) || !ui.save(document, error))
                 Fail("invalid_arguments", error, 400);
+            if (!isFullDetail())
+                return Object({{"saved", true}, {"interfaces", static_cast<int>(document.interfaces.size())}});
         }
         if (!ui.load(document, error)) Fail("operation_failed", error, 500);
-        return juce::JSON::parse(ce::gameui::encode(document));
+        const auto encoded = juce::JSON::parse(ce::gameui::encode(document));
+        if (isFullDetail()) return encoded;
+        const auto ifaceFilter = Get(arguments, "interface").toString();
+        const auto compFilter = Get(arguments, "component").toString();
+        if (ifaceFilter.isNotEmpty()) {
+            if (const auto* list = Get(encoded, "interfaces").getArray()) {
+                for (const auto& item : *list) {
+                    if (Get(item, "id").toString() != ifaceFilter) continue;
+                    if (compFilter.isEmpty()) return item;
+                    if (const auto* nodes = Get(item, "components").getArray()) {
+                        for (const auto& node : *nodes)
+                            if (Get(node, "id").toString() == compFilter)
+                                return Object({{"interface", ifaceFilter}, {"component", node}});
+                    }
+                    Fail("not_found", "No component \"" + compFilter + "\" in interface \"" + ifaceFilter + "\".", 404);
+                }
+            }
+            Fail("not_found", "No interface \"" + ifaceFilter + "\" in ui/interfaces.json.", 404);
+        }
+        juce::Array<juce::var> summaries;
+        for (const auto& item : document.interfaces) {
+            auto row = Object({{"id", item.id}, {"mode", item.mode}, {"automatic", item.automatic},
+                               {"layer", item.layer}, {"componentCount", static_cast<int>(item.nodes.size())}});
+            if (item.anchor.isNotEmpty()) Put(row, "anchor", item.anchor);
+            if (item.vrAttachment.isNotEmpty()) Put(row, "vrAttachment", item.vrAttachment);
+            summaries.add(row);
+        }
+        const auto countObj = [](const juce::var& v) {
+            const auto* o = v.getDynamicObject();
+            return o != nullptr ? o->getProperties().size() : 0;
+        };
+        return Object({{"interfaceCount", summaries.size()},
+                       {"styleCount", countObj(Get(encoded, "styles"))},
+                       {"classCount", countObj(Get(encoded, "classes"))},
+                       {"compositeCount", countObj(Get(encoded, "composites"))},
+                       {"interfaces", summaries}});
     }
     case SceneAction::localization: case SceneAction::localizationSet: {
         if (activeGame_.id.isEmpty()) Fail("unavailable", "No game is open.", 409);
@@ -848,7 +1110,51 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         if (!ui.loadStrings(table, error)) Fail("operation_failed", error, 500);
         juce::Array<juce::var> problems;
         for (const auto& problem : table.Problems()) problems.add(problem);
-        return Object({{"table", table.ToVar()}, {"problems", problems}});
+        const auto fullTable = table.ToVar();
+        if (isFullDetail()) return Object({{"table", fullTable}, {"problems", problems}});
+
+        const auto* entriesObj = Get(fullTable, "entries").getDynamicObject();
+        const int totalKeys = entriesObj != nullptr ? entriesObj->getProperties().size() : 0;
+        if (action == SceneAction::localizationSet) {
+            return Object({{"saved", true}, {"defaultLanguage", Get(fullTable, "defaultLanguage")},
+                           {"languages", Get(fullTable, "languages")}, {"keyCount", totalKeys}, {"problems", problems}});
+        }
+        const auto langFilter = Get(arguments, "language").toString();
+        const auto prefixFilter = Get(arguments, "prefix").toString();
+        const bool targeted = langFilter.isNotEmpty() || prefixFilter.isNotEmpty() || Has(arguments, "limit") || Has(arguments, "offset");
+        auto out = Object({{"defaultLanguage", Get(fullTable, "defaultLanguage")},
+                           {"languages", Get(fullTable, "languages")},
+                           {"keyCount", totalKeys}, {"problems", problems}});
+        if (targeted && entriesObj != nullptr) {
+            const int limit = Has(arguments, "limit") ? std::clamp(static_cast<int>(Get(arguments, "limit")), 1, 5000) : 50;
+            const int offset = Has(arguments, "offset") ? std::max(0, static_cast<int>(Get(arguments, "offset"))) : 0;
+            juce::Array<juce::Identifier> keys;
+            for (const auto& prop : entriesObj->getProperties()) {
+                if (prefixFilter.isNotEmpty() && !prop.name.toString().startsWithIgnoreCase(prefixFilter)) continue;
+                keys.add(prop.name);
+            }
+            auto pageEntries = Object();
+            int returned = 0;
+            for (int i = offset; i < keys.size() && returned < limit; ++i) {
+                const auto val = entriesObj->getProperty(keys[i]);
+                if (langFilter.isNotEmpty()) {
+                    if (const auto* vo = val.getDynamicObject(); vo != nullptr && vo->hasProperty(juce::Identifier(langFilter)))
+                        pageEntries.getDynamicObject()->setProperty(keys[i], vo->getProperty(juce::Identifier(langFilter)));
+                    else
+                        continue;
+                } else {
+                    pageEntries.getDynamicObject()->setProperty(keys[i], val);
+                }
+                ++returned;
+            }
+            Put(out, "total", keys.size());
+            Put(out, "count", returned);
+            Put(out, "offset", offset);
+            Put(out, "limit", limit);
+            Put(out, "hasMore", offset + returned < keys.size());
+            Put(out, "entries", pageEntries);
+        }
+        return out;
     }
     case SceneAction::profile: {
         if (static_cast<bool>(Get(arguments, "open"))) EnsureProfilerPanelOpen();

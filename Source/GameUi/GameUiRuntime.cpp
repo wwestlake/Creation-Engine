@@ -605,6 +605,18 @@ var Runtime::inspect() const
     put(result,"requests",static_cast<juce::int64>(requests_)); put(result,"submitted",static_cast<juce::int64>(accepted_));
     return result;
 }
+var Runtime::inspectSummary() const
+{
+    auto result=object();
+    int visible=0;
+    for (const auto& [name,instance] : instances_) { (void)name; if (instance.shown()) ++visible; }
+    put(result,"instances",static_cast<int>(instances_.size()));
+    put(result,"visible",visible);
+    put(result,"requests",static_cast<juce::int64>(requests_));
+    put(result,"submitted",static_cast<juce::int64>(accepted_));
+    if (validation_.isNotEmpty()) put(result,"validationError",validation_);
+    return result;
+}
 void Runtime::recordInput(std::int64_t micros) { inputUs_=micros; }
 void Runtime::recordPaint(std::int64_t micros) { paintUs_=micros; }
 }

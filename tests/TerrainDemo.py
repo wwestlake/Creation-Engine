@@ -179,7 +179,7 @@ def authoritative_phase(server_exe, root, credentials, keys, env, results):
         poll(server_api.discovery, duration=90, process=process)
         poll(lambda: result(server_api, "runtime.inspect").get("diagnostics", {}).get("gameplay", {}).get("port") == port,
              duration=90, process=process)
-        material_ok(result(server_api, "runtime.inspect").get("diagnostics", {}).get("materials", {}), "server")
+        material_ok(result(server_api, "runtime.inspect", {"include": ["materials"]}).get("diagnostics", {}).get("materials", {}), "server")
         alice = Console(CLIENT[0], port, TERRAIN_WORLD, "alice", keys["alice"], root / "alice")
         resources.callback(alice.stop)
         state = alice.wait(lambda s: s.get("state") == "active", "alice joins")

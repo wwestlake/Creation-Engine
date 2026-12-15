@@ -31,7 +31,7 @@ struct RuntimeOperations {
     // look ({actions:{name:perMille}, lookX, lookY}); capture writes the next drawn frame to a PNG and returns its path.
     std::function<Value(const Value&)> openClient;
     std::function<bool()> closeClients;
-    std::function<Value()> inspectClient;
+    std::function<Value(const Value&)> inspectClient;
     std::function<bool(const Value&)> injectClient;
     std::function<Value()> captureClient;
     // audio.capture records the next {seconds} (0.1..30) of the newest client's sound mix to logs/captures/*.wav.
@@ -46,12 +46,12 @@ struct RuntimeOperations {
 class RuntimeCommands {
 public:
     explicit RuntimeCommands(RuntimeOperations operations) : operations_(std::move(operations)) {}
-    Value Execute(RuntimeAction action, Source source = Source::authored, int ticks = 0);
+    Value Execute(RuntimeAction action, Source source = Source::authored, int ticks = 0, const Value& arguments = Object());
     [[nodiscard]] bool SupportsUi() const { return static_cast<bool>(operations_.inspectUi); }
-    Value InspectUi() const;
+    Value InspectUi(const Value& arguments = Object()) const;
     bool InjectUi(const Value& command) const;
     [[nodiscard]] bool SupportsVr() const { return static_cast<bool>(operations_.inspectVr); }
-    Value InspectVr() const;
+    Value InspectVr(const Value& arguments = Object()) const;
     bool InjectVr(const Value& command) const;
     [[nodiscard]] bool SupportsClients() const { return static_cast<bool>(operations_.openClient); }
     Value Client(RuntimeAction action, const Value& arguments) const;
@@ -59,7 +59,7 @@ public:
     Value Patch() const;
 
 private:
-    Value Inspect() const;
+    Value Inspect(const Value& arguments = Object()) const;
     RuntimeOperations operations_;
     String session_;
     String source_;

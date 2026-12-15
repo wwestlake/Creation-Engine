@@ -220,6 +220,129 @@ void ExecutionBoundaries()
     Require(api.Submit(Access::read, "runtime.inspect", held).status == 410, "expired response does not repeat request");
     Require(api.Submit(Access::read, "runtime.inspect", SubmitBody(Id(), Object())).status == 429, "history capacity is enforced");
 }
+
+void TokenEfficiency()
+{
+    auto settings = TestSettings();
+    const auto makeUi = [] {
+        juce::Array<Value> compsA, compsB;
+        for (int i = 0; i < 6; ++i) {
+            compsA.add(Object({{"id", Utf8("btn_" + std::to_string(i))}, {"parent", "root"}, {"kind", i % 2 == 0 ? "button" : "text"},
+                               {"properties", Object({{"text", Utf8("Item " + std::to_string(i))}})},
+                               {"bindings", Object()}, {"events", Object()}}));
+        }
+        compsB.add(Object({{"id", "status"}, {"parent", "root"}, {"kind", "text"},
+                           {"properties", Object({{"text", "Hidden panel"}})}, {"bindings", Object()}, {"events", Object()}}));
+        juce::Array<Value> instances;
+        instances.add(Object({{"id", "hud"}, {"canvas", "hud"}, {"mode", "screen"}, {"visible", true}, {"layer", 1},
+                              {"anchor", ""}, {"vrAttachment", "player"}, {"focus", "btn_0"}, {"hovered", ""},
+                              {"components", Value(std::move(compsA))}}));
+        instances.add(Object({{"id", "menu"}, {"canvas", "menu"}, {"mode", "screen"}, {"visible", false}, {"layer", 2},
+                              {"anchor", ""}, {"vrAttachment", ""}, {"focus", ""}, {"hovered", ""},
+                              {"components", Value(std::move(compsB))}}));
+        return Object({{"viewportWidth", 1280}, {"viewportHeight", 720}, {"immersive", false}, {"virtualKeyboard", false},
+                       {"scriptError", ""}, {"validationError", ""}, {"callbacks", 4}, {"requests", 1}, {"submitted", 1},
+                       {"localization", Object({{"languages", Array({"en"})}, {"shown", Object({{"hud/btn_0", "Item 0"}})}})},
+                       {"resources", Object({{"worldSurfaces", 0}, {"worldBytes", 0}})},
+                       {"instances", Value(std::move(instances))}});
+    };
+    const auto makeVr = [&] {
+        return Object({{"requested", true}, {"simulated", true}, {"presentation", "vr"}, {"session", "running"}, {"error", ""},
+                       {"headTracked", true}, {"leftTracked", true}, {"rightTracked", true},
+                       {"origin", Array({0, 0, 0})}, {"yaw", 0.5}, {"frames", 12},
+                       {"tracking", Object({{"head", Array({0, 1.7, 0, 0, 0, 0, 1})}})},
+                       {"controls", "<VrSettings/>"},
+                       {"leftEye", Object({{"width", 1832}, {"height", 1920}})},
+                       {"rightEye", Object({{"width", 1832}, {"height", 1920}})},
+                       {"actions", Array({Object({{"select", false}, {"trigger", 0.0}, {"grip", 0.0}, {"stick", Array({0, 0})}}),
+                                          Object({{"select", true}, {"trigger", 1.0}, {"grip", 0.0}, {"stick", Array({0, 0})}})})},
+                       {"uiSummary", Object({{"instances", 2}, {"visible", 1}, {"virtualKeyboard", false}})},
+                       {"ui", makeUi()}});
+    };
+    RuntimeCommands runtime({
+        [] { return Phase::running; },
+        [] { return std::uint64_t{42}; },
+        {}, {}, {}, {}, {},
+        [] {
+            return Object({{"contextId", "ctx-1"}, {"gameId", "g1"}, {"sceneId", "s1"}, {"stepSeconds", 1.0 / 30.0},
+                           {"runtimeError", ""}, {"playing", true}, {"editorStatus", "Playing"},
+                           {"materials", Object({{"count", 9}})}, {"trace", Array({"a", "b", "c"})},
+                           {"profile", Object({{"ms", 1.2}})}, {"navigation", Object({{"ready", true}})},
+                           {"livePatch", Object({{"runs", 0}})},
+                           {"performance", Object({{"fps", 60.0}, {"frameMsAverage", 16.6}, {"frameMsP99", 18.0}, {"workingSetMB", 200.0}, {"privateMB", 150.0}})}});
+        },
+        makeUi, {}, makeVr, {}
+    });
+    DeveloperApi api(settings, "editor", "test", runtime);
+    api.Start();
+
+    // 1. Discovery summary & prefix/command filters
+    const auto discFull = api.Discovery(Access::read);
+    const auto discSummary = api.Discovery(Access::read, "summary");
+    const auto discPrefix = api.Discovery(Access::read, "", "runtime.");
+    const auto discOne = api.Discovery(Access::read, "", "", "ui.inspect");
+    Require(juce::JSON::toString(discSummary, true).getNumBytesAsUTF8() * 4 <
+            juce::JSON::toString(discFull, true).getNumBytesAsUTF8(), "summary discovery is much smaller than full discovery");
+    Require(Get(discOne, "commands").size() == 1 && Get(discOne, "commands")[0].getProperty("id", {}).toString() == "ui.inspect",
+            "command-filtered discovery returns one command");
+    Require(Get(discPrefix, "commands").size() >= 6, "prefix-filtered discovery returns runtime commands");
+
+    const auto runOwner = [&](const char* cmd, Value args = Object()) {
+        const auto id = Id();
+        const auto sub = api.Submit(Access::read, cmd, SubmitBody(id, std::move(args)));
+        Require(sub.status == 202, "submit owner command");
+        api.PumpOwner();
+        const auto job = Terminal(api, id);
+        Require(Get(job, "state").toString() == "succeeded", "owner command succeeded");
+        return Get(job, "result");
+    };
+
+    // 2. runtime.inspect summary default vs targeted include vs full
+    const auto rtSummary = runOwner("runtime.inspect");
+    const auto rtDiag = Get(rtSummary, "diagnostics");
+    Require(Get(rtDiag, "contextId").toString() == "ctx-1" && Get(rtDiag, "materials").isVoid() && Get(rtDiag, "trace").isVoid(),
+            "runtime.inspect summary omits heavy diagnostics");
+    const auto rtTargeted = runOwner("runtime.inspect", Object({{"include", Array({"materials", "trace"})}}));
+    Require(!Get(Get(rtTargeted, "diagnostics"), "materials").isVoid() &&
+            !Get(Get(rtTargeted, "diagnostics"), "trace").isVoid() &&
+            Get(Get(rtTargeted, "diagnostics"), "profile").isVoid(),
+            "runtime.inspect include returns only requested diagnostics");
+    const auto rtFull = runOwner("runtime.inspect", Object({{"detail", "full"}}));
+    Require(!Get(Get(rtFull, "diagnostics"), "profile").isVoid() && !Get(Get(rtFull, "diagnostics"), "navigation").isVoid(),
+            "runtime.inspect detail:full returns full diagnostics");
+
+    // 3. ui.inspect summary default vs targeted query + pagination vs full
+    const auto uiSummary = runOwner("ui.inspect");
+    Require(static_cast<int>(Get(uiSummary, "instanceCount")) == 2 && static_cast<int>(Get(uiSummary, "visibleCount")) == 1,
+            "ui.inspect summary counts instances");
+    Require(Get(uiSummary, "localization").isVoid() && Get(Get(uiSummary, "instances")[0], "components").isVoid() &&
+            static_cast<int>(Get(Get(uiSummary, "instances")[0], "componentCount")) == 6,
+            "ui.inspect summary omits components and localization");
+    const auto uiComp = runOwner("ui.inspect", Object({{"instance", "hud"}, {"component", "btn_2"}}));
+    Require(Get(uiComp, "instances").size() == 1 && Get(Get(uiComp, "instances")[0], "components").size() == 1 &&
+            Get(Get(Get(uiComp, "instances")[0], "components")[0], "id").toString() == "btn_2",
+            "ui.inspect targeted component lookup returns exact node");
+    const auto uiPage = runOwner("ui.inspect", Object({{"instance", "hud"}, {"kind", "button"}, {"limit", 2}, {"offset", 1}}));
+    Require(Get(Get(uiPage, "instances")[0], "components").size() == 2 &&
+            static_cast<int>(Get(Get(uiPage, "instances")[0], "componentTotal")) == 3 &&
+            !static_cast<bool>(Get(Get(uiPage, "instances")[0], "hasMore")),
+            "ui.inspect filters by kind and paginates");
+    const auto uiFull = runOwner("ui.inspect", Object({{"detail", "full"}}));
+    Require(!Get(uiFull, "localization").isVoid() && Get(Get(uiFull, "instances")[0], "components").size() == 6,
+            "ui.inspect detail:full returns complete tree");
+
+    // 4. vr.inspect eliminates duplicate UI by default AND in detail:full unless include:["ui"]
+    const auto vrSummary = runOwner("vr.inspect");
+    Require(Get(vrSummary, "ui").isVoid() && Get(vrSummary, "tracking").isVoid() && Get(vrSummary, "controls").isVoid() &&
+            static_cast<bool>(Get(Get(vrSummary, "actions")[1], "select")) &&
+            static_cast<int>(Get(Get(vrSummary, "uiSummary"), "instances")) == 2,
+            "vr.inspect summary omits duplicate ui/tracking/controls while keeping compact actions and uiSummary");
+    const auto vrFull = runOwner("vr.inspect", Object({{"detail", "full"}}));
+    Require(Get(vrFull, "ui").isVoid() && !Get(vrFull, "tracking").isVoid() && !Get(vrFull, "controls").isVoid(),
+            "vr.inspect detail:full includes VR telemetry without duplicating ui");
+    const auto vrWithUi = runOwner("vr.inspect", Object({{"include", Array({"ui"})}}));
+    Require(!Get(vrWithUi, "ui").isVoid(), "vr.inspect include:['ui'] returns ui when explicitly requested");
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -236,7 +359,8 @@ int main(int argc, char** argv)
             SnapshotIsolation(provider, path / provider);
         QueryCancellation();
         ExecutionBoundaries();
-        std::cout << "Developer API native write isolation and execution boundaries passed.\n";
+        TokenEfficiency();
+        std::cout << "Developer API native write isolation, execution boundaries, and token efficiency passed.\n";
         return 0;
     } catch (const Failure& error) {
         std::cerr << error.message << '\n';

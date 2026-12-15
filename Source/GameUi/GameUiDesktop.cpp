@@ -563,6 +563,13 @@ var Surface::inspect() const
     put(values,"viewportWidth",getWidth()); put(values,"viewportHeight",getHeight());
     return values;
 }
+var Surface::inspectSummary() const
+{
+    auto values=runtime_.inspectSummary();
+    put(values,"immersive",immersive_);
+    put(values,"virtualKeyboard",static_cast<bool>(keyboard_));
+    return values;
+}
 bool Surface::inject(const var& command)
 {
     const auto kind=text(command,"action");

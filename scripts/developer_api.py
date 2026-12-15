@@ -53,8 +53,16 @@ class Client:
         finally:
             connection.close()
 
-    def discovery(self):
-        return self.request("GET", "/v1/discovery")
+    def discovery(self, detail=None, prefix=None, command=None):
+        params = []
+        if detail:
+            params.append("detail=" + detail)
+        if prefix:
+            params.append("prefix=" + prefix)
+        if command:
+            params.append("command=" + command)
+        path = "/v1/discovery" + (("?" + "&".join(params)) if params else "")
+        return self.request("GET", path)
 
     def job(self, request_id, cancel=False):
         if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", request_id):
@@ -88,31 +96,39 @@ class Client:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pretty", action="store_true", help="Pretty-print JSON output instead of compact JSON.")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("discover")
+    disc = commands.add_parser("discover")
+    disc.add_argument("--summary", action="store_true", help="Return concise command list without JSON schemas.")
+    disc.add_argument("--prefix", help="Filter commands by id prefix (e.g. scene., game.client.).")
+    disc.add_argument("--command", help="Return full schema for a single command id.")
     commands.add_parser("openapi")
     run = commands.add_parser("run")
     run.add_argument("command")
     run.add_argument("arguments", nargs="?", default="{}")
     run.add_argument("--request-id")
     run.add_argument("--wait", default=10.0, type=float)
+    run.add_argument("--result-only", action="store_true", help="Print only the command result object on success.")
     for action in ("job", "cancel"):
         commands.add_parser(action).add_argument("id")
     args = parser.parse_args()
+    dump = (lambda v: json.dumps(v, indent=2)) if args.pretty else (lambda v: json.dumps(v, separators=(",", ":")))
     try:
         client = Client.from_environment()
         if args.action == "discover":
-            result = client.discovery()
+            result = client.discovery("summary" if args.summary else None, args.prefix, args.command)
         elif args.action == "openapi":
             result = client.request("GET", "/v1/openapi")
         elif args.action == "run":
             result = client.run(args.command, json.loads(args.arguments), args.request_id, args.wait)
             if result["state"] != "succeeded":
-                print(json.dumps(result, indent=2))
+                print(dump(result))
                 return 1
+            if args.result_only:
+                result = result.get("result")
         else:
             result = client.job(args.id, args.action == "cancel")
-        print(json.dumps(result, indent=2))
+        print(dump(result))
         return 0
     except ApiError as error:
         print(json.dumps({"error": error.error}), file=sys.stderr)

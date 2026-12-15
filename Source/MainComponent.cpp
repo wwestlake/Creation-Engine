@@ -1482,9 +1482,9 @@ ce::developer::RuntimeOperations MainComponent::RuntimeOperations()
             }
             return diagnostics;
         },
-        [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectUi(); },
+        [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Content().InspectUiRaw(); },
         [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectUi(command); },
-        [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Commands().InspectVr(); },
+        [this] { return gameClients_.empty() ? Object() : gameClients_.back()->Content().InspectVrRaw(); },
         [this](const auto& command) { return !gameClients_.empty() && gameClients_.back()->Commands().InjectVr(command); },
         [this](const ce::developer::Value& arguments) {
             if (!projectSession_.isValid() || activeGame_.id.isEmpty() || activeScene_.id.isEmpty())
@@ -1498,9 +1498,9 @@ ce::developer::RuntimeOperations MainComponent::RuntimeOperations()
             headerBar_.setStatusText("Game clients closed");
             return true;
         },
-        [this] {
+        [this](const ce::developer::Value& arguments) {
             if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
-            return gameClients_.back()->Content().InspectClient();
+            return gameClients_.back()->Content().InspectClient(arguments);
         },
         [this](const ce::developer::Value& command) {
             if (gameClients_.empty()) Reject("no_client", "No game client is running.", 409);
