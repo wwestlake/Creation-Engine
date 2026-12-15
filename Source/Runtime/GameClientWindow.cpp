@@ -645,6 +645,7 @@ void GameClientContent::updatePlayerCamera()
         cameraTarget_ = subject;
         // Desktop play: first person with mouse look by default (the game's desktopCamera setting chooses follow).
         cameraDirector_.setMode(game_.vr.desktopFirstPerson ? CameraMode::firstPerson : CameraMode::follow);
+        cameraDirector_.setFirstPersonEye(game_.vr.eyeHeight, game_.vr.eyeForward);
         cameraDirector_.attach(subject);
         viewport_.EnterPossessedMode();
         viewport_.SetGameLook(true, game_.vr.lookSensitivity);

@@ -31,6 +31,10 @@ A sequenced control message carries select, grab, release or teleport plus its b
 
 Game catalogs may contain `GameplayPresentation` with `presentation` set to `desktop`, `vr` or `both`. Older games default to desktop. The catalog supports seating, room-scale offsets, smooth or snap turn, head/controller/world movement orientation, stick feel, teleport and remapping of the select, grab, teleport and system menu buttons. Field names and validation bounds are in `Source/VR/PresentationConfig.h`.
 
+### First-person eye
+
+`eyeHeight` (default 1.55, range 0.5 to 2.5) and `eyeForward` (default 0, range -0.5 to 0.6) place the first-person view relative to the possessed character, in metres. On the desktop the camera is `eyeHeight` above the feet and `eyeForward` ahead along the level view direction. In VR the headset's real height is kept, and the rig holds the view `eyeForward` ahead of the body's centre the way the headset faces (placement, the body's follow and the head-reach limit all measure from that eye point). A game sets them for its avatar so the view sits just in front of the face, not inside the head, and looking down shows the body.
+
 ### Stick feel
 
 The Engine owns these settings and their defaults. A game sets its own values as attributes of its `GameplayPresentation`; **Game > Gameplay Presentation** edits them with their accepted ranges, and values outside a range are clamped when the catalog is read. Client UI FRust can change them for the local player with the `locomotion` operation below, which helps when tuning in the headset.
