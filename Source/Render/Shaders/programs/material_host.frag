@@ -16,6 +16,9 @@ uniform int uLightCount;
 uniform float uTime;
 uniform float uOpacity;      // 1 unless the material is translucent or additive
 uniform float uAlphaCutoff;  // >= 0 only for masked materials: below it the pixel is cut away
+uniform int uSkyOcclusionFromAlpha; // 1 for opaque volumetric terrain: vColor.a carries sky visibility [0..1]
+uniform float uSkyExposure;         // global outdoor sky exposure [0..1]; default 0 -> treated as 1.0 unless set < 0 or enabled
+uniform int uSkyExposureActive;     // 1 when uSkyExposure overrides global sky visibility (underground camera)
 
 out vec4 fragColor;
 
@@ -41,6 +44,8 @@ out vec4 fragColor;
 #ifdef CE_USES_VERTEX_LAYERS
 in vec4 vLayerWeights0;
 in vec4 vLayerWeights1;
+in vec4 vLayerWeights2;
+in vec4 vLayerWeights3;
 #endif
 
 float MediumSunVisibility(vec3 p) { return SunShadow(p, vec3(0.0, 1.0, 0.0), uCameraPos); }
@@ -51,6 +56,8 @@ void main() {
 #ifdef CE_USES_VERTEX_LAYERS
     vertexLayerWeights0 = vLayerWeights0;
     vertexLayerWeights1 = vLayerWeights1;
+    vertexLayerWeights2 = vLayerWeights2;
+    vertexLayerWeights3 = vLayerWeights3;
 #endif
 
     vec3 albedo;
@@ -60,24 +67,27 @@ void main() {
     EvaluateMaterial(vUV, vWorldPos, geometricNormal, V, uTime, albedo, metallic, roughness, N);
     N = normalize(N);
     albedo *= vColor.rgb;
-    float alpha = uOpacity * vColor.a;
+    float skyVis = (uSkyOcclusionFromAlpha != 0) ? clamp(vColor.a, 0.0, 1.0) : 1.0;
+    if (uSkyExposureActive != 0) skyVis *= clamp(uSkyExposure, 0.0, 1.0);
+    float alpha = (uSkyOcclusionFromAlpha != 0) ? uOpacity : (uOpacity * vColor.a);
     if (uAlphaCutoff >= 0.0) {
         if (alpha < uAlphaCutoff) discard;
         alpha = 1.0;
     }
 
     vec3 color = vec3(0.0);
-    color += AccumulateDirectionalLight(uSunLight, N, V, albedo, metallic, roughness) * SunShadow(vWorldPos, N, uCameraPos) * MediumSunAt(vWorldPos, N);
+    float sunVis = SunShadow(vWorldPos, N, uCameraPos);
+    color += AccumulateDirectionalLight(uSunLight, N, V, albedo, metallic, roughness) * sunVis * skyVis * MediumSunAt(vWorldPos, N);
 
     int activeLights = min(uLightCount, CE_MAX_LOCAL_LIGHTS);
     for (int i = 0; i < activeLights; ++i) {
-        color += AccumulateLocalLight(uLights[i], vWorldPos, N, V, albedo, metallic, roughness) * SpotShadow(uLights[i].shadowIndex, vWorldPos, N);
+        color += AccumulateLocalLight(uLights[i], vWorldPos, N, V, albedo, metallic, roughness) * LocalShadow(uLights[i].shadowIndex, vWorldPos, N);
     }
 
-    // Small constant ambient term so unlit-facing areas aren't pure black
-    // until real image-based lighting exists (explicitly deferred) --
-    // same as pbr_lit.frag, this is host/lighting policy, not material.
-    color += albedo * (max(0.03, uEnvironmentAmbient) + uMediumAmbient);
+    // Attenuate sky ambient in shadow and underground caves while preserving outdoor baseline (max 0.03 outdoors, 0.008 in deep caves).
+    float skyAmbient = uEnvironmentAmbient * skyVis * mix(0.35, 1.0, sunVis);
+    float ambientFloor = mix(0.008, 0.03, skyVis);
+    color += albedo * (max(ambientFloor, skyAmbient) + uMediumAmbient);
 
     // Fog, then tone map and gamma here or in post-processing (FinishLitColour).
     color = FinishLitColour(color, vWorldPos, uCameraPos);

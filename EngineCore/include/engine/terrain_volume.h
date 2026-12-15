@@ -59,7 +59,7 @@ struct TerrainEdit
 
 inline constexpr double terrainMaximumBrushRadius = 64.0;
 inline constexpr double terrainMaximumStrength = 16.0;
-inline constexpr std::uint16_t terrainMaximumMaterial = 7;  // per-vertex blending addresses 8 layers
+inline constexpr std::uint16_t terrainMaximumMaterial = 63; // per-vertex blending addresses up to 64 layers (Texture2DArray::maximumLayers)
 
 struct TerrainChunkCoord
 {

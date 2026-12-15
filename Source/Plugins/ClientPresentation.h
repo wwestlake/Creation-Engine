@@ -20,7 +20,9 @@
 #include "Frust/EngineFrustHost.h"
 #include "Gameplay/GameplayProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
+#include "Scene/GeneratedGeometry.h"
 #include "Scene/ObjectDefinitions.h"
+#include "engine/job_scheduler.h"
 
 namespace ce::scene { struct MeshRenderer; }
 
@@ -55,8 +57,16 @@ public:
 
     // The world was replaced by a fresh baseline: forget local decor (it went with the old world) and tell the plugins.
     // `sceneChanged` false is a resynchronisation of the same scene (a remote client's periodic keyframe): sounds carry on
-    // (scene emitters are matched again by instance id, plugin voices keep their handles). True stops every sound.
+    // (scene emitters are matched again by instance id, plugin voices keep their handles) and client-local terrain persists.
     void Baseline(std::int64_t tick, bool sceneChanged = true);
+    // Preserve & reattach client-local reconstructed volumetric terrain across same-scene server baseline restores (zero flicker/GPU re-upload).
+    struct PreservedLocalChunk { std::string chunkKey; engine::DVec3 worldOrigin{}; scene::Geometry surface; };
+    std::vector<PreservedLocalChunk> PreserveLocalTerrainBeforeRestore();
+    void RestoreLocalTerrainAfterRestore(const std::vector<PreservedLocalChunk>& chunks, engine::DVec3 clientFrameOrigin);
+    // Sandboxed local disk directory for persistent client region caches (engine_client_cache_*).
+    void SetCacheDirectory(juce::File dir) { cacheDir_ = std::move(dir); }
+    void SetClientFrameOrigin(engine::DVec3 origin) { clientFrameOrigin_ = origin; }
+    [[nodiscard]] std::size_t LocalFieldCount() const noexcept { return localFields_.size(); }
     // Once per presented frame, with the replicated application values and this player's own position (client frame).
     void Frame(std::int64_t tick, const juce::var& application, engine::Vec3 playerPosition);
     // Transient events the server sent this player, oldest first: each runs every plugin's on_client_event(sequence) hook,
@@ -167,6 +177,13 @@ private:
     std::string lastEventName_;
     std::int64_t lastEventSequence_ = 0;
     juce::var lastEventArguments_;
+    engine::JobScheduler clientJobs_{4};
+    std::unordered_map<std::string, entt::entity> localFields_;
+    std::unordered_map<std::string, std::uint64_t> localFieldJobs_;
+    std::uint64_t localFieldSeq_ = 0;
+    engine::DVec3 clientFrameOrigin_{};
+    juce::File cacheDir_;
     static constexpr std::size_t decorLimit = 4096;
+    static constexpr std::size_t localFieldLimit = 2048;
 };
 } // namespace ce::gameplay

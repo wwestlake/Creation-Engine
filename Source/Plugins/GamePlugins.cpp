@@ -28,7 +28,11 @@ const std::set<std::string>& SharedCapabilities()
         "engine_entity_transform", "engine_active_game_id", "engine_active_scene_id", "engine_asset_exists",
         "engine_object_definition_count", "engine_object_definition_id", "engine_steam_mode", "engine_steam_configured_app_id", "engine_steam_status",
         "engine_steam_state", "engine_steam_error", "engine_steam_app_id", "engine_steam_user_id", "engine_steam_user_name",
-        "engine_steam_logged_on", "engine_steam_owns_app"};
+        "engine_steam_logged_on", "engine_steam_owns_app",
+        "engine_job_submit", "engine_job_id", "engine_job_input_count", "engine_job_input",
+        "engine_job_output_floats", "engine_job_output_ints", "engine_job_done_id",
+        "engine_job_done_tag", "engine_job_done_status", "engine_job_read_floats", "engine_job_read_ints",
+        "engine_runtime_keyed_id"};
     return names;
 }
 } // namespace
@@ -43,7 +47,7 @@ const char* SideName(Side side) noexcept
     return "shared";
 }
 
-bool IsSharedCapability(const std::string& name) { return SharedCapabilities().contains(name); }
+bool IsSharedCapability(const std::string& name) { return SharedCapabilities().contains(name) || StartsWith(name, "engine_math_"); }
 
 bool IsServerCapability(const std::string& name)
 {
@@ -53,7 +57,7 @@ bool IsServerCapability(const std::string& name)
         if (StartsWith(name, prefix)) return true;
     static const std::set<std::string> names{
         "engine_object_spawn", "engine_entity_attach", "engine_entity_detach", "engine_entity_set_transform", "engine_field_mesh",
-        "engine_request_scene_transition", "engine_set_position_x", "engine_first_transform_entity", "engine_current_object_entity"};
+        "engine_job_field_mesh", "engine_request_scene_transition", "engine_set_position_x", "engine_first_transform_entity", "engine_current_object_entity"};
     return names.contains(name);
 }
 

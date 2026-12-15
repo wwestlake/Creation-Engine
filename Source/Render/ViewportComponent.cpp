@@ -315,6 +315,7 @@ bool ViewportComponent::SetPresentationValue(const std::string& key, double valu
     else if (key == "ao") postSettings_.ambientOcclusion = value != 0.0;
     else if (key == "ao_radius") postSettings_.aoRadius = static_cast<float>(juce::jlimit(0.05, 5.0, value));
     else if (key == "ao_intensity") postSettings_.aoIntensity = static_cast<float>(juce::jlimit(0.0, 1.0, value));
+    else if (key == "sky_exposure") skyExposure_.store(static_cast<float>(juce::jlimit(0.0, 1.0, value)), std::memory_order_relaxed);
     else return false;
     return true;
 }
@@ -2817,6 +2818,10 @@ void ViewportComponent::renderOpenGL() {
             if (program == nullptr) return draws;
             program->use();
             program->setUniformMat4("uLightViewProjection", pass.viewProjection.data(), 1, GL_FALSE);
+            if (pass.isPoint) {
+                program->setUniform("uLightPos", pass.lightPos.x, pass.lightPos.y, pass.lightPos.z);
+                program->setUniform("uLightFar", pass.lightFar);
+            }
             program->setUniformMat4("uModel", renderable.worldTransform.mat, 1, GL_FALSE);
             program->setUniform("uInstanced", batch.instanced ? 1 : 0);
             program->setUniform("uAlphaCutoff", masked ? juce::jlimit(0.0f, 1.0f, material.alphaCutoff) : -1.0f);
@@ -2842,6 +2847,10 @@ void ViewportComponent::renderOpenGL() {
             if (program == nullptr) return draws;
             program->use();
             program->setUniformMat4("uLightViewProjection", pass.viewProjection.data(), 1, GL_FALSE);
+            if (pass.isPoint) {
+                program->setUniform("uLightPos", pass.lightPos.x, pass.lightPos.y, pass.lightPos.z);
+                program->setUniform("uLightFar", pass.lightFar);
+            }
             program->setUniform("uInstanced", 1);
             program->setUniform("uAlphaCutoff", -1.0f);
             instances.mesh->DrawInstanced(instances.matrices.data(), instances.count);
@@ -2885,6 +2894,9 @@ void ViewportComponent::renderOpenGL() {
             program.setUniform(names[7].toRawUTF8(), light.shadowIndex);
         }
         shadowRenderer_.Bind(program, shadowFrame, eyeCamera);
+        const float skyExp = skyExposure_.load(std::memory_order_relaxed);
+        program.setUniform("uSkyExposure", skyExp);
+        program.setUniform("uSkyExposureActive", skyExp < 0.999f ? 1 : 0);
         program.setUniform("uHdrOutput", postActive ? 1 : 0);
         program.setUniform("uLightCount", lightCount);
     };
@@ -2907,6 +2919,9 @@ void ViewportComponent::renderOpenGL() {
         const auto normalMatrix = ExtractUpperLeft3x3(model);
 
         program->use();
+        mesh->BindLayerPalette(*program);
+        const bool terrainSkyAlpha = renderable.generated && renderable.material->blendMode == BlendMode::opaque;
+        program->setUniform("uSkyOcclusionFromAlpha", terrainSkyAlpha ? 1 : 0);
         program->setUniformMat4("uModel", model.mat, 1, GL_FALSE);
         program->setUniform("uInstanced", instanced ? 1 : 0);
         program->setUniformMat4("uView", eyeCamera.ViewMatrix().mat, 1, GL_FALSE);

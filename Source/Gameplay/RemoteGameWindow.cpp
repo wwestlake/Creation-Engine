@@ -41,7 +41,13 @@ public:
             const auto& p=*deployment_.package;
             input_.LoadForGame(p.resources,game,error_,"gameplay");
             viewport_.UsePackageAssets(p.resources,deployment_.data.getChildFile("cache").getChildFile(p.contentId.substring(0,16)));
-        } else if (project_.isValid()) input_.LoadForGame(project_,game,error_,"gameplay");
+            presentation_.SetCacheDirectory(deployment_.data.getChildFile("world-cache"));
+        } else if (project_.isValid()) {
+            input_.LoadForGame(project_,game,error_,"gameplay");
+            const auto envCache = juce::SystemStats::getEnvironmentVariable("DJEHUTI_CLIENT_CACHE_DIR", {});
+            if (envCache.isNotEmpty()) presentation_.SetCacheDirectory(juce::File(envCache));
+            else presentation_.SetCacheDirectory(juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("world-cache"));
+        }
         addAndMakeVisible(viewport_);
         addAndMakeVisible(status_);
         gameUi_.attach(viewport_,world_);
@@ -211,6 +217,9 @@ private:
         }
 
         if (client_.Baseline() != installed_) {
+            const bool sceneChanged = client_.Scene() != installedScene_;
+            const auto preservedTerrain = sceneChanged ? std::vector<ClientPresentation::PreservedLocalChunk>{}
+                                                       : presentation_.PreserveLocalTerrainBeforeRestore();
             const auto& document = client_.Document();
             if (!scene::EngineSceneSerializer::restoreScene(world_, document)) {
                 error_ = "Could not prepare the synchronized scene.";
@@ -229,11 +238,11 @@ private:
                 }
                 registry.clear<engine::WorldPosition>();
             }
+            presentation_.RestoreLocalTerrainAfterRestore(preservedTerrain, client_.Origin());
             if (deployment_ || project_.isValid()) viewport_.ResolveProjectAssets(project_, suite_);
             interactions_.select(entt::null);
             installed_ = client_.Baseline();
-            // Keyframes of the same scene arrive every few seconds: they rebuild the world but must not cut the sound.
-            const bool sceneChanged = client_.Scene() != installedScene_;
+            // Keyframes of the same scene arrive every few seconds: they rebuild the world but must not cut the sound or flicker client terrain.
             installedScene_ = client_.Scene();
             presentation_.Baseline(static_cast<std::int64_t>(client_.Tick()), sceneChanged);
         }

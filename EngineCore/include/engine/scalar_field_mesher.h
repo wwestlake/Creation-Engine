@@ -47,6 +47,7 @@ struct FieldChunk
     std::array<double, 3> origin{};              // world position of the chunk origin (sample 2,2,2)
     std::span<const float> values;               // (cells + 4)^3 samples, x varies fastest
     std::span<const std::uint16_t> materials;    // optional, the same layout; material id per sample (0 = undefined)
+    std::span<const float> skyVisibility;        // optional, the same layout; per-sample sky visibility [0=cave .. 1=open sky]
     float isoValue = 0.0f;
     std::array<std::uint8_t, 6> faceCoarsening{};   // per face (-x, +x, -y, +y, -z, +z): levels the face is coarser than the chunk
     std::array<std::uint8_t, 12> lineCoarsening{};  // per chunk edge (see Seams above): levels it is coarser than the chunk
@@ -65,6 +66,7 @@ struct FieldMesh
     std::vector<float> positions;    // 3 per vertex, relative to origin
     std::vector<float> normals;      // 3 per vertex
     std::vector<FieldMaterialBlend> materials; // one per vertex; empty when the chunk had no material samples
+    std::vector<float> skyVisibility;          // one per vertex [0..1]; empty when the chunk had no sky visibility samples
     std::vector<std::uint32_t> indices;        // triangles, counter-clockwise seen from outside the solid
     [[nodiscard]] std::size_t VertexCount() const noexcept { return positions.size() / 3; }
 };

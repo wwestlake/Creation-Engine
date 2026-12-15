@@ -37,6 +37,9 @@ FieldGeometry BuildFieldGeometry(const engine::FieldChunk& chunk, const std::str
                 vertex.materialWeights[slot] = mesh.materials[i].weights[slot];
             }
         }
+        if (!mesh.skyVisibility.empty()) {
+            vertex.color[3] = std::clamp(mesh.skyVisibility[i], 0.0f, 1.0f);
+        }
     }
     // Level-of-detail seams are closed in the mesh itself, so the visible surface is the ground: collision is the same mesh.
     result.vertices = data.vertices.size();

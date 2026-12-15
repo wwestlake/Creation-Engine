@@ -21,6 +21,7 @@ struct Lattice
     std::array<int, 3> size;
     std::vector<float> values;
     std::vector<std::uint16_t> materials; // empty when the chunk has none
+    std::vector<float> skyVisibility;     // empty when the chunk has none
     [[nodiscard]] std::size_t Index(int x, int y, int z) const
     {
         return (static_cast<std::size_t>(z + fieldApron) * size[1] + (y + fieldApron)) * size[0] + (x + fieldApron);
@@ -28,6 +29,7 @@ struct Lattice
     [[nodiscard]] std::size_t Index(const std::array<int, 3>& p) const { return Index(p[0], p[1], p[2]); }
     [[nodiscard]] float At(int x, int y, int z) const { return values[Index(x, y, z)]; }
     [[nodiscard]] float At(const std::array<int, 3>& p) const { return values[Index(p)]; }
+    [[nodiscard]] float SkyAt(const std::array<int, 3>& p) const { return skyVisibility.empty() ? 1.0f : skyVisibility[Index(p)]; }
     // Field gradient by central differences (the apron gives every position from 0 to cells both neighbours).
     [[nodiscard]] std::array<float, 3> Gradient(const std::array<int, 3>& p) const
     {
@@ -73,6 +75,8 @@ void Interpolate(Lattice& lattice, const std::array<int, 3>& target, const std::
     lattice.values[lattice.Index(target)] = a + (b - a) * t;
     if (!lattice.materials.empty())
         lattice.materials[lattice.Index(target)] = lattice.materials[lattice.Index(a <= b ? from : to)];
+    if (!lattice.skyVisibility.empty())
+        lattice.skyVisibility[lattice.Index(target)] = lattice.SkyAt(from) + (lattice.SkyAt(to) - lattice.SkyAt(from)) * t;
 }
 } // namespace
 
@@ -84,13 +88,16 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
     for (const int c : n)
         if (c < 1 || c > 128) { error = "A field chunk needs between 1 and 128 cells per axis."; return false; }
     if (!(chunk.spacing > 0.0f) || !std::isfinite(chunk.spacing)) { error = "Field spacing must be positive."; return false; }
-    Lattice lattice{{FieldSamplesPerAxis(n[0]), FieldSamplesPerAxis(n[1]), FieldSamplesPerAxis(n[2])}, {}, {}};
+    Lattice lattice{{FieldSamplesPerAxis(n[0]), FieldSamplesPerAxis(n[1]), FieldSamplesPerAxis(n[2])}, {}, {}, {}};
     const std::size_t total = static_cast<std::size_t>(lattice.size[0]) * lattice.size[1] * lattice.size[2];
     if (chunk.values.size() != total) { error = "The field has the wrong number of samples for the chunk size."; return false; }
     const bool hasMaterials = !chunk.materials.empty();
     if (hasMaterials && chunk.materials.size() != total) { error = "The material samples do not match the field."; return false; }
+    const bool hasSky = !chunk.skyVisibility.empty();
+    if (hasSky && chunk.skyVisibility.size() != total) { error = "The sky visibility samples do not match the field."; return false; }
     lattice.values.assign(chunk.values.begin(), chunk.values.end());
     if (hasMaterials) lattice.materials.assign(chunk.materials.begin(), chunk.materials.end());
+    if (hasSky) lattice.skyVisibility.assign(chunk.skyVisibility.begin(), chunk.skyVisibility.end());
     const float iso = chunk.isoValue;
     const auto inside = [&](float v) { return v < iso; };
 
@@ -161,13 +168,14 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
             }
     }
 
-    const auto addVertex = [&](const float* position, std::array<float, 3> normal, const FieldMaterialBlend* blend) {
+    const auto addVertex = [&](const float* position, std::array<float, 3> normal, const FieldMaterialBlend* blend, float sky) {
         const float length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
         if (length > 1e-12f) for (auto& c : normal) c /= length; else normal = {0, 1, 0};
         const auto index = static_cast<std::int32_t>(mesh.VertexCount());
         for (int axis = 0; axis < 3; ++axis) mesh.positions.push_back(position[axis] * chunk.spacing);
         mesh.normals.insert(mesh.normals.end(), normal.begin(), normal.end());
         if (blend) mesh.materials.push_back(*blend);
+        if (hasSky) mesh.skyVisibility.push_back(std::clamp(sky, 0.0f, 1.0f));
         return index;
     };
 
@@ -198,16 +206,18 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
                 }
                 const float local[3] = {sum[0] / crossings, sum[1] / crossings, sum[2] / crossings};
                 std::array<float, 3> normal{0, 0, 0};
+                float sky = 0.0f;
                 for (int i = 0; i < 8; ++i) {
                     const float w = (cornerOffset[i][0] ? local[0] : 1.0f - local[0]) * (cornerOffset[i][1] ? local[1] : 1.0f - local[1])
                                   * (cornerOffset[i][2] ? local[2] : 1.0f - local[2]);
                     const auto gradient = lattice.Gradient(position[i]);
                     for (int axis = 0; axis < 3; ++axis) normal[axis] += w * gradient[axis];
+                    if (hasSky) sky += w * lattice.SkyAt(position[i]);
                 }
                 const float at[3] = {cx + local[0], cy + local[1], cz + local[2]};
                 FieldMaterialBlend blend;
                 if (hasMaterials) blend = BlendMaterials(lattice, position.data(), 8, iso);
-                vertexOfCell[cellIndex(cx, cy, cz)] = addVertex(at, normal, hasMaterials ? &blend : nullptr);
+                vertexOfCell[cellIndex(cx, cy, cz)] = addVertex(at, normal, hasMaterials ? &blend : nullptr, hasSky ? sky : 1.0f);
             }
 
     // Seam vertices, in a face plane (one per face square) or on a chunk edge (one per edge segment), from that seam's samples only.
@@ -243,14 +253,16 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
         at[u] = (su + lu) * stride;
         at[v] = (sv + lv) * stride;
         std::array<float, 3> normal{0, 0, 0};
+        float sky = 0.0f;
         for (int i = 0; i < 4; ++i) {
             const float w = ((i & 1) ? lu : 1.0f - lu) * ((i >> 1) ? lv : 1.0f - lv);
             const auto gradient = lattice.Gradient(position[i]);
             for (int c = 0; c < 3; ++c) normal[c] += w * gradient[c];
+            if (hasSky) sky += w * lattice.SkyAt(position[i]);
         }
         FieldMaterialBlend blend;
         if (hasMaterials) blend = BlendMaterials(lattice, position.data(), 4, iso);
-        const auto created = addVertex(at, normal, hasMaterials ? &blend : nullptr);
+        const auto created = addVertex(at, normal, hasMaterials ? &blend : nullptr, hasSky ? sky : 1.0f);
         seamVertices.emplace(key, created);
         return created;
     };
@@ -272,9 +284,10 @@ bool MeshScalarField(const FieldChunk& chunk, FieldMesh& mesh, std::string& erro
         at[axis] = (segment + t) * stride;
         const auto ga = lattice.Gradient(position[0]), gb = lattice.Gradient(position[1]);
         const std::array<float, 3> normal{ga[0] + t * (gb[0] - ga[0]), ga[1] + t * (gb[1] - ga[1]), ga[2] + t * (gb[2] - ga[2])};
+        const float sky = hasSky ? (lattice.SkyAt(position[0]) + t * (lattice.SkyAt(position[1]) - lattice.SkyAt(position[0]))) : 1.0f;
         FieldMaterialBlend blend;
         if (hasMaterials) blend = BlendMaterials(lattice, position.data(), 2, iso);
-        const auto created = addVertex(at, normal, hasMaterials ? &blend : nullptr);
+        const auto created = addVertex(at, normal, hasMaterials ? &blend : nullptr, sky);
         seamVertices.emplace(key, created);
         return created;
     };

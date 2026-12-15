@@ -226,6 +226,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_runtime_keyed_id", reinterpret_cast<void*>(&EngineFrustHost::runtimeKeyedId));
     runtime.registerHostFunction("engine_runtime_entity_destroy", Traced<&EngineFrustHost::destroyRuntimeEntity>::Register("engine_runtime_entity_destroy"));
     runtime.registerHostFunction("engine_runtime_entity_set_reconstructible", reinterpret_cast<void*>(&EngineFrustHost::setRuntimeReconstructible));
+    runtime.registerHostFunction("engine_runtime_entity_set_client_reconstructed", reinterpret_cast<void*>(&EngineFrustHost::setRuntimeClientReconstructed));
     runtime.registerHostFunction("engine_runtime_entity_key", reinterpret_cast<void*>(&EngineFrustHost::runtimeEntityKey));
     runtime.registerHostFunction("engine_job_submit", Traced<&EngineFrustHost::jobSubmit>::Register("engine_job_submit"));
     runtime.registerHostFunction("engine_job_id", reinterpret_cast<void*>(&EngineFrustHost::jobId));
@@ -315,6 +316,13 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_client_app_value", reinterpret_cast<void*>(&EngineFrustHost::clientAppValue));
     runtime.registerHostFunction("engine_client_app_int", reinterpret_cast<void*>(&EngineFrustHost::clientAppInt));
     runtime.registerHostFunction("engine_client_app_read_ints", reinterpret_cast<void*>(&EngineFrustHost::clientAppReadInts));
+    runtime.registerHostFunction("engine_client_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::clientFieldMesh));
+    runtime.registerHostFunction("engine_client_job_field_mesh", reinterpret_cast<void*>(&EngineFrustHost::clientJobFieldMesh));
+    runtime.registerHostFunction("engine_client_field_remove", reinterpret_cast<void*>(&EngineFrustHost::clientFieldRemove));
+    runtime.registerHostFunction("engine_client_field_count", reinterpret_cast<void*>(&EngineFrustHost::clientFieldCount));
+    runtime.registerHostFunction("engine_client_cache_write", reinterpret_cast<void*>(&EngineFrustHost::clientCacheWrite));
+    runtime.registerHostFunction("engine_client_cache_read", reinterpret_cast<void*>(&EngineFrustHost::clientCacheRead));
+    runtime.registerHostFunction("engine_client_cache_delete", reinterpret_cast<void*>(&EngineFrustHost::clientCacheDelete));
     runtime.registerHostFunction("engine_client_leave_game", reinterpret_cast<void*>(&EngineFrustHost::clientLeaveGame));
     runtime.registerHostFunction("engine_client_decor_spawn", Traced<&EngineFrustHost::clientDecorSpawn>::Register("engine_client_decor_spawn"));
     runtime.registerHostFunction("engine_client_decor_move", reinterpret_cast<void*>(&EngineFrustHost::clientDecorMove));
@@ -1798,6 +1806,11 @@ bool EngineFrustHost::setRuntimeReconstructible(const char* id, bool reconstruct
     auto* host = callbackHost();
     return host && id && host->spatial_.reconstructible && host->spatial_.reconstructible(id, reconstructible);
 }
+bool EngineFrustHost::setRuntimeClientReconstructed(const char* id, bool clientReconstructed)
+{
+    auto* host = callbackHost();
+    return host && id && host->spatial_.clientReconstructed && host->spatial_.clientReconstructed(id, clientReconstructed);
+}
 std::int64_t EngineFrustHost::runtimeEntityKey(const char* id)
 {
     if (id == nullptr) return -1;
@@ -2589,6 +2602,77 @@ std::int64_t EngineFrustHost::clientAppReadInts(const char* key, void* destinati
     const auto n = std::min(len, count);
     for (std::int64_t i = 0; i < n; ++i) (*target)[static_cast<std::size_t>(i)] = host->client_.appInt(key, i);
     return len;
+}
+bool EngineFrustHost::submitClientFieldMesh(const char* chunkKey, const char* material, std::span<const float> samples,
+                                            std::span<const std::int64_t> ids, std::int64_t cellsX, std::int64_t cellsY,
+                                            std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
+                                            std::int64_t seams)
+{
+    if (!chunkKey || !material || !client_.fieldMesh || (!ids.empty() && ids.size() != samples.size())) return false;
+    std::vector<std::uint16_t> copiedIds;
+    copiedIds.reserve(ids.size());
+    for (const auto value : ids) {
+        if (value < 0 || value > 65535) return false;
+        copiedIds.push_back(static_cast<std::uint16_t>(value));
+    }
+    const auto axis = [](std::int64_t cells) { return cells >= 1 && cells <= 64 ? static_cast<int>(cells) : 0; };
+    const std::array<int, 3> cells{axis(cellsX), axis(cellsY), axis(cellsZ)};
+    if (cells[0] == 0 || cells[1] == 0 || cells[2] == 0) return false;
+    if (seams < 0 || seams >= (std::int64_t{1} << 54)) return false;
+    return client_.fieldMesh(chunkKey, material, std::vector<float>(samples.begin(), samples.end()), std::move(copiedIds), cells,
+                             spacing, {originX, originY, originZ}, engine::LodSeams::Unpack(seams));
+}
+bool EngineFrustHost::clientFieldMesh(const char* chunkKey, const char* material, const void* field, const void* materials,
+                                      std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ, double spacing,
+                                      double originX, double originY, double originZ, std::int64_t seams)
+{
+    auto* const host = callbackHost();
+    if (!host) return false;
+    const auto samples = ReadVector<float>(field);
+    const auto ids = ReadVector<std::int64_t>(materials);
+    if (!samples || !ids) return false;
+    return host->submitClientFieldMesh(chunkKey, material, *samples, *ids, cellsX, cellsY, cellsZ, spacing, originX, originY, originZ, seams);
+}
+bool EngineFrustHost::clientJobFieldMesh(const char* chunkKey, const char* material, std::int64_t cellsX, std::int64_t cellsY,
+                                         std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
+                                         std::int64_t seams)
+{
+    auto* const host = callbackHost();
+    if (!host || !host->doneJob_) return false;
+    return host->submitClientFieldMesh(chunkKey, material, host->doneJob_->floats, host->doneJob_->ints, cellsX, cellsY, cellsZ, spacing,
+                                       originX, originY, originZ, seams);
+}
+bool EngineFrustHost::clientFieldRemove(const char* chunkKey)
+{
+    auto* const host = callbackHost();
+    return host && chunkKey && host->client_.fieldRemove && host->client_.fieldRemove(chunkKey);
+}
+std::int64_t EngineFrustHost::clientFieldCount()
+{
+    auto* const host = callbackHost();
+    return host && host->client_.fieldCount ? host->client_.fieldCount() : 0;
+}
+bool EngineFrustHost::clientCacheWrite(const char* key, const void* ints)
+{
+    auto* const host = callbackHost();
+    if (!host || !key || !host->client_.cacheWrite) return false;
+    const auto values = ReadVector<std::int64_t>(ints, 524288);
+    if (!values) return false;
+    return host->client_.cacheWrite(key, std::vector<std::int64_t>(values->begin(), values->end()));
+}
+std::int64_t EngineFrustHost::clientCacheRead(const char* key, void* destination, std::int64_t count)
+{
+    auto* const host = callbackHost();
+    if (!host || !key || !host->client_.cacheRead || count < 0 || count > 524288) return -1;
+    if (count == 0) return host->client_.cacheRead(key, nullptr, 0);
+    const auto target = WriteArray<std::int64_t>(destination, count, 524288);
+    if (!target) return -1;
+    return host->client_.cacheRead(key, target->data(), count);
+}
+bool EngineFrustHost::clientCacheDelete(const char* key)
+{
+    auto* const host = callbackHost();
+    return host && key && host->client_.cacheDelete && host->client_.cacheDelete(key);
 }
 std::int64_t EngineFrustHost::clientDecorSpawn(const char* definition, double x, double y, double z)
 {

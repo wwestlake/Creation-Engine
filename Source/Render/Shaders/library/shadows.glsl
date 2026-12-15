@@ -4,9 +4,13 @@
 
 #define CE_SHADOW_CASCADES 3
 #define CE_MAX_SPOT_SHADOWS 4
+#define CE_MAX_POINT_SHADOWS 2
+#define CE_POINT_SHADOW_BASE 100
 
 uniform sampler2DArrayShadow uSunShadowMap;
 uniform sampler2DArrayShadow uSpotShadowMap;
+uniform samplerCubeShadow uPointShadowMap0;
+uniform samplerCubeShadow uPointShadowMap1;
 uniform int uSunShadows;
 uniform mat4 uSunShadowMatrices[CE_SHADOW_CASCADES];
 uniform vec3 uCascadeEnds;
@@ -14,6 +18,9 @@ uniform vec3 uCameraForward;
 uniform float uSunShadowTexel;
 uniform mat4 uSpotShadowMatrices[CE_MAX_SPOT_SHADOWS];
 uniform float uSpotShadowTexel;
+uniform int uPointShadowCount;
+uniform vec3 uPointShadowPos[CE_MAX_POINT_SHADOWS];
+uniform float uPointShadowRange[CE_MAX_POINT_SHADOWS];
 
 float FilteredShadow(sampler2DArrayShadow map, vec3 coord, float layer, float texel) {
     if (coord.z >= 1.0) return 1.0;
@@ -45,4 +52,41 @@ float SpotShadow(int index, vec3 worldPos, vec3 N) {
     if (projected.w <= 0.0) return 1.0;
     vec3 coord = projected.xyz / projected.w * 0.5 + 0.5;
     return FilteredShadow(uSpotShadowMap, coord, float(index), uSpotShadowTexel);
+}
+
+float SamplePointCube(int pIdx, vec3 dir, float refDepth) {
+    // 4-tap tetrahedral PCF around dir for smooth, economical torch/lantern shadows in VR & desktop.
+    const float spread = 0.015;
+    vec3 o0 = vec3( spread,  spread,  spread);
+    vec3 o1 = vec3(-spread, -spread,  spread);
+    vec3 o2 = vec3(-spread,  spread, -spread);
+    vec3 o3 = vec3( spread, -spread, -spread);
+    float lit = 0.0;
+    if (pIdx == 0) {
+        lit += texture(uPointShadowMap0, vec4(dir + o0, refDepth));
+        lit += texture(uPointShadowMap0, vec4(dir + o1, refDepth));
+        lit += texture(uPointShadowMap0, vec4(dir + o2, refDepth));
+        lit += texture(uPointShadowMap0, vec4(dir + o3, refDepth));
+    } else {
+        lit += texture(uPointShadowMap1, vec4(dir + o0, refDepth));
+        lit += texture(uPointShadowMap1, vec4(dir + o1, refDepth));
+        lit += texture(uPointShadowMap1, vec4(dir + o2, refDepth));
+        lit += texture(uPointShadowMap1, vec4(dir + o3, refDepth));
+    }
+    return lit * 0.25;
+}
+
+float LocalShadow(int shadowIndex, vec3 worldPos, vec3 N) {
+    if (shadowIndex < 0) return 1.0;
+    if (shadowIndex >= CE_POINT_SHADOW_BASE) {
+        int pIdx = shadowIndex - CE_POINT_SHADOW_BASE;
+        if (pIdx < 0 || pIdx >= uPointShadowCount || pIdx >= CE_MAX_POINT_SHADOWS) return 1.0;
+        vec3 toFrag = (worldPos + N * 0.04) - uPointShadowPos[pIdx];
+        float dist = length(toFrag);
+        float range = max(uPointShadowRange[pIdx], 0.01);
+        if (dist >= range) return 0.0;
+        float refDepth = clamp((dist - 0.03) / range, 0.0, 1.0);
+        return SamplePointCube(pIdx, toFrag, refDepth);
+    }
+    return SpotShadow(shadowIndex, worldPos, N);
 }

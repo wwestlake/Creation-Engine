@@ -998,6 +998,36 @@ target_link_libraries(CreationEngineWorldDefAndJitSmoke PRIVATE
 )
 add_test(NAME creation_engine_worlddef_and_jit_smoke COMMAND CreationEngineWorldDefAndJitSmoke)
 
+juce_add_console_app(CreationEngineVolumetricIntegrationSmoke
+    PRODUCT_NAME "CreationEngineVolumetricIntegrationSmoke"
+)
+target_sources(CreationEngineVolumetricIntegrationSmoke PRIVATE
+    tests/VolumetricIntegrationSmoke.cpp
+    Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
+    Source/Water/WaterScene.cpp
+    Source/Environment/EnvironmentVolumes.cpp
+    Source/Scene/GeneratedGeometry.cpp
+    Source/Scene/FieldGeometry.cpp
+    Source/Scene/EngineSceneSerializer.cpp
+    Source/Plugins/GamePlugins.cpp
+)
+juce_generate_juce_header(CreationEngineVolumetricIntegrationSmoke)
+target_compile_definitions(CreationEngineVolumetricIntegrationSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_include_directories(CreationEngineVolumetricIntegrationSmoke PRIVATE Source)
+target_link_libraries(CreationEngineVolumetricIntegrationSmoke PRIVATE
+    engine_core
+    engine_material_assets
+    creation_suite_frust_plugin_runtime
+    Jolt::Jolt
+    ZLIB::ZLIB
+    juce::juce_core
+    juce::juce_data_structures
+    juce::juce_graphics
+    juce::juce_cryptography
+)
+add_test(NAME creation_engine_volumetric_integration_smoke COMMAND CreationEngineVolumetricIntegrationSmoke)
+
 add_executable(CreationEngineScalarFieldMesherSmoke tests/ScalarFieldMesherSmoke.cpp)
 target_link_libraries(CreationEngineScalarFieldMesherSmoke PRIVATE engine_core)
 add_test(NAME creation_engine_scalar_field_mesher_smoke COMMAND CreationEngineScalarFieldMesherSmoke)

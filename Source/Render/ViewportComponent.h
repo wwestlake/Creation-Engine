@@ -631,6 +631,7 @@ private:
     std::vector<std::string> cameraVolumeNames_;
     long long cameraEnters_ = 0, cameraExits_ = 0;
     std::atomic<int> volumetricSteps_{16};
+    std::atomic<float> skyExposure_{1.0f};
     std::atomic<float> precipitationRate_{0.0f}, cloudCover_{0.0f};                 // presentation key volumetric_quality 0..3 -> 0, 8, 16, 32
     // Each vegetation entity's scattered copies, kept until its scatter settings change (render thread only).
     struct VegetationScatter { std::uint64_t key = 0; std::vector<render::VegetationInstance> instances; };

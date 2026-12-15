@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/large_world.h"
 #include "engine/math.h"
 #include "Render/Scene/Vertex.h"
 #include <string>
@@ -11,7 +12,7 @@ namespace ce::scene
 {
 inline constexpr std::size_t maximumGeneratedVertices = 65536;
 inline constexpr std::size_t maximumGeneratedIndices = 196608;
-inline constexpr std::size_t maximumMaterialLayers = 8; // texture layers a per-vertex material id can name
+inline constexpr std::size_t maximumMaterialLayers = 64; // texture layers a per-vertex material id can name (0..63)
 
 struct GeometryData {
     std::vector<Vertex> vertices;
@@ -29,6 +30,16 @@ struct RuntimeCreated {};
 // and region captures leave the entity's GeneratedSurface and GeneratedCollider out; after a load, `ready` is false until
 // the game installs both again (the session asks it with on_geometry_needed).
 struct ReconstructibleGeometry { bool ready = false; };
+// Marks a server entity whose visual GeneratedSurface is reconstructed deterministically on clients from
+// authoritative WorldDefinition + EditLog; server keeps its authoritative GeneratedCollider while omitting
+// the redundant full mesh from SceneWriteMode::replication packets.
+struct ClientReconstructedGeometry {};
+// Client-only visual terrain chunk created via engine_client_field_mesh (no InstanceId, no server physics);
+// preserved across same-scene server keyframes without flicker or GPU re-upload.
+struct ClientLocalTerrain {
+    std::string chunkKey;
+    engine::DVec3 worldOrigin{};
+};
 
 // One chunk of the editor's authored terrain (Source/Terrain). The chunk's surface and collider are ordinary GeneratedSurface and
 // GeneratedCollider; this records what produced them, for the debug views and diagnostics. It marks the entity as editor tooling

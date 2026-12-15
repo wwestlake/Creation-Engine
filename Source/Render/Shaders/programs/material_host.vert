@@ -42,13 +42,15 @@ out vec4 vColor;
 //$MATERIAL_SOURCE$
 
 // Per-vertex material blend, present only when the compiled graph reads it (it defines CE_USES_VERTEX_LAYERS and
-// declares vertexLayerWeights0/1). Ids cannot be interpolated across a triangle, so each vertex's (id, weight)
-// pairs become one weight per layer, which can: layers 0-3 in the first vec4, 4-7 in the second.
+// declares vertexLayerWeights0..3). Up to 16 active local layer slots per mesh are interpolated cleanly and mapped
+// via uLayerPalette[slot] to any of 64 Texture2DArray layers (0..63).
 #ifdef CE_USES_VERTEX_LAYERS
 layout(location = 5) in vec4 aMaterialIds;
 layout(location = 6) in vec4 aMaterialWeights;
 out vec4 vLayerWeights0;
 out vec4 vLayerWeights1;
+out vec4 vLayerWeights2;
+out vec4 vLayerWeights3;
 #endif
 
 void main() {
@@ -76,11 +78,15 @@ void main() {
 #ifdef CE_USES_VERTEX_LAYERS
     vLayerWeights0 = vec4(0.0);
     vLayerWeights1 = vec4(0.0);
+    vLayerWeights2 = vec4(0.0);
+    vLayerWeights3 = vec4(0.0);
     for (int slot = 0; slot < 4; ++slot) {
         int layer = int(aMaterialIds[slot] + 0.5);
         float weight = aMaterialWeights[slot];
-        if (layer < 4) vLayerWeights0[layer] += weight;
-        else if (layer < 8) vLayerWeights1[layer - 4] += weight;
+        if (layer >= 0 && layer < 4) vLayerWeights0[layer] += weight;
+        else if (layer >= 4 && layer < 8) vLayerWeights1[layer - 4] += weight;
+        else if (layer >= 8 && layer < 12) vLayerWeights2[layer - 8] += weight;
+        else if (layer >= 12 && layer < 16) vLayerWeights3[layer - 12] += weight;
     }
 #endif
 

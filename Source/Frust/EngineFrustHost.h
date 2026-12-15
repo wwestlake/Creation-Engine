@@ -185,6 +185,8 @@ public:
         std::function<bool(const std::string&, std::int64_t, const std::string&, std::vector<Vertex>&&, std::vector<std::uint32_t>&&)> submit;
         // (entity, flag): the entity's generated geometry is rebuilt by the game from its own state instead of being saved.
         std::function<bool(const std::string&, bool)> reconstructible;
+        // (entity, flag): visual surface is reconstructed deterministically on clients (omitted from replication packets).
+        std::function<bool(const std::string&, bool)> clientReconstructed;
     };
     void setSpatialBindings(SpatialBindings bindings) { spatial_ = std::move(bindings); }
 
@@ -268,6 +270,15 @@ public:
         std::function<bool(const std::string&, const std::string&, double)> volumeSet;
         std::function<bool(const std::string&)> volumeRemove;
         std::function<std::int64_t(const std::string&)> volumeInside;
+        // Client-local visual-only volumetric terrain meshing (server retains full physics & simulation authority).
+        std::function<bool(const std::string&, const std::string&, std::vector<float>&&, std::vector<std::uint16_t>&&,
+                           std::array<int, 3>, double, std::array<double, 3>, const engine::LodSeams&)> fieldMesh;
+        std::function<bool(const std::string&)> fieldRemove;
+        std::function<std::int64_t()> fieldCount;
+        // Sandboxed persistent client region cache (key -> i64 array on disk under client cache root).
+        std::function<bool(const std::string&, const std::vector<std::int64_t>&)> cacheWrite;
+        std::function<std::int64_t(const std::string&, std::int64_t*, std::int64_t)> cacheRead;
+        std::function<bool(const std::string&)> cacheDelete;
     };
     void setClientBindings(ClientBindings bindings) { client_ = std::move(bindings); }
     // Delivers a hook ("on_client_frame", "on_client_baseline"...) to every loaded plugin that defines it.
@@ -410,6 +421,7 @@ private:
     static const char* createKeyedRuntimeEntity(const char* name, std::int64_t key, double x, double y, double z, const char* behavior);
     static bool destroyRuntimeEntity(const char* id);
     static bool setRuntimeReconstructible(const char* id, bool reconstructible);
+    static bool setRuntimeClientReconstructed(const char* id, bool clientReconstructed);
     // The key of an id made by engine_runtime_entity_create_keyed ("<name>.<key>"), or -1.
     static std::int64_t runtimeEntityKey(const char* id);
     static bool moveRuntimeEntity(const char* id, double x, double y, double z);
@@ -478,6 +490,21 @@ private:
     static double clientAppValue(const char* key, std::int64_t index);
     static std::int64_t clientAppInt(const char* key, std::int64_t index);
     static std::int64_t clientAppReadInts(const char* key, void* destination, std::int64_t count);
+    static bool clientFieldMesh(const char* chunkKey, const char* material, const void* field, const void* materials,
+                                std::int64_t cellsX, std::int64_t cellsY, std::int64_t cellsZ, double spacing,
+                                double originX, double originY, double originZ, std::int64_t seams);
+    static bool clientJobFieldMesh(const char* chunkKey, const char* material, std::int64_t cellsX, std::int64_t cellsY,
+                                   std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
+                                   std::int64_t seams);
+    static bool clientFieldRemove(const char* chunkKey);
+    static std::int64_t clientFieldCount();
+    static bool clientCacheWrite(const char* key, const void* ints);
+    static std::int64_t clientCacheRead(const char* key, void* destination, std::int64_t count);
+    static bool clientCacheDelete(const char* key);
+    bool submitClientFieldMesh(const char* chunkKey, const char* material, std::span<const float> samples,
+                               std::span<const std::int64_t> ids, std::int64_t cellsX, std::int64_t cellsY,
+                               std::int64_t cellsZ, double spacing, double originX, double originY, double originZ,
+                               std::int64_t seams);
     static std::int64_t clientDecorSpawn(const char* definition, double x, double y, double z);
     static bool clientDecorMove(std::int64_t handle, double x, double y, double z);
     static bool clientDecorDestroy(std::int64_t handle);
