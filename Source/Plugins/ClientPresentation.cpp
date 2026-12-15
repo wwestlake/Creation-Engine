@@ -105,6 +105,22 @@ ClientPresentation::ClientPresentation(engine::World& world) : world_(world), ho
                 return index >= 0 && index < list->size() ? static_cast<double>((*list)[static_cast<int>(index)]) : 0.0;
             return index == 0 ? static_cast<double>(value) : 0.0;
         },
+        [this](const std::string& key, std::int64_t index) -> std::int64_t {
+            const auto* object = application_.getDynamicObject();
+            if (object == nullptr) return 0;
+            const auto value = object->getProperty(juce::Identifier(key.c_str()));
+            if (const auto* list = value.getArray()) {
+                if (index < 0 || index >= list->size()) return 0;
+                const auto& elem = (*list)[static_cast<int>(index)];
+                if (elem.isInt() || elem.isInt64()) return static_cast<std::int64_t>(static_cast<juce::int64>(elem));
+                if (elem.isDouble()) return static_cast<std::int64_t>(static_cast<double>(elem));
+                return 0;
+            }
+            if (index != 0) return 0;
+            if (value.isInt() || value.isInt64()) return static_cast<std::int64_t>(static_cast<juce::int64>(value));
+            if (value.isDouble()) return static_cast<std::int64_t>(static_cast<double>(value));
+            return 0;
+        },
         [this](const std::string& definition, double x, double y, double z) -> std::int64_t {
             if (decor_.size() >= decorLimit) return -1;
             juce::String error;

@@ -362,11 +362,13 @@ bool GameplayClient::ReadApplication(const Message& value)
     for (const auto& field : object->getProperties()) {
         if (!Identifier(field.name.toString())) return false;
         if (field.value.isInt() || field.value.isInt64()) continue;
-        // A published float array: a few hundred finite numbers.
+        // A published float or exact 64-bit integer array: a few hundred finite numbers or i64 values.
         const auto* list = field.value.getArray();
         if (list == nullptr || list->size() > 256) return false;
-        for (const auto& element : *list)
-            if (!(element.isDouble() || element.isInt() || element.isInt64()) || !std::isfinite(static_cast<double>(element))) return false;
+        for (const auto& element : *list) {
+            if (element.isInt() || element.isInt64()) continue;
+            if (!element.isDouble() || !std::isfinite(static_cast<double>(element))) return false;
+        }
     }
     application_ = value;
     return true;

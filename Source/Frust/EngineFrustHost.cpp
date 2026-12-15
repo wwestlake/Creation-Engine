@@ -193,6 +193,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_write_floats", Traced<&EngineFrustHost::keyedWriteFloats>::Register("engine_gameplay_write_floats"));
     runtime.registerHostFunction("engine_gameplay_write_ints", Traced<&EngineFrustHost::keyedWriteInts>::Register("engine_gameplay_write_ints"));
     runtime.registerHostFunction("engine_gameplay_publish_floats", Traced<&EngineFrustHost::keyedPublishFloats>::Register("engine_gameplay_publish_floats"));
+    runtime.registerHostFunction("engine_gameplay_publish_ints", Traced<&EngineFrustHost::keyedPublishInts>::Register("engine_gameplay_publish_ints"));
     runtime.registerHostFunction("engine_gameplay_read_floats", reinterpret_cast<void*>(&EngineFrustHost::keyedReadFloats));
     runtime.registerHostFunction("engine_gameplay_read_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedReadInts));
     runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
@@ -312,6 +313,8 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_physics_raycast_normal_z", reinterpret_cast<void*>(&EngineFrustHost::physicsRaycastNormalZ));
     runtime.registerHostFunction("engine_client_app_length", reinterpret_cast<void*>(&EngineFrustHost::clientAppLength));
     runtime.registerHostFunction("engine_client_app_value", reinterpret_cast<void*>(&EngineFrustHost::clientAppValue));
+    runtime.registerHostFunction("engine_client_app_int", reinterpret_cast<void*>(&EngineFrustHost::clientAppInt));
+    runtime.registerHostFunction("engine_client_app_read_ints", reinterpret_cast<void*>(&EngineFrustHost::clientAppReadInts));
     runtime.registerHostFunction("engine_client_leave_game", reinterpret_cast<void*>(&EngineFrustHost::clientLeaveGame));
     runtime.registerHostFunction("engine_client_decor_spawn", Traced<&EngineFrustHost::clientDecorSpawn>::Register("engine_client_decor_spawn"));
     runtime.registerHostFunction("engine_client_decor_move", reinterpret_cast<void*>(&EngineFrustHost::clientDecorMove));
@@ -1210,6 +1213,11 @@ bool EngineFrustHost::keyedPublishFloats(const char* key, const void* values)
 {
     const auto* host = callbackHost();
     return host != nullptr && WriteKeyed<float>(host->keyed_, key, 0, values, true);
+}
+bool EngineFrustHost::keyedPublishInts(const char* key, const void* values)
+{
+    const auto* host = callbackHost();
+    return host != nullptr && WriteKeyed<std::int64_t>(host->keyed_, key, 1, values, true);
 }
 std::int64_t EngineFrustHost::keyedReadFloats(const char* key, void* destination, std::int64_t count)
 {
@@ -2563,6 +2571,24 @@ double EngineFrustHost::clientAppValue(const char* key, std::int64_t index)
 {
     auto* const host = callbackHost();
     return host && key && host->client_.appValue ? host->client_.appValue(key, index) : 0.0;
+}
+std::int64_t EngineFrustHost::clientAppInt(const char* key, std::int64_t index)
+{
+    auto* const host = callbackHost();
+    return host && key && host->client_.appInt ? host->client_.appInt(key, index) : 0;
+}
+std::int64_t EngineFrustHost::clientAppReadInts(const char* key, void* destination, std::int64_t count)
+{
+    auto* const host = callbackHost();
+    if (!host || !key || !host->client_.appLength || !host->client_.appInt) return -1;
+    const auto len = host->client_.appLength(key);
+    if (len < 0) return -1;
+    if (count == 0) return len;
+    const auto target = WriteArray<std::int64_t>(destination, count, keyedElementLimit);
+    if (!target) return -1;
+    const auto n = std::min(len, count);
+    for (std::int64_t i = 0; i < n; ++i) (*target)[static_cast<std::size_t>(i)] = host->client_.appInt(key, i);
+    return len;
 }
 std::int64_t EngineFrustHost::clientDecorSpawn(const char* definition, double x, double y, double z)
 {
