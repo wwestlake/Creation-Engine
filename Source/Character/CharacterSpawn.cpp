@@ -1,3 +1,4 @@
+#include "Character/HumanMorph.h"
 #include "Character/CharacterSpawn.h"
 
 #include "Animation/AnimationRig.h"
@@ -183,6 +184,8 @@ bool BuildCharacterBody(engine::World& world, const scene::AssetCatalog& catalog
 
     std::vector<entt::entity> visualParts;
     float visualMinimumY = std::numeric_limits<float>::max();
+    float sourceMinZ = std::numeric_limits<float>::max();
+    float sourceMaxZ = std::numeric_limits<float>::lowest();
     bool haveHead = false;
     juce::Vector3D<float> head{};
 
@@ -212,6 +215,8 @@ bool BuildCharacterBody(engine::World& world, const scene::AssetCatalog& catalog
         // rather than guessing a per-tool offset.
         const auto localMatrix = scene::ToModelMatrix(localTransform) * hierarchy->modelSpaceBasis;
         const auto& bounds = nodeAsset.mesh->bounds();
+        sourceMinZ = std::min(sourceMinZ, bounds.minimum.z);
+        sourceMaxZ = std::max(sourceMaxZ, bounds.maximum.z);
         for (const float x : { bounds.minimum.x, bounds.maximum.x })
             for (const float y : { bounds.minimum.y, bounds.maximum.y })
                 for (const float z : { bounds.minimum.z, bounds.maximum.z })
@@ -259,6 +264,9 @@ bool BuildCharacterBody(engine::World& world, const scene::AssetCatalog& catalog
     instance = &registry.get<scene::CharacterInstanceRef>(character);
     instance->state.remove("headHeightMeters");
     instance->state.remove("headForwardMeters");
+    if ((characterAssetId == "EditorMainMale" || characterAssetId == "EditorMainFemale") && sourceMaxZ > sourceMinZ)
+        for (const auto part : visualParts)
+            registry.emplace<HumanMorphBasis>(part, HumanMorphBasis{ sourceMaxZ - sourceMinZ, sourceMinZ });
     if (visualMinimumY != std::numeric_limits<float>::max()) {
         const float visualGroundOffset = -visualMinimumY;
         for (const auto part : visualParts)
@@ -397,8 +405,10 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
             }
         }
         const auto& current = registry.get<const scene::CharacterInstanceRef>(root);
-        const float height = juce::jlimit(0.8f, 1.25f, static_cast<float>(current.state.getWithDefault("bodyHeightScale", 1.0)));
+        const float height = juce::jlimit(ce::character::kMinimumBodyHeightScale, 1.25f, static_cast<float>(current.state.getWithDefault("bodyHeightScale", 1.0)));
         const float width = juce::jlimit(0.8f, 1.25f, static_cast<float>(current.state.getWithDefault("bodyWidthScale", 1.0)));
+        juce::StringArray morphValues;
+        morphValues.addTokens(current.state.getWithDefault("humanMorphs", "").toString(), ",", "");
         const auto hidden = Entries(current.state.getWithDefault("partHide", "").toString());
         const auto tints = Entries(current.state.getWithDefault("partTint", "").toString());
         // Body scale about the root's origin, in root space: height on every axis, width across and front to back.
@@ -409,6 +419,19 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
             const auto local = scene::ToModelMatrix(registry.get<const scene::Transform>(part));
             // The part draws as root * local * basis; scaling in root space is root * scale * local * basis.
             registry.get<scene::ImportedModelSpace>(part).basis = AffineInverse(local) * scale * local * info.basis;
+            if (const auto* rest = registry.try_get<const HumanMorphBasis>(part); rest && morphValues.size() == 9) {
+                const auto value = [&](int index) { return morphValues[index].getFloatValue(); };
+                const auto centred = [&](int index) { return juce::jlimit(-1.0f, 1.0f, (value(index) - 50.0f) / 50.0f); };
+                HumanMorph morph;
+                morph.basis = { rest->span, rest->bottom, info.node.containsIgnoreCase("short03") ? 1.0f : 0.0f,
+                                juce::jlimit(0.0f, 16.0f, value(8)) };
+                morph.body = { centred(0), juce::jlimit(0.0f, 1.0f, value(1) / 100.0f), centred(2),
+                               value(6) == 2.0f ? 0.12f : 0.0f };
+                morph.face = { centred(3), centred(4), centred(5), juce::jlimit(0.0f, 16.0f, value(7)) * 0.025f };
+                registry.emplace_or_replace<HumanMorph>(part, morph);
+            } else {
+                registry.remove<HumanMorph>(part);
+            }
             const bool hide = std::any_of(hidden.begin(), hidden.end(), [&](const auto& p) { return info.node.containsIgnoreCase(p); });
             registry.get_or_emplace<scene::SceneFlags>(part).visible = !hide;
             std::optional<engine::Vec3> colour;
@@ -431,7 +454,7 @@ bool CharacterEye(const entt::registry& registry, entt::entity root, float eyeUp
     if (!registry.valid(root)) return false;
     const auto* instance = registry.try_get<const scene::CharacterInstanceRef>(root);
     if (instance == nullptr || !instance->state.contains("headHeightMeters")) return false;
-    const float height = juce::jlimit(0.8f, 1.25f, static_cast<float>(instance->state.getWithDefault("bodyHeightScale", 1.0)));
+    const float height = juce::jlimit(ce::character::kMinimumBodyHeightScale, 1.25f, static_cast<float>(instance->state.getWithDefault("bodyHeightScale", 1.0)));
     eye.height = (static_cast<float>(instance->state.getWithDefault("headHeightMeters", 1.5)) + eyeUp) * height;
     eye.ahead = (static_cast<float>(instance->state.getWithDefault("headForwardMeters", 0.0)) + eyeAhead) * height;
     return true;

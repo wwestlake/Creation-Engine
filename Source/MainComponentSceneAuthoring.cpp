@@ -1,3 +1,4 @@
+#include "Scene/GameplayReferenceGrid.h"
 // The Developer API's scene commands (DeveloperApi/SceneCommands.h), executed on the message thread through the editor's own
 // authoring code: the same cores its menus, drops, panels and Save use, and the shared entity layer (Scene/SceneAuthoring.h).
 #include "Assets/AssetReport.h"
@@ -667,6 +668,10 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
     }
 
     case SceneAction::presentationGet: {
+        const auto grid = [&] {
+            const std::lock_guard lock(world_.RegistryMutex());
+            return ce::scene::GameplayReferenceGrid(world_.Registry());
+        }();
         const auto sun = viewport_.GetSunLight();
         juce::Array<juce::var> lights;
         for (int i = 0; i < viewport_.GetPointLightCount(); ++i) {
@@ -677,6 +682,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         const auto shadows = viewport_.GetShadowSettings();
         const auto post = viewport_.GetPostSettings();
         return Object({
+            {"gameplayReferenceGrid", grid.value_or(false)}, {"gameplayReferenceGridConfigured", grid.has_value()},
             {"sun", Object({{"direction", Triple(sun.direction)}, {"color", Triple(sun.color)}, {"intensity", sun.intensity}})},
             {"pointLights", lights}, {"maxPointLights", ce::kMaxPointLights},
             {"environment", Object({{"enabled", environment.enabled}, {"timeOfDay", environment.timeOfDay},
@@ -695,6 +701,21 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
     }
 
     case SceneAction::presentationSet: {
+        if (Has(arguments, "gameplayReferenceGrid")) {
+            if (isPlaying_) Fail("invalid_state", "Stop editor play before changing the authored reference grid.", 409);
+            {
+                const std::lock_guard lock(world_.RegistryMutex());
+                auto& registry = world_.Registry();
+                auto entity = ce::scene::GameplayReferenceGridEntity(registry);
+                if (entity == entt::null) {
+                    entity = world_.CreateEntity();
+                    registry.emplace_or_replace<ce::scene::InstanceId>(entity, ce::scene::InstanceId{ce::scene::kGameplayReferenceGrid});
+                    registry.emplace_or_replace<ce::scene::Name>(entity, ce::scene::Name{"Gameplay Reference Grid"});
+                }
+                registry.get_or_emplace<ce::scene::SceneFlags>(entity).visible = static_cast<bool>(Get(arguments, "gameplayReferenceGrid"));
+            }
+            changed();
+        }
         if (Has(arguments, "sun")) {
             const auto values = Get(arguments, "sun");
             auto sun = viewport_.GetSunLight();

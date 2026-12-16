@@ -1,4 +1,5 @@
 ﻿#include "Render/ViewportComponent.h"
+#include "Scene/GameplayReferenceGrid.h"
 #include "Environment/EnvironmentScene.h"
 #include "Water/WaterScene.h"
 
@@ -1655,6 +1656,7 @@ void ViewportComponent::PublishFrameSnapshot() {
     // render thread when a transform edit is released.
     const auto selectedEntity = interactions_.selected();
     const std::lock_guard<std::mutex> registryLock(world_.RegistryMutex());
+    snapshot->gameplayReferenceGrid = scene::GameplayReferenceGrid(world_.Registry()).value_or(false);
 
     // Object definitions persist an asset identifier rather than a GPU
     // pointer. Resolve mesh only once the viewport owns a live GL context
@@ -1801,6 +1803,8 @@ void ViewportComponent::PublishFrameSnapshot() {
         }
         renderable.mesh = renderer.mesh;
         renderable.material = renderer.material;
+        if (const auto* morph = world_.Registry().try_get<const character::HumanMorph>(entity))
+            renderable.humanMorph = *morph;
 
         // Runtime tint overrides leave the shared material unchanged;
         // selection highlight wins over a Pod-driven tint, same precedence
@@ -2376,8 +2380,27 @@ void ViewportComponent::renderOpenGL() {
         postProcessor_.End(target, camera_);
         postMilliseconds += postProcessor_.LastMilliseconds();
     };
+    // Engine Loop Decoupling plan, Phase 2: the draw pass below reads only
+    // the immutable snapshot PublishFrameSnapshot() built this update tick
+    // -- world_.Registry()/world_.RegistryMutex() are never touched here.
+    // snapshotMutex_ guards only this pointer copy, not the snapshot's own
+    // data (see ViewportComponent.h's class comment).
+    std::shared_ptr<const render::FrameSnapshot> frameSnapshot;
+    {
+        const std::lock_guard<std::mutex> lock(snapshotMutex_);
+        frameSnapshot = currentSnapshot_;
+    }
+
+    const auto bindHumanMorph = [](juce::OpenGLShaderProgram& program, const render::RenderableEntity& entity) {
+        const auto set = [&](const char* name, const std::array<float, 4>& values) {
+            program.setUniform(name, values[0], values[1], values[2], values[3]);
+        };
+        set("uHumanMorphBasis", entity.humanMorph.basis);
+        set("uHumanMorphBody", entity.humanMorph.body);
+        set("uHumanMorphFace", entity.humanMorph.face);
+    };
     const auto drawGrid = [&] {
-        if (isPlaying_ || gameplay || gridProgram_ == nullptr) return;
+        if (gridProgram_ == nullptr || ((isPlaying_ || gameplay) && (!frameSnapshot || !frameSnapshot->gameplayReferenceGrid))) return;
         gridProgram_->use();
         gridProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
         gridProgram_->setUniformMat4("uProjection", camera_.ProjectionMatrix().mat, 1, GL_FALSE);
@@ -2499,17 +2522,6 @@ void ViewportComponent::renderOpenGL() {
     float fogDensity = environmentSnapshot.enabled ? std::max(0.0f, environmentSnapshot.fogDensity) : 0.0f;
     std::array<float, 3> fogColour{ look.fogColor[0], look.fogColor[1], look.fogColor[2] };
     const float environmentAmbient = environmentSnapshot.enabled ? look.ambient : 0.0f;
-
-    // Engine Loop Decoupling plan, Phase 2: the draw pass below reads only
-    // the immutable snapshot PublishFrameSnapshot() built this update tick
-    // -- world_.Registry()/world_.RegistryMutex() are never touched here.
-    // snapshotMutex_ guards only this pointer copy, not the snapshot's own
-    // data (see ViewportComponent.h's class comment).
-    std::shared_ptr<const render::FrameSnapshot> frameSnapshot;
-    {
-        const std::lock_guard<std::mutex> lock(snapshotMutex_);
-        frameSnapshot = currentSnapshot_;
-    }
 
     // Environmental volumes (docs/ENVIRONMENT_VOLUMES.md): the atmosphere the camera is in (blended, eased over the volumes'
     // transitions) and the water bodies nearest the camera, for library/medium.glsl.
@@ -2830,6 +2842,7 @@ void ViewportComponent::renderOpenGL() {
                 program->setUniform("uAlbedoTexture", 0);
             }
             if (skinned) {
+                bindHumanMorph(*program, renderable);
                 const int boneCount = juce::jmin(static_cast<int>(renderable.boneMatrices.size()), kMaxBones);
                 for (int b = 0; b < boneCount; ++b)
                     program->setUniformMat4(("uBoneMatrices[" + juce::String(b) + "]").toRawUTF8(),
@@ -3007,6 +3020,7 @@ void ViewportComponent::renderOpenGL() {
 
         // AI5/AI7: bone matrix palette was already sampled/blended/skinned
         // this update tick by PublishFrameSnapshot() -- just upload it.
+        if (!renderable.boneMatrices.empty()) bindHumanMorph(*program, renderable);
         const int boneCount = juce::jmin(static_cast<int>(renderable.boneMatrices.size()), kMaxBones);
         for (int b = 0; b < boneCount; ++b) {
             const juce::String uniformName = "uBoneMatrices[" + juce::String(b) + "]";

@@ -94,7 +94,8 @@ Value SceneCommands::Parameters(SceneAction action)
                            {"links", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 1024}})}}, {"name"});
         case SceneAction::presentationSet:
             return Fields({{"sun", Free()}, {"pointLights", Object({{"type", "array"}, {"items", Free()}, {"maxItems", 16}})},
-                           {"environment", Free()}, {"shadows", Free()}, {"post", Free()}, {"detail", detailOpt()}}, {});
+                           {"environment", Free()}, {"shadows", Free()}, {"post", Free()},
+                           {"gameplayReferenceGrid", Kind("boolean")}, {"detail", detailOpt()}}, {});
         case SceneAction::particles:
             return Fields({{"entity", Str()}, {"action", Pick({"play", "stop", "burst", "restart", "spawn", "rate"})},
                            {"count", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 10000}})},
@@ -174,7 +175,7 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::materialAssign: return "Points a mesh asset's material slot at a named material, as the Material Graph panel's Assign does.";
         case SceneAction::materialSave: return "Saves a named material graph asset into the open game's project (materials/<name>.material) and installs it, as the Material Graph panel's Compile and Save does: the graph must compile and its textures (asset:<id>) resolve. Give graph (the shared .frgraph text) or nodes [{id, type, values: {pin: number | bool | string | [r, g, b]}}] with links [{from: \"node.outputPin\", to: \"node.inputPin\"}]. Set an entity's materialName attribute to use it.";
         case SceneAction::presentationGet: return "The editor's presentation state: sun, point lights, outdoor environment and the editor camera.";
-        case SceneAction::presentationSet: return "Sets the editor's sun, point lights, outdoor environment, shadows and post-processing.";
+        case SceneAction::presentationSet: return "Sets the editor lighting and post-processing. gameplayReferenceGrid configures the current level and is stored by scene.save.";
         case SceneAction::capture: return "Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path, as game.client.capture does for a client.";
         case SceneAction::particles: return "Controls a particle emitter in the editor's live preview: play, stop, burst count, restart, spawn a one-shot copy at position, or set the rate to value.";
         case SceneAction::textures: return "The editor viewport's runtime textures (runtime:<name>): size, revision, source, state and timing.";

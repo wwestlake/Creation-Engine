@@ -1,3 +1,4 @@
+#include "Character/HumanMorph.h"
 #include "RemoteGameWindow.h"
 #include "Character/CharacterSpawn.h"
 #include "Scene/ParticleControl.h"
@@ -163,6 +164,25 @@ private:
             Put(snapshot, "generatedMeshes", viewport_.GeneratedMeshCount());
             Put(snapshot, "installedMaterials", viewport_.MaterialDiagnostics());
             const auto draw = viewport_.LastDrawStats();
+            {
+                const std::lock_guard lock(world_.RegistryMutex());
+                const auto& registry = world_.Registry();
+                juce::Array<juce::var> characters;
+                for (const auto root : registry.view<const scene::CharacterInstanceRef, const scene::RuntimeSpawnedCharacter>()) {
+                    const auto& state = registry.get<const scene::CharacterInstanceRef>(root).state;
+                    const auto morphs = state.getWithDefault("humanMorphs", "").toString();
+                    if (morphs.isEmpty()) continue;
+                    int parts = 0;
+                    for (const auto part : registry.view<const character::HumanMorph, const scene::Parent>())
+                        if (registry.get<const scene::Parent>(part).value == root) ++parts;
+                    juce::var entry(new juce::DynamicObject());
+                    Put(entry, "player", registry.get<const scene::RuntimeSpawnedCharacter>(root).playerSlotId);
+                    Put(entry, "humanMorphs", morphs);
+                    Put(entry, "morphedParts", parts);
+                    characters.add(entry);
+                }
+                Put(snapshot, "characterMorphs", characters);
+            }
             Put(snapshot, "drawCalls", draw.drawCalls);
             Put(snapshot, "instancedDraws", draw.instancedDraws);
             Put(snapshot, "blendedDraws", draw.blendedDraws);
@@ -275,7 +295,7 @@ private:
                 if (registry.get<const scene::InstanceId>(entity).value == client_.Entity()) { ownEntity = entity; break; }
             if (ownEntity != entt::null && character::CharacterEye(registry, ownEntity, vrSettings_.eyeUp, vrSettings_.eyeAhead, ownEye)) {
                 if (const auto* inst = registry.try_get<scene::CharacterInstanceRef>(ownEntity))
-                    ownEyeUp = vrSettings_.eyeUp * juce::jlimit(0.8f, 1.25f, static_cast<float>(inst->state.getWithDefault("bodyHeightScale", 1.0)));
+                    ownEyeUp = vrSettings_.eyeUp * juce::jlimit(ce::character::kMinimumBodyHeightScale, 1.25f, static_cast<float>(inst->state.getWithDefault("bodyHeightScale", 1.0)));
             }
         }
         gameplayVr_.setEyeAhead(ownEye.ahead);
