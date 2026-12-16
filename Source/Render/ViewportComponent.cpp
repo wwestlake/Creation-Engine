@@ -2920,7 +2920,9 @@ void ViewportComponent::renderOpenGL() {
 
         program->use();
         mesh->BindLayerPalette(*program);
-        const bool terrainSkyAlpha = renderable.generated && renderable.material->blendMode == BlendMode::opaque;
+        const bool terrainSkyAlpha = renderable.generated
+            && renderable.material->blendMode == BlendMode::opaque
+            && renderable.opacity >= 1.0f;
         program->setUniform("uSkyOcclusionFromAlpha", terrainSkyAlpha ? 1 : 0);
         program->setUniformMat4("uModel", model.mat, 1, GL_FALSE);
         program->setUniform("uInstanced", instanced ? 1 : 0);
