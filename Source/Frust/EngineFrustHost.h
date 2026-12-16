@@ -72,6 +72,8 @@ public:
     // A game plugin (Plugins/GamePlugins.h): a module loaded beside the object behaviors that receives every gameplay event, the
     // simulation tick, and its own lifecycle hooks. Plugins load in the order given and unload with the behaviors.
     bool loadGamePlugin(const std::string& name, const std::string& source, const ReadModule& readModule, std::string& error);
+    static bool cacheGamePlugin(const std::string& name, const std::string& source,
+                                const ReadModule& readModule, std::string& error);
     [[nodiscard]] const std::vector<std::string>& gamePlugins() const noexcept { return gamePlugins_; }
     // Live patching (docs/LIVE_PATCHING.md). A loaded behavior or game plugin is replaced by a new build of its source while
     // the world runs: the new build is compiled and loaded beside the old one first, so a source that does not compile leaves

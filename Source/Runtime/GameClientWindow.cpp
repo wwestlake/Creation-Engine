@@ -16,6 +16,7 @@
 #include "Steam/SteamBridgeImpl.h"
 #include "Scene/Components.h"
 
+#include <algorithm>
 #include <cmath>
 #include <mutex>
 #include <set>
@@ -23,6 +24,39 @@
 
 namespace ce::runtime
 {
+
+bool PrepareGameClientScripts(const juce::String& projectId, const juce::String& gameId, juce::String& error)
+{
+    const auto settings = creation::suite::SuiteSettingsStore{}.load(error);
+    creation::assets::ProjectSession session;
+    if (!creation::assets::ProjectSession::open(settings, projectId, session, error)) return false;
+    juce::Array<project::GameDocumentInfo> games;
+    if (!project::EngineGameDocumentStore::loadGames(session, games, error)) return false;
+    const auto game = std::find_if(games.begin(), games.end(), [&](const auto& candidate) { return candidate.id == gameId; });
+    if (game == games.end()) { error = "Could not find the game to prepare its scripts."; return false; }
+
+    const auto source = FromProject(std::move(session), *game);
+    if (source.contentError.isNotEmpty()) { error = source.contentError; return false; }
+    if (!source.readPlugins) return true;
+    plugins::Catalog catalog;
+    if (!source.readPlugins(catalog, error)) return false;
+    frust_plugin_host_set_application_identity("creation-engine");
+    const auto readSibling = [&source](const std::string& name, std::string& text) {
+        return source.readModule && source.readModule("plugins/" + name, text);
+    };
+    std::set<std::string> prepared;
+    for (bool server : {true, false}) {
+        for (const auto* plugin : catalog.LoadOrder(server)) {
+            if (!prepared.insert(plugin->name).second) continue;
+            std::string problem;
+            if (!frust::EngineFrustHost::cacheGamePlugin(plugin->name, plugin->source, readSibling, problem)) {
+                error = "Plugin " + juce::String(plugin->name) + ": " + juce::String(problem);
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneState,
                                      project::GameDocumentInfo game, project::SceneDocumentInfo scene,
@@ -57,6 +91,13 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
     hud_.setVisible(!deployment_);
     gameUi_.attach(viewport_,world_);
     addAndMakeVisible(gameUi_.surface());
+    loading_.setColour(juce::Label::textColourId, juce::Colour(0xffeaf0f5));
+    loading_.setColour(juce::Label::backgroundColourId, juce::Colour(0xff172029));
+    loading_.setJustificationType(juce::Justification::centred);
+    loading_.setFont(juce::Font(juce::FontOptions(22.0f)));
+    loading_.setText("Loading " + game_.name, juce::dontSendNotification);
+    loading_.setVisible(autoStart);
+    addChildComponent(loading_);
     gameUi_.runtime().setRequest([this](const auto& action,const auto& target,const juce::var& arguments){
         if (!authority_ || fixture_) return false;
         gameplay::Arguments decoded;
@@ -83,6 +124,7 @@ GameClientContent::~GameClientContent()
 void GameClientContent::Close()
 {
     stopTimer();
+    if (scriptCompiler_ && scriptCompiler_->isRunning()) scriptCompiler_->kill();
     Stop();
 }
 
@@ -135,6 +177,54 @@ juce::String GameClientContent::LastError() const
     if (authority_ && authority_->Error().isNotEmpty()) return authority_->Error();
     return runtimeWorldRunner_.LastError();
 }
+
+bool GameClientContent::prepareScripts()
+{
+    const auto cache = juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE", "1").toLowerCase();
+    if (deployment_ || !projectSession_.isValid() ||
+        cache.startsWithChar('0') || cache.startsWithChar('f') ||
+        juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE_DIR", {}).isEmpty())
+        return true;
+    if (!scriptCompiler_) {
+        scriptCompilerReport_ = std::make_unique<juce::TemporaryFile>(".txt");
+        scriptCompiler_ = std::make_unique<juce::ChildProcess>();
+        const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
+        if (!scriptCompiler_->start({exe, "--prepare-game-scripts", projectSession_.getProjectId(),
+                                     game_.id, scriptCompilerReport_->getFile().getFullPathName()}, 0)) {
+            launchError_ = "Could not start the game script compiler.";
+            return true;
+        }
+        loading_.setText("Preparing game scripts", juce::dontSendNotification);
+        startVrPresentation();
+        if (gameplayVr_.wantsSystemMenu()) {
+            gameui::Definition splash;
+            juce::String error;
+            const auto json = R"json({
+              "version":1,
+              "styles":{"loading":{"fontSize":36,"foreground":"eaf0f5","background":"172029","align":"centre"}},
+              "interfaces":[{
+                "id":"engine-loading","mode":"world","extent":[640,100],"vrAttachment":"player","vrInteractive":false,
+                "origin":[-0.60,1.65,-1.40],"across":[1.20,0,0],"down":[0,-0.19,0],
+                "nodes":[{"id":"status","kind":"label","style":"loading","properties":{
+                  "x":0,"y":0,"width":640,"height":100,"text":"Preparing game scripts"
+                }}]
+              }]
+            })json";
+            if (!gameui::decode(json, splash, error) || !gameUi_.open(std::move(splash), {}, false, error))
+                juce::Logger::writeToLog(error);
+        }
+        return false;
+    }
+    if (scriptCompiler_->isRunning()) return false;
+    if (scriptCompiler_->getExitCode() != 0) {
+        launchError_ = scriptCompilerReport_->getFile().loadFileAsString();
+        if (launchError_.isEmpty()) launchError_ = "The game script compiler exited before finishing.";
+    }
+    scriptCompiler_.reset();
+    scriptCompilerReport_.reset();
+    return true;
+}
+
 juce::var GameClientContent::Inspect() const
 {
     auto result=RuntimeDiagnostics(runtimeWorldRunner_,const_cast<engine::World&>(world_),fixture_);
@@ -366,33 +456,10 @@ bool GameClientContent::Start(developer::Source requested)
     }
     phase_ = developer::Phase::running;
     viewport_.SetPlaying(true);
-    auto settings=game_.vr;
-    // A developer run of the editor (DJEHUTI_DEV_VR_FIXTURE=1) simulates the headset for the fixture and for the authored
-    // game alike, so the VR input path (rig, session, physics) can be driven and measured without a headset.
-    const bool simulated=(!deployment_ && requestVr_ && vr::SimulationEnabled()) || (fixture_ && vr::SimulationEnabled())
-        || (deployment_ && deployment_.simulated);
-    if (simulated) settings.presentation=engine::vr::Presentation::both;
-    // The player's own VR control choices (system menu > Settings): beside the installed game's writable data, or in
-    // the project beside the game while running from the editor.
-    if (deployment_) {
-        const auto file=deployment_.data.getChildFile("player").getChildFile("vr-controls.xml");
-        gameplayVr_.setPreferences({[file]{return file.existsAsFile() ? file.loadFileAsString() : juce::String{};},
-            [file](const juce::String& text){
-                if (text.isEmpty()) { file.deleteFile(); return; }
-                if (file.getParentDirectory().createDirectory()) file.replaceWithText(text);
-            }});
-    } else {
-        const auto entry="engine/games/"+game_.id+"/player/vr-controls.xml";
-        gameplayVr_.setPreferences({[this,entry]{
-                juce::MemoryBlock data;
-                return projectSession_.containsEntry(entry) && projectSession_.readEntry(entry,data) ? data.toString() : juce::String{};
-            },
-            [this,entry](const juce::String& text) {
-                if (text.isEmpty()) { projectSession_.removeEntry(entry); return; }
-                projectSession_.writeEntry(entry,juce::MemoryBlock(text.toRawUTF8(),text.getNumBytesAsUTF8()));
-            }});
-    }
-    gameplayVr_.start(settings,requestVr_ || simulated || settings.presentation==engine::vr::Presentation::immersive,simulated);
+    startVrPresentation();
+    gameplayVr_.recenter();
+    loading_.setVisible(false);
+    gameUi_.clear();
     auto assets=deployment_ ? std::make_shared<gameui::ProjectUi>(deployment_.package->resources,game_)
         : std::make_shared<gameui::ProjectUi>(projectSession_,game_);
     gameui::Definition ui;
@@ -425,6 +492,39 @@ bool GameClientContent::Start(developer::Source requested)
     }
     ShowSceneStatus();
     return true;
+}
+
+void GameClientContent::startVrPresentation()
+{
+    if (vrStarted_) return;
+    vrStarted_ = true;
+    auto settings=game_.vr;
+    // A developer run of the editor (DJEHUTI_DEV_VR_FIXTURE=1) simulates the headset for the fixture and for the authored
+    // game alike, so the VR input path (rig, session, physics) can be driven and measured without a headset.
+    const bool simulated=(!deployment_ && requestVr_ && vr::SimulationEnabled()) || (fixture_ && vr::SimulationEnabled())
+        || (deployment_ && deployment_.simulated);
+    if (simulated) settings.presentation=engine::vr::Presentation::both;
+    // The player's own VR control choices (system menu > Settings): beside the installed game's writable data, or in
+    // the project beside the game while running from the editor.
+    if (deployment_) {
+        const auto file=deployment_.data.getChildFile("player").getChildFile("vr-controls.xml");
+        gameplayVr_.setPreferences({[file]{return file.existsAsFile() ? file.loadFileAsString() : juce::String{};},
+            [file](const juce::String& text){
+                if (text.isEmpty()) { file.deleteFile(); return; }
+                if (file.getParentDirectory().createDirectory()) file.replaceWithText(text);
+            }});
+    } else {
+        const auto entry="engine/games/"+game_.id+"/player/vr-controls.xml";
+        gameplayVr_.setPreferences({[this,entry]{
+                juce::MemoryBlock data;
+                return projectSession_.containsEntry(entry) && projectSession_.readEntry(entry,data) ? data.toString() : juce::String{};
+            },
+            [this,entry](const juce::String& text) {
+                if (text.isEmpty()) { projectSession_.removeEntry(entry); return; }
+                projectSession_.writeEntry(entry,juce::MemoryBlock(text.toRawUTF8(),text.getNumBytesAsUTF8()));
+            }});
+    }
+    gameplayVr_.start(settings,requestVr_ || simulated || settings.presentation==engine::vr::Presentation::immersive,simulated);
 }
 
 juce::var GameClientContent::Patch()
@@ -461,6 +561,7 @@ bool GameClientContent::Stop()
         runtimeWorldRunner_.Stop();
     }
     gameplayVr_.stop();
+    vrStarted_ = false;
     gameUi_.clear();
     phase_ = developer::Phase::stopped;
     return true;
@@ -498,6 +599,7 @@ void GameClientContent::resized()
 {
     viewport_.setBounds(getLocalBounds());
     hud_.setBounds(12, 12, 250, 28);
+    loading_.setBounds(getLocalBounds().withSizeKeepingCentre(400, 64));
     gameUi_.surface().setBounds(getLocalBounds());
 }
 
@@ -508,16 +610,21 @@ void GameClientContent::paint(juce::Graphics& g)
 
 void GameClientContent::timerCallback()
 {
-    if (startPending_ && viewport_.IsGlReady()) {
+    if (startPending_ && viewport_.IsGlReady() && prepareScripts()) {
         startPending_ = false;
-        if (!Launch()) {
+        if (launchError_.isNotEmpty() || !Launch()) {
+            gameUi_.clear();
+            gameplayVr_.stop();
+            vrStarted_ = false;
+            loading_.setText("Could not start " + game_.name, juce::dontSendNotification);
             ShowSceneStatus();
             if (onLaunchFailed) onLaunchFailed(LastError());
         }
     }
+    if (startPending_ && vrStarted_) gameplayVr_.update({}, 0);
     if (phase_ == developer::Phase::running)
         Tick();
-    if (phase_!=developer::Phase::stopped) gameUi_.update();
+    if (phase_!=developer::Phase::stopped || (startPending_ && vrStarted_)) gameUi_.update();
     if (phase_==developer::Phase::running && game_.vr.presentation==engine::vr::Presentation::immersive) {
         const auto state=viewport_.GameplayVRFrame();
         hud_.setText(state.state==engine::vr::SessionState::running ? "VR session active" : "Waiting for an OpenXR headset",
@@ -797,6 +904,7 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
 
     const auto vector = [](auto v) { return juce::var(juce::Array<juce::var>{ v.x, v.y, v.z }); };
     auto result = full ? Inspect() : developer::Object();
+    developer::Put(result, "loading", startPending_);
 
     if (!full) {
         developer::Put(result, "gameId", runtimeWorldRunner_.Game().id);

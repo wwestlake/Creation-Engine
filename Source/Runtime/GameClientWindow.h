@@ -69,6 +69,8 @@ public:
 
 private:
     void timerCallback() override;
+    bool prepareScripts();
+    void startVrPresentation();
     developer::RuntimeOperations RuntimeOperations();
     bool Start(developer::Source source);
     bool Stop();
@@ -100,6 +102,9 @@ private:
     developer::Phase phase_ = developer::Phase::stopped;
     bool fixture_ = false;
     bool startPending_ = false;
+    bool vrStarted_ = false;
+    std::unique_ptr<juce::ChildProcess> scriptCompiler_;
+    std::unique_ptr<juce::TemporaryFile> scriptCompilerReport_;
     developer::RuntimeCommands runtimeCommands_{RuntimeOperations()};
     std::shared_ptr<gamedata::GameDataHost> sharedGameData_;   // the editor's host, when playing in the editor
     GameDataRuntime gameData_;
@@ -113,6 +118,7 @@ private:
     juce::String inputMappingError_;
     ViewportComponent viewport_;
     juce::Label hud_;
+    juce::Label loading_;
     gameui::Session gameUi_;
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
     bool requestVr_{};
@@ -123,6 +129,8 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameClientContent)
 };
+
+bool PrepareGameClientScripts(const juce::String& projectId, const juce::String& gameId, juce::String& error);
 
 class GameClientWindow final : public juce::DocumentWindow
 {
