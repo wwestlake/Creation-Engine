@@ -26,9 +26,25 @@ bool Equal(const engine::Vec3& a, const engine::Vec3& b)
 void StripPrivateState(juce::ValueTree entity)
 {
     for (int i = entity.getNumChildren() - 1; i >= 0; --i) {
-        const auto type = entity.getChild(i).getType();
+        const auto child = entity.getChild(i);
+        const auto type = child.getType();
+        if (type == juce::Identifier("CharacterInstance")) {
+            // Clients reconstruct a spawned avatar from its public appearance.
+            // The rest of CharacterInstance.state is server-owned.
+            entity.removeChild(i, nullptr);
+            if (static_cast<bool>(child.getProperty("runtimeSpawned", false)) || child.hasProperty("visualGroundOffsetMeters")) {
+                juce::ValueTree appearance(type);
+                appearance.setProperty("runtimeSpawned", true, nullptr);
+                for (const char* field : { "instanceId", "definitionAssetId", "definitionVersionId", "playerSlotId",
+                                           "appearanceSerial", "bodyAssetId", "bodyHeightScale", "bodyWidthScale",
+                                           "partHide", "partTint", "humanMorphs" })
+                    if (child.hasProperty(field)) appearance.setProperty(field, child.getProperty(field), nullptr);
+                entity.addChild(appearance, i, nullptr);
+            }
+            continue;
+        }
         if (type == juce::Identifier("ObjectState") || type == juce::Identifier("Behaviors")
-            || type == juce::Identifier("GameplayMotion") || type == juce::Identifier("CharacterInstance")
+            || type == juce::Identifier("GameplayMotion")
             || type == juce::Identifier("GeneratedCollider") || type == juce::Identifier("Joints"))
             entity.removeChild(i, nullptr);
     }
