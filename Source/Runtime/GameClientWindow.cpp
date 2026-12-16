@@ -862,7 +862,7 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
         if (wants("materials")) developer::Put(result, "materials", viewport_.MaterialDiagnostics());
         if (wants("presentation")) {
             auto presentation = presentation_.Inspect();
-            const std::lock_guard lock(world_.RegistryMutex());
+            const std::lock_guard lock(const_cast<engine::World&>(world_).RegistryMutex());
             const auto grid = scene::GameplayReferenceGrid(world_.Registry());
             developer::Put(presentation, "gameplayReferenceGrid", grid.value_or(false));
             developer::Put(presentation, "gameplayReferenceGridConfigured", grid.has_value());
