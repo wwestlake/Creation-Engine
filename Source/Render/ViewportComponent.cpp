@@ -2377,7 +2377,7 @@ void ViewportComponent::renderOpenGL() {
         postMilliseconds += postProcessor_.LastMilliseconds();
     };
     const auto drawGrid = [&] {
-        if (gridProgram_ == nullptr) return;
+        if (isPlaying_ || gameplay || gridProgram_ == nullptr) return;
         gridProgram_->use();
         gridProgram_->setUniformMat4("uView", camera_.ViewMatrix().mat, 1, GL_FALSE);
         gridProgram_->setUniformMat4("uProjection", camera_.ProjectionMatrix().mat, 1, GL_FALSE);
