@@ -539,6 +539,19 @@ bool EngineFrustHost::loadGamePlugin(const std::string& name, const std::string&
     return true;
 }
 
+bool EngineFrustHost::cacheGamePlugin(const std::string& name, const std::string& source,
+                                      const ReadModule& readModule, std::string& error)
+{
+    auto plugin = frust_plugin_host::loadFromSource(PluginRequest(name, source, readModule, {}));
+    if (plugin == nullptr) {
+        error = frust_plugin_last_error();
+        return false;
+    }
+    // Leave the native object in the cache without running any gameplay hooks.
+    frust_plugin_unload(plugin);
+    return true;
+}
+
 std::string EngineFrustHost::runtimeKey(const std::string& logical) const
 {
     const auto found = activeKeys_.find(logical);
