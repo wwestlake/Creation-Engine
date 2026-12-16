@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Character/HumanMorph.h"
+
 #include "Render/Scene/Light.h"
 #include "Render/TerrainDebug.h"
 #include "Render/Vegetation.h"
@@ -58,6 +60,7 @@ struct RenderableEntity {
     // snapshot-build time -- not once per render frame as before,
     // matching physics' own fixed-tick-not-render-tick cadence).
     std::vector<juce::Matrix3D<float>> boneMatrices;
+    character::HumanMorph humanMorph;
     scene::Geometry generated;
     // Terrain chunks (scene::TerrainChunk): their level of detail and an id for the chunk view; -1 for anything else. `overlay`
     // marks a collision-geometry overlay drawn over a terrain chunk rather than a surface of its own.
@@ -111,6 +114,7 @@ struct VegetationSnapshot {
 };
 
 struct FrameSnapshot {
+    bool gameplayReferenceGrid = false;
     std::vector<RenderableEntity> renderables;
     std::vector<DecalSnapshot> decals;
     std::vector<ParticleEmitterSnapshot> emitters;

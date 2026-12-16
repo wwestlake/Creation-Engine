@@ -42,5 +42,8 @@ Server plugins customize any spawned player character via `engine_character_*` (
 - `engine_character_set_scale(entity: i64, height: f64, width: f64) -> bool` (`0.8..1.25`)
 - `engine_character_set_part_visible(entity: i64, pattern: String, visible: bool) -> bool`
 - `engine_character_set_part_tint(entity: i64, pattern: String, r: f64, g: f64, b: f64) -> bool` (linear RGB; negative clears)
+- `engine_character_set_human_morphs(entity, mass, muscle, legs, jaw, nose, chin, frame, head, hair) -> bool` sets a complete shape on the built-in MakeHuman avatars. The first six controls range from 0 to 100. Mass, legs, jaw, nose, and chin are neutral at 50. Muscle is neutral at zero. Frame is 0–2, and the head and hair choices are 0–16.
 - `engine_character_clear_appearance(entity: i64) -> bool`
+
+Human morph values travel in the same character-instance state as body ID, scale and colours. The lit and shadow shaders use the profile in bind space before skinning. They leave the imported joint weights, animation clips and named attachment sockets in place. Set the original scale and part tint fields separately.
 - `engine_character_part_names(entity: i64) -> String` (`;`-separated mesh node names)

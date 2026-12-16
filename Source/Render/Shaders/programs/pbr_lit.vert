@@ -1,5 +1,8 @@
 #version 410 core
 #include "library/skinning.glsl"
+#ifdef USE_SKINNING
+#include "library/human_morph.glsl"
+#endif
 
 layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
@@ -32,6 +35,9 @@ void main() {
     vec3 localNormal = aNormal;
 
 #ifdef USE_SKINNING
+    vec3 morphScale;
+    localPosition.xyz = MorphHumanVertex(aPosition, morphScale);
+    localNormal /= morphScale;
     mat4 skin = SkinMatrix(aBoneIndices, aBoneWeights);
     localPosition = skin * localPosition;
     localNormal = mat3(skin) * localNormal;

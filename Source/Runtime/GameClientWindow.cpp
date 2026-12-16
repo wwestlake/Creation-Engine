@@ -1,3 +1,5 @@
+#include "Scene/GameplayReferenceGrid.h"
+#include "Character/HumanMorph.h"
 #include "GameClientWindow.h"
 #include "Scene/ParticleControl.h"
 #include <creation/suite/SuiteStoragePaths.h>
@@ -672,7 +674,7 @@ void GameClientContent::updatePlayerCamera()
         if (registry.valid(entity)) {
             if (character::CharacterEye(registry, entity, game_.vr.eyeUp, game_.vr.eyeAhead, eye)) {
                 if (const auto* inst = registry.try_get<scene::CharacterInstanceRef>(entity)) {
-                    const float hs = juce::jlimit(0.8f, 1.25f, static_cast<float>(inst->state.getWithDefault("bodyHeightScale", 1.0)));
+                    const float hs = juce::jlimit(ce::character::kMinimumBodyHeightScale, 1.25f, static_cast<float>(inst->state.getWithDefault("bodyHeightScale", 1.0)));
                     eyeUpScaled = game_.vr.eyeUp * hs;
                 }
             }
@@ -858,7 +860,14 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
             developer::Put(result, "draw", d);
         }
         if (wants("materials")) developer::Put(result, "materials", viewport_.MaterialDiagnostics());
-        if (wants("presentation")) developer::Put(result, "presentation", presentation_.Inspect());
+        if (wants("presentation")) {
+            auto presentation = presentation_.Inspect();
+            const std::lock_guard lock(world_.RegistryMutex());
+            const auto grid = scene::GameplayReferenceGrid(world_.Registry());
+            developer::Put(presentation, "gameplayReferenceGrid", grid.value_or(false));
+            developer::Put(presentation, "gameplayReferenceGridConfigured", grid.has_value());
+            developer::Put(result, "presentation", presentation);
+        }
         if (wants("profile")) developer::Put(result, "profile", runtimeWorldRunner_.DescribeProfile());
         if (wants("renderProfile")) developer::Put(result, "renderProfile", viewport_.DescribeRenderProfile());
         if (wants("trace")) developer::Put(result, "trace", runtimeWorldRunner_.DescribeTrace(32));
@@ -943,8 +952,21 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
                     developer::Put(appearance, "partHide", ph);
                 if (const auto pt = inst->state.getWithDefault("partTint", "").toString(); pt.isNotEmpty())
                     developer::Put(appearance, "partTint", pt);
-                if (wants("appearance"))
+                if (const auto morphs = inst->state.getWithDefault("humanMorphs", "").toString(); morphs.isNotEmpty()) {
+                    juce::StringArray values;
+                    values.addTokens(morphs, ",", "");
+                    if (values.size() == 9)
+                        developer::Put(appearance, "humanMorphs", developer::Object({
+                            {"mass", values[0].getIntValue()}, {"muscle", values[1].getIntValue()}, {"legs", values[2].getIntValue()},
+                            {"jaw", values[3].getIntValue()}, {"nose", values[4].getIntValue()}, {"chin", values[5].getIntValue()},
+                            {"frame", values[6].getIntValue()}, {"head", values[7].getIntValue()}, {"hair", values[8].getIntValue()}}));
+                }
+                if (wants("appearance")) {
                     developer::Put(appearance, "parts", character::CharacterPartNames(registry, entity));
+                    const auto parts = character::appearance_detail::BodyParts(registry, entity);
+                    developer::Put(appearance, "morphedParts", static_cast<int>(std::count_if(parts.begin(), parts.end(),
+                        [&](const auto part) { return registry.all_of<character::HumanMorph>(part); })));
+                }
                 developer::Put(player, "appearance", appearance);
             }
         }

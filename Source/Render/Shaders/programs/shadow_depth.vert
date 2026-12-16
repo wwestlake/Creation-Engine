@@ -1,5 +1,8 @@
 #version 410 core
 #include "library/skinning.glsl"
+#ifdef USE_SKINNING
+#include "library/human_morph.glsl"
+#endif
 
 // Depth of a shadow caster as seen from a light (ShadowRenderer). Same vertex inputs and model transform as pbr_lit.vert.
 layout(location = 0) in vec3 aPosition;
@@ -21,6 +24,8 @@ out float vAlpha;
 void main() {
     vec4 localPosition = vec4(aPosition, 1.0);
 #ifdef USE_SKINNING
+    vec3 morphScale;
+    localPosition.xyz = MorphHumanVertex(aPosition, morphScale);
     localPosition = SkinMatrix(aBoneIndices, aBoneWeights) * localPosition;
 #endif
     mat4 model = uInstanced != 0 ? aInstanceModel : uModel;

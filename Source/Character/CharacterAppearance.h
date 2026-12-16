@@ -1,7 +1,10 @@
 #pragma once
 
+#include "Character/HumanMorph.h"
 #include "Scene/Components.h"
 
+#include <array>
+#include <cstdint>
 #include <cmath>
 #include <vector>
 
@@ -69,7 +72,7 @@ inline bool SetCharacterScale(entt::registry& registry, entt::entity root, float
 {
     auto* instance = appearance_detail::SpawnedInstance(registry, root);
     if (instance == nullptr || !std::isfinite(height) || !std::isfinite(width)) return false;
-    instance->state.set("bodyHeightScale", juce::jlimit(0.8f, 1.25f, height));
+    instance->state.set("bodyHeightScale", juce::jlimit(kMinimumBodyHeightScale, 1.25f, height));
     instance->state.set("bodyWidthScale", juce::jlimit(0.8f, 1.25f, width));
     appearance_detail::Bump(*instance);
     return true;
@@ -100,11 +103,32 @@ inline bool SetCharacterPartTint(entt::registry& registry, entt::entity root, co
     return true;
 }
 
+// One complete profile update is saved and replicated with the character root.
+// Units are integer controls, independent of the game's profile or storage layout.
+inline bool SetCharacterHumanMorphs(entt::registry& registry, entt::entity root,
+                                    const std::array<std::int64_t, 9>& controls)
+{
+    auto* instance = appearance_detail::SpawnedInstance(registry, root);
+    if (instance == nullptr) return false;
+    juce::StringArray values;
+    for (std::size_t i = 0; i < controls.size(); ++i) {
+        const std::int64_t maximum = i < 6 ? 100 : i == 6 ? 2 : 16;
+        if (controls[i] < 0 || controls[i] > maximum) return false;
+        values.add(juce::String(static_cast<juce::int64>(controls[i])));
+    }
+    const auto value = values.joinIntoString(",");
+    if (instance->state.getWithDefault("humanMorphs", "").toString() != value) {
+        instance->state.set("humanMorphs", value);
+        appearance_detail::Bump(*instance);
+    }
+    return true;
+}
+
 inline bool ClearCharacterAppearance(entt::registry& registry, entt::entity root)
 {
     auto* instance = appearance_detail::SpawnedInstance(registry, root);
     if (instance == nullptr) return false;
-    for (const char* key : { "bodyAssetId", "bodyHeightScale", "bodyWidthScale", "partHide", "partTint" }) instance->state.remove(key);
+    for (const char* key : { "bodyAssetId", "bodyHeightScale", "bodyWidthScale", "partHide", "partTint", "humanMorphs" }) instance->state.remove(key);
     appearance_detail::Bump(*instance);
     return true;
 }

@@ -1744,6 +1744,15 @@ void EngineFrustHost::registerEventFunctions()
         return character::SetCharacterScale(host->world.Registry(), static_cast<entt::entity>(entityId),
                                             static_cast<float>(height), static_cast<float>(width));
     });
+    add("engine_character_set_human_morphs", +[](std::int64_t entityId, std::int64_t mass, std::int64_t muscle,
+        std::int64_t legs, std::int64_t jaw, std::int64_t nose, std::int64_t chin, std::int64_t frame,
+        std::int64_t head, std::int64_t hair) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        return character::SetCharacterHumanMorphs(host->world.Registry(), static_cast<entt::entity>(entityId),
+            { mass, muscle, legs, jaw, nose, chin, frame, head, hair });
+    });
     add("engine_character_set_part_visible", +[](std::int64_t entityId, const char* pattern, bool visible) -> bool {
         auto* host = callbackHost();
         if (host == nullptr || entityId < 0 || pattern == nullptr) return false;
