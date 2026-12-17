@@ -412,9 +412,14 @@ bool Instance::key(Key action,const std::function<void(const Event&)>& sink)
 }
 bool Instance::type(const String& characters,const std::function<void(const Event&)>& sink)
 {
+    const auto* n=find(focus_);
+    return n && !characters.isEmpty() && replaceInput(text(n->properties,"text")+characters,sink);
+}
+bool Instance::replaceInput(const String& characters,const std::function<void(const Event&)>& sink)
+{
     auto* n=edit(focus_);
-    if (!n || n->kind!="input" || characters.isEmpty()) return false;
-    change(*n,"text",(text(n->properties,"text")+characters).substring(0,16384),sink);
+    if (!n || n->kind!="input") return false;
+    change(*n,"text",characters.substring(0,16384),sink);
     return true;
 }
 double Instance::scroll(const String& id) const

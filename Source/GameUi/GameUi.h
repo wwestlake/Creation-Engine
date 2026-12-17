@@ -118,6 +118,7 @@ public:
     bool pointer(Pointer type, Point point, double wheel, const std::function<void(const Event&)>& sink);
     bool key(Key key, const std::function<void(const Event&)>& sink);
     bool type(const String& text, const std::function<void(const Event&)>& sink);
+    bool replaceInput(const String& text, const std::function<void(const Event&)>& sink);
     bool set(const String& component, const String& key, var value);
     bool create(Node node);
     bool destroy(const String& component);

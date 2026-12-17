@@ -439,7 +439,7 @@ private:
     void updateVRInteraction();
     void handleDesktopPointer(const juce::Point<float>& screenPosition, bool buttonDown);
     void copyDesktopGizmoForRender();
-    void uploadVRWands();
+    void uploadVRWands(const std::array<vr::PointerHint,2>* gameplay = nullptr);
     void uploadVRTransformGizmo();
     void uploadVREditorCart();
     [[nodiscard]] entt::entity desktopPick(const juce::Vector3D<float>& origin,
@@ -493,6 +493,7 @@ private:
         juce::Vector3D<float> start, end, surfaceNormal;
         bool active = false;
         bool hit = false;
+        bool target = false, pressed = false;
         entt::entity entity = entt::null;
     };
     struct VRTransformGizmo {
@@ -508,6 +509,7 @@ private:
         std::array<juce::Vector3D<float>, 3> positionAxes{{ { 1.0f, 0.0f, 0.0f }, { 0.0f, 1.0f, 0.0f }, { 0.0f, 0.0f, 1.0f } }};
     };
     std::array<VRWandRay, 2> vrWands_{};
+    std::array<std::pair<GLint,GLsizei>,2> vrHandRanges_{};
     std::array<TranslationHandle, 2> vrHoveredHandles_{};
     VRTransformGizmo vrTransformGizmo_{};
     juce::Vector3D<float> vrHoverCenter_{};

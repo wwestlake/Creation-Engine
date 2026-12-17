@@ -12,10 +12,12 @@ bool SimulationEnabled();
 
 class GameplayVr final {
 public:
+    struct SurfaceHit { float distance{}; bool actionable{}, grabbable{}; };
     struct Hooks {
         std::function<void(const engine::vr::Tracking&)> tracking;
         std::function<bool(engine::vr::Command,int,const engine::vr::Tracking&)> request;
         std::function<juce::var()> receipt;
+        std::function<std::optional<SurfaceHit>(engine::Vec3,engine::Vec3,float)> surface;
     };
 
     GameplayVr(ViewportComponent&,gameui::Session&);

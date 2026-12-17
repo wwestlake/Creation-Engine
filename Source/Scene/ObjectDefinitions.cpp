@@ -127,6 +127,7 @@ juce::ValueTree SerializeOne(const ObjectDefinition& definition)
         physicsNode.setProperty("radius", definition.collider.radius, nullptr);
         physicsNode.setProperty("halfHeight", definition.collider.halfHeight, nullptr);
         physicsNode.setProperty("sensor", definition.collider.isSensor, nullptr);
+        if (definition.collider.vrOccluder) physicsNode.setProperty("vrOccluder",true,nullptr);
         node.addChild(physicsNode, -1, nullptr);
     }
     return node;
@@ -201,6 +202,7 @@ ObjectDefinition RestoreOne(const juce::ValueTree& node)
         definition.collider.radius = static_cast<float>(physicsNode.getProperty("radius", 0.5));
         definition.collider.halfHeight = static_cast<float>(physicsNode.getProperty("halfHeight", 0.5));
         definition.collider.isSensor = static_cast<bool>(physicsNode.getProperty("sensor", false));
+        definition.collider.vrOccluder = static_cast<bool>(physicsNode.getProperty("vrOccluder", false));
     }
 
     // Legacy definitions predate component instance ids. Give each loaded

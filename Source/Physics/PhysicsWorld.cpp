@@ -652,6 +652,96 @@ bool PhysicsWorld::ReplaceGeneratedCollision(ce::engine::World& world, std::int6
     return true;
 }
 
+void PhysicsWorld::ReconcileRigidBodies(entt::registry& registry)
+{
+    auto& bodyInterface = impl_->physicsSystem.GetBodyInterface();
+    auto view = registry.view<RigidBodyComponent, ColliderComponent, ce::engine::Transform>();
+    for (const auto entity : view)
+    {
+        auto& rigidBody = view.get<RigidBodyComponent>(entity);
+        if (!rigidBody.jphBody.IsInvalid())
+            continue;
+
+        const auto& collider = view.get<ColliderComponent>(entity);
+        const auto& transform = view.get<ce::engine::Transform>(entity);
+        JPH::RefConst<JPH::Shape> shape;
+        if (const auto* generated = registry.try_get<scene::GeneratedCollider>(entity)) {
+            auto* cooked = registry.try_get<CookedGeneratedCollider>(entity);
+            if (cooked == nullptr) {
+                cooked = &registry.emplace<CookedGeneratedCollider>(entity, CookGenerated(*generated));
+            }
+            shape = cooked->shape;
+        } else {
+            shape = MakeShape(collider);
+        }
+        if (shape == nullptr) continue;
+        const JPH::ObjectLayer objectLayer =
+            Layers::For(ZoneOfEntity(registry, entity), rigidBody.motionType != MotionType::Static);
+
+        JPH::BodyCreationSettings settings(
+            shape.GetPtr(),
+            JPH::RVec3(transform.position.x, transform.position.y, transform.position.z),
+            JPH::Quat::sEulerAngles(JPH::Vec3(transform.eulerRotationRadians.x,
+                                              transform.eulerRotationRadians.y,
+                                              transform.eulerRotationRadians.z)),
+            ToJoltMotionType(rigidBody.motionType),
+            objectLayer);
+        settings.mGravityFactor = impl_->GravityOf(ZoneOfEntity(registry, entity)) / 9.81f;
+        settings.mFriction = rigidBody.friction;
+        settings.mRestitution = rigidBody.restitution;
+        settings.mLinearDamping = rigidBody.linearDamping;
+        settings.mAngularDamping = rigidBody.angularDamping;
+        settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(entity));
+        settings.mIsSensor = collider.isSensor;
+        if (rigidBody.motionType == MotionType::Dynamic)
+        {
+            if (const auto* motion = registry.try_get<RestoredBodyMotion>(entity)) {
+                settings.mLinearVelocity = {motion->linearX, motion->linearY, motion->linearZ};
+                settings.mAngularVelocity = {motion->angularX, motion->angularY, motion->angularZ};
+            }
+            settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+            settings.mMassPropertiesOverride.mMass = rigidBody.mass;
+        }
+
+        const auto activation = rigidBody.motionType == MotionType::Static
+            ? JPH::EActivation::DontActivate : JPH::EActivation::Activate;
+        rigidBody.jphBody = bodyInterface.CreateAndAddBody(settings, activation);
+        if (rigidBody.jphBody.IsInvalid()) continue;
+        registry.remove<RestoredBodyMotion>(entity);
+
+        {
+            std::lock_guard<std::mutex> eventLock(impl_->eventMutex);
+            impl_->bodyToEntity[rigidBody.jphBody] = entity;
+        }
+
+        if (!registry.all_of<PhysicsRenderState>(entity))
+        {
+            auto& renderState = registry.emplace<PhysicsRenderState>(entity);
+            renderState.previousX = renderState.currentX = transform.position.x;
+            renderState.previousY = renderState.currentY = transform.position.y;
+            renderState.previousZ = renderState.currentZ = transform.position.z;
+            renderState.previousRotX = renderState.currentRotX = transform.eulerRotationRadians.x;
+            renderState.previousRotY = renderState.currentRotY = transform.eulerRotationRadians.y;
+            renderState.previousRotZ = renderState.currentRotZ = transform.eulerRotationRadians.z;
+        }
+    }
+}
+
+void PhysicsWorld::SyncRaycastBodies(ce::engine::World& world)
+{
+    const std::lock_guard lock(world.RegistryMutex());
+    auto& registry = world.Registry();
+    ReconcileRigidBodies(registry);
+    auto& bodies = impl_->physicsSystem.GetBodyInterface();
+    for (const auto [entity, body, transform] : registry.view<const RigidBodyComponent, const ce::engine::Transform>().each()) {
+        if (body.jphBody.IsInvalid() || body.motionType == MotionType::Static) continue;
+        const auto& p = transform.position;
+        const auto& r = transform.eulerRotationRadians;
+        bodies.SetPositionAndRotationWhenChanged(body.jphBody, JPH::RVec3(p.x,p.y,p.z),
+            JPH::Quat::sEulerAngles(JPH::Vec3(r.x,r.y,r.z)), JPH::EActivation::DontActivate);
+    }
+}
+
 float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
 {
     if (realElapsedSeconds <= 0.0f)
@@ -661,80 +751,7 @@ float PhysicsWorld::Advance(ce::engine::World& world, float realElapsedSeconds)
     auto& registry = world.Registry();
     auto& bodyInterface = impl_->physicsSystem.GetBodyInterface();
 
-    // --- Reconciliation pass (Decision 3): create the real Jolt body for
-    // any entity that has both config components but no body yet. ---
-    {
-        auto view = registry.view<RigidBodyComponent, ColliderComponent, ce::engine::Transform>();
-        for (const auto entity : view)
-        {
-            auto& rigidBody = view.get<RigidBodyComponent>(entity);
-            if (!rigidBody.jphBody.IsInvalid())
-                continue;
-
-            const auto& collider = view.get<ColliderComponent>(entity);
-            const auto& transform = view.get<ce::engine::Transform>(entity);
-            JPH::RefConst<JPH::Shape> shape;
-            if (const auto* generated = registry.try_get<scene::GeneratedCollider>(entity)) {
-                auto* cooked = registry.try_get<CookedGeneratedCollider>(entity);
-                if (cooked == nullptr) {
-                    cooked = &registry.emplace<CookedGeneratedCollider>(entity, CookGenerated(*generated));
-                }
-                shape = cooked->shape;
-            } else {
-                shape = MakeShape(collider);
-            }
-            if (shape == nullptr) continue;
-            const JPH::ObjectLayer objectLayer =
-                Layers::For(ZoneOfEntity(registry, entity), rigidBody.motionType != MotionType::Static);
-
-            JPH::BodyCreationSettings settings(
-                shape.GetPtr(),
-                JPH::RVec3(transform.position.x, transform.position.y, transform.position.z),
-                JPH::Quat::sEulerAngles(JPH::Vec3(transform.eulerRotationRadians.x,
-                                                  transform.eulerRotationRadians.y,
-                                                  transform.eulerRotationRadians.z)),
-                ToJoltMotionType(rigidBody.motionType),
-                objectLayer);
-            settings.mGravityFactor = impl_->GravityOf(ZoneOfEntity(registry, entity)) / 9.81f;
-            settings.mFriction = rigidBody.friction;
-            settings.mRestitution = rigidBody.restitution;
-            settings.mLinearDamping = rigidBody.linearDamping;
-            settings.mAngularDamping = rigidBody.angularDamping;
-            settings.mUserData = static_cast<JPH::uint64>(entt::to_integral(entity));
-            settings.mIsSensor = collider.isSensor;
-            if (rigidBody.motionType == MotionType::Dynamic)
-            {
-                if (const auto* motion = registry.try_get<RestoredBodyMotion>(entity)) {
-                    settings.mLinearVelocity = {motion->linearX, motion->linearY, motion->linearZ};
-                    settings.mAngularVelocity = {motion->angularX, motion->angularY, motion->angularZ};
-                }
-                settings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
-                settings.mMassPropertiesOverride.mMass = rigidBody.mass;
-            }
-
-            const auto activation = rigidBody.motionType == MotionType::Static
-                ? JPH::EActivation::DontActivate : JPH::EActivation::Activate;
-            rigidBody.jphBody = bodyInterface.CreateAndAddBody(settings, activation);
-            if (rigidBody.jphBody.IsInvalid()) continue;
-            registry.remove<RestoredBodyMotion>(entity);
-
-            {
-                std::lock_guard<std::mutex> eventLock(impl_->eventMutex);
-                impl_->bodyToEntity[rigidBody.jphBody] = entity;
-            }
-
-            if (!registry.all_of<PhysicsRenderState>(entity))
-            {
-                auto& renderState = registry.emplace<PhysicsRenderState>(entity);
-                renderState.previousX = renderState.currentX = transform.position.x;
-                renderState.previousY = renderState.currentY = transform.position.y;
-                renderState.previousZ = renderState.currentZ = transform.position.z;
-                renderState.previousRotX = renderState.currentRotX = transform.eulerRotationRadians.x;
-                renderState.previousRotY = renderState.currentRotY = transform.eulerRotationRadians.y;
-                renderState.previousRotZ = renderState.currentRotZ = transform.eulerRotationRadians.z;
-            }
-        }
-    }
+    ReconcileRigidBodies(registry);
 
     // Joints need both bodies to exist; attachments write the followers' transforms before kinematic bodies are pushed below.
     impl_->ReconcileJoints(registry, std::min(realElapsedSeconds, 0.1f));

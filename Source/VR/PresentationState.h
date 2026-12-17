@@ -12,5 +12,10 @@ struct GameplayFrame {
     std::uint64_t samples{}, frames{}, eyePasses{}, missed{};
     std::int64_t preparationUs{}, submissionUs{}, gpuUs{};
 };
-struct PointerHint { engine::Vec3 from,to; bool visible{}; };
+struct PointerHint {
+    engine::Vec3 from,to;
+    std::optional<engine::vr::Pose> hand;
+    float trigger{}, grip{};
+    bool visible{}, hit{}, target{}, pressed{};
+};
 }

@@ -551,6 +551,7 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         collider.halfHeight = static_cast<float>(colliderNode.getProperty("halfHeight", 0.5));
         collider.collisionLayer = static_cast<std::uint16_t>(static_cast<int>(colliderNode.getProperty("collisionLayer", 0)));
         collider.isSensor = static_cast<bool>(colliderNode.getProperty("isSensor", false));
+        collider.vrOccluder = static_cast<bool>(colliderNode.getProperty("vrOccluder", false));
         collider.material = colliderNode.getProperty("material", "").toString().toStdString();
         reg.emplace<physics::ColliderComponent>(entity, collider);
     }
@@ -929,6 +930,7 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         colliderNode.setProperty("halfHeight", collider->halfHeight, nullptr);
         colliderNode.setProperty("collisionLayer", static_cast<int>(collider->collisionLayer), nullptr);
         colliderNode.setProperty("isSensor", collider->isSensor, nullptr);
+        if (collider->vrOccluder) colliderNode.setProperty("vrOccluder",true,nullptr);
         colliderNode.setProperty("material", juce::String(collider->material), nullptr);
         entityNode.addChild(colliderNode, -1, nullptr);
     }

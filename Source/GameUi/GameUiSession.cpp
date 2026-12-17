@@ -197,7 +197,15 @@ void Session::attach(ViewportComponent& viewport,engine::World& world)
         for (const auto entity : view)
             if (view.get<const scene::InstanceId>(entity).value==identity)
                 return transform(scene::WorldModelMatrix(registry,entity),base);
-        return {};
+        // A replaceable scene assembly can expose a unique, authored anchor name.
+        entt::entity named=entt::null;
+        for (const auto [entity,name] : registry.view<const scene::Name>().each()) {
+            if (name.value!=identity) continue;
+            if (named!=entt::null) return {};
+            named=entity;
+        }
+        return named==entt::null ? std::nullopt
+            : std::optional<Plane>{transform(scene::WorldModelMatrix(registry,named),base)};
     });
 }
 bool Session::compile(const String& name,const String& source,String& error)

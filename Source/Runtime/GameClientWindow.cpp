@@ -91,6 +91,30 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
     hud_.setVisible(!deployment_);
     gameUi_.attach(viewport_,world_);
     addAndMakeVisible(gameUi_.surface());
+    viewport_.onToolPointer=[this,held=false](auto origin,auto direction,bool down) mutable {
+        const bool pressed=down && !held;
+        held=down;
+        if (!pressed || !authority_ || fixture_ || phase_!=developer::Phase::running || gameplayVr_.isDisplayed())
+            return false;
+        const auto hit=physicsWorld_.CastRay(origin.x,origin.y,origin.z,direction.x,direction.y,direction.z,
+                                             game_.vr.reach,&world_,authority_->LocalHandle());
+        if (!hit.hit || hit.hitEntity<0) return false;
+        juce::String target;
+        {
+            const std::lock_guard lock(world_.RegistryMutex());
+            const auto entity=static_cast<entt::entity>(hit.hitEntity);
+            const auto& registry=world_.Registry();
+            const auto* collider=registry.try_get<physics::ColliderComponent>(entity);
+            if (collider && collider->vrOccluder) return false;
+            if (const auto* id=registry.try_get<scene::InstanceId>(entity)) target=id->value;
+        }
+        if (target.isNotEmpty()) {
+            const auto point=origin+direction*hit.distance;
+            authority_->SubmitLocalRequest("pointer.activate",target,
+                {gameplay::Argument::Number(point.x),gameplay::Argument::Number(point.y),gameplay::Argument::Number(point.z)});
+        }
+        return false;
+    };
     loading_.setColour(juce::Label::textColourId, juce::Colour(0xffeaf0f5));
     loading_.setColour(juce::Label::backgroundColourId, juce::Colour(0xff172029));
     loading_.setJustificationType(juce::Justification::centred);
@@ -701,22 +725,47 @@ void GameClientContent::Tick()
     const auto immersive=gameplayVr_.update(anchor,playerYaw,{
         [this](const auto& tracking){authority_->SubmitLocalTracking(tracking);},
         [this](auto command,int hand,const auto&){return authority_->SubmitLocalVrRequest(command,hand);},
-        [this]{return authority_->LocalVrResult();}
+        [this]{return authority_->LocalVrResult();},
+        [this,handle](engine::Vec3 origin,engine::Vec3 direction,float reach) -> std::optional<vr::GameplayVr::SurfaceHit> {
+            const auto hit=physicsWorld_.CastRay(origin.x,origin.y,origin.z,direction.x,direction.y,direction.z,
+                                                 reach,&world_,handle);
+            if (!hit.hit) return {};
+            const std::lock_guard lock(world_.RegistryMutex());
+            const auto entity=static_cast<entt::entity>(hit.hitEntity);
+            const auto& registry=world_.Registry();
+            const auto* body=registry.try_get<physics::RigidBodyComponent>(entity);
+            const auto* collider=registry.try_get<physics::ColliderComponent>(entity);
+            const bool action=body && (!collider || !collider->vrOccluder);
+            return vr::GameplayVr::SurfaceHit{hit.distance,action,action && body->motionType==physics::MotionType::Dynamic};
+        }
     });
     const gameplay::Input desktop{juce::jlimit(-1000, 1000, juce::roundToInt(sideways * std::cos(yaw) + forwards * std::sin(yaw))),
                              juce::jlimit(-1000, 1000, juce::roundToInt(sideways * std::sin(yaw) - forwards * std::cos(yaw))),
                              inputActionSystem_.IsActionActive("Jump")};
     authority_->SubmitLocal(immersive.value_or(desktop));
     if (!immersive && inputActionSystem_.WasActionPressed("Interact")) {
+        gameplay::Arguments args;
         juce::String target;
+        entt::entity picked=entt::null;
+        juce::Vector3D<float> rayStart,rayDirection;
+        std::int64_t hitEntity=-1;
+        if (viewport_.PickAt(viewport_.getMouseXYRelative().toFloat(),picked,rayStart,rayDirection)) {
+            const auto hit=physicsWorld_.CastRay(rayStart.x,rayStart.y,rayStart.z,rayDirection.x,rayDirection.y,
+                                                 rayDirection.z,game_.vr.reach,&world_,handle);
+            if (hit.hit) {
+                hitEntity=hit.hitEntity;
+                const auto point=rayStart+rayDirection*hit.distance;
+                args={gameplay::Argument::Number(point.x),gameplay::Argument::Number(point.y),gameplay::Argument::Number(point.z)};
+            }
+        }
         {
             std::lock_guard lock(world_.RegistryMutex());
-            const auto entity = interactions_.selected();
+            const auto entity = hitEntity>=0 ? static_cast<entt::entity>(hitEntity) : interactions_.selected();
             const auto& registry = world_.Registry();
             if (registry.valid(entity))
                 if (const auto* id = registry.try_get<scene::InstanceId>(entity)) target = id->value;
         }
-        if (target.isNotEmpty()) authority_->SubmitLocalRequest("interact", target);
+        if (target.isNotEmpty()) authority_->SubmitLocalRequest("interact", target,std::move(args));
     }
     authority_->Tick(hooks);
     character::RefreshCharacterBodies(world_, viewport_.Catalog(), [](const juce::String& problem) { juce::Logger::writeToLog(problem); });

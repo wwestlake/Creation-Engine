@@ -242,6 +242,7 @@ void Surface::immersive(const v::Tracking& tracking,v::Origin origin,bool enable
     if (immersive_ && (!enabled || !tracking.headValid)) {
         for (auto* item : runtime_.ordered()) item->cancel();
         rayCapture_={};
+        rayHover_={};
         keyboard_.reset();
         keyboardOwner_.clear();
         active_.clear();
@@ -288,7 +289,15 @@ void Surface::configureKeyboard()
         keyboardOwner_.clear();
         return;
     }
-    if (keyboard_ && keyboardOwner_==active_) return;
+    const bool newField=!keyboard_ || keyboardOwner_!=active_ || keyboardField_!=focus->id;
+    if (!newField && !keyboardRefresh_) return;
+    if (newField) {
+        keyboardField_=focus->id;
+        keyboardOriginal_=text(focus->properties,"text");
+        keyboardShift_=false;
+        keyboardSymbols_=false;
+    }
+    keyboardRefresh_=false;
     Interface layout;
     layout.id="vr-virtual-keyboard"; layout.extent={640,245};
     const auto add=[&](String id,String label,String kind,double x,double y,double width,double height) {
@@ -300,12 +309,16 @@ void Surface::configureKeyboard()
         layout.nodes.push_back({id,kind=="panel" ? String{} : String("keys"),kind,{},properties,{},{}});
     };
     add("keys",{},"panel",0,0,640,245);
-    const String values="1234567890QWERTYUIOPASDFGHJKLZXCVBNM";
+    const String letters=keyboardShift_ ? "QWERTYUIOPASDFGHJKLZXCVBNM" : "qwertyuiopasdfghjklzxcvbnm";
+    const String values=keyboardSymbols_ ? "1234567890!?.,:;-_'@#&()+/=[]\"%$" : "1234567890"+letters;
     for (int i=0;i<values.length();++i)
         add("key-"+String(i),String::charToString(values[i]),"button",9+(i%10)*62,8+(i/10)*46,58,42);
-    add("space","Space","button",8,193,305,43);
-    add("backspace","Backspace","button",319,193,163,43);
-    add("done","Done","button",488,193,144,43);
+    add("shift",keyboardShift_ ? "ABC" : "Shift","button",8,193,72,43);
+    add("symbols",keyboardSymbols_ ? "Letters" : "Symbols","button",84,193,91,43);
+    add("space","Space","button",179,193,180,43);
+    add("backspace","Delete","button",363,193,91,43);
+    add("cancel","Cancel","button",458,193,84,43);
+    add("done","Done","button",546,193,86,43);
     keyboard_=std::make_unique<Instance>("vr-virtual-keyboard",std::move(layout),Definition{});
     keyboard_->layout();
     keyboardOwner_=active_;
@@ -315,23 +328,34 @@ bool Surface::typeKey(const Event& key)
 {
     if (key.name!="activate") return false;
     auto* owner=runtime_.find(keyboardOwner_);
-    if (!owner) return false;
+    if (!owner || owner->focus()!=keyboardField_) return false;
     const auto sink=[&](const Event& event){runtime_.emit(event);};
-    if (key.component=="done") { owner->cancel(); return true; }
+    if (key.component=="shift" || key.component=="symbols") {
+        if (key.component=="shift") keyboardShift_=!keyboardShift_;
+        else keyboardSymbols_=!keyboardSymbols_;
+        keyboardRefresh_=true;
+        return true;
+    }
+    if (key.component=="done") { owner->key(Key::activate,sink); owner->cancel(); return true; }
+    if (key.component=="cancel") { owner->replaceInput(keyboardOriginal_,sink); owner->cancel(); return true; }
     if (key.component=="backspace") return owner->key(Key::backspace,sink);
     if (key.component=="space") return owner->type(" ",sink);
     const auto* node=keyboard_->find(key.component);
     return node && owner->type(text(node->properties,"text"),sink);
 }
-bool Surface::ray(int hand,Pointer action,Ray ray,double wheel)
+bool Surface::ray(int hand,Pointer action,Ray ray,double wheel,double reach,double* hitDistance)
 {
     if (!immersive_ || hand<0 || hand>=static_cast<int>(rayCapture_.size())) return false;
     auto& captured=rayCapture_[static_cast<std::size_t>(hand)];
+    auto& hovered=rayHover_[static_cast<std::size_t>(hand)];
     const String keyboardId="vr-virtual-keyboard";
     if (action==Pointer::cancel) {
         auto* item=captured==keyboardId ? keyboard_.get() : runtime_.find(captured);
         if (item) item->cancel();
         captured.clear();
+        if (auto* prior=hovered==keyboardId ? keyboard_.get() : runtime_.find(hovered))
+            prior->pointer(Pointer::move,{-1,-1},0,{});
+        hovered.clear();
         return item!=nullptr;
     }
     const auto start=Clock::now();
@@ -347,7 +371,7 @@ bool Surface::ray(int hand,Pointer action,Ray ray,double wheel)
             const auto y=plane->origin.y+plane->across.y*point->x/extent.x+plane->down.y*point->y/extent.y-ray.origin.y;
             const auto z=plane->origin.z+plane->across.z*point->x/extent.x+plane->down.z*point->y/extent.y-ray.origin.z;
             const auto distance=x*x+y*y+z*z;
-            if (distance<=64 && (!nearest.item || distance<=nearest.distance)) nearest={&item,*point,distance};
+            if (distance<=reach*reach && (!nearest.item || distance<=nearest.distance)) nearest={&item,*point,distance};
         }
     };
     const auto ordered=runtime_.ordered();
@@ -362,8 +386,17 @@ bool Surface::ray(int hand,Pointer action,Ray ray,double wheel)
                 check(*item,worldPlane(*item));
     }
     if (keyboard_ && (captured.isEmpty() || captured==keyboardId)) check(*keyboard_,keyboardPlane());
+    if (action==Pointer::move) {
+        const auto next=nearest.item ? nearest.item->id() : String{};
+        if (next!=hovered) {
+            if (auto* prior=hovered==keyboardId ? keyboard_.get() : runtime_.find(hovered))
+                prior->pointer(Pointer::move,{-1,-1},0,{});
+            hovered=next;
+        }
+    }
     bool used=false;
     if (nearest.item) {
+        if (hitDistance) *hitDistance=std::sqrt(nearest.distance);
         const bool isKeyboard=nearest.item==keyboard_.get();
         const auto id=nearest.item->id();
         if (action==Pointer::down) {
@@ -433,7 +466,8 @@ std::vector<WorldPanel> Surface::worldPanels()
     std::set<String> used;
     if (const auto revision=resources_.textRevision(); revision!=textRevision_) { worldRaster_.clear(); textRevision_=revision; }   // language changed
     for (const auto* item : runtime_.ordered()) {
-        if ((item->interface().mode!="world" && !immersive_) || result.size()>=(keyboard_ ? 15u : 16u)) continue;
+        const auto reserved=(keyboard_ ? 1u : 0u)+(immersive_ && !vrCue_.isEmpty() ? 1u : 0u);
+        if ((item->interface().mode!="world" && !immersive_) || result.size()>=16u-reserved) continue;
         const auto plane=worldPlane(*item);
         if (!plane) continue;
         const auto size=item->interface().extent;
@@ -462,6 +496,20 @@ std::vector<WorldPanel> Surface::worldPanels()
             }
             result.push_back({"vr-virtual-keyboard",*plane,raster.image});
         }
+    }
+    if (immersive_ && vrTracking_.headValid && !vrCue_.isEmpty()) {
+        if (vrCue_!=rasterCue_ || !cueRaster_.isValid()) {
+            cueRaster_=juce::Image(juce::Image::ARGB,512,54,true);
+            juce::Graphics g(cueRaster_);
+            g.setColour(juce::Colour(0xed17232d));
+            g.fillRoundedRectangle(1,1,510,52,10);
+            g.setColour(juce::Colour(0xffe8f4ff));
+            g.setFont(juce::Font(juce::FontOptions(24.0f)));
+            g.drawText(vrCue_,cueRaster_.getBounds().reduced(10,0),juce::Justification::centred);
+            rasterCue_=vrCue_;
+        }
+        const auto plane=InFrame({{-0.34,0.34,-1.12},{0.68,0,0},{0,-0.072,0}},vrTracking_.head);
+        result.push_back({"engine-vr-interaction-cue",plane,cueRaster_});
     }
     std::erase_if(worldRaster_,[&](const auto& item){return !used.contains(item.first);});
     return result;
