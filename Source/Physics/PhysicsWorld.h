@@ -86,6 +86,8 @@ public:
     // (Decision 6) -- call once, right after constructing both World and
     // PhysicsWorld. Safe to call only once; asserts otherwise.
     void AttachToWorld(ce::engine::World& world);
+    // Mirrors replicated transforms into collision queries without stepping physics.
+    void SyncRaycastBodies(ce::engine::World& world);
     void ResetTimeline();
     bool SetPosition(ce::engine::World& world, std::int64_t entity, float x, float y, float z);
     // Cooking a collision mesh (a Jolt triangle mesh or convex hull) is the expensive part of installing generated collision.
@@ -247,6 +249,7 @@ public:
     [[nodiscard]] CharacterMotionState GetCharacterMotionState(std::int64_t entity) const;
 
 private:
+    void ReconcileRigidBodies(entt::registry& registry);
     struct Impl;
     int waterBodies_ = 0;
     WaterSource waterSource_;

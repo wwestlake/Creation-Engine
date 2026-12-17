@@ -45,7 +45,8 @@ public:
     void update();
     bool blocksGameplay() const;
     void immersive(const engine::vr::Tracking&,engine::vr::Origin,bool enabled);
-    bool ray(int hand,Pointer,Ray,double wheel=0);
+    bool ray(int hand,Pointer,Ray,double wheel=0,double reach=8,double* hitDistance=nullptr);
+    void setVrCue(String text) { vrCue_=std::move(text); }
     std::vector<WorldPanel> worldPanels();
     var inspect() const;
     var inspectSummary() const;
@@ -83,7 +84,11 @@ private:
     engine::vr::Tracking vrTracking_;
     engine::vr::Origin vrOrigin_;
     std::array<String,2> rayCapture_;
+    std::array<String,2> rayHover_;
     std::unique_ptr<Instance> keyboard_;
-    String keyboardOwner_;
+    String keyboardOwner_, keyboardField_, keyboardOriginal_;
+    bool keyboardShift_{}, keyboardSymbols_{}, keyboardRefresh_{};
+    String vrCue_, rasterCue_;
+    juce::Image cueRaster_;
 };
 }

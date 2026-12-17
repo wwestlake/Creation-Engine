@@ -117,7 +117,8 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
     const auto dir=v::Unit(v::Rotate(aim->orientation,{0,0,-1}));
     const auto distance=request.command==v::Command::teleport ? vr_.travel : std::min(vr_.reach,policy_.requestDistance);
     auto hit=physics_.CastRay(from.x,from.y,from.z,dir.x,dir.y,dir.z,distance,&world_,playerHandle);
-    if (request.command!=v::Command::teleport && (!hit.hit || request.command==v::Command::grab)) {
+    const bool rayHit=hit.hit;
+    if (request.command!=v::Command::teleport && !hit.hit) {
         if (const auto& grip=request.tracking.grip[hand]) {
             const auto nearby=physics_.FindInInteractionSphere(world_,v::Add(*anchor,grip->position),
                 vr_.nearReach,playerHandle,request.command==v::Command::grab);
@@ -141,6 +142,8 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
         if (!registry.valid(entity)) return false;
         if (const auto* id=registry.try_get<scene::InstanceId>(entity)) target=id->value;
         const auto* body=registry.try_get<physics::RigidBodyComponent>(entity);
+        const auto* collider=registry.try_get<physics::ColliderComponent>(entity);
+        if (collider && collider->vrOccluder && request.command!=v::Command::teleport) return false;
         const auto* transform=registry.try_get<engine::Transform>(entity);
         movable=body && transform && body->motionType==physics::MotionType::Dynamic;
         if (transform) objectPosition=transform->position;
@@ -180,12 +183,20 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
             Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.grab",target);
             return true;
         }
-        case v::Command::select:
+        case v::Command::select: {
+            // Activation is a press on the surface, independent of selection toggling.
+            // Only an actual ray hit has a geographic or surface position.
+            if (rayHit) {
+                const auto point=v::Add(from,v::Scale(dir,hit.distance));
+                const Arguments args{Argument::Number(point.x),Argument::Number(point.y),Argument::Number(point.z)};
+                Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.activate",target,&args);
+            }
             if (selected==target) { target.clear(); return deselect(); }
             deselect();
             selected=target;
             Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.select",target);
             return true;
+        }
         case v::Command::release: break;
     }
     return false;

@@ -181,29 +181,53 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         if (relative.grip[i]) relative.grip[i]=v::Relative(*relative.grip[i],anchor);
     }
     if (hooks.tracking) hooks.tracking(relative);
+    juce::String cue;
     for (int hand=0;hand<2;++hand) {
         const auto i=static_cast<std::size_t>(hand);
+        const auto& controller=i==0 ? frame_.tracking.leftController : frame_.tracking.rightController;
+        auto& pointer=pointers_[i];
+        if (controller.connected && controls_.active)
+            pointer.hand=controls_.tracking.grip[i] ? controls_.tracking.grip[i] : controls_.tracking.aim[i];
+        pointer.trigger=std::clamp(controller.trigger,0.0f,1.0f);
+        pointer.grip=std::clamp(controller.squeeze,0.0f,1.0f);
         if (!controls_.tracking.aim[i] || !controls_.pointing[i]) {
             ui_.surface().ray(hand,Pointer::cancel,{});
             if (hooks.request && controls_.grabReleased[i]) hooks.request(v::Command::release,hand,relative);
             continue;
         }
         const auto aim=*controls_.tracking.aim[i];
-        const auto direction=v::Rotate(aim.orientation,{0,0,-1});
-        const Ray ray{ToUi(aim.position),ToUi(direction)};
-        pointers_[i]={aim.position,v::Add(aim.position,v::Scale(direction,rig_.settings().reach)),rig_.settings().pointerVisible};
-        ui_.surface().ray(hand,Pointer::move,ray);
-        const bool userInterface=controls_.selectPressed[i] && ui_.surface().ray(hand,Pointer::down,ray);
-        if (controls_.selectReleased[i]) ui_.surface().ray(hand,Pointer::up,ray);
+        const auto direction=v::Unit(v::Rotate(aim.orientation,{0,0,-1}));
+        const auto start=v::Add(aim.position,v::Scale(direction,rig_.settings().interactionOffset));
+        const auto reach=rig_.settings().reach;
+        const auto surface=hooks.surface ? hooks.surface(start,direction,reach) : std::nullopt;
+        const double distance=surface ? surface->distance : reach;
+        const Ray ray{ToUi(start),ToUi(direction)};
+        double panel=-1.0;
+        ui_.surface().ray(hand,Pointer::move,ray,0,distance,&panel);
+        const bool interfaceHit=panel>=0;
+        pointer.from=start;
+        pointer.to=v::Add(start,v::Scale(direction,static_cast<float>(interfaceHit ? panel : distance)));
+        pointer.visible=rig_.settings().pointerVisible;
+        pointer.hit=surface.has_value() || interfaceHit;
+        pointer.target=interfaceHit || (surface && surface->actionable);
+        pointer.pressed=controls_.select[i];
+        if (interfaceHit) cue="Trigger   Select";
+        else if (cue.isEmpty() && surface && surface->actionable)
+            cue=surface->grabbable ? "Trigger   Interact     |     Grip   Grab" : "Trigger   Interact";
+        const bool userInterface=controls_.selectPressed[i] && ui_.surface().ray(hand,Pointer::down,ray,0,distance);
+        if (userInterface && interfaceHit) viewport_.QueueGameplayHaptic(hand,.36f,.035f);
+        if (controls_.selectReleased[i]) ui_.surface().ray(hand,Pointer::up,ray,0,distance);
         if (controls_.scroll[i]!=0)
-            ui_.surface().ray(hand,Pointer::wheel,ray,controls_.scroll[i]*0.22);
+            ui_.surface().ray(hand,Pointer::wheel,ray,controls_.scroll[i]*0.22,distance);
         if (!hooks.request) continue;
         if (controls_.grabReleased[i]) hooks.request(v::Command::release,hand,relative);
-        if (userInterface || ui_.surface().blocksGameplay()) continue;
-        if (controls_.grabPressed[i]) hooks.request(v::Command::grab,hand,relative);
-        else if (controls_.teleportPressed[i]) hooks.request(v::Command::teleport,hand,relative);
+        if (userInterface || interfaceHit || ui_.surface().blocksGameplay()) continue;
+        if (controls_.teleportPressed[i]) hooks.request(v::Command::teleport,hand,relative);
+        else if (surface && !surface->actionable) continue;
+        else if (controls_.grabPressed[i]) hooks.request(v::Command::grab,hand,relative);
         else if (controls_.selectPressed[i]) hooks.request(v::Command::select,hand,relative);
     }
+    ui_.surface().setVrCue(std::move(cue));
     viewport_.PublishGameplayVR(controls_.origin,pointers_);
     if (hooks.receipt) {
         auto result=hooks.receipt();

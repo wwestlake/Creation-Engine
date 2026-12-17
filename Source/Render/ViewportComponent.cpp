@@ -1297,7 +1297,7 @@ void ViewportComponent::updateVRInteraction()
     }
 }
 
-void ViewportComponent::uploadVRWands()
+void ViewportComponent::uploadVRWands(const std::array<vr::PointerHint,2>* gameplay)
 {
     struct WandVertex { float position[3]; };
     std::vector<WandVertex> vertices;
@@ -1306,9 +1306,62 @@ void ViewportComponent::uploadVRWands()
         // This is deliberately a distinct, substantial handle rather than
         // merely the first few centimetres of the ray.  It keeps the editor
         // tool readable as a wand, even against the bright room/grid.
-        const auto handleEnd = wand.start + direction * 0.42f;
+        const auto handleEnd = gameplay ? wand.start : wand.start + direction * 0.42f;
         for (const auto& point : { wand.start, handleEnd, handleEnd, wand.end })
             vertices.push_back({ { point.x, point.y, point.z } });
+        constexpr float endpointRadius=0.012f;
+        for (const auto offset : std::array<juce::Vector3D<float>,3>{{{endpointRadius,0,0},{0,endpointRadius,0},{0,0,endpointRadius}}}) {
+            const auto point=wand.end-direction*0.008f;
+            for (const auto tip : {point-offset,point+offset})
+                vertices.push_back({{tip.x,tip.y,tip.z}});
+        }
+    }
+    vrHandRanges_={};
+    if (gameplay) for (std::size_t hand=0;hand<gameplay->size();++hand) {
+        const auto& state=(*gameplay)[hand];
+        if (!state.hand) continue;
+        const auto pose=*state.hand;
+        const auto first=static_cast<GLint>(vertices.size());
+        namespace v=engine::vr;
+        const auto emit=[&](engine::Vec3 local) {
+            const auto world=v::Add(pose.position,v::Rotate(pose.orientation,local));
+            vertices.push_back({{world.x,world.y,world.z}});
+        };
+        // Palm and rounded finger links are small tracked meshes independent of the player model.
+        const auto glovePart=[&](engine::Vec3 centre,engine::Vec3 radii,float flex) {
+            constexpr int slices=8, bands=4;
+            const auto point=[&](int band,int slice) {
+                const float phi=std::numbers::pi_v<float>*band/bands;
+                const float theta=2.0f*std::numbers::pi_v<float>*slice/slices;
+                const float x=radii.x*std::sin(phi)*std::cos(theta);
+                const float y=radii.y*std::sin(phi)*std::sin(theta);
+                const float z=radii.z*std::cos(phi);
+                return v::Add(centre,{x,y*std::cos(flex)+z*std::sin(flex),z*std::cos(flex)-y*std::sin(flex)});
+            };
+            for (int band=0;band<bands;++band) for (int slice=0;slice<slices;++slice) {
+                const auto a=point(band,slice), b=point(band+1,slice);
+                const auto c=point(band+1,slice+1), d=point(band,slice+1);
+                for (auto vertex : {a,b,c,a,c,d}) emit(vertex);
+            }
+        };
+        const float mirror=hand==0 ? 1.0f : -1.0f;
+        glovePart({0,0,0.016f},{0.039f,0.023f,0.052f},0);
+        glovePart({0,0,0.059f},{0.034f,0.022f,0.020f},0);
+        for (int finger=0;finger<4;++finger) {
+            const float curl=(finger==0 ? state.trigger : state.grip)*1.15f;
+            const float x=mirror*(0.026f-0.0175f*finger);
+            const float length=finger==3 ? 0.020f : 0.026f;
+            const float knuckle=-0.027f;
+            const auto fingerPoint=[&](float distance,float flex) {
+                return engine::Vec3{x,-distance*std::sin(flex),knuckle-distance*std::cos(flex)};
+            };
+            glovePart(fingerPoint(length*0.56f,curl),{0.009f,0.009f,length*0.62f},curl);
+            auto tip=v::Add(fingerPoint(length,curl),{0,-length*0.30f*std::sin(1.45f*curl),
+                                                       -length*0.30f*std::cos(1.45f*curl)});
+            glovePart(tip,{0.008f,0.008f,length*0.50f},curl*1.45f);
+        }
+        glovePart({mirror*0.041f,-0.006f-state.grip*0.011f,-0.014f},{0.014f,0.012f,0.029f},state.grip*0.7f);
+        vrHandRanges_[hand]={first,static_cast<GLsizei>(vertices.size()-first)};
     }
     vrWandVertexCount_ = static_cast<GLsizei>(vertices.size());
     if (vertices.empty()) return;
@@ -2286,11 +2339,14 @@ void ViewportComponent::renderOpenGL() {
             const auto& aim=pointers[hand];
             vrWands_[hand]={};
             vrWands_[hand].active=aim.visible;
+            vrWands_[hand].hit=aim.hit;
+            vrWands_[hand].target=aim.target;
+            vrWands_[hand].pressed=aim.pressed;
             vrWands_[hand].start={aim.from.x,aim.from.y,aim.from.z};
             vrWands_[hand].end={aim.to.x,aim.to.y,aim.to.z};
         }
         vrHoverActive_=false;
-        uploadVRWands();
+        uploadVRWands(&pointers);
     } else {
         copyDesktopGizmoForRender();
         uploadVRTransformGizmo();
@@ -2418,11 +2474,19 @@ void ViewportComponent::renderOpenGL() {
     drawGrid();
     auto drawVRWands = [&](const Camera& eyeCamera) {
         if (!vrFrameActive || vrWandVertexCount_ == 0 || gridProgram_ == nullptr) return;
-        glDisable(GL_DEPTH_TEST);
+        if (!gameplay) glDisable(GL_DEPTH_TEST);
         gridProgram_->use();
         gridProgram_->setUniformMat4("uView", eyeCamera.ViewMatrix().mat, 1, GL_FALSE);
         gridProgram_->setUniformMat4("uProjection", eyeCamera.ProjectionMatrix().mat, 1, GL_FALSE);
         vrWandVertexArray_.Bind();
+        if (gameplay) {
+            const auto culled=glIsEnabled(GL_CULL_FACE);
+            glDisable(GL_CULL_FACE);
+            gridProgram_->setUniform("uColor",0.92f,0.95f,0.98f);
+            for (const auto [first,count] : vrHandRanges_)
+                if (count>0) glDrawArrays(GL_TRIANGLES,first,count);
+            if (culled) glEnable(GL_CULL_FACE);
+        }
         for (std::size_t index = 0; index < vrWands_.size(); ++index) {
             const auto& wand = vrWands_[index];
             if (!wand.active) continue;
@@ -2430,10 +2494,15 @@ void ViewportComponent::renderOpenGL() {
             // thinner coloured line is the interaction ray from its tip.
             glLineWidth(12.0f);
             gridProgram_->setUniform("uColor", 0.92f, 0.94f, 1.0f);
-            glDrawArrays(GL_LINES, static_cast<GLint>(index * 4), 2);
+            if (!gameplay) glDrawArrays(GL_LINES, static_cast<GLint>(index * 10), 2);
             glLineWidth(3.0f);
-            gridProgram_->setUniform("uColor", wand.hit ? 1.0f : 0.25f, wand.hit ? 0.8f : 0.75f, 0.15f);
-            glDrawArrays(GL_LINES, static_cast<GLint>(index * 4 + 2), 2);
+            if (gameplay)
+                gridProgram_->setUniform("uColor",wand.pressed ? 1.0f : 0.35f,
+                    wand.target ? 0.88f : 0.67f,wand.pressed ? 0.26f : 1.0f);
+            else
+                gridProgram_->setUniform("uColor", wand.hit ? 1.0f : 0.25f, wand.hit ? 0.8f : 0.75f, 0.15f);
+            glDrawArrays(GL_LINES, static_cast<GLint>(index * 10 + 2), 2);
+            if (gameplay && wand.hit) glDrawArrays(GL_LINES,static_cast<GLint>(index*10+4),6);
         }
         gl::VertexArray::Unbind();
         glLineWidth(1.0f);

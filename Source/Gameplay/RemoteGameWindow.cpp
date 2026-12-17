@@ -300,11 +300,32 @@ private:
         }
         gameplayVr_.setEyeAhead(ownEye.ahead);
         std::optional<Input> immersive;
+        if (own!=poses.end() && gameplayVr_.wantsSystemMenu()) {
+            if (!vrQueryPhysics_) {
+                vrQueryPhysics_=std::make_unique<physics::PhysicsWorld>();
+                vrQueryPhysics_->AttachToWorld(world_);
+            }
+            vrQueryPhysics_->SyncRaycastBodies(world_);
+        }
         if (own!=poses.end())
             immersive=gameplayVr_.update(own->second.position,own->second.rotation.y,{
                 [this](const auto& tracking){client_.SubmitTracking(tracking);},
                 [this](auto command,int hand,const auto& pose){return client_.RequestVr(command,hand,pose);},
-                [this]{return client_.VrResult();}
+                [this]{return client_.VrResult();},
+                [this,ownEntity](engine::Vec3 origin,engine::Vec3 direction,float reach) -> std::optional<vr::GameplayVr::SurfaceHit> {
+                    if (!vrQueryPhysics_) return {};
+                    const auto owner=ownEntity==entt::null ? -1 : static_cast<std::int64_t>(entt::to_integral(ownEntity));
+                    const auto hit=vrQueryPhysics_->CastRay(origin.x,origin.y,origin.z,direction.x,direction.y,direction.z,
+                                                           reach,&world_,owner);
+                    if (!hit.hit) return {};
+                    const std::lock_guard lock(world_.RegistryMutex());
+                    const auto entity=static_cast<entt::entity>(hit.hitEntity);
+                    const auto& registry=world_.Registry();
+                    const auto* body=registry.try_get<physics::RigidBodyComponent>(entity);
+                    const auto* collider=registry.try_get<physics::ColliderComponent>(entity);
+                    const bool action=body && (!collider || !collider->vrOccluder);
+                    return vr::GameplayVr::SurfaceHit{hit.distance,action,action && body->motionType==physics::MotionType::Dynamic};
+                }
             });
         if (own != poses.end()) {
             const auto feet = scene::ToJuceVector3D(own->second.position);
@@ -414,6 +435,7 @@ public:
 private:
     unsigned diagnosticFrame_ = 0;
     engine::World world_;
+    std::unique_ptr<physics::PhysicsWorld> vrQueryPhysics_;
     interaction::EditorInteraction interactions_{world_};
     input::InputActionSystem input_;
     ViewportComponent viewport_{world_, interactions_, viewport_};
