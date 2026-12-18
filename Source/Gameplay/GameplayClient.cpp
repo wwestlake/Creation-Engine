@@ -187,6 +187,10 @@ void GameplayClient::Receive(Lane lane, const Message& message)
             events_.push_back(std::move(*event));
             return;
         }
+        if (type == "items" && (state_ == State::synchronizing || state_ == State::active)) {
+            if (!ReceiveItems(message)) Reject("Malformed items message.");
+            return;
+        }
         Reject("Unexpected reliable gameplay message.");
         return;
     }
@@ -493,5 +497,25 @@ Message GameplayClient::Inspect() const
             {"meanCorrection", prediction_.corrections == 0 ? 0.0 : prediction_.totalCorrection / static_cast<double>(prediction_.corrections)},
             {"maxFrameStep", prediction_.maxFrameStep}, {"acknowledged", Wire(prediction_.acknowledged)},
             {"unacknowledged", static_cast<int>(prediction_.unacknowledged)}, {"sentInputs", static_cast<int>(sentInputs_.size())}})}});
+}
+bool GameplayClient::ReceiveItems(const Message& message)
+{
+    if (!ExactFields(message, {"type", "containers", "removed", "definitions"})) return false;
+    const auto* containers = Get(message, "containers").getArray();
+    const auto* removed = Get(message, "removed").getArray();
+    const auto* definitions = Get(message, "definitions").getArray();
+    if (!containers || !removed || !definitions || containers->size() > 4096 || removed->size() > 4096 || definitions->size() > 4096) return false;
+    juce::String error;
+    for (const auto& definition : *definitions)
+        if (!items_.Define(definition, error)) return false;
+    for (const auto& container : *removed) items_.RemoveContainer(container.toString());
+    for (const auto& entry : *containers) {
+        const auto id = Get(entry, "id").toString();
+        if (id.isEmpty() || id.length() > 200 || !id.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-.:{}")) return false;
+        if (!items_.ApplyContainerDocument(id, Get(entry, "doc"), error)) return false;
+    }
+    items_.TakeDirty();
+    ++itemsRevision_;
+    return true;
 }
 } // namespace ce::gameplay

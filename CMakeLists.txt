@@ -468,6 +468,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Frust/PodCompiler.cpp
     Source/Frust/EngineFrustHost.h
     Source/Frust/EngineFrustHost.cpp
+    Source/Items/ItemSystem.cpp
     Source/Scene/ParticleControl.cpp
     Source/Input/InputBindingTypes.h
     Source/Input/InputBindingDocumentStore.h
@@ -764,6 +765,7 @@ target_link_libraries(CreationEngineEditor PRIVATE
 add_executable(CreationEngineFrustPluginSmoke
     tests/EngineFrustPluginSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
+    Source/Items/ItemSystem.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp
     Source/Scene/ParticleControl.cpp
@@ -813,6 +815,7 @@ add_test(NAME creation_engine_multi_plugin_runtime_smoke COMMAND CreationEngineM
 add_executable(CreationEngineObjectBehaviorSmoke
     tests/EngineObjectBehaviorSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
+    Source/Items/ItemSystem.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp
     Source/Scene/ParticleControl.cpp
@@ -923,6 +926,19 @@ target_link_libraries(CreationEngineBodyArmsSmoke PRIVATE
     juce::juce_opengl
 )
 add_test(NAME creation_engine_body_arms_smoke COMMAND CreationEngineBodyArmsSmoke)
+
+add_executable(CreationEngineItemSystemSmoke
+    tests/ItemSystemSmoke.cpp
+    Source/Items/ItemSystem.cpp
+)
+target_include_directories(CreationEngineItemSystemSmoke PRIVATE Source)
+target_compile_definitions(CreationEngineItemSystemSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineItemSystemSmoke PRIVATE ZLIB::ZLIB juce::juce_core juce::juce_recommended_config_flags)
+if(WIN32)
+    creation_engine_stage_package_dlls(CreationEngineItemSystemSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+    creation_engine_stage_package_dlls(CreationEngineItemSystemSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+endif()
+add_test(NAME creation_engine_item_system_smoke COMMAND CreationEngineItemSystemSmoke)
 
 add_executable(CreationEngineFrustGraphSmoke
     tests/FrustGraphSmoke.cpp
@@ -1262,6 +1278,7 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayStore.cpp
     Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
+    Source/Items/ItemSystem.cpp
     Source/Gameplay/Integrity.cpp
     Source/Water/WaterScene.cpp
     Source/Environment/EnvironmentVolumes.cpp
@@ -1321,6 +1338,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Scene/GeneratedGeometry.cpp
     Source/Scene/FieldGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
+    Source/Items/ItemSystem.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp
     Source/Scene/ParticleControl.cpp

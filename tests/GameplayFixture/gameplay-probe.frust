@@ -20,6 +20,10 @@ extern fn engine_gameplay_event_text(value: String) -> bool;
 extern fn engine_gameplay_event_floats(values: Vector<f32>) -> bool;
 extern fn engine_gameplay_event_send(audience: String) -> bool;
 extern fn engine_gameplay_event_send_near(x: f64, y: f64, z: f64, radius: f64) -> bool;
+extern fn engine_item_define(json: String) -> bool;
+extern fn engine_item_container_attach(entity: String, spec: String) -> bool;
+extern fn engine_item_create(definition: String, quantity: i64, container: String, slot: String) -> i64;
+extern fn engine_item_count(container: String, definition: String, nested: bool) -> i64;
 
 pub fn on_tick(tick: i64) -> i64 = {
     let entity = engine_current_object_entity();
@@ -52,6 +56,11 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
     counts.push(personal);
     counts.push(personal + personal);
     engine_gameplay_write_ints("counts", counts);
+    // Items: one more water into a chest per request; the stack persists across a restart (docs/ITEMS_AND_INVENTORY.md).
+    engine_item_define("{\"id\":\"water\",\"maxStack\":1000,\"mass\":1.0}");
+    engine_item_container_attach("probe-chest", "{\"rules\":{\"maxEntries\":4}}");
+    engine_item_create("water", 1, "entity:probe-chest", "");
+    engine_gameplay_publish_int("items", engine_item_count("entity:probe-chest", "water", false));
     // Transient events: one to every player, one to the players within reach of the shared body.
     engine_gameplay_event_begin("pushed");
     engine_gameplay_event_int(personal);
