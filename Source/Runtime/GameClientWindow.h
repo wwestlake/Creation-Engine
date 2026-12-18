@@ -7,6 +7,7 @@
 #include "Gameplay/WorldSession.h"
 #include "GameUi/GameUiSession.h"
 #include "VR/GameplayVr.h"
+#include "Character/EquipmentClient.h"
 #include "Deployment/ClientLaunch.h"
 #include "Interaction/EditorInteraction.h"
 #include "Frust/EngineFrustHost.h"
@@ -121,6 +122,8 @@ private:
     juce::Label loading_;
     gameui::Session gameUi_;
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
+    character::EquipmentClient equipment_;
+    std::uint64_t equipmentSocketsRevision_ = 0;
     bool requestVr_{};
     deployment::ClientLaunch deployment_;
     juce::String launchError_;

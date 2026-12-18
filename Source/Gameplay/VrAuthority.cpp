@@ -169,6 +169,14 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
             return true;
         }
         case v::Command::grab: {
+            // An item lying in the world goes into the hand's held slot (docs/EQUIPMENT.md) instead of being held by physics.
+            if (!items_.Contents(items::ItemWorld::WorldPlace(target)).empty()) {
+                const auto own=items::ItemWorld::EntityContainer(player.entityId);
+                const auto slot=items::HandSlot(items_,own,request.hand);
+                juce::String error;
+                if (slot.isEmpty() || held.isNotEmpty() || items::HeldItem(items_,own,request.hand)!=0) return false;
+                return PickUpWorldItem(client,target,{own,slot},error)!=0;
+            }
             if (!movable || held.isNotEmpty() || std::any_of(players_.begin(),players_.end(),[&](const auto& item){
                 return item.second.entityId==target;
             })) return false;

@@ -469,6 +469,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Frust/EngineFrustHost.h
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
+    Source/Items/Equipment.cpp
     Source/Scene/ParticleControl.cpp
     Source/Input/InputBindingTypes.h
     Source/Input/InputBindingDocumentStore.h
@@ -599,6 +600,10 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Character/CharacterSpawn.cpp
     Source/Character/HumanMorphSkeleton.h
     Source/Character/HumanMorphSkeleton.cpp
+    Source/Character/BodySockets.h
+    Source/Character/BodySockets.cpp
+    Source/Character/EquipmentClient.h
+    Source/Character/EquipmentClient.cpp
     Source/Animation/AnimationRetarget.h
     Source/Animation/AnimationRetarget.cpp
     Source/Views/PlaceholderPanel.h
@@ -766,6 +771,7 @@ add_executable(CreationEngineFrustPluginSmoke
     tests/EngineFrustPluginSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
+    Source/Items/Equipment.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp
     Source/Scene/ParticleControl.cpp
@@ -816,6 +822,7 @@ add_executable(CreationEngineObjectBehaviorSmoke
     tests/EngineObjectBehaviorSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
+    Source/Items/Equipment.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp
     Source/Scene/ParticleControl.cpp
@@ -930,6 +937,7 @@ add_test(NAME creation_engine_body_arms_smoke COMMAND CreationEngineBodyArmsSmok
 add_executable(CreationEngineItemSystemSmoke
     tests/ItemSystemSmoke.cpp
     Source/Items/ItemSystem.cpp
+    Source/Items/Equipment.cpp
 )
 target_include_directories(CreationEngineItemSystemSmoke PRIVATE Source)
 target_compile_definitions(CreationEngineItemSystemSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
@@ -939,6 +947,20 @@ if(WIN32)
     creation_engine_stage_package_dlls(CreationEngineItemSystemSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
 endif()
 add_test(NAME creation_engine_item_system_smoke COMMAND CreationEngineItemSystemSmoke)
+
+add_executable(CreationEngineEquipmentSmoke
+    tests/EquipmentSmoke.cpp
+    Source/Items/ItemSystem.cpp
+    Source/Items/Equipment.cpp
+)
+target_include_directories(CreationEngineEquipmentSmoke PRIVATE Source)
+target_compile_definitions(CreationEngineEquipmentSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineEquipmentSmoke PRIVATE ZLIB::ZLIB juce::juce_core juce::juce_recommended_config_flags)
+if(WIN32)
+    creation_engine_stage_package_dlls(CreationEngineEquipmentSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+    creation_engine_stage_package_dlls(CreationEngineEquipmentSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+endif()
+add_test(NAME creation_engine_equipment_smoke COMMAND CreationEngineEquipmentSmoke)
 
 add_executable(CreationEngineFrustGraphSmoke
     tests/FrustGraphSmoke.cpp
@@ -1273,12 +1295,14 @@ target_link_libraries(CreationEngineFbxImportInspect PRIVATE
 set(creation_engine_gameplay_sources
     Source/Gameplay/VrProtocol.cpp
     Source/Gameplay/VrAuthority.cpp
+    Source/Gameplay/EquipmentAuthority.cpp
     Source/Gameplay/GameplayProtocol.cpp
     Source/Gameplay/GameplayTransport.cpp
     Source/Gameplay/GameplayStore.cpp
     Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
     Source/Items/ItemSystem.cpp
+    Source/Items/Equipment.cpp
     Source/Gameplay/Integrity.cpp
     Source/Water/WaterScene.cpp
     Source/Environment/EnvironmentVolumes.cpp
@@ -1339,6 +1363,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Scene/FieldGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
+    Source/Items/Equipment.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp
     Source/Scene/ParticleControl.cpp

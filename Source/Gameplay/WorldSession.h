@@ -5,7 +5,7 @@
 #include "GameplayTransport.h"
 #include "VrProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
-#include "Items/ItemSystem.h"
+#include "Items/Equipment.h"
 #include "Scene/ObjectDefinitions.h"
 #include "Scene/SceneWriteMode.h"
 #include "engine/job_scheduler.h"
@@ -121,11 +121,16 @@ public:
     [[nodiscard]] items::ItemWorld& Items() noexcept { return items_; }
     [[nodiscard]] const items::ItemWorld& Items() const noexcept { return items_; }
     bool SetContainerAccess(const juce::String& player, const juce::String& container, bool open);
+    // Equipment and item requests (docs/EQUIPMENT.md): the in-process player's request, applied next tick like a remote
+    // player's, and the result of its last one.
+    bool SubmitLocalItemRequest(const items::ItemRequest& request);
+    Message LocalItemResult() const;
 
 private:
     using Clock = std::chrono::steady_clock;
     struct Request { juce::String name, target; std::int64_t sequence; Arguments arguments; bool fromClient = false; };
     struct CharacterInput { std::int64_t handle; float x, z, jump; };
+    struct ItemRequestEntry { bool drop = false; items::ItemId item = 0; int quantity = 0; juce::String container, slot; int hand = -1; std::int64_t sequence = 0; };
     struct Client {
         juce::String challenge;
         Clock::time_point admissionDeadline{}, lastInput{}, lastBudgetReset{}, lastResync{};
@@ -162,11 +167,26 @@ private:
         // Items replication: the revision of each container last sent, the definitions sent, and containers opened for this player.
         std::map<juce::String, std::uint64_t> sentContainers;
         std::set<juce::String> sentDefinitions;
+        std::uint64_t sentSockets = 0;
+        // Item requests (move, equip, hold, drop) waiting for the next tick, and the result of the last one.
+        std::vector<ItemRequestEntry> itemRequests;
+        std::int64_t itemSequence = 0;
+        Message itemResult;
     };
     // Item persistence (rows "engine.items.<container>" beside the keyed arrays) and replication.
     void RestoreItems();
     void StoreItems();
     void PublishItems();
+    bool ReadItemRequest(ConnectionId, Client&, Lane, const Message&);
+    void ApplyItemRequests();
+    bool ApplyItemRequest(Client&, const ItemRequestEntry&, juce::String& error);
+    [[nodiscard]] bool PlayerMayUse(const juce::String& player, const juce::String& container) const;
+    [[nodiscard]] std::optional<engine::Vec3> HandPoint(const Client&, int hand) const;
+    items::ItemId PickUpWorldItem(const Client&, const juce::String& entity, const items::Location& to, juce::String& error);
+    // Shows worn and held items on their characters (spawned objects attached at their sockets).
+    void ReconcileEquipment();
+    std::uint64_t equipmentRevision_ = 0;
+    bool equipmentDirty_ = true;
     std::map<juce::String, std::set<juce::String>> openContainers_; // player -> containers opened for them
     items::ItemWorld items_;
 

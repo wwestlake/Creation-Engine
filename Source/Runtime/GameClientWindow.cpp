@@ -744,6 +744,13 @@ void GameClientContent::Tick()
                              juce::jlimit(-1000, 1000, juce::roundToInt(sideways * std::sin(yaw) - forwards * std::cos(yaw))),
                              inputActionSystem_.IsActionActive("Jump")};
     authority_->SubmitLocal(immersive.value_or(desktop));
+    {
+        // Desktop equipment keys (docs/EQUIPMENT.md): 1-9 quick slots, H holster, G drop.
+        const bool focused = !immersive && juce::Process::isForegroundProcess()
+            && juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
+        for (const auto& request : equipment_.UpdateDesktop(authority_->LocalEntity(), authority_->Items(), focused))
+            authority_->SubmitLocalItemRequest(request);
+    }
     if (!immersive && inputActionSystem_.WasActionPressed("Interact")) {
         gameplay::Arguments args;
         juce::String target;
@@ -865,6 +872,22 @@ void GameClientContent::updatePlayerCamera()
             }
         }
         if (authority_) character::PoseOtherBodies(registry, entity, authority_->RemoteTracking(), game_.vr.eyeUp, game_.vr.eyeAhead);
+        // Equipment (docs/EQUIPMENT.md): the game's sockets for drawing, and the player's hands reaching for body slots.
+        if (authority_) {
+            if (const auto revision = authority_->Items().SocketsRevision(); revision != equipmentSocketsRevision_) {
+                equipmentSocketsRevision_ = revision;
+                viewport_.SetEquipmentSockets(authority_->Items().GameSockets());
+            }
+            if (vrRunning) {
+                for (const auto& request : equipment_.UpdateVr(registry, entity, authority_->LocalEntity(), authority_->Items(),
+                                                               gameplayVr_.tracking(), gameplayVr_.handCurls()))
+                    authority_->SubmitLocalItemRequest(request);
+                for (int hand = 0; hand < 2; ++hand) {
+                    gameplayVr_.setHandClaimed(hand, equipment_.Claims(hand));
+                    if (equipment_.TakePulse(hand)) viewport_.QueueGameplayHaptic(hand, .25f, .02f);
+                }
+            }
+        }
     }
     cameraDirector_.setFirstPersonEye(eye.height - crouchMeters, eye.ahead, leanMeters);
     juce::Vector3D<float> position, target;

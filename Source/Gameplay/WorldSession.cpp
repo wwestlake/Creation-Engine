@@ -542,6 +542,7 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
     }
 
     if (ReadVrInput(id,client,lane,message)) return;
+    if (ReadItemRequest(id,client,lane,message)) return;
 
     if (type == "input" && lane == Lane::state && ExactFields(message, {"type", "seq", "x", "z", "jump"})) {
         const auto seq = Integer(Get(message, "seq"), 1, maximumSequence);
@@ -717,6 +718,7 @@ void WorldSession::Leave(Client& client)
     client.input = {};
     client.requests.clear();
     client.vrRequests.clear();
+    client.itemRequests.clear();
     client.held={};
     client.selected={};
     client.tracking={};
@@ -1202,6 +1204,8 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         PublishRenderView();
         ApplyRequests();
         ApplyVrRequests();
+        ApplyItemRequests();
+        ReconcileEquipment();
         ProcessIntegrity();
         if (hooks.afterPhysics) hooks.afterPhysics(dt);
     }, [&] {
@@ -1209,6 +1213,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
     }, [&] {
         AssignIdentities();
         RestoreBodyMotion(fetchedScene_);
+        equipmentDirty_ = true;
         UpdateSpatial();
         if (policy_.spawnCharacters) policy_.spawnCharacters();
         BindPlayers();
@@ -1406,6 +1411,7 @@ void WorldSession::RestoreItems()
             DBG("Items: " + error);
     }
     items_.TakeDirty();
+    equipmentDirty_ = true;
 }
 
 void WorldSession::StoreItems()
@@ -1481,8 +1487,13 @@ void WorldSession::PublishItems()
             removed.add(it->first);
             it = client.sentContainers.erase(it);
         }
-        if (containers.isEmpty() && removed.isEmpty()) continue;
-        Send(id, Lane::control, Object({{"type", "items"}, {"containers", containers}, {"removed", removed}, {"definitions", definitions}}));
+        // The game's body sockets, when they changed: viewers place everyone's equipment from them.
+        juce::var sockets = juce::Array<juce::var>{};
+        const bool socketsChanged = client.sentSockets != items_.SocketsRevision();
+        if (socketsChanged) { sockets = items_.GameSocketsJson(); client.sentSockets = items_.SocketsRevision(); }
+        if (containers.isEmpty() && removed.isEmpty() && !socketsChanged) continue;
+        Send(id, Lane::control, Object({{"type", "items"}, {"containers", containers}, {"removed", removed}, {"definitions", definitions},
+                                        {"sockets", sockets}}));
     }
 }
 } // namespace ce::gameplay

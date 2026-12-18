@@ -417,6 +417,8 @@ private:
     // world and container access; without a binding every function reports failure (0, -1, false or "").
     void registerItemFunctions();
     static bool itemDefine(const char* json);
+    static bool itemSocketDefine(const char* json);
+    static const char* itemHandSlot(const char* container, std::int64_t hand);
     static bool itemContainerAttach(const char* entityInstanceId, const char* specJson);
     static bool itemContainerDetach(const char* entityInstanceId);
     static const char* itemEntityContainer(const char* entityInstanceId);

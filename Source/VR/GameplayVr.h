@@ -33,6 +33,8 @@ public:
     {
         return {{ { pointers_[0].trigger, pointers_[0].grip }, { pointers_[1].trigger, pointers_[1].grip } }};
     }
+    // A hand busy with body equipment (docs/EQUIPMENT.md): its grip does not also grab world objects.
+    void setHandClaimed(int hand,bool claimed) { if (hand>=0 && hand<2) claimed_[static_cast<std::size_t>(hand)]=claimed; }
     std::optional<gameplay::Input> update(engine::Vec3 anchor,float yaw,const Hooks& hooks={});
     juce::var inspect(bool includeUi=false) const;
     juce::var inspectSummary() const;
@@ -67,5 +69,6 @@ private:
     std::chrono::steady_clock::time_point lastUpdate_;
     std::int64_t processingUs_{};
     bool requested_{}, simulated_{}, display_{};
+    std::array<bool,2> claimed_{};
 };
 }

@@ -67,6 +67,6 @@ inside it, plus containers opened for it (`engine_item_access`). It also gets th
 
 ## Not yet here
 
-- Equipment attachment to rig sockets, VR grab and holster interactions, and desktop equivalents (order step 4).
+- Equipment on the body (sockets, shown items, VR draw/holster, desktop keys, item requests) is in `docs/EQUIPMENT.md`.
 - Client-side FRust access to the replica, and outfitting UI (step 5).
 - A world entity destroyed by other means leaves its `world:` item behind; the game should pick it up or destroy it.

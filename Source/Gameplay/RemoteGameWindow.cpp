@@ -2,6 +2,7 @@
 #include "RemoteGameWindow.h"
 #include "Character/CharacterSpawn.h"
 #include "Character/OtherBodies.h"
+#include "Character/EquipmentClient.h"
 #include "Gameplay/VrProtocol.h"
 #include "Scene/ParticleControl.h"
 
@@ -394,6 +395,24 @@ private:
             std::lock_guard lock(world_.RegistryMutex());
             character::PoseOtherBodies(world_.Registry(), ownEntity, others, vrSettings_.eyeUp, vrSettings_.eyeAhead);
         }
+        // Equipment (docs/EQUIPMENT.md): the game's sockets for drawing, and the player's hands reaching for body slots.
+        if (const auto revision = client_.Items().SocketsRevision(); revision != equipmentSocketsRevision_) {
+            equipmentSocketsRevision_ = revision;
+            viewport_.SetEquipmentSockets(client_.Items().GameSockets());
+        }
+        if (own != poses.end() && gameplayVr_.isDisplayed() && viewport_.GameplayVRFrame().state == engine::vr::SessionState::running) {
+            std::vector<items::ItemRequest> requests;
+            {
+                std::lock_guard lock(world_.RegistryMutex());
+                requests = equipment_.UpdateVr(world_.Registry(), ownEntity, client_.Entity(), client_.Items(), gameplayVr_.tracking(),
+                                               gameplayVr_.handCurls());
+            }
+            for (const auto& request : requests) client_.RequestItem(request);
+            for (int hand = 0; hand < 2; ++hand) {
+                gameplayVr_.setHandClaimed(hand, equipment_.Claims(hand));
+                if (equipment_.TakePulse(hand)) viewport_.QueueGameplayHaptic(hand, .25f, .02f);
+            }
+        }
         gameUi_.runtime().setPublished(client_.PublishedApplication());
         // The sound device is claimed only once a plugin has something to play.
         if (presentation_.Mixer().VoiceCount() > 0) audioOutput_.Open();
@@ -409,6 +428,8 @@ private:
         const bool focused = !gameUi_.surface().blocksGameplay()
             && juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
         input_.PollOncePerFrame(focused);
+        for (const auto& request : equipment_.UpdateDesktop(client_.Entity(), client_.Items(), focused && juce::Process::isForegroundProcess()))
+            client_.RequestItem(request);
         const auto level = [&](const char* action, int key) {
             return input_.Bindings().actions.isEmpty()
                 ? (focused && juce::Process::isForegroundProcess() && juce::KeyPress::isKeyCurrentlyDown(key) ? 1000 : 0)
@@ -464,6 +485,8 @@ private:
     ClientPresentation presentation_{world_};
     audio::RuntimeAudioOutput audioOutput_{presentation_.Mixer()};
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
+    character::EquipmentClient equipment_;
+    std::uint64_t equipmentSocketsRevision_ = 0;
     deployment::ClientLaunch deployment_;
     bool demo_ = false, uiReady_ = false;
     bool connectPending_ = false;

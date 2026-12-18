@@ -22,6 +22,7 @@
 #include "engine/world.h"
 #include "GameUi/GameUiPlaneRenderer.h"
 #include "Render/FrameSnapshot.h"
+#include "Character/BodySockets.h"
 #include "Render/Scene/Camera.h"
 #include "Render/Scene/FreeCamera.h"
 #include "Render/Scene/GridRenderer.h"
@@ -363,6 +364,12 @@ public:
     void SetSelfEntity(std::int64_t entity) { selfEntity_ = entity; MarkFrameSnapshotDirty(); }
     // True while the local player's body reaches with its own arms: gameplay VR then draws no stand-in gloves.
     void SetBodyHands(bool bodyHands) { bodyHands_ = bodyHands; }
+    // The game's body sockets (docs/EQUIPMENT.md), for drawing equipment where the posed bodies put it.
+    void SetEquipmentSockets(character::SocketTable sockets)
+    {
+        const std::lock_guard<std::mutex> lock(equipmentSocketsMutex_);
+        equipmentSockets_ = std::move(sockets);
+    }
 
     // Catalog access for SC5's "+ Add" menu (HierarchyPanel) to list/look
     // up placeable assets, and for Source/Import's importers to register
@@ -595,6 +602,8 @@ private:
     FreeCamera freeCamera_;
     std::atomic<std::int64_t> selfEntity_{ -1 };
     std::atomic<bool> bodyHands_{ false };
+    character::SocketTable equipmentSockets_;
+    std::mutex equipmentSocketsMutex_;
     GridRenderer gridRenderer_;
     juce::OpenGLShaderProgram* gridProgram_ = nullptr;
     juce::OpenGLShaderProgram* skyProgram_ = nullptr;

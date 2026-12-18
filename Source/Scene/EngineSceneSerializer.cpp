@@ -568,6 +568,14 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
         attached.localRotZ = static_cast<float>(node.getProperty("rz", 0.0));
         attached.restoreMotion = static_cast<physics::MotionType>(static_cast<int>(node.getProperty("restore", 2)));
         attached.hadBody = static_cast<bool>(node.getProperty("hadBody", false));
+        attached.item = static_cast<std::int64_t>(static_cast<juce::int64>(node.getProperty("item", 0)));
+        attached.socket = node.getProperty("socket", "").toString().toStdString();
+        attached.itemX = static_cast<float>(node.getProperty("ix", 0.0));
+        attached.itemY = static_cast<float>(node.getProperty("iy", 0.0));
+        attached.itemZ = static_cast<float>(node.getProperty("iz", 0.0));
+        attached.itemRotX = static_cast<float>(node.getProperty("irx", 0.0));
+        attached.itemRotY = static_cast<float>(node.getProperty("iry", 0.0));
+        attached.itemRotZ = static_cast<float>(node.getProperty("irz", 0.0));
         reg.emplace<physics::AttachedComponent>(entity, attached);
     }
 
@@ -947,6 +955,16 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         node.setProperty("rz", attached->localRotZ, nullptr);
         node.setProperty("restore", static_cast<int>(attached->restoreMotion), nullptr);
         node.setProperty("hadBody", attached->hadBody, nullptr);
+        if (attached->item != 0) {
+            node.setProperty("item", static_cast<juce::int64>(attached->item), nullptr);
+            node.setProperty("socket", juce::String(attached->socket), nullptr);
+            node.setProperty("ix", attached->itemX, nullptr);
+            node.setProperty("iy", attached->itemY, nullptr);
+            node.setProperty("iz", attached->itemZ, nullptr);
+            node.setProperty("irx", attached->itemRotX, nullptr);
+            node.setProperty("iry", attached->itemRotY, nullptr);
+            node.setProperty("irz", attached->itemRotZ, nullptr);
+        }
         entityNode.addChild(node, -1, nullptr);
     }
 
