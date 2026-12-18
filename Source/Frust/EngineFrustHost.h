@@ -402,6 +402,14 @@ private:
     static std::int64_t keyedReadInts(const char* key, void* destination, std::int64_t count);
     static const char* keyedReadText(const char* key);
     static std::int64_t textByte(const char* value, std::int64_t index);
+    // Read-only JSON queries for game code (docs/FRUST_PLUGIN_CAPABILITIES.md, "JSON"). `path` is dot-separated; a
+    // numeric segment indexes an array; an empty path is the whole value.
+    static const char* jsonText(const char* json, const char* path);
+    static double jsonNumber(const char* json, const char* path);
+    static std::int64_t jsonCount(const char* json, const char* path);
+    static const char* jsonKey(const char* json, const char* path, std::int64_t index);
+    static bool jsonHas(const char* json, const char* path);
+    static const char* keepCallbackText(std::string text);
     static std::int64_t keyedLength(const char* key);
     static bool keyedErase(const char* key);
     // engine_data_*: see Frust/DataBridge.h. Registered by registerDataFunctions().

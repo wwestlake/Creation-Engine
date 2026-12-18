@@ -97,7 +97,23 @@ or persisted); the fixture-only local mode (no authority) does not run client pl
 | `engine_client_app_text` | `(key: String) -> String` | Reads a published text value from a client plugin. |
 | `engine_text_byte` | `(value: String, index: i64) -> i64` | Reads a zero-based UTF-8 byte or returns `-1` when the index is outside the string. |
 
+
 Use an application-specific length bound for display names. Owner-visible stored values use the same per-player publication limits as other keyed data.
+
+## JSON
+
+Read-only queries on JSON text, for game configuration such as session parameters (`docs/APPLICATION_PERSISTENCE.md`;
+`engine_session_*` is a server capability). Any plugin side may use them. `path` is dot-separated, a numeric segment
+indexes an array, and an empty path is the whole value. The last document parsed is kept, so reading many fields of one
+text parses it once.
+
+| FRust function | Signature | Purpose |
+| --- | --- | --- |
+| `engine_json_has` | `(json: String, path: String) -> bool` | Whether the path exists. |
+| `engine_json_text` | `(json: String, path: String) -> String` | Scalars as text (`true`/`false` for booleans), objects and arrays as JSON, `""` when absent. |
+| `engine_json_number` | `(json: String, path: String) -> f64` | Numbers, numeric strings and booleans (1/0); 0 when absent. |
+| `engine_json_count` | `(json: String, path: String) -> i64` | Elements of an array or properties of an object; -1 otherwise. |
+| `engine_json_key` | `(json: String, path: String, index: i64) -> String` | The name of an object's property `index`, `""` when out of range. |
 
 ## Managing a game's plugin files from the Developer API
 

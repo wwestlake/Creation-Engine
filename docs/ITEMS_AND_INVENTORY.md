@@ -68,5 +68,6 @@ inside it, plus containers opened for it (`engine_item_access`). It also gets th
 ## Not yet here
 
 - Equipment on the body (sockets, shown items, VR draw/holster, desktop keys, item requests) is in `docs/EQUIPMENT.md`.
-- Client-side FRust access to the replica, and outfitting UI (step 5).
+- Client-side FRust access to the replica. (Outfitting is game content: a game builds it from the server API, reading
+  its server administrator's settings from session parameters with the `engine_json_*` queries.)
 - A world entity destroyed by other means leaves its `world:` item behind; the game should pick it up or destroy it.

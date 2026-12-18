@@ -203,6 +203,11 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_gameplay_read_ints", reinterpret_cast<void*>(&EngineFrustHost::keyedReadInts));
     runtime.registerHostFunction("engine_gameplay_read_text", reinterpret_cast<void*>(&EngineFrustHost::keyedReadText));
     runtime.registerHostFunction("engine_text_byte", reinterpret_cast<void*>(&EngineFrustHost::textByte));
+    runtime.registerHostFunction("engine_json_text", reinterpret_cast<void*>(&EngineFrustHost::jsonText));
+    runtime.registerHostFunction("engine_json_number", reinterpret_cast<void*>(&EngineFrustHost::jsonNumber));
+    runtime.registerHostFunction("engine_json_count", reinterpret_cast<void*>(&EngineFrustHost::jsonCount));
+    runtime.registerHostFunction("engine_json_key", reinterpret_cast<void*>(&EngineFrustHost::jsonKey));
+    runtime.registerHostFunction("engine_json_has", reinterpret_cast<void*>(&EngineFrustHost::jsonHas));
     runtime.registerHostFunction("engine_gameplay_length", reinterpret_cast<void*>(&EngineFrustHost::keyedLength));
     runtime.registerHostFunction("engine_gameplay_erase", Traced<&EngineFrustHost::keyedErase>::Register("engine_gameplay_erase"));
     registerDataFunctions();
@@ -1292,6 +1297,98 @@ std::int64_t EngineFrustHost::textByte(const char* value, std::int64_t index)
     if (value == nullptr || index < 0) return -1;
     const std::string_view sv(value);
     return static_cast<std::size_t>(index) < sv.size() ? static_cast<std::int64_t>(static_cast<unsigned char>(sv[static_cast<std::size_t>(index)])) : -1;
+}
+
+namespace {
+// The value at `path` in `json`, or void. The last document parsed is kept, so a script reading many fields of one
+// configuration parses it once.
+juce::var JsonAt(const char* json, const char* path, bool& found)
+{
+    thread_local std::string lastText;
+    thread_local juce::var lastValue;
+    found = false;
+    if (json == nullptr) return {};
+    if (lastText != json) {
+        lastText = json;
+        lastValue = juce::JSON::parse(juce::String::fromUTF8(json));
+    }
+    juce::var value = lastValue;
+    if (value.isVoid()) return {};
+    const auto pathText = juce::String::fromUTF8(path == nullptr ? "" : path);
+    for (const auto& segment : juce::StringArray::fromTokens(pathText, ".", "")) {
+        if (segment.isEmpty()) continue;
+        if (const auto* array = value.getArray()) {
+            if (!segment.containsOnly("0123456789")) return {};
+            const int index = segment.getIntValue();
+            if (index < 0 || index >= array->size()) return {};
+            value = array->getReference(index);
+        } else if (auto* object = value.getDynamicObject()) {
+            if (!object->hasProperty(segment)) return {};
+            value = object->getProperty(segment);
+        } else {
+            return {};
+        }
+    }
+    found = true;
+    return value;
+}
+
+} // namespace
+
+const char* EngineFrustHost::keepCallbackText(std::string text)
+{
+    // Valid until the callback returns (or, outside one, until the next call on this thread).
+    if (CallbackScope::current != nullptr) return CallbackScope::current->keyedIds.emplace_back(std::move(text)).c_str();
+    thread_local std::string fallback;
+    fallback = std::move(text);
+    return fallback.c_str();
+}
+
+const char* EngineFrustHost::jsonText(const char* json, const char* path)
+{
+    bool found = false;
+    const auto value = JsonAt(json, path, found);
+    if (!found || value.isVoid() || value.isUndefined()) return "";
+    if (value.isObject() || value.isArray()) return keepCallbackText(juce::JSON::toString(value, true).toStdString());
+    if (value.isBool()) return static_cast<bool>(value) ? "true" : "false";
+    return keepCallbackText(value.toString().toStdString());
+}
+
+double EngineFrustHost::jsonNumber(const char* json, const char* path)
+{
+    bool found = false;
+    const auto value = JsonAt(json, path, found);
+    if (!found) return 0.0;
+    if (value.isBool()) return static_cast<bool>(value) ? 1.0 : 0.0;
+    if (value.isInt() || value.isInt64() || value.isDouble()) return static_cast<double>(value);
+    if (value.isString()) return value.toString().getDoubleValue();
+    return 0.0;
+}
+
+std::int64_t EngineFrustHost::jsonCount(const char* json, const char* path)
+{
+    bool found = false;
+    const auto value = JsonAt(json, path, found);
+    if (!found) return -1;
+    if (const auto* array = value.getArray()) return array->size();
+    if (const auto* object = value.getDynamicObject()) return object->getProperties().size();
+    return -1;
+}
+
+const char* EngineFrustHost::jsonKey(const char* json, const char* path, std::int64_t index)
+{
+    bool found = false;
+    const auto value = JsonAt(json, path, found);
+    const auto* object = found ? value.getDynamicObject() : nullptr;
+    if (object == nullptr || index < 0 || index >= object->getProperties().size()) return "";
+    return keepCallbackText(object->getProperties().getName(static_cast<int>(index)).toString().toStdString());
+}
+
+bool EngineFrustHost::jsonHas(const char* json, const char* path)
+{
+    bool found = false;
+    JsonAt(json, path, found);
+    return found;
 }
 std::int64_t EngineFrustHost::keyedLength(const char* key)
 {
