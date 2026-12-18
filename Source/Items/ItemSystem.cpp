@@ -69,7 +69,143 @@ ItemId ParseItemContainer(const juce::String& container)
 }
 
 bool Positive(double value) { return std::isfinite(value) && value >= 0.0; }
+
+std::array<float, 3> Triple(const juce::var& value, std::array<float, 3> fallback = {})
+{
+    const auto* list = value.getArray();
+    if (list == nullptr || list->size() != 3) return fallback;
+    std::array<float, 3> out{};
+    for (int i = 0; i < 3; ++i) {
+        const auto& v = list->getReference(i);
+        if (!(v.isDouble() || v.isInt() || v.isInt64()) || !std::isfinite(static_cast<double>(v))) return fallback;
+        out[static_cast<std::size_t>(i)] = static_cast<float>(static_cast<double>(v));
+    }
+    return out;
+}
+
+juce::var TripleJson(const std::array<float, 3>& v) { return juce::Array<juce::var>{ v[0], v[1], v[2] }; }
+
+Socket MakeSocket(const char* name, const char* joint, Socket::Frame frame, std::array<float, 3> offset,
+                  std::array<float, 3> estimate, float reach = 0.15f, std::array<float, 3> reachOffset = {}, int hand = -1)
+{
+    Socket s;
+    s.name = name;
+    s.joint = joint;
+    s.frame = frame;
+    s.offset = offset;
+    s.estimate = estimate;
+    s.reach = reach;
+    s.reachOffset = reachOffset;
+    s.hand = hand;
+    return s;
+}
 } // namespace
+
+Offset ParseOffset(const juce::var& json)
+{
+    Offset o;
+    if (!json.isObject()) return o;
+    o.position = Triple(json.getProperty("position", {}));
+    o.rotation = Triple(json.getProperty("rotation", {}));
+    return o;
+}
+
+// ---- Sockets ----------------------------------------------------------------------------------------------------
+
+const std::map<juce::String, Socket>& ItemWorld::DefaultSockets()
+{
+    // The standard humanoid rig's joints (pelvis, spine_03, thigh_l/r, hand_l/r, head). Body frame: +X the character's
+    // right, +Y up, -Z ahead. Estimates are for the stock body (about 1.8 m) and only place equipment on the server.
+    using F = Socket::Frame;
+    static const std::map<juce::String, Socket> defaults = [] {
+        std::map<juce::String, Socket> m;
+        const auto add = [&](Socket s) { m[s.name] = std::move(s); };
+        add(MakeSocket("hand_l", "hand_l", F::hand, {}, { -0.25f, 1.0f, -0.25f }, 0.0f));
+        add(MakeSocket("hand_r", "hand_r", F::hand, {}, { 0.25f, 1.0f, -0.25f }, 0.0f));
+        add(MakeSocket("hip_l", "pelvis", F::body, { -0.19f, -0.06f, 0.0f }, { -0.19f, 0.92f, 0.0f }));
+        add(MakeSocket("hip_r", "pelvis", F::body, { 0.19f, -0.06f, 0.0f }, { 0.19f, 0.92f, 0.0f }));
+        add(MakeSocket("belt_front", "pelvis", F::body, { 0.0f, 0.0f, -0.14f }, { 0.0f, 0.98f, -0.14f }));
+        add(MakeSocket("belt_back", "pelvis", F::body, { 0.0f, 0.02f, 0.15f }, { 0.0f, 1.0f, 0.15f }));
+        add(MakeSocket("thigh_l", "thigh_l", F::body, { -0.06f, -0.2f, -0.05f }, { -0.15f, 0.75f, -0.05f }));
+        add(MakeSocket("thigh_r", "thigh_r", F::body, { 0.06f, -0.2f, -0.05f }, { 0.15f, 0.75f, -0.05f }));
+        add(MakeSocket("chest", "spine_03", F::body, { 0.0f, 0.0f, -0.15f }, { 0.0f, 1.35f, -0.15f }));
+        // A pack sits on the back; the hand reaches for it over the shoulder.
+        add(MakeSocket("back", "spine_03", F::body, { 0.0f, -0.08f, 0.2f }, { 0.0f, 1.27f, 0.2f }, 0.2f, { 0.0f, 0.25f, -0.05f }));
+        add(MakeSocket("shoulder_l", "spine_03", F::body, { -0.14f, 0.15f, 0.16f }, { -0.14f, 1.5f, 0.16f }));
+        add(MakeSocket("shoulder_r", "spine_03", F::body, { 0.14f, 0.15f, 0.16f }, { 0.14f, 1.5f, 0.16f }));
+        // Wrist items are worked by the other hand.
+        add(MakeSocket("wrist_l", "hand_l", F::hand, { 0.0f, 0.03f, 0.07f }, { -0.25f, 1.02f, -0.18f }, 0.12f, {}, 1));
+        add(MakeSocket("wrist_r", "hand_r", F::hand, { 0.0f, 0.03f, 0.07f }, { 0.25f, 1.02f, -0.18f }, 0.12f, {}, 0));
+        add(MakeSocket("head", "head", F::body, { 0.0f, 0.12f, 0.0f }, { 0.0f, 1.76f, 0.0f }, 0.0f));
+        return m;
+    }();
+    return defaults;
+}
+
+bool ItemWorld::DefineSocket(const juce::var& json, juce::String& error)
+{
+    if (const auto* list = json.getArray()) {
+        for (const auto& entry : *list)
+            if (!DefineSocket(entry, error)) return false;
+        return true;
+    }
+    if (!json.isObject()) { error = "a socket is an object"; return false; }
+    Socket s;
+    s.name = Text(json, "name");
+    if (!ValidName(s.name)) { error = "socket name '" + s.name + "' is not a valid name"; return false; }
+    const auto* base = FindSocket(s.name);
+    if (base != nullptr) s = *base;
+    if (json.hasProperty("joint")) s.joint = Text(json, "joint");
+    if (s.joint.isEmpty()) { error = "socket '" + s.name + "' needs a joint"; return false; }
+    if (json.hasProperty("frame")) {
+        const auto frame = Text(json, "frame");
+        if (frame != "body" && frame != "hand") { error = "socket '" + s.name + "' frame is body or hand"; return false; }
+        s.frame = frame == "hand" ? Socket::Frame::hand : Socket::Frame::body;
+    }
+    s.offset = Triple(json.getProperty("offset", {}), s.offset);
+    s.rotation = Triple(json.getProperty("rotation", {}), s.rotation);
+    s.estimate = Triple(json.getProperty("estimate", {}), s.estimate);
+    s.reachOffset = Triple(json.getProperty("reachOffset", {}), s.reachOffset);
+    s.reach = static_cast<float>(Number(json, "reach", s.reach));
+    s.hand = static_cast<int>(Number(json, "hand", s.hand));
+    if (!std::isfinite(s.reach) || s.reach < 0.0f || s.reach > 1.0f) { error = "socket '" + s.name + "' reach is 0..1 m"; return false; }
+    if (s.hand < -1 || s.hand > 1) { error = "socket '" + s.name + "' hand is -1, 0 or 1"; return false; }
+    if (sockets_.size() >= 128 && !sockets_.contains(s.name)) { error = "too many sockets"; return false; }
+    sockets_[s.name] = std::move(s);
+    ++socketsRevision_;
+    ++revision_;
+    return true;
+}
+
+const Socket* ItemWorld::FindSocket(const juce::String& name) const
+{
+    if (const auto found = sockets_.find(name); found != sockets_.end()) return &found->second;
+    const auto& defaults = DefaultSockets();
+    const auto found = defaults.find(name);
+    return found == defaults.end() ? nullptr : &found->second;
+}
+
+juce::var ItemWorld::SocketJson(const Socket& s)
+{
+    auto* o = new juce::DynamicObject();
+    o->setProperty("name", s.name);
+    o->setProperty("joint", s.joint);
+    o->setProperty("frame", s.frame == Socket::Frame::hand ? "hand" : "body");
+    o->setProperty("offset", TripleJson(s.offset));
+    o->setProperty("rotation", TripleJson(s.rotation));
+    o->setProperty("estimate", TripleJson(s.estimate));
+    o->setProperty("reachOffset", TripleJson(s.reachOffset));
+    o->setProperty("reach", s.reach);
+    o->setProperty("hand", s.hand);
+    return o;
+}
+
+juce::var ItemWorld::GameSocketsJson() const
+{
+    juce::Array<juce::var> list;
+    for (const auto& [name, socket] : sockets_) list.add(SocketJson(socket));
+    return list;
+}
 
 // ---- Definitions ------------------------------------------------------------------------------------------------
 
@@ -88,6 +224,8 @@ std::optional<ContainerSpec> ItemWorld::ParseSpec(const juce::var& json, juce::S
             slot.role = entry.hasProperty("role") ? Text(entry, "role") : juce::String("stored");
             slot.socket = Text(entry, "socket");
             slot.rules = ParseRules(entry.getProperty("rules", {}), 1);
+            slot.quick = static_cast<int>(Number(entry, "quick", 0));
+            if (slot.quick < 0 || slot.quick > 9) { error = "slot '" + slot.name + "' quick key is 0..9"; return std::nullopt; }
             if (!ValidName(slot.name)) { error = "slot name '" + slot.name + "' is not a valid name"; return std::nullopt; }
             if (slot.role != "stored" && slot.role != "equipped" && slot.role != "held") {
                 error = "slot '" + slot.name + "' role must be stored, equipped or held"; return std::nullopt;
@@ -116,6 +254,7 @@ juce::var ItemWorld::SpecJson(const ContainerSpec& spec)
         s->setProperty("role", slot.role);
         if (slot.socket.isNotEmpty()) s->setProperty("socket", slot.socket);
         s->setProperty("rules", RulesJson(slot.rules));
+        if (slot.quick > 0) s->setProperty("quick", slot.quick);
         slots.add(s);
     }
     object->setProperty("slots", slots);
@@ -140,6 +279,7 @@ bool ItemWorld::Define(const juce::var& json, juce::String& error)
     d.fits = Tags(json.getProperty("fits", {}));
     d.socket = Text(json, "socket");
     d.grip = json.getProperty("grip", {});
+    d.stow = json.getProperty("stow", {});
     d.properties = json.getProperty("properties", {});
     d.behaviors = json.getProperty("behaviors", {});
     if (json.hasProperty("container")) {
@@ -187,6 +327,7 @@ juce::var ItemWorld::DefinitionJson(const Definition& d)
     if (!d.fits.isEmpty()) o->setProperty("fits", TagList(d.fits));
     if (d.socket.isNotEmpty()) o->setProperty("socket", d.socket);
     if (!d.grip.isVoid()) o->setProperty("grip", d.grip);
+    if (!d.stow.isVoid()) o->setProperty("stow", d.stow);
     if (d.container) o->setProperty("container", SpecJson(*d.container));
     if (!d.properties.isVoid()) o->setProperty("properties", d.properties);
     if (!d.behaviors.isVoid()) o->setProperty("behaviors", d.behaviors);
@@ -306,6 +447,48 @@ State ItemWorld::StateOf(ItemId id) const
     juce::String reason;
     if (!ResolvePlace(item->at, place, reason)) return State::stored;
     return place.role == "world" ? State::world : place.role == "equipped" ? State::equipped : place.role == "held" ? State::held : State::stored;
+}
+
+std::vector<ItemId> ItemWorld::AllItems() const
+{
+    std::vector<ItemId> ids;
+    ids.reserve(items_.size());
+    for (const auto& [id, item] : items_) ids.push_back(id);
+    return ids;
+}
+
+const Slot* ItemWorld::FindSlot(const juce::String& container, const juce::String& slot) const
+{
+    const auto* spec = Spec(container);
+    if (spec == nullptr || slot.isEmpty()) return nullptr;
+    for (const auto& s : spec->slots)
+        if (s.name == slot) return &s;
+    return nullptr;
+}
+
+std::optional<Attachment> ItemWorld::AttachmentOf(ItemId id) const
+{
+    const auto* item = Find(id);
+    if (item == nullptr) return std::nullopt;
+    const auto* slot = FindSlot(item->at.container, item->at.slot);
+    if (slot == nullptr || (slot->role != "equipped" && slot->role != "held")) return std::nullopt;
+    const auto* definition = FindDefinition(item->definition);
+    Attachment out;
+    out.socket = slot->socket.isNotEmpty() ? slot->socket : definition != nullptr ? definition->socket : juce::String{};
+    out.held = slot->role == "held";
+    if (out.socket.isEmpty()) return std::nullopt;
+    // Up the chain: each containing item must itself be worn or held.
+    auto container = item->at.container;
+    for (int depth = 0; container.startsWith("item:") && depth < 64; ++depth) {
+        const auto* holder = Find(ParseItemContainer(container));
+        if (holder == nullptr) return std::nullopt;
+        const auto* holderSlot = FindSlot(holder->at.container, holder->at.slot);
+        if (holderSlot == nullptr || (holderSlot->role != "equipped" && holderSlot->role != "held")) return std::nullopt;
+        container = holder->at.container;
+    }
+    if (!container.startsWith("entity:")) return std::nullopt;
+    out.entity = container.substring(7);
+    return out;
 }
 
 juce::var ItemWorld::Property(ItemId id, const juce::String& name) const
@@ -670,6 +853,7 @@ std::set<juce::String> ItemWorld::TakeDirty() { return std::exchange(dirty_, {})
 
 void ItemWorld::Clear()
 {
+    ++revision_;
     entityContainers_.clear();
     items_.clear();
     byContainer_.clear();

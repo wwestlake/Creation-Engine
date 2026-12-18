@@ -52,6 +52,9 @@ public:
     bool SubmitTracking(const engine::vr::Tracking&);
     bool RequestVr(engine::vr::Command,int hand,const engine::vr::Tracking&);
     const Message& VrResult() const { return vrResult_; }
+    // Moves, equips, holds or drops an item (docs/EQUIPMENT.md); the server answers with ItemResult.
+    bool RequestItem(const items::ItemRequest& request);
+    const Message& ItemResult() const { return itemResult_; }
     Message ObservedVrPlayers() const;
     bool RetryLastRequest();
     void Resynchronize() { RequestSynchronization(); }
@@ -118,7 +121,8 @@ private:
     bool requestAccepted_ = false;
     Clock::time_point lastFrame_{}, lastResync_{}, connectDeadline_{};
     Poses baselinePoses_, poses_, previous_;
-    Message application_, lastRequest_, vrResult_, vrPlayers_;
+    Message application_, lastRequest_, vrResult_, vrPlayers_, itemResult_;
+    std::int64_t itemSequence_ = 0;
     std::int64_t vrSequence_{}, trackingSequence_{}, vrTick_{};
     Clock::time_point vrTrackingSent_{}, vrReceived_{};
     bool trackingSent_{};

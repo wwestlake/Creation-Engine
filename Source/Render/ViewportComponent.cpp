@@ -1,4 +1,5 @@
 ﻿#include "Render/ViewportComponent.h"
+#include "Character/BodySockets.h"
 #include "Scene/GameplayReferenceGrid.h"
 #include "Environment/EnvironmentScene.h"
 #include "Water/WaterScene.h"
@@ -1832,6 +1833,8 @@ void ViewportComponent::PublishFrameSnapshot() {
         }
         return false;
     };
+    // Which entity each renderable below draws, for placing equipment once every body is posed (docs/EQUIPMENT.md).
+    std::vector<std::pair<std::size_t, entt::entity>> drawnEntities;
     auto drawView = world_.Registry().view<const scene::Transform, const scene::MeshRenderer>();
     for (auto entity : drawView) {
         if (world_.Registry().all_of<scene::GeneratedSurface>(entity)) continue;
@@ -1899,10 +1902,46 @@ void ViewportComponent::PublishFrameSnapshot() {
                     world_.Registry(), entity, *skeleton, animator, rig, deltaSeconds, renderable.worldTransform,
                     scene::WorldModelMatrix(world_.Registry(), entity));
                 renderable.boneMatrices = scene::ComputeSkinningMatrices(*skeleton, localTransforms);
+                auto model = character::JointModelFromLocal(*skeleton, localTransforms);
+                for (auto& joint : model) joint = renderable.worldTransform * joint;
+                world_.Registry().emplace_or_replace<character::EvaluatedJoints>(entity, character::EvaluatedJoints{ std::move(model) });
             }
         }
 
+        drawnEntities.emplace_back(snapshot->renderables.size(), entity);
         snapshot->renderables.push_back(std::move(renderable));
+    }
+
+    // Equipment follows the posed bodies: each equipment entity, and its parts, move from where the server estimated
+    // the socket to where the posed joint puts it.
+    {
+        character::SocketTable sockets;
+        {
+            const std::lock_guard<std::mutex> socketLock(equipmentSocketsMutex_);
+            sockets = equipmentSockets_;
+        }
+        std::vector<entt::entity> hidden;
+        const auto placements = character::EquipmentPlacements(world_.Registry(), sockets, hidden);
+        if (!placements.empty() || !hidden.empty()) {
+            std::map<entt::entity, juce::Matrix3D<float>> corrections;
+            for (const auto& [entity, desired] : placements)
+                corrections[entity] = desired * character::Inverse(scene::WorldModelMatrix(world_.Registry(), entity));
+            std::vector<std::size_t> drop;
+            for (const auto& [index, drawn] : drawnEntities) {
+                auto current = drawn;
+                for (int depth = 0; depth < 16 && current != entt::null && world_.Registry().valid(current); ++depth) {
+                    if (const auto found = corrections.find(current); found != corrections.end()) {
+                        snapshot->renderables[index].worldTransform = found->second * snapshot->renderables[index].worldTransform;
+                        break;
+                    }
+                    if (std::find(hidden.begin(), hidden.end(), current) != hidden.end()) { drop.push_back(index); break; }
+                    const auto* parent = world_.Registry().try_get<const scene::Parent>(current);
+                    current = parent != nullptr ? parent->value : entt::null;
+                }
+            }
+            for (auto it = drop.rbegin(); it != drop.rend(); ++it)
+                snapshot->renderables.erase(snapshot->renderables.begin() + static_cast<std::ptrdiff_t>(*it));
+        }
     }
 
     // Scene light entities, placed by their world transforms; a spot shines along the entity's -Z.

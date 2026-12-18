@@ -187,6 +187,12 @@ void GameplayClient::Receive(Lane lane, const Message& message)
             events_.push_back(std::move(*event));
             return;
         }
+        if (type == "item_result" && state_ == State::active) {
+            if (ExactFields(message, {"type", "seq", "ok", "item", "error"}) && Get(message, "ok").isBool()
+                && Integer(Get(message, "seq"), 1, itemSequence_))
+                itemResult_ = message;
+            return;
+        }
         if (type == "items" && (state_ == State::synchronizing || state_ == State::active)) {
             if (!ReceiveItems(message)) Reject("Malformed items message.");
             return;
@@ -441,6 +447,14 @@ bool GameplayClient::RequestVr(engine::vr::Command command,int hand,const engine
         && Send(Lane::control,Object({{"type","vr_request"},{"seq",Wire(++vrSequence_)},
             {"action",CommandName(command)},{"hand",hand},{"tracking",EncodeTracking(pose)}}));
 }
+bool GameplayClient::RequestItem(const items::ItemRequest& request)
+{
+    return state_ == State::active && request.item > 0 && itemSequence_ < std::numeric_limits<std::int32_t>::max()
+        && Send(Lane::control, Object({{"type", "item_request"}, {"seq", Wire(++itemSequence_)},
+            {"action", request.kind == items::ItemRequest::Kind::drop ? "drop" : "move"}, {"item", juce::String(request.item)},
+            {"qty", request.quantity}, {"container", request.to.container}, {"slot", request.to.slot}, {"hand", request.hand}}));
+}
+
 Message GameplayClient::ObservedVrPlayers() const
 {
     return Clock::now()-vrReceived_<std::chrono::milliseconds(500) ? vrPlayers_ : Message(juce::Array<Message>{});
@@ -500,12 +514,16 @@ Message GameplayClient::Inspect() const
 }
 bool GameplayClient::ReceiveItems(const Message& message)
 {
-    if (!ExactFields(message, {"type", "containers", "removed", "definitions"})) return false;
+    if (!ExactFields(message, {"type", "containers", "removed", "definitions", "sockets"})) return false;
     const auto* containers = Get(message, "containers").getArray();
     const auto* removed = Get(message, "removed").getArray();
     const auto* definitions = Get(message, "definitions").getArray();
-    if (!containers || !removed || !definitions || containers->size() > 4096 || removed->size() > 4096 || definitions->size() > 4096) return false;
+    const auto* sockets = Get(message, "sockets").getArray();
+    if (!containers || !removed || !definitions || !sockets || containers->size() > 4096 || removed->size() > 4096
+        || definitions->size() > 4096 || sockets->size() > 128) return false;
     juce::String error;
+    for (const auto& socket : *sockets)
+        if (!items_.DefineSocket(socket, error)) return false;
     for (const auto& definition : *definitions)
         if (!items_.Define(definition, error)) return false;
     for (const auto& container : *removed) items_.RemoveContainer(container.toString());

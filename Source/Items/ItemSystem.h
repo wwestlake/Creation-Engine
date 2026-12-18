@@ -14,6 +14,7 @@
 
 #include <juce_core/juce_core.h>
 
+#include <array>
 #include <cstdint>
 #include <map>
 #include <optional>
@@ -41,7 +42,33 @@ struct Rules {
 struct Slot {
     juce::String name, kind, role = "stored", socket;
     Rules rules;
+    int quick = 0; // 1..9: the desktop number key that draws from or returns to this slot (0 = none)
 };
+
+// A place on a character's body where equipment is shown and reached for (docs/EQUIPMENT.md). It is anchored at a
+// skeleton joint and offset in one of two frames: `body` (the character's own facing, upright: belts, hips, back,
+// shoulders, chest; looking or leaning does not swing them) or `hand` (the hand itself: -Z along the fingers, +Y out of
+// the back of the hand, the same convention as a VR controller's grip). `estimate` is where the socket is in the
+// character's root space at body height 1, used by the server, which has no posed body; viewers place equipment from
+// the posed joints. `reach` is the radius a hand must come within, around `reachOffset` from the socket, to draw or
+// return an item (0: not reachable by hand, such as a helmet).
+struct Socket {
+    enum class Frame { body, hand };
+    juce::String name, joint;
+    Frame frame = Frame::body;
+    std::array<float, 3> offset{}, rotation{}; // metres; degrees (X, Y, Z)
+    std::array<float, 3> estimate{};
+    std::array<float, 3> reachOffset{};
+    float reach = 0.15f;
+    int hand = -1; // -1 either hand, 0 left, 1 right
+};
+
+// How an item sits in a socket: an offset in the socket's frame. A definition's `grip` is used when the item is held,
+// its `stow` when it is worn: {"position":[x,y,z], "rotation":[x,y,z]} in metres and degrees.
+struct Offset {
+    std::array<float, 3> position{}, rotation{};
+};
+[[nodiscard]] Offset ParseOffset(const juce::var& json);
 
 struct ContainerSpec {
     bool storage = true;    // has general storage besides its slots
@@ -59,7 +86,8 @@ struct Definition {
     double durability = 0.0;      // maximum condition; 0 = the item has no condition
     juce::StringArray fits;       // slot kinds it can be equipped or held in
     juce::String socket;          // preferred attachment socket when equipped (a slot's socket wins when it names one)
-    juce::var grip;               // optional hand pose / grip offset for held items, game-defined shape
+    juce::var grip;               // held: offset in the hand socket, {"position":[...],"rotation":[...]} (see Offset)
+    juce::var stow;               // worn: offset in the slot's socket, same shape
     std::optional<ContainerSpec> container;
     juce::var properties;         // functional attributes (damage, warmth, nutrition ...), game-defined
     juce::var behaviors;          // event -> game request name, game-defined
@@ -71,6 +99,14 @@ struct Location {
 };
 
 enum class State { none, stored, equipped, held, world };
+
+// Where an equipped or held item is shown: on the entity that owns the container chain, at a socket. An item is shown
+// only when every item containing it is itself worn (a knife in a sheath slot on a belt that is worn).
+struct Attachment {
+    juce::String entity; // instance id of the entity at the top of the chain
+    juce::String socket;
+    bool held = false;
+};
 
 struct Instance {
     ItemId id = 0;
@@ -92,6 +128,15 @@ public:
     static std::optional<ContainerSpec> ParseSpec(const juce::var& json, juce::String& error);
     static juce::var SpecJson(const ContainerSpec& spec);
     static juce::var DefinitionJson(const Definition& definition);
+
+    // Body sockets. The Engine has a standard humanoid set (DefaultSockets); a game adds sockets or replaces them by name.
+    bool DefineSocket(const juce::var& json, juce::String& error);
+    [[nodiscard]] const Socket* FindSocket(const juce::String& name) const;
+    [[nodiscard]] static const std::map<juce::String, Socket>& DefaultSockets();
+    [[nodiscard]] juce::var GameSocketsJson() const;
+    [[nodiscard]] const std::map<juce::String, Socket>& GameSockets() const noexcept { return sockets_; } // the game's own sockets, as a list (what a replica needs)
+    static juce::var SocketJson(const Socket& socket);
+    [[nodiscard]] std::uint64_t SocketsRevision() const noexcept { return socketsRevision_; }
 
     // Containers on entities. Removing one fails while anything is inside.
     bool AttachContainer(const juce::String& entityInstanceId, const ContainerSpec& spec, juce::String& error);
@@ -115,6 +160,8 @@ public:
 
     [[nodiscard]] const Instance* Find(ItemId id) const;
     [[nodiscard]] State StateOf(ItemId id) const;
+    [[nodiscard]] std::optional<Attachment> AttachmentOf(ItemId id) const;
+    [[nodiscard]] const Slot* FindSlot(const juce::String& container, const juce::String& slot) const;
     [[nodiscard]] std::vector<ItemId> Contents(const juce::String& container) const; // in placement order
     [[nodiscard]] std::vector<ItemId> InSlot(const juce::String& container, const juce::String& slot) const;
     [[nodiscard]] juce::var Property(ItemId id, const juce::String& name) const; // instance, else definition
@@ -126,6 +173,7 @@ public:
     // The containers reachable from `roots`: the roots themselves and every item container inside them.
     [[nodiscard]] std::set<juce::String> Reachable(const std::set<juce::String>& roots) const;
     [[nodiscard]] std::size_t ItemCount() const noexcept { return items_.size(); }
+    [[nodiscard]] std::vector<ItemId> AllItems() const;
 
     // Persistence and replication, one document per container: its spec (entity containers) and the items placed
     // directly in it. Void when there is nothing to keep (no items, and not an entity container).
@@ -138,6 +186,8 @@ public:
     [[nodiscard]] std::uint64_t Revision(const juce::String& container) const;
     // Containers changed since the last call. A container whose document is now void (nothing to keep) should be erased.
     std::set<juce::String> TakeDirty();
+    // Changes with every change to any container (equipment visuals follow it).
+    [[nodiscard]] std::uint64_t GlobalRevision() const noexcept { return revision_; }
     void Clear();
 
 private:
@@ -161,6 +211,8 @@ private:
     std::map<juce::String, std::vector<ItemId>> byContainer_;
     std::map<juce::String, std::uint64_t> revisions_;
     std::set<juce::String> dirty_;
+    std::map<juce::String, Socket> sockets_; // the game's sockets
+    std::uint64_t socketsRevision_ = 0;
     std::uint64_t revision_ = 0;
     ItemId nextId_ = 1;
 };

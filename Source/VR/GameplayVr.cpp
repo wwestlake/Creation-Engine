@@ -224,7 +224,7 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         if (userInterface || interfaceHit || ui_.surface().blocksGameplay()) continue;
         if (controls_.teleportPressed[i]) hooks.request(v::Command::teleport,hand,relative);
         else if (surface && !surface->actionable) continue;
-        else if (controls_.grabPressed[i]) hooks.request(v::Command::grab,hand,relative);
+        else if (controls_.grabPressed[i] && !claimed_[i]) hooks.request(v::Command::grab,hand,relative);
         else if (controls_.selectPressed[i]) hooks.request(v::Command::select,hand,relative);
     }
     ui_.surface().setVrCue(std::move(cue));

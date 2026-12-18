@@ -81,6 +81,12 @@ struct AttachedComponent
     // The body's motion type before it was attached (restored on detach).
     MotionType restoreMotion = MotionType::Dynamic;
     bool hadBody = false;
+    // Equipment (docs/EQUIPMENT.md): this entity shows item `item` at body socket `socket` of the parent character, at
+    // `item*` (the item's grip or stow offset, in the socket's frame; radians). The local offset above is the server's
+    // estimate; a viewer places the entity from the character's posed joint instead.
+    std::int64_t item = 0;
+    std::string socket;
+    float itemX = 0.0f, itemY = 0.0f, itemZ = 0.0f, itemRotX = 0.0f, itemRotY = 0.0f, itemRotZ = 0.0f;
 };
 
 // A physical constraint between this entity's body and another's (Order 005, Phase 1), made through Jolt. Pure data: the

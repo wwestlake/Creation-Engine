@@ -1,5 +1,6 @@
 #include "Frust/EngineFrustHost.h"
 #include "Items/ItemSystem.h"
+#include "Items/Equipment.h"
 #include "Animation/AnimationRig.h"
 #include "Character/CharacterAppearance.h"
 #include "Scene/ParticleControl.h"
@@ -3381,6 +3382,8 @@ juce::String Utf8(const char* text) { return text == nullptr ? juce::String() : 
 void EngineFrustHost::registerItemFunctions()
 {
     runtime.registerHostFunction("engine_item_define", Traced<&EngineFrustHost::itemDefine>::Register("engine_item_define"));
+    runtime.registerHostFunction("engine_item_socket_define", Traced<&EngineFrustHost::itemSocketDefine>::Register("engine_item_socket_define"));
+    runtime.registerHostFunction("engine_item_hand_slot", reinterpret_cast<void*>(&EngineFrustHost::itemHandSlot));
     runtime.registerHostFunction("engine_item_container_attach", Traced<&EngineFrustHost::itemContainerAttach>::Register("engine_item_container_attach"));
     runtime.registerHostFunction("engine_item_container_detach", Traced<&EngineFrustHost::itemContainerDetach>::Register("engine_item_container_detach"));
     runtime.registerHostFunction("engine_item_entity_container", reinterpret_cast<void*>(&EngineFrustHost::itemEntityContainer));
@@ -3448,6 +3451,21 @@ bool EngineFrustHost::itemDefine(const char* json)
     const bool ok = parsed.isArray() || parsed.hasProperty("items") ? world->DefineCatalog(parsed, error) : world->Define(parsed, error);
     lastItemError = error.toStdString();
     return ok;
+}
+
+bool EngineFrustHost::itemSocketDefine(const char* json)
+{
+    CE_ITEMS(false)
+    juce::String error;
+    const bool ok = world->DefineSocket(juce::JSON::parse(Utf8(json)), error);
+    lastItemError = error.toStdString();
+    return ok;
+}
+
+const char* EngineFrustHost::itemHandSlot(const char* container, std::int64_t hand)
+{
+    CE_ITEMS("")
+    return ReturnText(items::HandSlot(*world, Utf8(container), static_cast<int>(hand)));
 }
 
 bool EngineFrustHost::itemContainerAttach(const char* entity, const char* specJson)
