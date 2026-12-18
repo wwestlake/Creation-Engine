@@ -45,5 +45,16 @@ Server plugins customize any spawned player character via `engine_character_*` (
 - `engine_character_set_human_morphs(entity, mass, muscle, legs, jaw, nose, chin, frame, head, hair) -> bool` sets a complete shape on the built-in MakeHuman avatars. The first six controls range from 0 to 100. Mass, legs, jaw, nose, and chin are neutral at 50. Muscle is neutral at zero. Frame is 0–2, and the head and hair choices are 0–16.
 - `engine_character_clear_appearance(entity: i64) -> bool`
 
-Human morph values travel in the same character-instance state as body ID, scale and colours. The lit and shadow shaders use the profile in bind space before skinning. They leave the imported joint weights, animation clips and named attachment sockets in place. Set the original scale and part tint fields separately.
+Human morph values travel in the same character-instance state as body ID, scale and colours. The lit and shadow shaders use the profile in bind space before skinning. Set the original scale and part tint fields separately.
+
+**Adaptive skeleton.** `RefreshCharacterBodies` runs the same shape function on the CPU (`Character/HumanMorphSkeleton.h`, `MorphHumanPoint`) at every joint's bind position and rebuilds each body part's `scene::Skeleton` from the imported original (`HumanMorphRestSkeleton`):
+
+- Joint positions move with the body; joint orientations and skin weights stay as imported. Inverse bind matrices are rebuilt so the bind pose skins to exactly the morphed mesh.
+- Clip translation keys get the change in rest offset (`Joint::animatedTranslationOffset`), so clips authored on the original anatomy keep their motion on the new bone lengths. Both samplers (render and rig) apply it.
+- IK chain lengths, look-at, hit boxes, crouch/lean body IK and anything that reads joint matrices therefore follow the customized proportions.
+- `headHeightMeters` / `headForwardMeters` are re-measured from the adapted `head` joint, so the first-person and VR eye point follows the body.
+- Clearing the morphs restores the original rig exactly. The hair crop never moves the skeleton.
+- The adaptation runs on every client and the server from the replicated morph values; no geometry is sent.
+- Developer API `game.state` with `appearance` lists `adaptedSkeletonParts` and `headHeightMeters`.
+- Verified by `CreationEngineHumanMorphSkeletonSmoke`.
 - `engine_character_part_names(entity: i64) -> String` (`;`-separated mesh node names)

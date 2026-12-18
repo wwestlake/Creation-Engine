@@ -301,7 +301,11 @@ void SampleClipPose(const AnimationClip& clip, float time, const scene::Skeleton
         if (v.empty()) continue;
         auto& p = pose[static_cast<std::size_t>(channel.jointIndex)];
         switch (channel.path) {
-            case AnimationChannel::Path::Translation: p.t = { v[0], v[1], v[2] }; break;
+            case AnimationChannel::Path::Translation: {
+                const auto& offset = skeleton.joints[static_cast<std::size_t>(channel.jointIndex)].animatedTranslationOffset;
+                p.t = { v[0] + offset.x, v[1] + offset.y, v[2] + offset.z };
+                break;
+            }
             case AnimationChannel::Path::Scale: p.s = { v[0], v[1], v[2] }; break;
             case AnimationChannel::Path::Rotation: p.r = Quaternion{ v[3], v[0], v[1], v[2] }.normalized(); break;
         }

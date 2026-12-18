@@ -551,6 +551,11 @@ struct Skeleton {
         juce::Vector3D<float> bindTranslation;
         float bindRotation[4] = { 0.0f, 0.0f, 0.0f, 1.0f }; // x, y, z, w.
         juce::Vector3D<float> bindScale{ 1.0f, 1.0f, 1.0f };
+        // Added to every sampled translation key of this joint: the change in rest
+        // offset when the skeleton is adapted to a reshaped body (character
+        // morphs), so clips authored on the original anatomy keep their motion
+        // while bone lengths follow the new proportions. Zero for imported rigs.
+        juce::Vector3D<float> animatedTranslationOffset{};
     };
     std::vector<Joint> joints;
 };

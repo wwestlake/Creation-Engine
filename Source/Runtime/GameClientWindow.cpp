@@ -1123,6 +1123,14 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
                     const auto parts = character::appearance_detail::BodyParts(registry, entity);
                     developer::Put(appearance, "morphedParts", static_cast<int>(std::count_if(parts.begin(), parts.end(),
                         [&](const auto part) { return registry.all_of<character::HumanMorph>(part); })));
+                    // Parts whose joints were moved to the morphed body (skeletal adaptation).
+                    developer::Put(appearance, "adaptedSkeletonParts", static_cast<int>(std::count_if(parts.begin(), parts.end(),
+                        [&](const auto part) {
+                            const auto* skeleton = registry.try_get<const scene::Skeleton>(part);
+                            return skeleton != nullptr && std::any_of(skeleton->joints.begin(), skeleton->joints.end(),
+                                [](const auto& joint) { return joint.animatedTranslationOffset.length() > 1.0e-4f; });
+                        })));
+                    developer::Put(appearance, "headHeightMeters", static_cast<double>(inst->state.getWithDefault("headHeightMeters", 0.0)));
                 }
                 developer::Put(player, "appearance", appearance);
             }
