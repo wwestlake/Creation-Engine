@@ -202,6 +202,9 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         },
         [this](const std::string& player, const std::string& reason) { return RemovePlayer(juce::String(player), juce::String(reason)); }
     });
+    frust_.setItemBindings({&items_, [this](const std::string& player, const std::string& container, bool open) {
+        return SetContainerAccess(juce::String::fromUTF8(player.c_str()), juce::String::fromUTF8(container.c_str()), open);
+    }});
     frust_.setKeyedBindings({
         [this](const auto& key, auto kind, auto&& bytes, auto publish) { return WriteKeyed(juce::String(key), kind, std::move(bytes), publish); },
         [this](const auto& key, auto kind, auto* out, auto capacity) { return ReadKeyed(juce::String(key), kind, out, capacity); },
@@ -254,6 +257,7 @@ WorldSession::~WorldSession()
     (void)Stop();
     frust_.setGameplayBindings({});
     frust_.setKeyedBindings({});
+    frust_.setItemBindings({});
     frust_.setArgumentBindings({});
     frust_.setObjectBindings({});
     frust_.setSpatialBindings({});
@@ -310,6 +314,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     erasedKeyed_.clear();
     keyedBytes_ = 0;
     for (const auto& [key, array] : keyed_) keyedBytes_ += array.bytes.size();
+    RestoreItems();
     auto readAuthored = std::move(source.readScene);
     source.readScene = [this, readAuthored](const auto& target, auto& document, auto& error) {
         if (!store_.ReadScene(target.id, document, error)) return false;
@@ -418,6 +423,7 @@ bool WorldSession::CheckpointNow()
     CheckpointTiming timing;
     timing.snapshot = since(began);
     error_.clear();
+    StoreItems();
     TakeKeyedForCheckpoint(checkpoint);
     const auto regionsBegan = Clock::now();
     if (spatial_ && !spatial_->PrepareCheckpoint(checkpoint.state, checkpoint.regions, error_)) return false;
@@ -1238,6 +1244,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         CheckpointNow();
     TimePhase(phaseCheckpoint, phase);
     Publish();
+    PublishItems();
     transport_.Flush();
     TimePhase(phasePublish, phase);
     const auto micros = static_cast<std::uint64_t>(
@@ -1356,5 +1363,126 @@ Message WorldSession::Diagnostics() const
         {"refused", count(game.refused)}, {"faulted", count(game.faulted)}, {"cancelled", count(game.cancelled)},
         {"outstanding", static_cast<int>(game.outstanding)}}));
     return diagnostics;
+}
+// ---- Items and inventories (docs/ITEMS_AND_INVENTORY.md) ----------------------------------------------------------
+
+namespace
+{
+const juce::String itemRowPrefix = "engine.items.";
+// Row keys are store identifiers ([A-Za-z0-9.-_], at most 160): any other byte of the container name, and '_', is "_xx".
+juce::String ItemRowKey(const juce::String& container)
+{
+    juce::String key = itemRowPrefix;
+    const auto utf8 = container.toStdString();
+    for (const unsigned char c : utf8) {
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-') key += juce::String::charToString(c);
+        else key += "_" + juce::String::toHexString(static_cast<int>(c)).paddedLeft('0', 2);
+    }
+    return key;
+}
+juce::String ItemRowContainer(const juce::String& key)
+{
+    const auto encoded = key.substring(itemRowPrefix.length()).toStdString();
+    std::string out;
+    for (std::size_t i = 0; i < encoded.size(); ++i) {
+        if (encoded[i] == '_' && i + 2 < encoded.size()) {
+            out += static_cast<char>(std::stoi(encoded.substr(i + 1, 2), nullptr, 16));
+            i += 2;
+        } else out += encoded[i];
+    }
+    return juce::String::fromUTF8(out.c_str());
+}
+} // namespace
+
+void WorldSession::RestoreItems()
+{
+    items_.Clear();
+    openContainers_.clear();
+    for (auto it = keyed_.lower_bound(itemRowPrefix); it != keyed_.end() && it->first.startsWith(itemRowPrefix); ++it) {
+        if (it->second.kind != StoredArray::text) continue;
+        const auto text = juce::String::fromUTF8(reinterpret_cast<const char*>(it->second.bytes.data()), static_cast<int>(it->second.bytes.size()));
+        juce::String error;
+        if (!items_.LoadContainerDocument(ItemRowContainer(it->first), juce::JSON::parse(text), error))
+            DBG("Items: " + error);
+    }
+    items_.TakeDirty();
+}
+
+void WorldSession::StoreItems()
+{
+    // Changed containers become keyed rows, committed by the checkpoint like the game's keyed arrays; a container with
+    // nothing left to keep has its row erased.
+    for (const auto& container : items_.TakeDirty()) {
+        const auto key = ItemRowKey(container);
+        if (key.length() > 160) continue; // a container name too long to store (instance ids are far shorter)
+        const auto document = items_.ContainerDocument(container);
+        const auto found = keyed_.find(key);
+        if (document.isVoid()) {
+            if (found == keyed_.end()) continue;
+            keyedBytes_ -= found->second.bytes.size();
+            keyed_.erase(found);
+            dirtyKeyed_.erase(key);
+            erasedKeyed_.insert(key);
+            continue;
+        }
+        const auto text = juce::JSON::toString(document, true).toStdString();
+        StoredArray array{StoredArray::text, std::vector<std::uint8_t>(text.begin(), text.end())};
+        keyedBytes_ = keyedBytes_ - (found == keyed_.end() ? 0 : found->second.bytes.size()) + array.bytes.size();
+        keyed_[key] = std::move(array);
+        dirtyKeyed_.insert(key);
+        erasedKeyed_.erase(key);
+    }
+}
+
+bool WorldSession::SetContainerAccess(const juce::String& player, const juce::String& container, bool open)
+{
+    if (!players_.contains(player)) return false;
+    if (!open) { openContainers_[player].erase(container); return true; }
+    if (!items_.IsContainer(container)) return false;
+    auto& opened = openContainers_[player];
+    if (opened.size() >= 32) return false;
+    opened.insert(container);
+    return true;
+}
+
+void WorldSession::PublishItems()
+{
+    // Reliable and only on change: each client is sent the documents of the containers it may see whose revision differs
+    // from what it was last sent, the definitions those items need, and the containers it may no longer see.
+    for (auto& [id, client] : clients_) {
+        if (id == 0 || client.identity.playerId.isEmpty()) continue;
+        const auto player = players_.find(client.identity.playerId);
+        if (player == players_.end()) continue;
+        std::set<juce::String> roots;
+        if (player->second.entityId.isNotEmpty()) roots.insert(items::ItemWorld::EntityContainer(player->second.entityId));
+        if (const auto opened = openContainers_.find(client.identity.playerId); opened != openContainers_.end())
+            roots.insert(opened->second.begin(), opened->second.end());
+        const auto visible = items_.Reachable(roots);
+        juce::Array<juce::var> containers, removed, definitions;
+        for (const auto& container : visible) {
+            const auto revision = items_.Revision(container);
+            const auto sent = client.sentContainers.find(container);
+            if (sent != client.sentContainers.end() && sent->second == revision) continue;
+            const auto document = items_.ContainerDocument(container);
+            client.sentContainers[container] = revision;
+            if (document.isVoid() && sent == client.sentContainers.end()) continue;
+            auto* entry = new juce::DynamicObject();
+            entry->setProperty("id", container);
+            entry->setProperty("doc", document);
+            containers.add(entry);
+            for (const auto itemId : items_.Contents(container)) {
+                const auto& definition = items_.Find(itemId)->definition;
+                if (client.sentDefinitions.insert(definition).second)
+                    if (const auto* found = items_.FindDefinition(definition)) definitions.add(items::ItemWorld::DefinitionJson(*found));
+            }
+        }
+        for (auto it = client.sentContainers.begin(); it != client.sentContainers.end();) {
+            if (visible.contains(it->first)) { ++it; continue; }
+            removed.add(it->first);
+            it = client.sentContainers.erase(it);
+        }
+        if (containers.isEmpty() && removed.isEmpty()) continue;
+        Send(id, Lane::control, Object({{"type", "items"}, {"containers", containers}, {"removed", removed}, {"definitions", definitions}}));
+    }
 }
 } // namespace ce::gameplay

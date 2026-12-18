@@ -305,6 +305,9 @@ def verify_remote(executable, root, provider, wire_checks):
             # The game read its stored array back after the restart (3 elements) and built on it (1.5 + 1.5).
             poll(lambda: alice.state()["application"].get("wave") == [3.0, 2.5, 3.5])
             assert alice.state()["application"]["stored"] == 3
+            # Items persisted with the checkpoint: the chest kept its water stack and the request added one more.
+            assert active.record("keyed", "engine.items.entity_3aprobe-chest")
+            poll(lambda: alice.state().get("application", {}).get("items", 0) >= 2)
             assert active.diagnostics()["revision"] == committed
             active.stop(crash=True)
 

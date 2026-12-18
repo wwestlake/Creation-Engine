@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Items/ItemSystem.h"
 #include "WorldSession.h"
 
 #include <deque>
@@ -73,6 +74,10 @@ public:
     [[nodiscard]] const PredictionStats& Prediction() const noexcept { return prediction_; }
     [[nodiscard]] Message Inspect() const;
     [[nodiscard]] Message PublishedApplication() const { return application_; }
+    // This player's view of items and inventories: their own containers and those opened for them, kept current by the server
+    // (docs/ITEMS_AND_INVENTORY.md). ItemsRevision changes whenever any of it does.
+    [[nodiscard]] const items::ItemWorld& Items() const noexcept { return items_; }
+    [[nodiscard]] std::uint64_t ItemsRevision() const noexcept { return itemsRevision_; }
     // Transient events received since the last call, oldest first (at most maximumPendingTransientEvents are held).
     std::vector<TransientEvent> TakeEvents() { std::vector<TransientEvent> out(events_.begin(), events_.end()); events_.clear(); return out; }
     [[nodiscard]] std::uint64_t EventsReceived() const noexcept { return eventsReceived_; }
@@ -95,6 +100,9 @@ private:
     [[nodiscard]] std::optional<engine::Vec3> Predict(Clock::time_point now) const;
     void Correct();
 
+    bool ReceiveItems(const Message& message);
+    items::ItemWorld items_;
+    std::uint64_t itemsRevision_ = 0;
     ClientSettings settings_;
     std::unique_ptr<Transport> transport_;
     State state_ = State::disconnected;

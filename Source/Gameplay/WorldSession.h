@@ -5,6 +5,7 @@
 #include "GameplayTransport.h"
 #include "VrProtocol.h"
 #include "Runtime/RuntimeWorldRunner.h"
+#include "Items/ItemSystem.h"
 #include "Scene/ObjectDefinitions.h"
 #include "Scene/SceneWriteMode.h"
 #include "engine/job_scheduler.h"
@@ -115,6 +116,11 @@ public:
     [[nodiscard]] const juce::String& SpatialDiagnostic() const noexcept { return spatialDiagnostic_; }
     [[nodiscard]] Message Diagnostics() const;
     [[nodiscard]] Message InspectLocal() const;
+    // The authoritative items and inventories of this world (docs/ITEMS_AND_INVENTORY.md). Persisted with each checkpoint;
+    // each player is sent the containers they own (their character's, and everything inside it) and those opened for them.
+    [[nodiscard]] items::ItemWorld& Items() noexcept { return items_; }
+    [[nodiscard]] const items::ItemWorld& Items() const noexcept { return items_; }
+    bool SetContainerAccess(const juce::String& player, const juce::String& container, bool open);
 
 private:
     using Clock = std::chrono::steady_clock;
@@ -153,7 +159,16 @@ private:
         // The frame this client's poses are relative to; moved (with a full resynchronization) when the player has walked far from it.
         engine::DVec3 frameOrigin{};
         bool frameSet = false;
+        // Items replication: the revision of each container last sent, the definitions sent, and containers opened for this player.
+        std::map<juce::String, std::uint64_t> sentContainers;
+        std::set<juce::String> sentDefinitions;
     };
+    // Item persistence (rows "engine.items.<container>" beside the keyed arrays) and replication.
+    void RestoreItems();
+    void StoreItems();
+    void PublishItems();
+    std::map<juce::String, std::set<juce::String>> openContainers_; // player -> containers opened for them
+    items::ItemWorld items_;
 
     void Event(const Transport::Event& event);
     void Receive(ConnectionId id, Client& client, Lane lane, const Message& message);

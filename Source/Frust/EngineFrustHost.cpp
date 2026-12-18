@@ -1,4 +1,5 @@
 #include "Frust/EngineFrustHost.h"
+#include "Items/ItemSystem.h"
 #include "Animation/AnimationRig.h"
 #include "Character/CharacterAppearance.h"
 #include "Scene/ParticleControl.h"
@@ -206,6 +207,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     registerDataFunctions();
     registerSteamFunctions();
     registerEventFunctions();
+    registerItemFunctions();
     registerNavigationFunctions();
     {
         std::size_t count = 0;
@@ -3367,4 +3369,300 @@ void EngineFrustHost::invokeObjectHook(std::int64_t entityId, const std::string&
         profiler_->Add(profileSection(key), std::chrono::duration<double, std::milli>(diagnostics::Profiler::Clock::now() - started).count());
     if (fault) disableFaultedModule(key, *fault);
 }
+
+// ---- engine_item_*: generic items and inventories (docs/ITEMS_AND_INVENTORY.md) -----------------------------------
+
+namespace
+{
+thread_local std::string lastItemError;
+juce::String Utf8(const char* text) { return text == nullptr ? juce::String() : juce::String::fromUTF8(text); }
+} // namespace
+
+void EngineFrustHost::registerItemFunctions()
+{
+    runtime.registerHostFunction("engine_item_define", Traced<&EngineFrustHost::itemDefine>::Register("engine_item_define"));
+    runtime.registerHostFunction("engine_item_container_attach", Traced<&EngineFrustHost::itemContainerAttach>::Register("engine_item_container_attach"));
+    runtime.registerHostFunction("engine_item_container_detach", Traced<&EngineFrustHost::itemContainerDetach>::Register("engine_item_container_detach"));
+    runtime.registerHostFunction("engine_item_entity_container", reinterpret_cast<void*>(&EngineFrustHost::itemEntityContainer));
+    runtime.registerHostFunction("engine_item_inside", reinterpret_cast<void*>(&EngineFrustHost::itemInside));
+    runtime.registerHostFunction("engine_item_create", Traced<&EngineFrustHost::itemCreate>::Register("engine_item_create"));
+    runtime.registerHostFunction("engine_item_move", Traced<&EngineFrustHost::itemMove>::Register("engine_item_move"));
+    runtime.registerHostFunction("engine_item_can_move", reinterpret_cast<void*>(&EngineFrustHost::itemCanMove));
+    runtime.registerHostFunction("engine_item_destroy", Traced<&EngineFrustHost::itemDestroy>::Register("engine_item_destroy"));
+    runtime.registerHostFunction("engine_item_drop", Traced<&EngineFrustHost::itemDrop>::Register("engine_item_drop"));
+    runtime.registerHostFunction("engine_item_pick_up", Traced<&EngineFrustHost::itemPickUp>::Register("engine_item_pick_up"));
+    runtime.registerHostFunction("engine_item_quantity", reinterpret_cast<void*>(&EngineFrustHost::itemQuantity));
+    runtime.registerHostFunction("engine_item_set_quantity", Traced<&EngineFrustHost::itemSetQuantity>::Register("engine_item_set_quantity"));
+    runtime.registerHostFunction("engine_item_definition", reinterpret_cast<void*>(&EngineFrustHost::itemDefinition));
+    runtime.registerHostFunction("engine_item_container", reinterpret_cast<void*>(&EngineFrustHost::itemContainer));
+    runtime.registerHostFunction("engine_item_slot", reinterpret_cast<void*>(&EngineFrustHost::itemSlot));
+    runtime.registerHostFunction("engine_item_state", reinterpret_cast<void*>(&EngineFrustHost::itemState));
+    runtime.registerHostFunction("engine_item_condition", reinterpret_cast<void*>(&EngineFrustHost::itemCondition));
+    runtime.registerHostFunction("engine_item_set_condition", Traced<&EngineFrustHost::itemSetCondition>::Register("engine_item_set_condition"));
+    runtime.registerHostFunction("engine_item_property_number", reinterpret_cast<void*>(&EngineFrustHost::itemPropertyNumber));
+    runtime.registerHostFunction("engine_item_property_json", reinterpret_cast<void*>(&EngineFrustHost::itemPropertyJson));
+    runtime.registerHostFunction("engine_item_set_property_json", Traced<&EngineFrustHost::itemSetPropertyJson>::Register("engine_item_set_property_json"));
+    runtime.registerHostFunction("engine_item_definition_json", reinterpret_cast<void*>(&EngineFrustHost::itemDefinitionJson));
+    runtime.registerHostFunction("engine_item_contents_count", reinterpret_cast<void*>(&EngineFrustHost::itemContentsCount));
+    runtime.registerHostFunction("engine_item_contents_at", reinterpret_cast<void*>(&EngineFrustHost::itemContentsAt));
+    runtime.registerHostFunction("engine_item_in_slot", reinterpret_cast<void*>(&EngineFrustHost::itemInSlot));
+    runtime.registerHostFunction("engine_item_count", reinterpret_cast<void*>(&EngineFrustHost::itemCount));
+    runtime.registerHostFunction("engine_item_mass", reinterpret_cast<void*>(&EngineFrustHost::itemMass));
+    runtime.registerHostFunction("engine_item_contents_mass", reinterpret_cast<void*>(&EngineFrustHost::itemContentsMass));
+    runtime.registerHostFunction("engine_item_access", Traced<&EngineFrustHost::itemAccess>::Register("engine_item_access"));
+    runtime.registerHostFunction("engine_item_last_error", reinterpret_cast<void*>(&EngineFrustHost::itemLastError));
+}
+
+namespace
+{
+items::ItemWorld* Items(EngineFrustHost* host)
+{
+    return host == nullptr ? nullptr : host->ItemWorldBinding();
+}
+} // namespace
+
+#define CE_ITEMS(fail) \
+    auto* const world = Items(callbackHost()); \
+    if (world == nullptr) { lastItemError = "no item world here"; return fail; }
+
+const char* EngineFrustHost::ReturnCallbackText(std::string text)
+{
+    return CallbackScope::current ? CallbackScope::current->keyedIds.emplace_back(std::move(text)).c_str() : "";
+}
+
+const char* EngineFrustHost::itemLastError()
+{
+    return CallbackScope::current ? CallbackScope::current->keyedIds.emplace_back(lastItemError).c_str() : "";
+}
+
+static const char* ReturnText(const juce::String& text)
+{
+    return EngineFrustHost::ReturnCallbackText(text.toStdString());
+}
+
+bool EngineFrustHost::itemDefine(const char* json)
+{
+    CE_ITEMS(false)
+    juce::String error;
+    const auto parsed = juce::JSON::parse(Utf8(json));
+    const bool ok = parsed.isArray() || parsed.hasProperty("items") ? world->DefineCatalog(parsed, error) : world->Define(parsed, error);
+    lastItemError = error.toStdString();
+    return ok;
+}
+
+bool EngineFrustHost::itemContainerAttach(const char* entity, const char* specJson)
+{
+    CE_ITEMS(false)
+    juce::String error;
+    const auto spec = items::ItemWorld::ParseSpec(juce::JSON::parse(Utf8(specJson)), error);
+    const bool ok = spec && world->AttachContainer(Utf8(entity), *spec, error);
+    lastItemError = error.toStdString();
+    return ok;
+}
+
+bool EngineFrustHost::itemContainerDetach(const char* entity)
+{
+    CE_ITEMS(false)
+    juce::String error;
+    const bool ok = world->DetachContainer(Utf8(entity), error);
+    lastItemError = error.toStdString();
+    return ok;
+}
+
+const char* EngineFrustHost::itemEntityContainer(const char* entity) { return ReturnText(items::ItemWorld::EntityContainer(Utf8(entity))); }
+const char* EngineFrustHost::itemInside(std::int64_t item) { return ReturnText(items::ItemWorld::ItemContainer(item)); }
+
+std::int64_t EngineFrustHost::itemCreate(const char* definition, std::int64_t quantity, const char* container, const char* slot)
+{
+    CE_ITEMS(0)
+    juce::String error;
+    const auto id = world->Create(Utf8(definition), static_cast<int>(std::clamp<std::int64_t>(quantity, 0, 1 << 30)), {Utf8(container), Utf8(slot)}, error);
+    lastItemError = error.toStdString();
+    return id;
+}
+
+std::int64_t EngineFrustHost::itemMove(std::int64_t item, std::int64_t quantity, const char* container, const char* slot)
+{
+    CE_ITEMS(0)
+    juce::String error;
+    const auto id = world->Move(item, static_cast<int>(std::clamp<std::int64_t>(quantity, 0, 1 << 30)), {Utf8(container), Utf8(slot)}, error);
+    lastItemError = error.toStdString();
+    return id;
+}
+
+bool EngineFrustHost::itemCanMove(std::int64_t item, std::int64_t quantity, const char* container, const char* slot)
+{
+    CE_ITEMS(false)
+    juce::String error;
+    const bool ok = world->CanPlace(item, static_cast<int>(std::clamp<std::int64_t>(quantity, 0, 1 << 30)), {Utf8(container), Utf8(slot)}, error);
+    lastItemError = error.toStdString();
+    return ok;
+}
+
+bool EngineFrustHost::itemDestroy(std::int64_t item)
+{
+    CE_ITEMS(false)
+    return world->Destroy(item);
+}
+
+const char* EngineFrustHost::itemDrop(std::int64_t item, double x, double y, double z)
+{
+    CE_ITEMS("")
+    const auto* instance = world->Find(item);
+    const auto* definition = instance ? world->FindDefinition(instance->definition) : nullptr;
+    if (definition == nullptr || definition->object.isEmpty()) { lastItemError = "the item has no object to place"; return ""; }
+    juce::String error;
+    if (!world->CanPlace(item, 0, {items::ItemWorld::WorldPlace("probe"), {}}, error)) { lastItemError = error.toStdString(); return ""; }
+    const std::string entity = spawnObject(definition->object.toRawUTF8(), x, y, z);
+    if (entity.empty()) { lastItemError = "the item's object could not be spawned"; return ""; }
+    if (world->Move(item, 0, {items::ItemWorld::WorldPlace(juce::String::fromUTF8(entity.c_str())), {}}, error) == 0) {
+        destroyRuntimeEntity(entity.c_str());
+        lastItemError = error.toStdString();
+        return "";
+    }
+    lastItemError.clear();
+    return ReturnText(juce::String::fromUTF8(entity.c_str()));
+}
+
+std::int64_t EngineFrustHost::itemPickUp(std::int64_t item, const char* container, const char* slot)
+{
+    CE_ITEMS(0)
+    const auto* instance = world->Find(item);
+    if (instance == nullptr || !instance->at.container.startsWith("world:")) { lastItemError = "the item is not in the world"; return 0; }
+    const auto entity = instance->at.container.substring(6).toStdString();
+    juce::String error;
+    const auto id = world->Move(item, 0, {Utf8(container), Utf8(slot)}, error);
+    lastItemError = error.toStdString();
+    if (id != 0) destroyRuntimeEntity(entity.c_str());
+    return id;
+}
+
+std::int64_t EngineFrustHost::itemQuantity(std::int64_t item)
+{
+    CE_ITEMS(-1)
+    const auto* instance = world->Find(item);
+    return instance ? instance->quantity : -1;
+}
+
+bool EngineFrustHost::itemSetQuantity(std::int64_t item, std::int64_t quantity)
+{
+    CE_ITEMS(false)
+    return quantity >= 0 && quantity <= (1 << 30) && world->SetQuantity(item, static_cast<int>(quantity));
+}
+
+const char* EngineFrustHost::itemDefinition(std::int64_t item)
+{
+    CE_ITEMS("")
+    const auto* instance = world->Find(item);
+    return instance ? ReturnText(instance->definition) : "";
+}
+
+const char* EngineFrustHost::itemContainer(std::int64_t item)
+{
+    CE_ITEMS("")
+    const auto* instance = world->Find(item);
+    return instance ? ReturnText(instance->at.container) : "";
+}
+
+const char* EngineFrustHost::itemSlot(std::int64_t item)
+{
+    CE_ITEMS("")
+    const auto* instance = world->Find(item);
+    return instance ? ReturnText(instance->at.slot) : "";
+}
+
+std::int64_t EngineFrustHost::itemState(std::int64_t item)
+{
+    CE_ITEMS(0)
+    return static_cast<std::int64_t>(world->StateOf(item));
+}
+
+double EngineFrustHost::itemCondition(std::int64_t item)
+{
+    CE_ITEMS(0.0)
+    const auto* instance = world->Find(item);
+    return instance ? instance->condition : 0.0;
+}
+
+bool EngineFrustHost::itemSetCondition(std::int64_t item, double condition)
+{
+    CE_ITEMS(false)
+    return world->SetCondition(item, condition);
+}
+
+double EngineFrustHost::itemPropertyNumber(std::int64_t item, const char* name)
+{
+    CE_ITEMS(0.0)
+    const auto value = world->Property(item, Utf8(name));
+    return value.isDouble() || value.isInt() || value.isInt64() || value.isBool() ? static_cast<double>(value) : 0.0;
+}
+
+const char* EngineFrustHost::itemPropertyJson(std::int64_t item, const char* name)
+{
+    CE_ITEMS("")
+    const auto value = world->Property(item, Utf8(name));
+    return value.isVoid() ? "" : ReturnText(juce::JSON::toString(value, true));
+}
+
+bool EngineFrustHost::itemSetPropertyJson(std::int64_t item, const char* name, const char* json)
+{
+    CE_ITEMS(false)
+    const auto text = Utf8(json);
+    return world->SetProperty(item, Utf8(name), text.isEmpty() ? juce::var() : juce::JSON::parse(text));
+}
+
+const char* EngineFrustHost::itemDefinitionJson(const char* definition)
+{
+    CE_ITEMS("")
+    const auto* found = world->FindDefinition(Utf8(definition));
+    return found ? ReturnText(juce::JSON::toString(items::ItemWorld::DefinitionJson(*found), true)) : "";
+}
+
+std::int64_t EngineFrustHost::itemContentsCount(const char* container)
+{
+    CE_ITEMS(-1)
+    return static_cast<std::int64_t>(world->Contents(Utf8(container)).size());
+}
+
+std::int64_t EngineFrustHost::itemContentsAt(const char* container, std::int64_t index)
+{
+    CE_ITEMS(0)
+    const auto contents = world->Contents(Utf8(container));
+    return index >= 0 && static_cast<std::size_t>(index) < contents.size() ? contents[static_cast<std::size_t>(index)] : 0;
+}
+
+std::int64_t EngineFrustHost::itemInSlot(const char* container, const char* slot)
+{
+    CE_ITEMS(0)
+    const auto found = world->InSlot(Utf8(container), Utf8(slot));
+    return found.empty() ? 0 : found.front();
+}
+
+std::int64_t EngineFrustHost::itemCount(const char* container, const char* definition, bool nested)
+{
+    CE_ITEMS(0)
+    return world->Count(Utf8(container), Utf8(definition), nested);
+}
+
+double EngineFrustHost::itemMass(std::int64_t item)
+{
+    CE_ITEMS(0.0)
+    return world->Mass(item);
+}
+
+double EngineFrustHost::itemContentsMass(const char* container)
+{
+    CE_ITEMS(0.0)
+    return world->ContentsMass(Utf8(container));
+}
+
+bool EngineFrustHost::itemAccess(const char* player, const char* container, bool open)
+{
+    auto* const host = callbackHost();
+    if (host == nullptr || !host->items_.access || player == nullptr || container == nullptr) return false;
+    return host->items_.access(player, container, open);
+}
+
+#undef CE_ITEMS
+
 } // namespace ce::frust

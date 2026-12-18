@@ -25,6 +25,7 @@
 #include "Frust/SteamBridge.h"
 
 namespace ce { struct Vertex; }
+namespace ce::items { class ItemWorld; }
 
 namespace ce::engine
 {
@@ -329,6 +330,15 @@ public:
         std::function<bool(const std::string& key)> erase;
     };
     void setKeyedBindings(KeyedBindings bindings) { keyed_ = std::move(bindings); }
+    struct ItemBindings {
+        items::ItemWorld* world = nullptr;
+        // Lets a player see (open) or stop seeing a container that is not their own, such as a chest they stand at.
+        std::function<bool(const std::string& player, const std::string& container, bool open)> access;
+    };
+    void setItemBindings(ItemBindings bindings) { items_ = std::move(bindings); }
+    [[nodiscard]] items::ItemWorld* ItemWorldBinding() const noexcept { return items_.world; }
+    // Text returned to a script stays valid until the outermost callback returns ("" outside a callback).
+    static const char* ReturnCallbackText(std::string text);
     // Transient server-to-client events (engine_gameplay_event_*): a server plugin names an event, adds typed values to it (the
     // kinds of a request's arguments) and sends it to every player, one player, or the players near a point. The session
     // validates and delivers it once, reliably and in order; it is not stored, persisted or replayed after a resynchronisation.
@@ -403,6 +413,40 @@ private:
     static bool navigationBuild();
     // engine_gameplay_event_* (server) and engine_client_event_* (client).
     void registerEventFunctions();
+    // engine_item_*: generic items and inventories (docs/ITEMS_AND_INVENTORY.md). The server's world session binds its item
+    // world and container access; without a binding every function reports failure (0, -1, false or "").
+    void registerItemFunctions();
+    static bool itemDefine(const char* json);
+    static bool itemContainerAttach(const char* entityInstanceId, const char* specJson);
+    static bool itemContainerDetach(const char* entityInstanceId);
+    static const char* itemEntityContainer(const char* entityInstanceId);
+    static const char* itemInside(std::int64_t item);
+    static std::int64_t itemCreate(const char* definition, std::int64_t quantity, const char* container, const char* slot);
+    static std::int64_t itemMove(std::int64_t item, std::int64_t quantity, const char* container, const char* slot);
+    static bool itemCanMove(std::int64_t item, std::int64_t quantity, const char* container, const char* slot);
+    static bool itemDestroy(std::int64_t item);
+    static const char* itemDrop(std::int64_t item, double x, double y, double z);
+    static std::int64_t itemPickUp(std::int64_t item, const char* container, const char* slot);
+    static std::int64_t itemQuantity(std::int64_t item);
+    static bool itemSetQuantity(std::int64_t item, std::int64_t quantity);
+    static const char* itemDefinition(std::int64_t item);
+    static const char* itemContainer(std::int64_t item);
+    static const char* itemSlot(std::int64_t item);
+    static std::int64_t itemState(std::int64_t item);
+    static double itemCondition(std::int64_t item);
+    static bool itemSetCondition(std::int64_t item, double condition);
+    static double itemPropertyNumber(std::int64_t item, const char* name);
+    static const char* itemPropertyJson(std::int64_t item, const char* name);
+    static bool itemSetPropertyJson(std::int64_t item, const char* name, const char* json);
+    static const char* itemDefinitionJson(const char* definition);
+    static std::int64_t itemContentsCount(const char* container);
+    static std::int64_t itemContentsAt(const char* container, std::int64_t index);
+    static std::int64_t itemInSlot(const char* container, const char* slot);
+    static std::int64_t itemCount(const char* container, const char* definition, bool nested);
+    static double itemMass(std::int64_t item);
+    static double itemContentsMass(const char* container);
+    static bool itemAccess(const char* player, const char* container, bool open);
+    static const char* itemLastError();
     // Request arguments. Reads outside the request, out of range, or of the wrong kind return 0 / false / "" / -1.
     static std::int64_t argumentCount();
     static std::int64_t argumentKind(std::int64_t index);
@@ -536,6 +580,7 @@ private:
 
     GameplayBindings gameplay_;
     KeyedBindings keyed_;
+    ItemBindings items_;
     std::shared_ptr<DataBridge> data_;
     std::shared_ptr<SteamBridge> steam_;
     ArgumentBindings arguments_;
