@@ -1319,7 +1319,7 @@ void ViewportComponent::uploadVRWands(const std::array<vr::PointerHint,2>* gamep
     vrHandRanges_={};
     if (gameplay) for (std::size_t hand=0;hand<gameplay->size();++hand) {
         const auto& state=(*gameplay)[hand];
-        if (!state.hand) continue;
+        if (!state.hand || bodyHands_) continue;
         const auto pose=*state.hand;
         const auto first=static_cast<GLint>(vertices.size());
         namespace v=engine::vr;

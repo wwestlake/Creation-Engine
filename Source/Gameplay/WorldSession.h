@@ -104,6 +104,9 @@ public:
     bool SubmitLocalTracking(const engine::vr::Tracking&);
     bool SubmitLocalVrRequest(engine::vr::Command,int hand);
     Message LocalVrResult() const;
+    // The fresh tracking of every connected player but the local one: their entity and their tracking, relative to their
+    // feet (what other peers receive as vr_players). Empty unless the game replicates tracking.
+    std::vector<std::pair<juce::String, engine::vr::Tracking>> RemoteTracking() const;
     bool SubmitLocalRequest(const juce::String& name, const juce::String& entity, Arguments arguments = {});
     juce::String LocalEntity() const;
     std::int64_t LocalHandle() const;

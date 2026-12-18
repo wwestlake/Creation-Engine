@@ -28,6 +28,11 @@ public:
     void setEyeAhead(float metres) { rig_.setEyeAhead(metres); }
     [[nodiscard]] const engine::vr::Tracking& tracking() const noexcept { return controls_.tracking; }
     [[nodiscard]] bool isDisplayed() const noexcept { return display_; }
+    // { trigger, grip } of the left and right controllers this frame, 0..1: how far the body's fingers curl.
+    [[nodiscard]] std::array<std::array<float,2>,2> handCurls() const noexcept
+    {
+        return {{ { pointers_[0].trigger, pointers_[0].grip }, { pointers_[1].trigger, pointers_[1].grip } }};
+    }
     std::optional<gameplay::Input> update(engine::Vec3 anchor,float yaw,const Hooks& hooks={});
     juce::var inspect(bool includeUi=false) const;
     juce::var inspectSummary() const;

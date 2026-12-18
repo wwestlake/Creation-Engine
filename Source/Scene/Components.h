@@ -432,6 +432,19 @@ struct CharacterBodyApplied {
 // pelvis drops and the legs bend over planted feet to crouch, the spine bends
 // to lean, the neck and head turn to `look`, and the torso turns to `facing`.
 // `hideHead` collapses the head for this viewer only (first person, VR).
+// One hand of a BodyPose (docs/PLAYER_BODY.md §5): where the wrist goes and which way the hand points, in the world.
+// The arm reaches with a two-bone solve (elbow down and out), the clavicle lifts for far reaches, a forearm twist joint
+// takes half the wrist roll, and the fingers curl: index from `trigger`, the others from `grip`, the thumb from both.
+struct BodyHand {
+    bool active = false;
+    engine::Vec3 wrist{};                    // world point the hand joint should reach
+    engine::Vec3 along{ 0.0f, 0.0f, -1.0f }; // world direction from the wrist to the knuckles
+    engine::Vec3 palm{ 0.0f, -1.0f, 0.0f };  // world normal out of the palm
+    float trigger = 0.0f, grip = 0.0f;       // finger curl, 0 open .. 1 closed
+    // Results of the last evaluation, for inspection: how far the wrist ended from `wrist` (-1 when not solved).
+    float reachError = -1.0f;
+};
+
 struct BodyPose {
     bool active = false;
     engine::Vec3 head{};                 // world point the head joint should reach
@@ -440,8 +453,11 @@ struct BodyPose {
     bool hideHead = false;
     float maxCrouch = 0.6f;              // metres the pelvis may drop
     float maxLean = 0.35f;               // metres the head may move sideways or forward from the body
-    // Results of the last evaluation, for inspection.
+    std::array<BodyHand, 2> hands{};     // left, right: tracked controllers reach with the body's own arms
+    // Results of the last evaluation, for inspection. armsSolved: hands the last evaluation reached with (0..2); a
+    // viewer shows its own stand-in hands only while this is 0.
     float crouch = 0.0f, lean = 0.0f, headError = -1.0f;
+    int armsSolved = 0;
     juce::String problem;
 };
 

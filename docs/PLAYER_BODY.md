@@ -58,3 +58,22 @@ Human morph values travel in the same character-instance state as body ID, scale
 - Developer API `game.state` with `appearance` lists `adaptedSkeletonParts` and `headHeightMeters`.
 - Verified by `CreationEngineHumanMorphSkeletonSmoke`.
 - `engine_character_part_names(entity: i64) -> String` (`;`-separated mesh node names)
+
+## 5. Tracked Arms & Hands (VR)
+
+In VR the body's own arms reach for the controllers. `scene::BodyHand` (two per `BodyPose`, left then right) holds a world wrist target, the hand's `along` (wrist to knuckles) and `palm` (out of the palm) directions, and `trigger` / `grip` finger curl. `Character/TrackedBody.h` fills them from tracking for every viewer:
+
+- `BodyHandFromGrip`: OpenXR grip pose, `-Z` along the closed fist, `+X` out of the left palm and into the right one. The wrist sits 8 cm behind the grip centre and 2 cm toward the back of the hand (`kGripToWristLeft`, mirrored for the right hand). A controller with no grip pose falls back to its aim pose.
+- `PoseBodyFromTracking`: head, look, facing and both hands from one `engine::vr::Tracking`, with an offset for tracking relative to a player's feet. The local player's VR body uses it with live trigger/grip (`GameplayVr::handCurls`).
+- `PoseOtherBodies`: other players' bodies follow their replicated tracking (`replicateTracking`), head drawn. On a peer it reads the `vr_players` rows (`GameplayClient::ObservedVrPlayers`); on the host it reads `WorldSession::RemoteTracking`. A body with no fresh row stops following. Finger curl is not replicated yet (the tracking message has no button values), so remote hands stay open.
+
+After crouch, lean and look, `ApplyBodyPose` solves each active hand (joints by the humanoid names with `_l` / `_r`):
+
+- **Clavicle**: lifts toward reaches past 80% of the arm's length, up to 25 degrees at 120%.
+- **Arm**: `upperarm`, `lowerarm`, `hand` two-bone solve on the current (morph-adapted) bone lengths, elbow down, out and a little back. Out-of-reach targets get a straight arm pointing at them; bones never stretch.
+- **Hand**: turns so its bind wrist-to-knuckle axis (`middle_01`, else `index_01` / `ring_01`, else the forearm) meets `along` and its bind palm (down in a T or A pose) meets `palm`.
+- **Forearm twist**: `lowerarm_twist_01` takes half the wrist roll about the forearm.
+- **Fingers**: `index_01..03` curl from `trigger`; `middle`, `ring`, `pinky` from `grip`; `thumb` from 60% of the larger.
+- `armsSolved` counts the hands reached. While it is non-zero the local viewer's stand-in gloves (`ViewportComponent::SetBodyHands`) are not drawn. A rig without the arm joints solves nothing and keeps the gloves.
+- Developer API `game.state` lists `bodyPose.armsSolved` and `leftHand` / `rightHand` (`active`, `reachError`, `trigger`, `grip`).
+- Verified by `CreationEngineBodyArmsSmoke` on a Y-up and a Z-up rig.

@@ -907,6 +907,23 @@ target_link_libraries(CreationEngineHumanMorphSkeletonSmoke PRIVATE
 )
 add_test(NAME creation_engine_human_morph_skeleton_smoke COMMAND CreationEngineHumanMorphSkeletonSmoke)
 
+add_executable(CreationEngineBodyArmsSmoke
+    tests/BodyArmsSmoke.cpp
+    Source/Animation/AnimationRig.cpp
+    Source/Scene/AnimationSampler.cpp
+    Source/Animation/ProceduralLocomotion.cpp
+)
+target_include_directories(CreationEngineBodyArmsSmoke PRIVATE Source)
+target_link_libraries(CreationEngineBodyArmsSmoke PRIVATE
+    engine_core
+    creation_suite_asset_system
+    ZLIB::ZLIB
+    juce::juce_core
+    juce::juce_graphics
+    juce::juce_opengl
+)
+add_test(NAME creation_engine_body_arms_smoke COMMAND CreationEngineBodyArmsSmoke)
+
 add_executable(CreationEngineFrustGraphSmoke
     tests/FrustGraphSmoke.cpp
 )
