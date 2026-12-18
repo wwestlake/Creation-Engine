@@ -1,6 +1,8 @@
 #include "Character/HumanMorph.h"
 #include "RemoteGameWindow.h"
 #include "Character/CharacterSpawn.h"
+#include "Character/OtherBodies.h"
+#include "Gameplay/VrProtocol.h"
 #include "Scene/ParticleControl.h"
 
 #include "Input/InputActionSystem.h"
@@ -358,20 +360,13 @@ private:
                 auto& registry = world_.Registry();
                 if (registry.valid(ownEntity)) {
                     auto& body = registry.get_or_emplace<scene::BodyPose>(ownEntity);
+                    for (auto& hand : body.hands) hand.active = false;
                     if (!eyes || !vrSettings_.firstPersonBody) {
                         body.active = false;
                         body.hideHead = false;
                     } else if (vrRunning && gameplayVr_.tracking().headValid) {
-                        const auto& h = gameplayVr_.tracking().head;
-                        const auto hmdForward = engine::vr::Rotate(h.orientation, { 0.0f, 0.0f, -1.0f });
-                        const auto hmdLevel = engine::vr::Rotate(engine::vr::Yaw(engine::vr::PlanarYaw(h.orientation)), { 0.0f, 0.0f, -1.0f });
-                        body.active = true;
-                        body.hideHead = true;
-                        body.maxCrouch = 0.75f;
-                        body.maxLean = 0.45f;
-                        body.head = { h.position.x - hmdLevel.x * ownEye.ahead, h.position.y - ownEyeUp, h.position.z - hmdLevel.z * ownEye.ahead };
-                        body.look = hmdForward;
-                        body.facing = hmdLevel;
+                        character::PoseBodyFromTracking(body, gameplayVr_.tracking(), {}, ownEye.ahead, ownEyeUp, true,
+                                                        gameplayVr_.handCurls());
                     } else {
                         const auto levelRaw = juce::Vector3D<float>{ forward.x, 0.0f, forward.z };
                         const auto level = levelRaw.length() > 1.0e-4f ? levelRaw.normalised() : juce::Vector3D<float>{ 0.0f, 0.0f, -1.0f };
@@ -381,8 +376,23 @@ private:
                         body.look = { forward.x, forward.y, forward.z };
                         body.facing = { level.x, 0.0f, level.z };
                     }
+                    if (!body.active) body.armsSolved = 0;
+                    // The stand-in gloves show only while the body's own arms do not reach (docs/PLAYER_BODY.md §5).
+                    viewport_.SetBodyHands(body.active && body.armsSolved > 0);
                 }
             }
+        }
+        {
+            // Other players' bodies follow their replicated headset and controllers.
+            std::vector<character::PlayerTracking> others;
+            if (const auto rows = client_.ObservedVrPlayers(); rows.isArray())
+                for (const auto& row : *rows.getArray()) {
+                    engine::vr::Tracking tracking;
+                    if (DecodeTracking(row.getProperty("tracking", {}), tracking))
+                        others.emplace_back(row.getProperty("entity", {}).toString(), tracking);
+                }
+            std::lock_guard lock(world_.RegistryMutex());
+            character::PoseOtherBodies(world_.Registry(), ownEntity, others, vrSettings_.eyeUp, vrSettings_.eyeAhead);
         }
         gameUi_.runtime().setPublished(client_.PublishedApplication());
         // The sound device is claimed only once a plugin has something to play.

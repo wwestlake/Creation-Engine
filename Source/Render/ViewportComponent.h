@@ -361,6 +361,8 @@ public:
     // The entity whose eyes the camera is (a first-person or VR player): it and everything parented under it are not
     // drawn, so the player does not see the inside of their own head. -1 draws everything.
     void SetSelfEntity(std::int64_t entity) { selfEntity_ = entity; MarkFrameSnapshotDirty(); }
+    // True while the local player's body reaches with its own arms: gameplay VR then draws no stand-in gloves.
+    void SetBodyHands(bool bodyHands) { bodyHands_ = bodyHands; }
 
     // Catalog access for SC5's "+ Add" menu (HierarchyPanel) to list/look
     // up placeable assets, and for Source/Import's importers to register
@@ -592,6 +594,7 @@ private:
     Camera camera_;
     FreeCamera freeCamera_;
     std::atomic<std::int64_t> selfEntity_{ -1 };
+    std::atomic<bool> bodyHands_{ false };
     GridRenderer gridRenderer_;
     juce::OpenGLShaderProgram* gridProgram_ = nullptr;
     juce::OpenGLShaderProgram* skyProgram_ = nullptr;

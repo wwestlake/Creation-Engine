@@ -12,6 +12,7 @@
 
 #include "Character/CharacterMotion.h"
 #include "Character/CharacterSpawn.h"
+#include "Character/OtherBodies.h"
 #include "Scene/EngineSceneSerializer.h"
 #include "Steam/SteamBridgeImpl.h"
 #include "Scene/Components.h"
@@ -838,20 +839,13 @@ void GameClientContent::updatePlayerCamera()
                 const auto feet = transform->position;
                 viewport_.SetPossessedFeetPosition(scene::ToJuceVector3D(feet));
                 auto& body = registry.get_or_emplace<scene::BodyPose>(entity);
+                for (auto& hand : body.hands) hand.active = false;
                 if (!eyes || !game_.vr.firstPersonBody) {
                     body.active = false;
                     body.hideHead = false;
                 } else if (vrRunning && gameplayVr_.tracking().headValid) {
-                    const auto& h = gameplayVr_.tracking().head;
-                    const auto hmdForward = engine::vr::Rotate(h.orientation, { 0.0f, 0.0f, -1.0f });
-                    const auto hmdLevel = engine::vr::Rotate(engine::vr::Yaw(engine::vr::PlanarYaw(h.orientation)), { 0.0f, 0.0f, -1.0f });
-                    body.active = true;
-                    body.hideHead = true;
-                    body.maxCrouch = 0.75f;
-                    body.maxLean = 0.45f;
-                    body.head = { h.position.x - hmdLevel.x * eye.ahead, h.position.y - eyeUpScaled, h.position.z - hmdLevel.z * eye.ahead };
-                    body.look = hmdForward;
-                    body.facing = hmdLevel;
+                    character::PoseBodyFromTracking(body, gameplayVr_.tracking(), {}, eye.ahead, eyeUpScaled, true,
+                                                    gameplayVr_.handCurls());
                 } else {
                     const auto camFwd = viewport_.CameraForward();
                     const auto levelRaw = juce::Vector3D<float>{ camFwd.x, 0.0f, camFwd.z };
@@ -865,8 +859,12 @@ void GameClientContent::updatePlayerCamera()
                     body.look = { camFwd.x, camFwd.y, camFwd.z };
                     body.facing = { level.x, 0.0f, level.z };
                 }
+                if (!body.active) body.armsSolved = 0;
+                // The stand-in gloves show only while the body's own arms do not reach (docs/PLAYER_BODY.md §5).
+                viewport_.SetBodyHands(body.active && body.armsSolved > 0);
             }
         }
+        if (authority_) character::PoseOtherBodies(registry, entity, authority_->RemoteTracking(), game_.vr.eyeUp, game_.vr.eyeAhead);
     }
     cameraDirector_.setFirstPersonEye(eye.height - crouchMeters, eye.ahead, leanMeters);
     juce::Vector3D<float> position, target;
@@ -1097,6 +1095,16 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
                 developer::Put(pose, "crouch", body->crouch);
                 developer::Put(pose, "lean", body->lean);
                 developer::Put(pose, "headError", body->headError);
+                developer::Put(pose, "armsSolved", body->armsSolved);
+                for (std::size_t side = 0; side < body->hands.size(); ++side) {
+                    const auto& hand = body->hands[side];
+                    auto h = developer::Object();
+                    developer::Put(h, "active", hand.active);
+                    developer::Put(h, "reachError", hand.reachError);
+                    developer::Put(h, "trigger", hand.trigger);
+                    developer::Put(h, "grip", hand.grip);
+                    developer::Put(pose, side == 0 ? "leftHand" : "rightHand", h);
+                }
                 if (body->problem.isNotEmpty()) developer::Put(pose, "problem", body->problem);
                 developer::Put(player, "bodyPose", pose);
             }

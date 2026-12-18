@@ -259,6 +259,19 @@ Message WorldSession::LocalVrResult() const
     return local!=clients_.end() ? local->second.vrResult : Message{};
 }
 
+std::vector<std::pair<juce::String, engine::vr::Tracking>> WorldSession::RemoteTracking() const
+{
+    std::vector<std::pair<juce::String, engine::vr::Tracking>> rows;
+    if (!vr_.replicateTracking) return rows;
+    const auto now=Clock::now();
+    for (const auto& [id,client] : clients_) {
+        if (id==0 || !client.tracking.headValid || client.identity.playerId.isEmpty() || now-client.trackingAt>=staleTracking) continue;
+        if (const auto player=players_.find(client.identity.playerId); player!=players_.end())
+            rows.emplace_back(player->second.entityId,client.tracking);
+    }
+    return rows;
+}
+
 void WorldSession::PublishTracking(ConnectionId recipient,const Poses& relevant)
 {
     if (!vr_.replicateTracking) return;

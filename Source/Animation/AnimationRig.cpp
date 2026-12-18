@@ -495,6 +495,106 @@ float SignedYaw(Vec3 from, Vec3 to)   // world: the turn about +Y from one level
     return std::atan2(Cross(from, to).y, Dot(from, to));
 }
 
+float RotationAngle(const Quaternion& q) { return 2.0f * std::acos(std::clamp(std::abs(q.w), 0.0f, 1.0f)); }
+
+// The signed turn about `axis` that carries `from` onto `to`, both taken across the plane square to the axis.
+float AngleAbout(Vec3 from, Vec3 to, Vec3 axis)
+{
+    from = from - axis * Dot(from, axis);
+    to = to - axis * Dot(to, axis);
+    if (from.lengthSquared() < 1e-10f || to.lengthSquared() < 1e-10f) return 0.0f;
+    return std::atan2(Dot(Cross(from, to), axis), Dot(from, to));
+}
+
+// docs/PLAYER_BODY.md §5. One arm of a BodyPose, all in skeleton space: `up`, `forward` and `outward` (away from the body
+// on this arm's side) are the world's directions there. Joints by the humanoid names with this side's `suffix`:
+// clavicle, upperarm, lowerarm, hand, lowerarm_twist_01 and the finger chains thumb/index/middle/ring/pinky _01.._03.
+void SolveBodyArm(const scene::Skeleton& skeleton, Pose& pose, const juce::Matrix3D<float>& model, const juce::Matrix3D<float>& inverse,
+                  Vec3 up, Vec3 forward, Vec3 outward, const char* suffix, scene::BodyHand& hand, int& solved)
+{
+    const auto joint = [&](const juce::String& name) { return FindJoint(skeleton, name + suffix); };
+    const int clavicle = joint("clavicle"), upper = joint("upperarm"), lower = joint("lowerarm"), wrist = joint("hand");
+    if (upper < 0 || lower < 0 || wrist < 0) return;
+    const auto at = [](const std::vector<juce::Matrix3D<float>>& mm, int j) { return Translation(mm[static_cast<std::size_t>(j)]); };
+
+    const Vec3 goal = Point(inverse, ToAnimation(hand.wrist));
+    const Vec3 along = Direction(inverse, ToAnimation(hand.along)).normalized();
+    Vec3 palm = Direction(inverse, ToAnimation(hand.palm));
+    palm = (palm - along * Dot(palm, along)).normalized();
+    if (along.lengthSquared() < 0.5f || palm.lengthSquared() < 0.5f) return;
+
+    // The hand's own axes, in the hand joint's frame, read from the bind pose: wrist to knuckles, and out of the palm
+    // (down in a T or A pose; inward for an arm that hangs straight down).
+    const auto bind = JointModelMatrices(skeleton, BindPose(skeleton));
+    int knuckle = -1;
+    for (const char* name : { "middle_01", "index_01", "ring_01" })
+        if ((knuckle = joint(name)) >= 0) break;
+    const Vec3 bindAlong = (knuckle >= 0 ? at(bind, knuckle) - at(bind, wrist) : at(bind, wrist) - at(bind, lower)).normalized();
+    Vec3 bindPalm = -up - bindAlong * Dot(-up, bindAlong);
+    if (bindPalm.lengthSquared() < 0.04f) bindPalm = -outward - bindAlong * Dot(-outward, bindAlong);
+    bindPalm = bindPalm.normalized();
+    const auto unbind = Conj(RotationOf(bind[static_cast<std::size_t>(wrist)]));
+    const Vec3 alongLocal = unbind.rotate(bindAlong), palmLocal = unbind.rotate(bindPalm);
+
+    // 1. The clavicle lifts toward a far reach: none within 80% of the arm's length, up to 25 degrees at 120%.
+    auto m = JointModelMatrices(skeleton, pose);
+    if (clavicle >= 0) {
+        const float length = (at(m, lower) - at(m, upper)).length() + (at(m, wrist) - at(m, lower)).length();
+        const float excess = std::clamp(((goal - at(m, upper)).length() - 0.8f * length) / (0.4f * length + 1e-6f), 0.0f, 1.0f);
+        if (excess > 0.0f) {
+            const auto turn = Quaternion::fromTo(at(m, upper) - at(m, clavicle), goal - at(m, clavicle));
+            const float angle = RotationAngle(turn), limit = 25.0f * kPi / 180.0f * excess;
+            RotateJointInModel(skeleton, pose, m, clavicle, angle > limit ? Partial(turn, limit / angle) : turn);
+            m = JointModelMatrices(skeleton, pose);
+        }
+    }
+
+    // 2. Shoulder, elbow, wrist: the elbow bends down, out and a little back.
+    SolveChain(skeleton, pose, { upper, lower, wrist }, goal, (-up + outward * 0.5f - forward * 0.5f).normalized(), 1);
+
+    // 3. The hand turns to the controller: swing the knuckles onto `along`, then roll the palm onto `palm`.
+    m = JointModelMatrices(skeleton, pose);
+    const auto current = RotationOf(m[static_cast<std::size_t>(wrist)]);
+    const Vec3 palmCarried = current.rotate(palmLocal);   // where the forearm alone carries the palm
+    const auto swing = Quaternion::fromTo(current.rotate(alongLocal), along);
+    const float roll = AngleAbout(swing.rotate(current.rotate(palmLocal)), palm, along);
+    RotateJointInModel(skeleton, pose, m, wrist, Mul(Quaternion::fromAxisAngle(along, roll), swing).normalized());
+
+    // 4. A forearm twist joint carries half the wrist's roll about the forearm, so the skin does not pinch.
+    m = JointModelMatrices(skeleton, pose);
+    if (const int twist = joint("lowerarm_twist_01"); twist >= 0) {
+        const Vec3 forearm = (at(m, wrist) - at(m, lower)).normalized();
+        if (const float turn = AngleAbout(palmCarried, palm, forearm); std::abs(turn) > 1e-4f) {
+            RotateJointInModel(skeleton, pose, m, twist, Quaternion::fromAxisAngle(forearm, 0.5f * turn));
+            m = JointModelMatrices(skeleton, pose);
+        }
+    }
+
+    // 5. Fingers curl toward the palm: index from the trigger, the rest from the grip, the thumb from both.
+    struct Finger { const char* name; float curl; std::array<float, 3> degrees; };
+    const float thumb = 0.6f * std::max(hand.trigger, hand.grip);
+    for (const Finger& finger : { Finger{ "index", hand.trigger, { 75.0f, 95.0f, 65.0f } }, Finger{ "middle", hand.grip, { 80.0f, 100.0f, 70.0f } },
+                                  Finger{ "ring", hand.grip, { 80.0f, 100.0f, 70.0f } }, Finger{ "pinky", hand.grip, { 80.0f, 100.0f, 70.0f } },
+                                  Finger{ "thumb", thumb, { 30.0f, 40.0f, 45.0f } } }) {
+        const float curl = std::clamp(finger.curl, 0.0f, 1.0f);
+        if (curl < 1e-3f) continue;
+        for (int k = 0; k < 3; ++k) {
+            const int j = joint(juce::String(finger.name) + "_0" + juce::String(k + 1));
+            if (j < 0) break;
+            const int next = joint(juce::String(finger.name) + "_0" + juce::String(k + 2));
+            const int parent = skeleton.joints[static_cast<std::size_t>(j)].parentIndex;
+            const Vec3 bone = next >= 0 ? at(m, next) - at(m, j) : (parent >= 0 ? at(m, j) - at(m, parent) : along);
+            const Vec3 axis = Cross(bone, palm);
+            if (axis.lengthSquared() < 1e-10f) continue;
+            RotateJointInModel(skeleton, pose, m, j, Quaternion::fromAxisAngle(axis.normalized(), curl * finger.degrees[static_cast<std::size_t>(k)] * kPi / 180.0f));
+            m = JointModelMatrices(skeleton, pose);
+        }
+    }
+
+    hand.reachError = (Point(model, at(m, wrist)) - ToAnimation(hand.wrist)).length();
+    ++solved;
+}
+
 // docs/PLAYER_BODY.md. Humanoid joints by the Engine's humanoid names (Character/HumanoidLocomotionClips.h). Everything is
 // solved in skeleton space; `model` maps skeleton space to the world, `rootWorld` is the character root's world matrix.
 void ApplyBodyPose(const scene::Skeleton& skeleton, Pose& pose, const juce::Matrix3D<float>& model,
@@ -502,7 +602,7 @@ void ApplyBodyPose(const scene::Skeleton& skeleton, Pose& pose, const juce::Matr
 {
     const auto joint = [&](const char* name) { return FindJoint(skeleton, name); };
     const int pelvis = joint("pelvis"), head = joint("head"), neck = joint("neck_01");
-    if (pelvis < 0 || head < 0) { body.problem = "no pelvis or head joint"; return; }
+    if (pelvis < 0 || head < 0) { body.problem = "no pelvis or head joint"; body.armsSolved = 0; return; }
     body.problem = {};
     const auto inverse = AffineInverse(model);
     const auto toSkeleton = [&](Vec3 world) { return Point(inverse, world); };
@@ -578,7 +678,18 @@ void ApplyBodyPose(const scene::Skeleton& skeleton, Pose& pose, const juce::Matr
 
     m = JointModelMatrices(skeleton, pose);
     body.headError = (toWorld(Translation(m[static_cast<std::size_t>(head)])) - target).length();
-    // 5. First person and VR: the viewer is inside this head, which is collapsed (with everything it carries) for them.
+
+    // 5. Tracked hands reach with the body's own arms (docs/PLAYER_BODY.md §5).
+    body.armsSolved = 0;
+    const Vec3 rightSkeleton = Direction(inverse, Cross(Vec3{ facing.x, 0.0f, facing.z }.normalized(), { 0.0f, 1.0f, 0.0f })).normalized();
+    for (int side = 0; side < 2; ++side) {
+        auto& hand = body.hands[static_cast<std::size_t>(side)];
+        hand.reachError = -1.0f;
+        if (hand.active) SolveBodyArm(skeleton, pose, model, inverse, upSkeleton, forwardSkeleton, side == 0 ? -rightSkeleton : rightSkeleton,
+                                      side == 0 ? "_l" : "_r", hand, body.armsSolved);
+    }
+
+    // 6. First person and VR: the viewer is inside this head, which is collapsed (with everything it carries) for them.
     if (body.hideHead) pose[static_cast<std::size_t>(head)].s = { 1.0e-3f, 1.0e-3f, 1.0e-3f };
     (void)toSkeleton;
 }
