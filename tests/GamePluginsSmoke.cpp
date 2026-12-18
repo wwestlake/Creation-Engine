@@ -75,6 +75,10 @@ int main()
     // Unknown functions belong to no side.
     Expect(!SideMayUse(Side::server, "engine_made_up") && !SideMayUse(Side::client, "engine_gameplay_write_int") && SideMayUse(Side::server, "engine_gameplay_write_int"),
            "capability sets");
+    // JSON queries are for any plugin; session parameters are read by the server.
+    Expect(SideMayUse(Side::server, "engine_json_number") && SideMayUse(Side::client, "engine_json_text")
+               && SideMayUse(Side::server, "engine_session_parameter") && !SideMayUse(Side::client, "engine_session_parameter"),
+           "json and session capabilities");
     std::printf("GamePluginsSmoke passed.\n");
     return 0;
 }
