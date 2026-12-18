@@ -1,4 +1,5 @@
 #include "Character/HumanMorph.h"
+#include "Character/HumanMorphSkeleton.h"
 #include "Character/CharacterSpawn.h"
 
 #include "Animation/AnimationRig.h"
@@ -235,6 +236,7 @@ bool BuildCharacterBody(engine::World& world, const scene::AssetCatalog& catalog
         if (nodeAsset.skeleton != nullptr)
         {
             registry.emplace<scene::Skeleton>(part, *nodeAsset.skeleton);
+            registry.emplace<HumanMorphRestSkeleton>(part, HumanMorphRestSkeleton{ *nodeAsset.skeleton });
             if (!haveHead)
                 if (const int joint = animation::FindJoint(*nodeAsset.skeleton, "head"); joint >= 0) {
                     const auto model = animation::JointModelMatrices(*nodeAsset.skeleton, animation::BindPose(*nodeAsset.skeleton));
@@ -414,6 +416,9 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
         // Body scale about the root's origin, in root space: height on every axis, width across and front to back.
         const juce::Matrix3D<float> scale(height * width, 0.0f, 0.0f, 0.0f, 0.0f, height, 0.0f, 0.0f,
                                           0.0f, 0.0f, height * width, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f);
+        int adaptedJoints = 0;
+        bool haveHead = false;
+        juce::Vector3D<float> head{};
         for (const auto part : BodyParts(registry, root)) {
             const auto& info = registry.get<const scene::CharacterBodyPart>(part);
             const auto local = scene::ToModelMatrix(registry.get<const scene::Transform>(part));
@@ -429,9 +434,22 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
                                value(6) == 2.0f ? 0.12f : 0.0f };
                 morph.face = { centred(3), centred(4), centred(5), juce::jlimit(0.0f, 16.0f, value(7)) * 0.025f };
                 registry.emplace_or_replace<HumanMorph>(part, morph);
+                // The joints follow the reshaped body: animation, IK, the eye point and joint anchors use it.
+                if (const auto* rest = registry.try_get<const HumanMorphRestSkeleton>(part); rest && registry.all_of<scene::Skeleton>(part))
+                    adaptedJoints += AdaptSkeletonToHumanMorph(rest->original, morph, registry.get<scene::Skeleton>(part));
             } else {
                 registry.remove<HumanMorph>(part);
+                if (const auto* rest = registry.try_get<const HumanMorphRestSkeleton>(part); rest && registry.all_of<scene::Skeleton>(part))
+                    registry.get<scene::Skeleton>(part) = rest->original;
             }
+            if (!haveHead)
+                if (const auto* skeleton = registry.try_get<const scene::Skeleton>(part))
+                    if (const int joint = animation::FindJoint(*skeleton, "head"); joint >= 0) {
+                        const auto model = animation::JointModelMatrices(*skeleton, animation::BindPose(*skeleton));
+                        const auto& m = model[static_cast<std::size_t>(joint)];
+                        head = TransformPoint(local * info.basis, { m.mat[12], m.mat[13], m.mat[14] });
+                        haveHead = true;
+                    }
             const bool hide = std::any_of(hidden.begin(), hidden.end(), [&](const auto& p) { return info.node.containsIgnoreCase(p); });
             registry.get_or_emplace<scene::SceneFlags>(part).visible = !hide;
             std::optional<engine::Vec3> colour;
@@ -445,6 +463,13 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
             if (colour) registry.emplace_or_replace<engine::Tint>(part, engine::Tint{ *colour, 1.0f });
             else registry.remove<engine::Tint>(part);
         }
+        if (haveHead) {
+            // Unscaled root space, like BuildCharacterBody: CharacterEye applies the height scale.
+            auto& appearance = registry.get<scene::CharacterInstanceRef>(root).state;
+            appearance.set("headHeightMeters", head.y);
+            appearance.set("headForwardMeters", -head.z);
+        }
+        if (adaptedJoints > 0) log("Character " + body + ": " + juce::String(adaptedJoints) + " joints follow the body shape");
         applied.serial = serial;
     }
 }

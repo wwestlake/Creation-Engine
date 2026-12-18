@@ -596,6 +596,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Character/CharacterClips.cpp
     Source/Character/CharacterSpawn.h
     Source/Character/CharacterSpawn.cpp
+    Source/Character/HumanMorphSkeleton.h
+    Source/Character/HumanMorphSkeleton.cpp
     Source/Animation/AnimationRetarget.h
     Source/Animation/AnimationRetarget.cpp
     Source/Views/PlaceholderPanel.h
@@ -886,6 +888,24 @@ target_link_libraries(CreationEngineAnimationRigSmoke PRIVATE
     juce::juce_opengl
 )
 add_test(NAME creation_engine_animation_rig_smoke COMMAND CreationEngineAnimationRigSmoke)
+
+add_executable(CreationEngineHumanMorphSkeletonSmoke
+    tests/HumanMorphSkeletonSmoke.cpp
+    Source/Character/HumanMorphSkeleton.cpp
+    Source/Animation/AnimationRig.cpp
+    Source/Scene/AnimationSampler.cpp
+    Source/Animation/ProceduralLocomotion.cpp
+)
+target_include_directories(CreationEngineHumanMorphSkeletonSmoke PRIVATE Source)
+target_link_libraries(CreationEngineHumanMorphSkeletonSmoke PRIVATE
+    engine_core
+    creation_suite_asset_system
+    ZLIB::ZLIB
+    juce::juce_core
+    juce::juce_graphics
+    juce::juce_opengl
+)
+add_test(NAME creation_engine_human_morph_skeleton_smoke COMMAND CreationEngineHumanMorphSkeletonSmoke)
 
 add_executable(CreationEngineFrustGraphSmoke
     tests/FrustGraphSmoke.cpp

@@ -173,12 +173,21 @@ private:
                     const auto morphs = state.getWithDefault("humanMorphs", "").toString();
                     if (morphs.isEmpty()) continue;
                     int parts = 0;
-                    for (const auto part : registry.view<const character::HumanMorph, const scene::Parent>())
-                        if (registry.get<const scene::Parent>(part).value == root) ++parts;
+                    int adapted = 0;
+                    for (const auto part : registry.view<const character::HumanMorph, const scene::Parent>()) {
+                        if (registry.get<const scene::Parent>(part).value != root) continue;
+                        ++parts;
+                        if (const auto* skeleton = registry.try_get<const scene::Skeleton>(part))
+                            if (std::any_of(skeleton->joints.begin(), skeleton->joints.end(),
+                                            [](const auto& joint) { return joint.animatedTranslationOffset.length() > 1.0e-4f; }))
+                                ++adapted;
+                    }
                     juce::var entry(new juce::DynamicObject());
                     Put(entry, "player", registry.get<const scene::RuntimeSpawnedCharacter>(root).playerSlotId);
                     Put(entry, "humanMorphs", morphs);
                     Put(entry, "morphedParts", parts);
+                    Put(entry, "adaptedSkeletonParts", adapted);
+                    Put(entry, "headHeightMeters", static_cast<double>(state.getWithDefault("headHeightMeters", 0.0)));
                     characters.add(entry);
                 }
                 Put(snapshot, "characterMorphs", characters);

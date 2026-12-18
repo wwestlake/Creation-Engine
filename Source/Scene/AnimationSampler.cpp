@@ -137,6 +137,11 @@ void SampleLocalTRS(const AnimationClip& clip, float time, const Skeleton& skele
         }
         const auto jointIndex = static_cast<std::size_t>(channel.jointIndex);
         ApplySample(channel.path, values.data(), translations[jointIndex], rotations[jointIndex], scales[jointIndex]);
+        if (channel.path == AnimationChannel::Path::Translation) {
+            const auto& offset = skeleton.joints[jointIndex].animatedTranslationOffset;
+            translations[jointIndex] = { translations[jointIndex].x + offset.x, translations[jointIndex].y + offset.y,
+                                         translations[jointIndex].z + offset.z };
+        }
     }
 }
 
