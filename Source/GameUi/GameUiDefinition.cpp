@@ -60,6 +60,10 @@ bool validateNodes(const Definition& def, const std::vector<Node>& nodes, String
 {
     std::map<String, String> parents;
     for (const auto& node : nodes) {
+        if (checkId(node.id) && parents.contains(node.id)) {
+            error = "Repeated component ID " + node.id;
+            return false;
+        }
         if (!checkId(node.id) || !parents.emplace(node.id, node.parent).second
             || (std::find(kinds().begin(), kinds().end(), node.kind) == kinds().end()
                 && !def.composites.contains(node.kind))) {
@@ -247,7 +251,7 @@ bool validate(const Definition& definition, String& error)
             || (item.style.isNotEmpty() && !get(definition.styles,item.style.toRawUTF8()).isObject())
             || (!item.anchor.isEmpty() && !checkId(item.anchor)) || item.nodes.size() > maximumNodes
             || !validateNodes(definition, item.nodes, error)) {
-            if (error.isEmpty()) error = "Invalid canvas " + item.id;
+            error = error.isEmpty() ? "Invalid canvas " + item.id : "Canvas " + item.id + ": " + error;
             return false;
         }
         std::set<String> expanded;

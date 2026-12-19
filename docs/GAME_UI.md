@@ -53,7 +53,7 @@ Bindings name a source and a type. Writable bindings must match the destination 
 
 ## Developer API
 
-The available UI clients expose ui.inspect and ui.input on the existing authenticated loopback Developer API. Read access can inspect canvases, component properties, layout time, bindings, event registration, focus, counters, validation errors, and resource usage. Input requires the existing control token. It accepts desktop click coordinates, key descriptions, or a world ray with origin and direction. Both the input automation and ordinary input route through the same runtime. The headless build exposes no game UI operations.
+The available UI clients expose ui.inspect and ui.input on the existing authenticated loopback Developer API. Read access can inspect canvases, component properties, layout time, bindings, event registration, focus, counters, validation errors, and resource usage. If the package itself is rejected (for example one component ID used twice in a canvas), the client shows none of the game's interfaces and both inspections report the reason, naming the canvas and component, as `packageError`. Input requires the existing control token. It accepts desktop click coordinates, key descriptions, or a world ray with origin and direction. Both the input automation and ordinary input route through the same runtime. The headless build exposes no game UI operations.
 
 ## Limits and follow-up
 

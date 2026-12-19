@@ -515,6 +515,7 @@ bool GameClientContent::Start(developer::Source requested)
     }
     const bool loaded=demo || assets->load(ui,uiError);
     if (!loaded) juce::Logger::writeToLog(uiError);
+    const auto packageError=loaded ? juce::String{} : "ui/interfaces.json: "+uiError;
     // Every VR session gets the Engine's system menu, with or without the game's own interfaces.
     if (gameplayVr_.wantsSystemMenu()) {
         if (!loaded) ui=gameui::Definition{};
@@ -529,6 +530,7 @@ bool GameClientContent::Start(developer::Source requested)
         if (!gameUi_.open(std::move(ui),[assets](const auto& ref,auto& data){return assets->resolve(ref,data);},demo,uiError))
             juce::Logger::writeToLog(uiError);
     }
+    if (packageError.isNotEmpty()) gameUi_.setPackageError(packageError);
     ShowSceneStatus();
     return true;
 }

@@ -29,6 +29,13 @@ int main()
     assert(decode(json,definition,error));
     Definition roundtrip;
     assert(decode(encode(definition),roundtrip,error));
+    {   // One repeated component ID rejects the package, and the error names the canvas and the ID.
+        Definition repeated;
+        String why;
+        assert(!decode(R"({"version":1,"interfaces":[{"id":"console","extent":[400,200],"nodes":[
+            {"id":"dec_2","kind":"button"},{"id":"dec_2","kind":"button"}]}]})",repeated,why));
+        assert(why=="Canvas console: Repeated component ID dec_2");
+    }
     Runtime ui;
     assert(ui.load(roundtrip,error));
     auto* main=ui.find("main");
