@@ -38,7 +38,8 @@ RuntimeGameSource FromStack(const content::Stack& stack,project::GameDocumentInf
 
 RuntimeGameSource FromResources(assets::GameResources resources,project::GameDocumentInfo game)
 {
-    return {
+    const auto contentRoot=game.codeRoot()+"content/";
+    RuntimeGameSource source{
         game,
         [resources,game](const auto& scene,auto& state,auto& error) {
             juce::MemoryBlock bytes;
@@ -97,6 +98,23 @@ RuntimeGameSource FromResources(assets::GameResources resources,project::GameDoc
             return true;
         }
     };
+    source.readContent=[resources,contentRoot](const std::string& name,std::string& text) {
+        juce::MemoryBlock data;
+        if (!resources || name.empty() || name.find("..")!=std::string::npos || !resources.read(contentRoot+juce::String(name),data)) return false;
+        text=data.toString().toStdString();
+        return true;
+    };
+    source.listContent=[resources,contentRoot](const std::string& folder) {
+        std::vector<std::string> names;
+        if (!resources || !resources.entries || folder.find("..")!=std::string::npos) return names;
+        const auto prefix=contentRoot+juce::String(folder);
+        for (const auto& path : resources.entries())
+            if (path.startsWith(prefix)) names.push_back(path.substring(contentRoot.length()).toStdString());
+        std::sort(names.begin(),names.end());
+        names.erase(std::unique(names.begin(),names.end()),names.end());
+        return names;
+    };
+    return source;
 }
 
 RuntimeWorldRunner::RuntimeWorldRunner(engine::World& world, physics::PhysicsWorld& physics,
@@ -122,6 +140,9 @@ RuntimeWorldRunner::RuntimeWorldRunner(engine::World& world, physics::PhysicsWor
     frust_.setAssetExistsProvider([this](const std::string& name) {
         return source_.assetExists && source_.assetExists(name);
     });
+    frust_.setContentTextProvider([this](const std::string& name, std::string& text) {
+        return source_.readContent && source_.readContent(name, text);
+    });
 }
 
 RuntimeWorldRunner::~RuntimeWorldRunner()
@@ -131,6 +152,7 @@ RuntimeWorldRunner::~RuntimeWorldRunner()
     frust_.setActiveSceneIdProvider({});
     frust_.setSceneTransitionRequestHandler({});
     frust_.setAssetExistsProvider({});
+    frust_.setContentTextProvider({});
 }
 
 bool RuntimeWorldRunner::Start(RuntimeGameSource source, project::SceneDocumentInfo scene, juce::ValueTree state,

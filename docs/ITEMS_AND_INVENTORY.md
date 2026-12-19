@@ -45,6 +45,23 @@ inside it, plus containers opened for it (`engine_item_access`). It also gets th
 `GameplayClient::Items()` is a read-only replica with the same query API. What other players see on a character
 (worn clothing, a holstered knife) is the attached entity visuals, which stream like any entity.
 
+## Item content
+
+Items are game content, not code. When a world starts, the Engine reads the game's `content/items/` folder (under the
+game's code root, `engine/games/<id>/code/content/items/`) and defines, in path order:
+
+1. every `*.sockets.json` (a socket array, or `{"sockets":[...]}`), then
+2. every `*.item.json` (one definition) and `*.items.json` (`[...]` or `{"items":[...]}`).
+
+A bad file refuses the world start and names the file. Content layers compose these files path by path: a layer adds
+items with new files and replaces an item (an artistic variation, a rebalance) by shipping the same path. An item's art
+is its `object` (an Object Definition naming the model asset) and its `icon` (an image asset for inventory views), so
+art is replaced by republishing those assets, with no code change. Plugins may still define items at
+`on_world_started` (a server administrator's own items, for example).
+
+`engine_content_text(name) -> text` (shared) returns any document under `content/` as text ("" if missing), for a
+plugin's own tables such as a body's container layout or a default shop offer.
+
 ## FRust API (server)
 
 | Function | Purpose |

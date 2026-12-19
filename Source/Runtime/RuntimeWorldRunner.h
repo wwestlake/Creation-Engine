@@ -50,6 +50,11 @@ struct RuntimeGameSource
     juce::String contentError, contentSummary, contentIdentity;
     juce::StringArray contentLayerIdentities;
     juce::var contentLayers;
+    // Authored game content documents under the code root's content/ folder (docs/ITEMS_AND_INVENTORY.md, "Item content"):
+    // item and socket definitions, container layouts, a plugin's tables. Content layers compose them file by file, so a
+    // layer adds items with new files and replaces one by shipping the same path. Optional: a source with none has none.
+    std::function<bool(const std::string&, std::string&)> readContent;
+    std::function<std::vector<std::string>(const std::string&)> listContent;
 };
 
 RuntimeGameSource FromResources(assets::GameResources,project::GameDocumentInfo);
