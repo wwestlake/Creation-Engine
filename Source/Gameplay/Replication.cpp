@@ -37,7 +37,7 @@ void StripPrivateState(juce::ValueTree entity)
                 appearance.setProperty("runtimeSpawned", true, nullptr);
                 for (const char* field : { "instanceId", "definitionAssetId", "definitionVersionId", "playerSlotId",
                                            "appearanceSerial", "bodyAssetId", "bodyHeightScale", "bodyWidthScale",
-                                           "partHide", "partTint", "humanMorphs" })
+                                           "partHide", "partTint", "humanMorphs", "garments" })
                     if (child.hasProperty(field)) appearance.setProperty(field, child.getProperty(field), nullptr);
                 entity.addChild(appearance, i, nullptr);
             }

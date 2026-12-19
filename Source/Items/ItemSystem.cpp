@@ -282,6 +282,14 @@ bool ItemWorld::Define(const juce::var& json, juce::String& error)
     d.stow = json.getProperty("stow", {});
     d.properties = json.getProperty("properties", {});
     d.behaviors = json.getProperty("behaviors", {});
+    d.garment = json.getProperty("garment", {});
+    if (!d.garment.isVoid()) {
+        const auto* layers = d.garment.getProperty("layers", {}).getArray();
+        if (!d.garment.isObject() || layers == nullptr || layers->isEmpty() || layers->size() > 8) {
+            error = d.id + ": garment is {\"layers\": [1 to 8 layers]}";
+            return false;
+        }
+    }
     if (json.hasProperty("container")) {
         auto spec = ParseSpec(json.getProperty("container", {}), error);
         if (!spec) { error = d.id + ": " + error; return false; }
@@ -322,6 +330,7 @@ juce::var ItemWorld::DefinitionJson(const Definition& d)
     o->setProperty("maxStack", d.maxStack);
     o->setProperty("mass", d.mass);
     o->setProperty("volume", d.volume);
+    if (!d.garment.isVoid()) o->setProperty("garment", d.garment);
     if (d.object.isNotEmpty()) o->setProperty("object", d.object);
     if (d.durability > 0) o->setProperty("durability", d.durability);
     if (!d.fits.isEmpty()) o->setProperty("fits", TagList(d.fits));
@@ -466,7 +475,7 @@ const Slot* ItemWorld::FindSlot(const juce::String& container, const juce::Strin
     return nullptr;
 }
 
-std::optional<Attachment> ItemWorld::AttachmentOf(ItemId id) const
+std::optional<Attachment> ItemWorld::AttachmentOf(ItemId id, bool withoutSocket) const
 {
     const auto* item = Find(id);
     if (item == nullptr) return std::nullopt;
@@ -476,7 +485,7 @@ std::optional<Attachment> ItemWorld::AttachmentOf(ItemId id) const
     Attachment out;
     out.socket = slot->socket.isNotEmpty() ? slot->socket : definition != nullptr ? definition->socket : juce::String{};
     out.held = slot->role == "held";
-    if (out.socket.isEmpty()) return std::nullopt;
+    if (out.socket.isEmpty() && !withoutSocket) return std::nullopt;
     // Up the chain: each containing item must itself be worn or held.
     auto container = item->at.container;
     for (int depth = 0; container.startsWith("item:") && depth < 64; ++depth) {

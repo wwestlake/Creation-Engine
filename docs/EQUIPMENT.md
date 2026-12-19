@@ -4,7 +4,7 @@ Worn and held items shown on characters, and the VR and desktop ways a player dr
 Built on the item model (`docs/ITEMS_AND_INVENTORY.md`). The Engine provides the general parts; a game defines the
 arrangement (which slots a character has, which socket each uses, what fits where, quick keys) and the catalog.
 
-Code: `Source/Items/Equipment.{h,cpp}` (pure logic, juce_core), `Source/Gameplay/EquipmentAuthority.cpp` (server),
+Code: `Source/Items/Equipment.{h,cpp}` (pure logic, juce_core), `Source/Character/Garments.{h,cpp}` (worn garments), `Source/Gameplay/EquipmentAuthority.cpp` (server),
 `Source/Character/BodySockets.{h,cpp}` and `Source/Character/EquipmentClient.{h,cpp}` (viewers), the viewport's
 equipment pass. Test: `CreationEngineEquipmentSmoke`.
 
@@ -44,6 +44,41 @@ Every viewer then draws each equipment entity where the posed body puts the sock
 viewport records each joint's world matrix (`EvaluatedJoints`) and moves the equipment entity and its parts there. So
 equipment follows morphs, crouching, leaning and the VR arms. Equipment at the head socket is hidden for the player who
 looks out of that head.
+
+## Worn garments
+
+Clothing is drawn as part of the body, not at a socket. A definition with a `garment` is built from the character that
+wears it: each layer cuts the surface of one of the character's parts (the skin, or a clothing layer such as the suit)
+where the named joints carry the skin, and pushes it out along its normals by the layer's thickness. Every garment
+vertex keeps its source vertex's bind position and bone weights, so the garment is skinned by the same skeleton and
+shaped by the same body morphs (`human_morph.glsl`) as the part it covers: it follows height, width, mass, muscle,
+proportions, animation, crouching, leaning and the VR arms exactly, and never sinks into the body. Code:
+`Source/Character/Garments.{h,cpp}`; the parts are built in `RefreshCharacterBodies` (`Character/CharacterSpawn.cpp`).
+
+```json
+"garment": { "layers": [
+  { "source": "casualsuit", "joints": ["spine", "neck", "clavicle", "upperarm", "lowerarm"], "exclude": ["hand"],
+    "minWeight": 0.5, "offset": 0.005, "uvScale": 4, "material": "M_Wool" } ] }
+```
+
+| Field | Meaning |
+|---|---|
+| `source` | The part it is built from: a part name containing it, case ignored (`casualsuit`, `shoes`, `editor_main`). |
+| `joints` | Joint name fragments, case ignored. A triangle is taken when at each corner the weights of matching joints, less those of `exclude`, reach `minWeight`. |
+| `exclude` | Joint name fragments subtracted first (a sleeve that stops at the wrist). |
+| `minWeight` | 0..1, default 0.5. |
+| `offset` | Metres pushed out along the normals, default 0.004 (0..0.1). Later layers sit over earlier ones by a larger offset (a coat over a shirt). |
+| `uvScale` | Multiplies the source UVs, for tiled cloth materials; default 1. |
+| `material` | The material (by name) it is drawn with; the source part's own when absent or not loaded. |
+
+A worn (equipped, not held) item with a `garment` is not spawned as an object: the server writes the character's worn
+garments into its appearance state `garments` (`[{item, layers}]`, saved and replicated with the other appearance
+fields), and every viewer fits them to the body it draws. A held or carried garment item is still its `object`.
+Clothing slots need no `socket`. Any material dresses a garment, a material graph included: a draw with a bone palette
+takes the skinned, morphed variant of its material (`Material::Resolve`), so the same material can be used on a prop and
+on a body. `game.client.inspect` with `include:["appearance"]` lists the fitted garments (`appearance.garments`: item,
+part, triangles, morphed, animated, visible, and `jointDriftMeters`, how far its posed joints are from those of the part
+it was cut from: 0 when it moves with the body), `garmentItems` and the last `garmentProblem`.
 
 ## Moving items
 
@@ -89,7 +124,8 @@ Slots take `quick` (1-9). Definitions take `stow` beside `grip`.
 
 ## Not yet here
 
-- Clothing drawn as skinned meshes fitted to the morphed body (equipment today is rigid objects at sockets).
+- Garments are shells of the body's own parts: no cloth simulation, so a coat does not swing free of the legs, and a
+  garment cannot be larger in shape than the part it is cut from (a wide skirt, a cape).
 - Body-frame sockets on a limb (thigh) do not turn with the limb; hand-frame sockets do.
 - Desktop cannot pick up an item lying in the world (VR grab can; a game plugin can with `engine_item_pick_up`).
 - Remote players' grip values are not replicated, so remote hands do not curl around held items.

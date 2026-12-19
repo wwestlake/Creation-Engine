@@ -124,6 +124,20 @@ inline bool SetCharacterHumanMorphs(entt::registry& registry, entt::entity root,
     return true;
 }
 
+// The garments a character wears (docs/EQUIPMENT.md, "Worn garments"): a JSON array of {"item", "layers"} written by the
+// authority from the worn items' definitions, saved and replicated with the root; every viewer builds them on the body it
+// draws. Empty: none. Equipment owns it, so ClearCharacterAppearance leaves it.
+inline bool SetCharacterGarments(entt::registry& registry, entt::entity root, const juce::String& garments)
+{
+    auto* instance = appearance_detail::SpawnedInstance(registry, root);
+    if (instance == nullptr) return false;
+    if (instance->state.getWithDefault("garments", "").toString() == garments) return true;
+    if (garments.isEmpty()) instance->state.remove("garments");
+    else instance->state.set("garments", garments);
+    appearance_detail::Bump(*instance);
+    return true;
+}
+
 inline bool ClearCharacterAppearance(entt::registry& registry, entt::entity root)
 {
     auto* instance = appearance_detail::SpawnedInstance(registry, root);

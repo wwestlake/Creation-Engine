@@ -1804,7 +1804,9 @@ void ViewportComponent::PublishFrameSnapshot() {
                 if (!hierarchy.has_value() && reference.packId.isNotEmpty()) {
                     hierarchy = assetCatalog_.FindModelHierarchy(reference.assetId);
                 }
-                if (hierarchy.has_value()) {
+                // A character's body part owns its model space: RefreshCharacterBodies folds the body's height and width
+                // scale into it (docs/PLAYER_BODY.md), and resetting it here every tick would undo that.
+                if (hierarchy.has_value() && !world_.Registry().all_of<scene::CharacterBodyPart>(entity)) {
                     world_.Registry().emplace_or_replace<scene::ImportedModelSpace>(
                         entity, scene::ImportedModelSpace{ hierarchy->modelSpaceBasis });
                 }
@@ -2964,7 +2966,7 @@ void ViewportComponent::renderOpenGL() {
             const auto& material = *renderable.material;
             const bool masked = material.blendMode == BlendMode::masked;
             const bool textured = masked && material.albedoTexture != nullptr && material.albedoTexture->IsValid();
-            const bool skinned = material.isSkinned && !renderable.boneMatrices.empty();
+            const bool skinned = !renderable.boneMatrices.empty();
             auto* program = pass.program(skinned, textured);
             if (program == nullptr) return draws;
             program->use();
@@ -3062,7 +3064,7 @@ void ViewportComponent::renderOpenGL() {
             return;
         }
 
-        auto* program = renderable.material->Resolve(*shaderComposer_, openGLContext_);
+        auto* program = renderable.material->Resolve(*shaderComposer_, openGLContext_, !renderable.boneMatrices.empty());
         if (program == nullptr) {
             return;
         }

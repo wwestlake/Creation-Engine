@@ -435,6 +435,15 @@ struct CharacterBodyPart {
 struct CharacterBodyApplied {
     std::int64_t serial = -1;
     juce::String bodyAssetId;
+    juce::String garments;   // the "garments" state the garment parts were built from
+    juce::String garmentProblem;   // why the last fitting left a garment out (shown by game.client.inspect)
+};
+
+// Runtime-only, on a body part built from a worn garment (docs/EQUIPMENT.md, "Worn garments"): the item definition it
+// draws. Rebuilt whenever the character's "garments" state changes.
+struct CharacterGarmentPart {
+    juce::String item;
+    entt::entity source = entt::null;   // the body part it was cut from
 };
 
 // Runtime-only, on a character root, written every frame by the client that

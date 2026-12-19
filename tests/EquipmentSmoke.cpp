@@ -2,6 +2,7 @@
 // (through nested harness slots), socket and item poses, VR hands drawing, returning and dropping with hysteresis and
 // tracking loss, and desktop quick slots and holstering.
 #include "Items/Equipment.h"
+#include "Character/Garments.h"
 
 #include <cmath>
 #include <iostream>
@@ -190,6 +191,69 @@ int main()
     world.Move(knife, 0, { body, "right" }, error);
     const auto sheathe = Holster(world, body, 1);
     Require(sheathe && sheathe->to == (Location{ ItemWorld::ItemContainer(beltId), "sheath" }), "holster puts the knife back in the sheath");
+
+    // ---- Worn garments (docs/EQUIPMENT.md, "Worn garments") -----------------------------------------------------
+    {
+        ItemWorld clothes;
+        Require(clothes.DefineCatalog(juce::JSON::parse(R"({"items":[{"id":"shirt","fits":["torso"],"object":"Shirt",
+            "garment":{"layers":[{"source":"suit","joints":["spine","upperarm"],"exclude":["hand"],"offset":0.01,"material":"M_Wool"}]}}]})"), error),
+                "a definition with a garment");
+        Require(clothes.FindDefinition("shirt") != nullptr && !clothes.FindDefinition("shirt")->garment.isVoid(), "garment kept on the definition");
+        Require(ItemWorld::DefinitionJson(*clothes.FindDefinition("shirt")).getProperty("garment", {}).isObject(), "garment in the definition json");
+        ItemWorld bad;
+        Require(!bad.DefineCatalog(juce::JSON::parse(R"({"items":[{"id":"x","garment":{"layers":[]}}]})"), error), "a garment needs layers");
+        const auto torsoSpec = ItemWorld::ParseSpec(juce::JSON::parse(R"({"storage":false,"slots":[{"name":"torso","kind":"torso","role":"equipped"}]})"), error);
+        Require(torsoSpec && clothes.AttachContainer("wearer", *torsoSpec, error), "a body with a socketless clothing slot");
+        const auto shirt = clothes.Create("shirt", 1, { ItemWorld::EntityContainer("wearer"), "torso" }, error);
+        Require(shirt != 0 && !clothes.AttachmentOf(shirt), "a socketless worn item has no socket attachment");
+        const auto worn = clothes.AttachmentOf(shirt, true);
+        Require(worn && worn->entity == "wearer" && worn->socket.isEmpty() && !worn->held, "but it is worn by its character");
+
+        using ce::character::GarmentLayer;
+        GarmentLayer layer;
+        Require(ce::character::ParseGarmentLayer(juce::JSON::parse(R"({"source":"suit","joints":["spine"],"offset":0.02,"uvScale":2})"), layer, error)
+                && layer.source == "suit" && Near(layer.offset, 0.02f) && Near(layer.uvScale, 2.0f) && Near(layer.minWeight, 0.5f), "layer fields");
+        Require(!ce::character::ParseGarmentLayer(juce::JSON::parse(R"({"source":"suit","joints":[]})"), layer, error), "a layer needs joints");
+        Require(!ce::character::ParseGarmentLayer(juce::JSON::parse(R"({"source":"suit","joints":["spine"],"offset":0.5})"), layer, error), "offset out of range");
+        ce::character::ParseGarmentLayer(juce::JSON::parse(R"({"source":"suit","joints":["spine"],"exclude":["hand"],"offset":0.01,"uvScale":2})"), layer, error);
+
+        // Two quads side by side: the left on spine_01 (joint 0), the right on hand_l (joint 1). Two vertices on the shared
+        // edge are a UV seam: the same point twice with different normals.
+        const auto vertex = [](float x, float y, float nz, float nx, int bone) {
+            ce::Vertex v{};
+            v.position[0] = x; v.position[1] = y; v.position[2] = 0.0f;
+            const float l = std::sqrt(nx * nx + nz * nz);
+            v.normal[0] = nx / l; v.normal[1] = 0.0f; v.normal[2] = nz / l;
+            v.uv[0] = x; v.uv[1] = y;
+            v.boneIndices[0] = static_cast<float>(bone); v.boneWeights[0] = 1.0f;
+            return v;
+        };
+        std::vector<ce::Vertex> source{ vertex(0, 0, 1, 0, 0), vertex(1, 0, 1, 0.3f, 0), vertex(1, 1, 1, 0.3f, 0), vertex(0, 1, 1, 0, 0),
+                                        vertex(1, 0, 1, -0.3f, 0), vertex(2, 0, 1, 0, 1), vertex(2, 1, 1, 0, 1), vertex(1, 1, 1, -0.3f, 0) };
+        std::vector<unsigned int> triangles{ 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7 };
+        juce::StringArray joints{ "spine_01", "hand_l" };
+        std::vector<ce::Vertex> outVertices;
+        std::vector<unsigned int> outIndices;
+        Require(ce::character::BuildGarmentSurface(source, triangles, joints, layer, 1.0f, outVertices, outIndices), "a garment surface is built");
+        Require(outIndices.size() == 6 && outVertices.size() == 4, "only the triangles the joints carry, compacted");
+        bool pushed = true, weights = true, uvs = true;
+        for (const auto& v : outVertices) {
+            pushed = pushed && Near(v.position[2], 0.01f, 1e-4f);
+            weights = weights && Near(v.boneWeights[0], 1.0f) && Near(v.boneIndices[0], 0.0f);
+            uvs = uvs && Near(v.uv[0], v.position[0] * 2.0f, 1e-3f);
+        }
+        Require(pushed, "pushed out along the normals by the offset");
+        Require(weights, "bone weights kept, so it is skinned like its source");
+        Require(uvs, "uv scale applied");
+        // The seam: the right quad on spine too, so both copies of the shared edge are taken; they must land on one point.
+        source[5].boneIndices[0] = source[6].boneIndices[0] = 0.0f;
+        Require(ce::character::BuildGarmentSurface(source, triangles, joints, layer, 1.0f, outVertices, outIndices) && outVertices.size() == 8,
+                "both quads when both are carried");
+        Require(Near(outVertices[1].position[0], outVertices[4].position[0], 1e-5f) && Near(outVertices[1].position[2], outVertices[4].position[2], 1e-5f),
+                "a uv seam stays closed: both copies of a point move along one normal");
+        layer.joints = { "pelvis" };
+        Require(!ce::character::BuildGarmentSurface(source, triangles, joints, layer, 1.0f, outVertices, outIndices), "nothing covered, nothing built");
+    }
 
     std::cout << "EquipmentSmoke " << passed << "/" << (passed + failed) << "\n";
     return failed == 0 ? 0 : 1;

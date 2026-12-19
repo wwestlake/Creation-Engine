@@ -1,6 +1,7 @@
 // Equipment on characters and item requests from players (docs/EQUIPMENT.md), on the authority.
 #include "WorldSession.h"
 
+#include "Character/CharacterAppearance.h"
 #include "Gameplay/SpatialWorld.h"
 #include "Items/Equipment.h"
 #include "Physics/PhysicsWorld.h"
@@ -210,13 +211,33 @@ void WorldSession::ReconcileEquipment()
 
     struct Want { juce::String entity, socket, object; bool held = false; items::Offset offset; };
     std::map<items::ItemId, Want> want;
+    // A worn item whose definition has a garment is drawn on the body (Character/Garments.h), not as its object.
+    std::map<juce::String, juce::Array<juce::var>> garments;   // character instance id -> its garments, by item id
     for (const auto id : items_.AllItems()) {
-        const auto attachment = items_.AttachmentOf(id);
+        const auto attachment = items_.AttachmentOf(id, true);
         if (!attachment) continue;
         const auto* definition = items_.FindDefinition(items_.Find(id)->definition);
-        if (definition == nullptr || definition->object.isEmpty() || items_.FindSocket(attachment->socket) == nullptr) continue;
+        if (definition != nullptr && !definition->garment.isVoid() && !attachment->held) {
+            auto* entry = new juce::DynamicObject();
+            entry->setProperty("item", definition->id);
+            entry->setProperty("layers", definition->garment.getProperty("layers", {}));
+            garments[attachment->entity].add(juce::var(entry));
+            continue;
+        }
+        if (definition == nullptr || definition->object.isEmpty() || attachment->socket.isEmpty()
+            || items_.FindSocket(attachment->socket) == nullptr) continue;
         want[id] = { attachment->entity, attachment->socket, definition->object, attachment->held,
                      items::ItemOffset(*definition, attachment->held) };
+    }
+
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        auto& registry = world_.Registry();
+        for (const auto root : registry.view<const scene::RuntimeSpawnedCharacter, const scene::InstanceId>()) {
+            const auto found = garments.find(registry.get<const scene::InstanceId>(root).value);
+            const auto text = found == garments.end() ? juce::String() : juce::JSON::toString(juce::var(found->second), true);
+            character::SetCharacterGarments(registry, root, text);
+        }
     }
 
     struct Have { juce::String instance, parent; std::string socket; float x, y, z; };

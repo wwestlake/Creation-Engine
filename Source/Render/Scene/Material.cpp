@@ -2,38 +2,27 @@
 
 namespace ce {
 
-juce::OpenGLShaderProgram* Material::Resolve(ShaderComposer& composer, const juce::OpenGLContext& context) {
+juce::OpenGLShaderProgram* Material::Resolve(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned) {
+    auto& variant = variants_[skinned ? 1 : 0];
+    std::vector<juce::String> defines;
+    if (skinned) defines.push_back("USE_SKINNING");
     if (compiledMaterialSource.isNotEmpty()) {
-        if (hasResolvedOnce_ && compiledMaterialSource == cachedMaterialSource_) {
-            return cachedProgram_;
-        }
-        cachedProgram_ = composer.GetProgram(context, "programs/material_host.vert", "programs/material_host.frag",
-                                             {}, compiledMaterialSource);
-        cachedMaterialSource_ = compiledMaterialSource;
-        hasResolvedOnce_ = true;
-        return cachedProgram_;
+        if (variant.resolved && compiledMaterialSource == variant.materialSource) return variant.program;
+        variant.program = composer.GetProgram(context, "programs/material_host.vert", "programs/material_host.frag",
+                                              defines, compiledMaterialSource);
+        variant.materialSource = compiledMaterialSource;
+        variant.resolved = true;
+        return variant.program;
     }
 
     const bool hasTexture = albedoTexture != nullptr && albedoTexture->IsValid();
-
-    if (hasResolvedOnce_ && cachedMaterialSource_.isEmpty() && hasTexture == cachedHadTexture_ && isSkinned == cachedWasSkinned_) {
-        return cachedProgram_;
-    }
-
-    std::vector<juce::String> defines;
-    if (hasTexture) {
-        defines.push_back("USE_ALBEDO_TEXTURE");
-    }
-    if (isSkinned) {
-        defines.push_back("USE_SKINNING");
-    }
-
-    cachedProgram_ = composer.GetProgram(context, vertexEntry, fragmentEntry, defines);
-    cachedHadTexture_ = hasTexture;
-    cachedWasSkinned_ = isSkinned;
-    cachedMaterialSource_.clear();
-    hasResolvedOnce_ = true;
-    return cachedProgram_;
+    if (variant.resolved && variant.materialSource.isEmpty() && hasTexture == variant.hadTexture) return variant.program;
+    if (hasTexture) defines.push_back("USE_ALBEDO_TEXTURE");
+    variant.program = composer.GetProgram(context, vertexEntry, fragmentEntry, defines);
+    variant.hadTexture = hasTexture;
+    variant.materialSource.clear();
+    variant.resolved = true;
+    return variant.program;
 }
 
 void Material::ApplyUniforms(juce::OpenGLShaderProgram& program, juce::Vector3D<float> tint) const {

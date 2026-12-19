@@ -1,5 +1,7 @@
 #include "Render/Scene/Mesh.h"
 
+#include <mutex>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -93,12 +95,19 @@ void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>
     gl::VertexArray::Unbind();
 
     indexCount_ = static_cast<GLsizei>(indices.size());
+    MeasureBounds(vertices);
+    const bool skinned = std::any_of(vertices.begin(), vertices.end(), [](const Vertex& v) {
+        return v.boneWeights[0] + v.boneWeights[1] + v.boneWeights[2] + v.boneWeights[3] > 0.0f;
+    });
+    if (skinned) cpu_ = std::make_shared<const CpuData>(CpuData{ vertices, indices });
+    else cpu_.reset();
+}
 
+void Mesh::MeasureBounds(const std::vector<Vertex>& vertices) {
     if (vertices.empty()) {
         bounds_ = {};
         return;
     }
-
     const auto largest = std::numeric_limits<float>::max();
     bounds_.minimum = { largest, largest, largest };
     bounds_.maximum = { -largest, -largest, -largest };
@@ -112,8 +121,55 @@ void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>
     }
 }
 
+void Mesh::Stage(std::vector<Vertex> vertices, std::vector<GLuint> indices) {
+    MeasureBounds(vertices);
+    vertexCount_ = vertices.size();
+    indexCount_ = static_cast<GLsizei>(indices.size());
+    gpuBytes_ = vertices.size() * sizeof(Vertex) + indices.size() * sizeof(GLuint);
+    staged_ = std::make_unique<CpuData>(CpuData{ std::move(vertices), std::move(indices) });
+}
+
+namespace {
+struct RetiredGl {
+    gl::Buffer vertices, indices, instances;
+    gl::VertexArray array;
+};
+std::mutex& RetiredMutex() { static std::mutex mutex; return mutex; }
+// Never destroyed: whatever is left at exit has no GL context to be deleted in.
+std::vector<std::unique_ptr<RetiredGl>>& Retired() { static auto* retired = new std::vector<std::unique_ptr<RetiredGl>>(); return *retired; }
+
+void DeleteRetired() {
+    std::vector<std::unique_ptr<RetiredGl>> doomed;
+    {
+        const std::lock_guard<std::mutex> lock(RetiredMutex());
+        if (Retired().empty()) return;
+        doomed.swap(Retired());
+    }
+    doomed.clear();   // here, on the GL thread
+}
+} // namespace
+
+Mesh::~Mesh() {
+    if (juce::OpenGLContext::getCurrentContext() != nullptr) return;   // the members delete their GL objects now
+    auto retired = std::make_unique<RetiredGl>();
+    retired->vertices = std::move(vertexBuffer_);
+    retired->indices = std::move(indexBuffer_);
+    retired->instances = std::move(instanceBuffer_);
+    retired->array = std::move(vertexArray_);
+    const std::lock_guard<std::mutex> lock(RetiredMutex());
+    Retired().push_back(std::move(retired));
+}
+
+void Mesh::UploadStaged() {
+    DeleteRetired();
+    if (!staged_) return;
+    const auto data = std::move(staged_);
+    Upload(data->vertices, data->indices);
+}
+
 void Mesh::DrawInstanced(const float* matrices, std::size_t count) {
     if (count == 0) return;
+    UploadStaged();
     instanceBuffer_.Upload(GL_ARRAY_BUFFER, matrices, count * 16 * sizeof(float), GL_STREAM_DRAW);
     vertexArray_.Bind();
     instanceBuffer_.Bind(GL_ARRAY_BUFFER);
@@ -144,6 +200,7 @@ void Mesh::BindLayerPalette(juce::OpenGLShaderProgram& program) const {
 }
 
 void Mesh::Draw() {
+    UploadStaged();
     vertexArray_.Bind();
     glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr);
     gl::VertexArray::Unbind();

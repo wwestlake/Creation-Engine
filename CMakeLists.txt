@@ -602,6 +602,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Character/HumanMorphSkeleton.cpp
     Source/Character/BodySockets.h
     Source/Character/BodySockets.cpp
+    Source/Character/Garments.h
+    Source/Character/Garments.cpp
     Source/Character/EquipmentClient.h
     Source/Character/EquipmentClient.cpp
     Source/Animation/AnimationRetarget.h
@@ -955,6 +957,7 @@ add_executable(CreationEngineEquipmentSmoke
     tests/EquipmentSmoke.cpp
     Source/Items/ItemSystem.cpp
     Source/Items/Equipment.cpp
+    Source/Character/Garments.cpp
 )
 target_include_directories(CreationEngineEquipmentSmoke PRIVATE Source)
 target_compile_definitions(CreationEngineEquipmentSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)

@@ -78,14 +78,6 @@ public:
     float alphaCutoff = 0.5f;   // masked only
     [[nodiscard]] bool IsBlended() const noexcept { return blendMode == BlendMode::translucent || blendMode == BlendMode::additive; }
 
-    // AI5: set by AssetCatalog::AddFromModel when the source model was
-    // skinned -- selects the USE_SKINNING shader variant the same way
-    // hasTexture below selects USE_ALBEDO_TEXTURE. Asset-level, not
-    // per-instance (every entity sharing this Material is the same
-    // skinned mesh), so it lives here rather than on MeshRenderer/
-    // Skeleton.
-    bool isSkinned = false;
-
     // A compiled material graph's generated GLSL (see
     // ce::material::CompileMaterialGraph -- declarations + an
     // EvaluateMaterial function + an EvaluateWorldPositionOffset
@@ -127,7 +119,10 @@ public:
     // bound beside textureBindings every frame.
     std::unordered_map<std::string, std::shared_ptr<gl::Texture2DArray>> layerBindings;
 
-    juce::OpenGLShaderProgram* Resolve(ShaderComposer& composer, const juce::OpenGLContext& context);
+    // The program for one draw. `skinned` is the draw's, not the material's: a draw with a bone palette (a skinned mesh
+    // posed by its skeleton) takes the USE_SKINNING variant, with the human morph, whatever the material is -- the same
+    // material can dress a prop and a garment worn on a body (docs/EQUIPMENT.md, "Worn garments"). Each variant is cached.
+    juce::OpenGLShaderProgram* Resolve(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned);
 
     // `tint` is a per-instance multiplier (identity {1,1,1} by default),
     // never baked into `albedo` itself -- `albedo` is this shared asset's
@@ -143,16 +138,17 @@ public:
     // cachedProgram_ pointer here would otherwise dangle until the next
     // context recreation silently reused it.
     void InvalidateCache() {
-        cachedProgram_ = nullptr;
-        hasResolvedOnce_ = false;
+        for (auto& variant : variants_) variant = {};
     }
 
 private:
-    juce::OpenGLShaderProgram* cachedProgram_ = nullptr;
-    bool cachedHadTexture_ = false;
-    bool cachedWasSkinned_ = false;
-    juce::String cachedMaterialSource_;
-    bool hasResolvedOnce_ = false;
+    struct Variant {
+        juce::OpenGLShaderProgram* program = nullptr;
+        bool hadTexture = false;
+        juce::String materialSource;
+        bool resolved = false;
+    };
+    Variant variants_[2];   // unskinned, skinned
 };
 
 } // namespace ce
