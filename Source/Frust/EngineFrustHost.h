@@ -146,6 +146,8 @@ public:
     // AssetCatalog directly (MainComponent does), same provider-callback
     // pattern as the two providers just above, not a new convention.
     void setAssetExistsProvider(std::function<bool(const std::string&)> provider);
+    // The running game's content documents (content/<name> under its code root); empty where no game runs.
+    void setContentTextProvider(std::function<bool(const std::string&, std::string&)> provider);
     // Game-defined session starting parameters, a JSON object as text, behind engine_session_*. Supplied by whoever starts the
     // session (start-local, a hosted or dedicated server's --session-params); the Engine does not interpret them.
     // Returns false (and keeps no parameters) when the text is not a JSON object or exceeds 64 KiB.
@@ -657,6 +659,7 @@ private:
     static const char* podGetVariableString(std::int64_t entityId, const char* podId, const char* name);
     static std::int64_t podSetVariableString(std::int64_t entityId, const char* podId, const char* name, const char* value);
     static bool assetExists(const char* assetDisplayName);
+    static const char* contentText(const char* name);
     // Animation Control plan Phase 2 -- host-extern nodes backing
     // Domain::Animation (RegisterCoreAnimationNodes), reading/writing the
     // named entity's scene::Animator. Same i64/string/bool-only FFI
@@ -799,6 +802,7 @@ private:
     std::function<std::string()> activeGameIdProvider;
     std::function<std::string()> activeSceneIdProvider;
     std::function<bool(const std::string&)> assetExistsProvider;
+    std::function<bool(const std::string&, std::string&)> contentTextProvider;
     std::string sessionParameters_ = "{}";
     std::unordered_map<std::string, std::string> sessionParameterValues_;
     input::InputActionSystem* inputActionSystem_ = nullptr;

@@ -176,6 +176,7 @@ private:
         Message itemResult;
     };
     // Item persistence (rows "engine.items.<container>" beside the keyed arrays) and replication.
+    bool LoadItemContent(const runtime::RuntimeGameSource& source);
     void RestoreItems();
     void StoreItems();
     void PublishItems();

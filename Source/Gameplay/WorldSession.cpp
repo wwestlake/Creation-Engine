@@ -281,6 +281,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     terrain_.reset();
     objects_ = {};
     if (source.readObjectDefinitions && !source.readObjectDefinitions(objects_, error_)) return false;
+    if (!LoadItemContent(source)) return false;
     terrainEdits_.clear();
     terrainStale_.clear();
     vr_=source.game.vr;
@@ -1398,6 +1399,34 @@ juce::String ItemRowContainer(const juce::String& key)
     return juce::String::fromUTF8(out.c_str());
 }
 } // namespace
+
+// The game's authored item content (docs/ITEMS_AND_INVENTORY.md, "Item content"): every content/items/*.sockets.json, then
+// every *.item.json and *.items.json, in path order. A plugin may still define more at on_world_started.
+bool WorldSession::LoadItemContent(const runtime::RuntimeGameSource& source)
+{
+    if (!source.listContent || !source.readContent) return true;
+    const auto names = source.listContent("items/");
+    const auto load = [&](const std::string& suffix, bool sockets) {
+        for (const auto& name : names) {
+            if (name.size() < suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+            std::string text;
+            juce::String error;
+            if (!source.readContent(name, text)) error = "could not be read";
+            else {
+                const auto parsed = juce::JSON::parse(juce::String::fromUTF8(text.c_str()));
+                const bool ok = sockets ? items_.DefineSocket(parsed.isArray() ? parsed : parsed.getProperty("sockets", {}), error)
+                    : parsed.isArray() || parsed.hasProperty("items") ? items_.DefineCatalog(parsed, error) : items_.Define(parsed, error);
+                if (!ok && error.isEmpty()) error = "is not a valid definition";
+            }
+            if (error.isNotEmpty()) {
+                error_ = "Item content " + juce::String(name) + ": " + error;
+                return false;
+            }
+        }
+        return true;
+    };
+    return load(".sockets.json", true) && load(".item.json", false) && load(".items.json", false);
+}
 
 void WorldSession::RestoreItems()
 {

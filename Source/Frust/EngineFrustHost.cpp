@@ -301,6 +301,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("pod_get_variable_string", reinterpret_cast<void*>(&EngineFrustHost::podGetVariableString));
     runtime.registerHostFunction("pod_set_variable_string", reinterpret_cast<void*>(&EngineFrustHost::podSetVariableString));
     runtime.registerHostFunction("engine_asset_exists", reinterpret_cast<void*>(&EngineFrustHost::assetExists));
+    runtime.registerHostFunction("engine_content_text", reinterpret_cast<void*>(&EngineFrustHost::contentText));
     runtime.registerHostFunction("engine_anim_set_active_clip", Traced<&EngineFrustHost::animSetActiveClip>::Register("engine_anim_set_active_clip"));
     runtime.registerHostFunction("engine_anim_crossfade_to", Traced<&EngineFrustHost::animCrossfadeTo>::Register("engine_anim_crossfade_to"));
     runtime.registerHostFunction("engine_anim_set_playback_speed_permille", reinterpret_cast<void*>(&EngineFrustHost::animSetPlaybackSpeedPerMille));
@@ -1144,6 +1145,11 @@ void EngineFrustHost::setActiveSceneIdProvider(std::function<std::string()> prov
 void EngineFrustHost::setAssetExistsProvider(std::function<bool(const std::string&)> provider)
 {
     assetExistsProvider = std::move(provider);
+}
+
+void EngineFrustHost::setContentTextProvider(std::function<bool(const std::string&, std::string&)> provider)
+{
+    contentTextProvider = std::move(provider);
 }
 
 bool EngineFrustHost::RefreshComboEventNodes(const std::vector<std::string>& comboNames, std::string& error)
@@ -2491,6 +2497,14 @@ const char* EngineFrustHost::podGetVariableString(std::int64_t entityId, const c
         value = state->values[PodVariableKey(podId, name)].toString().toStdString();
     }
     return value.c_str();
+}
+
+const char* EngineFrustHost::contentText(const char* name)
+{
+    auto* const host = callbackHost();
+    std::string text;
+    if (host == nullptr || !host->contentTextProvider || name == nullptr || !host->contentTextProvider(name, text)) return "";
+    return ReturnCallbackText(std::move(text));
 }
 
 bool EngineFrustHost::assetExists(const char* assetDisplayName)
