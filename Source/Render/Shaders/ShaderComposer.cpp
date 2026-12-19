@@ -128,6 +128,7 @@ juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext&
     const juce::String fragmentSource = ComposeSource(fragmentEntry, sortedDefines, materialSource);
     if (vertexSource.isEmpty() || fragmentSource.isEmpty()) {
         std::cout << "[shader] ERROR: source composition failed for " << key << std::endl;
+        juce::Logger::writeToLog("[shader] ERROR: source composition failed for " + juce::String(key));
         return nullptr;
     }
 
@@ -135,6 +136,7 @@ juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext&
     if (!program->addVertexShader(vertexSource) || !program->addFragmentShader(fragmentSource) ||
         !program->link()) {
         std::cout << "[shader] ERROR compiling " << key << ": " << program->getLastError() << std::endl;
+        juce::Logger::writeToLog("[shader] ERROR compiling " + juce::String(key) + ": " + program->getLastError());
         return nullptr;
     }
 

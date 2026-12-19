@@ -13,7 +13,16 @@ namespace ce::diagnostics {
 // relying on this bridge's generic one.
 class JuceLoggerBridge final : public juce::Logger {
 public:
+    JuceLoggerBridge();
     void logMessage(const juce::String& message) override;
+    // The plain-text file every message is also appended to: logs\\engine.log beside the executable, one line per message
+    // with a timestamp and the writing thread id in hex (the editor and its script-compiler child share it). The previous run's file is
+    // kept as engine.previous.log. Never on C: for a D: install; written line by line so a hang or crash leaves the trail.
+    [[nodiscard]] juce::File logFile() const { return file_; }
+
+private:
+    juce::File file_;
+    juce::CriticalSection lock_;
 };
 
 } // namespace ce::diagnostics

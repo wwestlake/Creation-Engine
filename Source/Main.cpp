@@ -1,6 +1,7 @@
 #include <JuceHeader.h>
 
 #include "Diagnostics/JuceLoggerBridge.h"
+#include "Diagnostics/UiWatchdog.h"
 #include "MainComponent.h"
 #include "Gameplay/RemoteGameWindow.h"
 #include "GameUi/GameUiDesigner.h"
@@ -33,7 +34,11 @@ public:
         // MainComponent's own constructor -- reaches EngineLog. See
         // JuceLoggerBridge's header comment.
         juce::Logger::setCurrentLogger(&loggerBridge_);
+        juce::Logger::writeToLog("Djehuti Engine " + getApplicationVersion() + " starting: " +
+            juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName() + " " + parameters);
         const juce::ArgumentList arguments("Djehuti Engine", parameters);
+        if (!arguments.containsOption("--prepare-game-scripts") && !ce::deployment::IsExportCommand(arguments))
+            watchdog_ = std::make_unique<ce::diagnostics::UiWatchdog>();
         if (const auto index = arguments.indexOfOption("--prepare-game-scripts"); index >= 0) {
             bool ok = false;
             if (index + 3 < arguments.size()) {
@@ -107,6 +112,8 @@ public:
     }
 
     void shutdown() override {
+        juce::Logger::writeToLog("Djehuti Engine shutting down.");
+        watchdog_ = nullptr;
         remoteWindow_ = nullptr;
         mainWindow_ = nullptr;
         splashWindow_ = nullptr;
@@ -192,6 +199,7 @@ private:
     std::unique_ptr<MainWindow> mainWindow_;
     std::unique_ptr<StartupSplashWindow> splashWindow_;
     ce::diagnostics::JuceLoggerBridge loggerBridge_;
+    std::unique_ptr<ce::diagnostics::UiWatchdog> watchdog_;
 };
 
 START_JUCE_APPLICATION(CreationEngineApplication)

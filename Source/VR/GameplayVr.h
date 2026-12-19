@@ -28,6 +28,8 @@ public:
     void setEyeAhead(float metres) { rig_.setEyeAhead(metres); }
     [[nodiscard]] const engine::vr::Tracking& tracking() const noexcept { return controls_.tracking; }
     [[nodiscard]] bool isDisplayed() const noexcept { return display_; }
+    // An immersive-only game with no headset to be found lets the desktop controls drive the player instead of ignoring them.
+    void setDesktopFallback(bool on) noexcept { desktopFallback_ = on; }
     // { trigger, grip } of the left and right controllers this frame, 0..1: how far the body's fingers curl.
     [[nodiscard]] std::array<std::array<float,2>,2> handCurls() const noexcept
     {
@@ -68,7 +70,7 @@ private:
     juce::var receipt_;
     std::chrono::steady_clock::time_point lastUpdate_;
     std::int64_t processingUs_{};
-    bool requested_{}, simulated_{}, display_{};
+    bool requested_{}, simulated_{}, display_{}, desktopFallback_{};
     std::array<bool,2> claimed_{};
 };
 }

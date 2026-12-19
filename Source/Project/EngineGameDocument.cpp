@@ -67,6 +67,21 @@ GameDocumentInfo ReadGameInfo(const juce::ValueTree& node)
         else if (spatialNode.hasProperty("shape"))
             game.spatial.neighborhood = spatialNode.getProperty("shape").toString().trim();
     }
+    if (const auto loading = node.getChildWithName("LoadingScreen"); loading.isValid()) {
+        auto& l = game.loadingScreen;
+        game.hasLoadingScreen = true;
+        const auto text = [&](const char* key, juce::String& out) { if (loading.hasProperty(key)) out = loading.getProperty(key).toString().trim(); };
+        text("background", l.background); text("logo", l.logo); text("title", l.title); text("status", l.status); text("fit", l.fit);
+        text("backdropColour", l.backdropColour); text("accentColour", l.accentColour); text("textColour", l.textColour);
+        if (loading.hasProperty("enabled")) l.enabled = static_cast<bool>(loading.getProperty("enabled"));
+        if (loading.hasProperty("showProgress")) l.showProgress = static_cast<bool>(loading.getProperty("showProgress"));
+        if (loading.hasProperty("showPercent")) l.showPercent = static_cast<bool>(loading.getProperty("showPercent"));
+        if (loading.hasProperty("logoWidth")) l.logoWidth = juce::jlimit(0.05f, 0.9f, static_cast<float>(loading.getProperty("logoWidth")));
+        if (loading.hasProperty("logoTop")) l.logoTop = juce::jlimit(0.0f, 0.8f, static_cast<float>(loading.getProperty("logoTop")));
+        if (loading.hasProperty("headsetTimeoutSeconds"))
+            l.headsetTimeoutSeconds = juce::jlimit(1.0f, 120.0f, static_cast<float>(loading.getProperty("headsetTimeoutSeconds")));
+        if (l.fit != "cover") l.fit = "contain";
+    }
     game.inputMappingPackId = node.getProperty("inputMappingPackId").toString();
     game.inputMappingPackVersion = node.getProperty("inputMappingPackVersion").toString();
     game.inputMappingEntryPath = node.getProperty("inputMappingEntryPath").toString();
@@ -209,6 +224,16 @@ juce::ValueTree WriteGameInfo(const GameDocumentInfo& game)
         if (game.spatial.neighborhood.isNotEmpty())
             spatialNode.setProperty("neighborhood", game.spatial.neighborhood, nullptr);
         node.appendChild(spatialNode, nullptr);
+    }
+    if (game.hasLoadingScreen) {
+        const auto& l = game.loadingScreen;
+        juce::ValueTree loading("LoadingScreen");
+        const auto put = [&](const char* key, const juce::var& value) { loading.setProperty(key, value, nullptr); };
+        put("enabled", l.enabled); put("background", l.background); put("logo", l.logo); put("title", l.title);
+        put("status", l.status); put("fit", l.fit); put("showProgress", l.showProgress); put("showPercent", l.showPercent);
+        put("logoWidth", l.logoWidth); put("logoTop", l.logoTop); put("backdropColour", l.backdropColour);
+        put("accentColour", l.accentColour); put("textColour", l.textColour); put("headsetTimeoutSeconds", l.headsetTimeoutSeconds);
+        node.appendChild(loading, nullptr);
     }
     node.setProperty("inputMappingPackId", game.inputMappingPackId, nullptr);
     node.setProperty("inputMappingPackVersion", game.inputMappingPackVersion, nullptr);
