@@ -45,6 +45,9 @@ public:
     void attach(ViewportComponent& viewport,engine::World& world);
     bool open(Definition definition,Resources::Read provider,bool demo,String& error);
     void clear();
+    // The game's interface package could not be read or was rejected: the client shows no game interfaces, and
+    // ui.inspect / game.client.inspect report the reason as packageError (kept until the next successful open).
+    void setPackageError(const String& error) { packageError_=error; }
     void update();
     var inspect() const;
     var inspectSummary() const;
@@ -82,6 +85,7 @@ private:
     creation::frust::PluginRuntime script_{"creation-engine"};
     ViewportComponent* viewport_{};
     String error_;
+    String packageError_;
     std::int64_t calls_{};
 };
 }

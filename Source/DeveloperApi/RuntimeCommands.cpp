@@ -62,7 +62,7 @@ Value RuntimeCommands::InspectUi(const Value& arguments) const
 
     auto out = Object();
     for (const auto* key : { "viewportWidth", "viewportHeight", "immersive", "virtualKeyboard",
-                             "scriptError", "validationError", "callbacks", "requests", "submitted" })
+                             "scriptError", "packageError", "validationError", "callbacks", "requests", "submitted" })
         CopyIfPresent(raw, out, key);
 
     if (Wants(include, full, "timing")) {

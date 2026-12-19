@@ -228,10 +228,11 @@ bool Session::compile(const String& name,const String& source,String& error)
 bool Session::open(Definition definition,Resources::Read provider,bool demo,String& error)
 {
     clear();
+    packageError_.clear();
     provider_=std::move(provider);
     resources_.setProvider(provider_);
     const auto entry=definition.script;
-    if (!runtime_.load(std::move(definition),error)) { error_=error; return false; }
+    if (!runtime_.load(std::move(definition),error)) { error_=packageError_=error; return false; }
     if (entry.isNotEmpty()) {
         juce::MemoryBlock bytes;
         String content;
@@ -364,6 +365,7 @@ var Session::inspect() const
 {
     auto values=surface_.inspect();
     put(values,"scriptError",error_);
+    put(values,"packageError",packageError_);
     // What each "@key" text shows in the current language, as the drawing resolves it (docs/LOCALIZATION.md).
     auto shown=object();
     if (const auto* instances=get(values,"instances").getArray())
@@ -385,6 +387,7 @@ var Session::inspectSummary() const
     auto values=surface_.inspectSummary();
     put(values,"callbacks",static_cast<juce::int64>(calls_));
     if (error_.isNotEmpty()) put(values,"scriptError",error_);
+    if (packageError_.isNotEmpty()) put(values,"packageError",packageError_);
     return values;
 }
 bool Session::inject(const var& command)
