@@ -420,7 +420,6 @@ bool AssetCatalog::BuildAssetFromPrimitive(const juce::String& name, const Loade
 
     std::shared_ptr<Skeleton> skeleton;
     if (model.skin.has_value()) {
-        material->isSkinned = true;
         skeleton = MakeSkeleton(model);
     }
 

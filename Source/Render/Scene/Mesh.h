@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <memory>
 #include <vector>
 
 #include <JuceHeader.h>
@@ -23,7 +24,25 @@ public:
         juce::Vector3D<float> maximum{};
     };
 
+    Mesh() = default;
+    // Off the GL thread (a garment rebuilt on the message thread) its GL objects are handed to the GL thread, which
+    // deletes them before its next upload or draw.
+    ~Mesh();
+    Mesh(const Mesh&) = delete;
+    Mesh& operator=(const Mesh&) = delete;
+
     void Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices);
+    // Keeps the data now and uploads it on the first draw (on the GL thread): for a mesh made on another thread, such as a
+    // garment built from the body it covers. Bounds and counts are known at once.
+    void Stage(std::vector<Vertex> vertices, std::vector<GLuint> indices);
+
+    // The vertex and index data of a skinned mesh (one with bone weights), kept after upload: garments are built from the
+    // body they cover (Character/Garments.h). Null for an unskinned mesh.
+    struct CpuData {
+        std::vector<Vertex> vertices;
+        std::vector<GLuint> indices;
+    };
+    [[nodiscard]] std::shared_ptr<const CpuData> Cpu() const noexcept { return cpu_; }
     void Draw();
     // Draws the mesh once for every transform in `matrices` (16 floats each, column-major, the same layout as uModel). The
     // vertex shader reads them as per-instance attributes at locations 7 to 10 when its uInstanced uniform is set.
@@ -43,6 +62,10 @@ public:
     [[nodiscard]] std::size_t IndexCount() const noexcept { return static_cast<std::size_t>(indexCount_); }
 
 private:
+    void UploadStaged();
+    void MeasureBounds(const std::vector<Vertex>& vertices);
+    std::shared_ptr<const CpuData> cpu_;
+    std::unique_ptr<CpuData> staged_;
     gl::Buffer vertexBuffer_;
     gl::Buffer indexBuffer_;
     gl::Buffer instanceBuffer_;

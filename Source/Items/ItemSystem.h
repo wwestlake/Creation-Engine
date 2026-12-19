@@ -91,6 +91,7 @@ struct Definition {
     std::optional<ContainerSpec> container;
     juce::var properties;         // functional attributes (damage, warmth, nutrition ...), game-defined
     juce::var behaviors;          // event -> game request name, game-defined
+    juce::var garment;            // {"layers":[...]}: drawn on the body when worn (docs/EQUIPMENT.md, Character/Garments.h)
 };
 
 struct Location {
@@ -160,7 +161,9 @@ public:
 
     [[nodiscard]] const Instance* Find(ItemId id) const;
     [[nodiscard]] State StateOf(ItemId id) const;
-    [[nodiscard]] std::optional<Attachment> AttachmentOf(ItemId id) const;
+    // Where a worn or held item is shown: its character and socket. withoutSocket also answers for an item worn in a slot
+    // with no socket (clothing drawn as a garment, docs/EQUIPMENT.md "Worn garments"), with an empty socket.
+    [[nodiscard]] std::optional<Attachment> AttachmentOf(ItemId id, bool withoutSocket = false) const;
     [[nodiscard]] const Slot* FindSlot(const juce::String& container, const juce::String& slot) const;
     [[nodiscard]] std::vector<ItemId> Contents(const juce::String& container) const; // in placement order
     [[nodiscard]] std::vector<ItemId> InSlot(const juce::String& container, const juce::String& slot) const;

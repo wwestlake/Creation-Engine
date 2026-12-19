@@ -4,6 +4,8 @@
 
 #include "Animation/AnimationRig.h"
 #include "Character/CharacterClips.h"
+#include "Character/Garments.h"
+#include "Render/Scene/Mesh.h"
 #include "Scene/ObjectDefinitions.h"
 #include "engine/world.h"
 
@@ -82,6 +84,91 @@ std::uint32_t Mix(std::uint32_t value)
 {
     value ^= value >> 16; value *= 0x7feb352dU; value ^= value >> 15; value *= 0x846ca68bU; value ^= value >> 16;
     return value;
+}
+// Rebuilds the character's garment parts from its "garments" state (docs/EQUIPMENT.md, "Worn garments"): an array of
+// {item, layers}. Each layer becomes one more body part, cut from the source part it names and drawn with that part's
+// skeleton, animation and morph, so the refresh below shapes it with the body. False while a source part's mesh is not
+// yet loaded (its vertices are kept once it is uploaded): the caller tries again.
+bool BuildGarmentParts(engine::World& world, const scene::AssetCatalog& catalog, entt::entity root, const juce::String& text,
+                       const std::function<void(const juce::String&)>& log)
+{
+    auto& registry = world.Registry();
+    for (const auto part : BodyParts(registry, root))
+        if (registry.all_of<scene::CharacterGarmentPart>(part)) DestroySubtree(registry, part);
+    if (text.isEmpty()) return true;
+    const auto garments = juce::JSON::parse(text);
+    if (!garments.isArray()) { log("Character garments: not an array"); return true; }
+    std::vector<entt::entity> sources;
+    for (const auto part : BodyParts(registry, root))
+        if (!registry.all_of<scene::CharacterGarmentPart>(part)) sources.push_back(part);
+    const auto* rootName = registry.try_get<const scene::Name>(root);
+    const juce::String owner = rootName != nullptr ? rootName->value : juce::String("Character");
+    bool ready = true;
+    int built = 0;
+    for (const auto& garment : *garments.getArray()) {
+        const auto item = garment.getProperty("item", "").toString();
+        std::vector<GarmentLayer> layers;
+        juce::String error;
+        if (!ParseGarment(juce::var(garment), layers, error)) { log("Garment " + item + ": " + error); continue; }
+        for (std::size_t n = 0; n < layers.size(); ++n) {
+            const auto& layer = layers[n];
+            entt::entity source = entt::null;
+            for (const auto part : sources)
+                if (registry.get<const scene::CharacterBodyPart>(part).node.containsIgnoreCase(layer.source)
+                    && registry.all_of<scene::MeshRenderer, scene::Skeleton>(part)) { source = part; break; }
+            if (source == entt::null) { log("Garment " + item + ": no part \"" + layer.source + "\""); continue; }
+            const auto& renderer = registry.get<const scene::MeshRenderer>(source);
+            const auto cpu = renderer.mesh != nullptr ? renderer.mesh->Cpu() : nullptr;
+            if (cpu == nullptr) { ready = false; continue; }
+            const auto* rest = registry.try_get<const HumanMorphRestSkeleton>(source);
+            const auto& skeleton = rest != nullptr ? rest->original : registry.get<const scene::Skeleton>(source);
+            juce::StringArray joints;
+            for (const auto& joint : skeleton.joints) joints.add(joint.name);
+            // The part's bind units per metre: its model basis maps bind space into metres.
+            const auto basis = registry.get<const scene::CharacterBodyPart>(source).basis;
+            const float metresPerUnit = std::sqrt(basis.mat[0] * basis.mat[0] + basis.mat[1] * basis.mat[1] + basis.mat[2] * basis.mat[2]);
+            std::vector<Vertex> vertices;
+            std::vector<unsigned int> indices;
+            if (!BuildGarmentSurface(cpu->vertices, cpu->indices, joints, layer, metresPerUnit > 1e-6f ? 1.0f / metresPerUnit : 1.0f,
+                                     vertices, indices)) {
+                log("Garment " + item + ": layer " + juce::String(static_cast<int>(n)) + " covers nothing of " + layer.source);
+                continue;
+            }
+            auto mesh = std::make_shared<Mesh>();
+            mesh->Stage(std::move(vertices), std::move(indices));
+            auto material = layer.material.isNotEmpty() ? catalog.FindMaterial(layer.material) : nullptr;
+            if (material == nullptr) {
+                if (layer.material.isNotEmpty()) log("Garment " + item + ": no material " + layer.material + ", drawn with the source's");
+                material = renderer.material;
+            }
+            const auto node = item + "#" + juce::String(static_cast<int>(n)) + " " + layer.source;
+            // Copies, taken before the new part is made: adding a component can move every component of that type, so
+            // nothing of the source may be read by reference while the part is built.
+            const auto transform = registry.get<const scene::Transform>(source);
+            const auto modelSpace = registry.get<const scene::ImportedModelSpace>(source);
+            const auto posedSkeleton = registry.get<const scene::Skeleton>(source);
+            const std::optional<HumanMorphRestSkeleton> restCopy = rest != nullptr ? std::optional<HumanMorphRestSkeleton>(*rest) : std::nullopt;
+            const auto* animatorPtr = registry.try_get<const scene::Animator>(source);
+            const std::optional<scene::Animator> animator = animatorPtr != nullptr ? std::optional<scene::Animator>(*animatorPtr) : std::nullopt;
+            const auto* morphPtr = registry.try_get<const HumanMorphBasis>(source);
+            const std::optional<HumanMorphBasis> morphBasis = morphPtr != nullptr ? std::optional<HumanMorphBasis>(*morphPtr) : std::nullopt;
+            const auto part = world.CreateEntity();
+            registry.emplace<scene::Name>(part, owner + " / " + node);
+            registry.emplace<scene::Parent>(part, scene::Parent{ root });
+            registry.emplace<scene::Transform>(part, transform);
+            registry.emplace<scene::ImportedModelSpace>(part, modelSpace);
+            registry.emplace<scene::CharacterBodyPart>(part, scene::CharacterBodyPart{ node, basis });
+            registry.emplace<scene::CharacterGarmentPart>(part, scene::CharacterGarmentPart{ item, source });
+            registry.emplace<scene::MeshRenderer>(part, scene::MeshRenderer{ mesh, material });
+            registry.emplace<scene::Skeleton>(part, posedSkeleton);
+            if (restCopy) registry.emplace<HumanMorphRestSkeleton>(part, *restCopy);
+            if (animator) registry.emplace<scene::Animator>(part, *animator);
+            if (morphBasis) registry.emplace<HumanMorphBasis>(part, *morphBasis);
+            ++built;
+        }
+    }
+    if (built > 0) log("Character garments: " + juce::String(built) + " part(s) fitted");
+    return ready;
 }
 } // namespace
 
@@ -284,6 +371,7 @@ bool BuildCharacterBody(engine::World& world, const scene::AssetCatalog& catalog
     auto& applied = registry.get_or_emplace<scene::CharacterBodyApplied>(character);
     applied.serial = -1;   // appearance is applied to the new body on the next refresh
     applied.bodyAssetId = characterAssetId;
+    applied.garments.clear();   // its garment parts went with the old body
     return true;
 }
 
@@ -406,6 +494,16 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
                 if (BodyParts(registry, root).empty()) continue;
             }
         }
+        bool garmentsReady = true;
+        if (const auto garments = registry.get<const scene::CharacterInstanceRef>(root).state.getWithDefault("garments", "").toString();
+            garments != applied.garments) {
+            applied.garmentProblem.clear();
+            garmentsReady = BuildGarmentParts(world, catalog, root, garments, [&](const juce::String& problem) {
+                log(problem);
+                if (!problem.contains("fitted")) applied.garmentProblem = problem;
+            });
+            if (garmentsReady) applied.garments = garments;
+        }
         const auto& current = registry.get<const scene::CharacterInstanceRef>(root);
         const float height = juce::jlimit(ce::character::kMinimumBodyHeightScale, 1.25f, static_cast<float>(current.state.getWithDefault("bodyHeightScale", 1.0)));
         const float width = juce::jlimit(0.8f, 1.25f, static_cast<float>(current.state.getWithDefault("bodyWidthScale", 1.0)));
@@ -469,8 +567,9 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
             appearance.set("headHeightMeters", head.y);
             appearance.set("headForwardMeters", -head.z);
         }
-        if (adaptedJoints > 0) log("Character " + body + ": " + juce::String(adaptedJoints) + " joints follow the body shape");
-        applied.serial = serial;
+        if (adaptedJoints > 0 && garmentsReady) log("Character " + body + ": " + juce::String(adaptedJoints) + " joints follow the body shape");
+        // A garment whose source mesh was not yet loaded is fitted on a later refresh.
+        applied.serial = garmentsReady ? serial : -1;
     }
 }
 

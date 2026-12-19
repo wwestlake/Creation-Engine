@@ -16,6 +16,8 @@
 #include "Scene/EngineSceneSerializer.h"
 #include "Steam/SteamBridgeImpl.h"
 #include "Scene/Components.h"
+#include "Render/Scene/Mesh.h"
+#include "Character/BodySockets.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1204,6 +1206,42 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
                                 [](const auto& joint) { return joint.animatedTranslationOffset.length() > 1.0e-4f; });
                         })));
                     developer::Put(appearance, "headHeightMeters", static_cast<double>(inst->state.getWithDefault("headHeightMeters", 0.0)));
+                    // Worn garments fitted to this body (docs/EQUIPMENT.md, "Worn garments").
+                    juce::Array<juce::var> garments;
+                    for (const auto part : parts) {
+                        const auto* garment = registry.try_get<const scene::CharacterGarmentPart>(part);
+                        if (garment == nullptr) continue;
+                        auto g = developer::Object();
+                        developer::Put(g, "item", garment->item);
+                        developer::Put(g, "part", registry.get<const scene::CharacterBodyPart>(part).node);
+                        const auto* renderer = registry.try_get<const scene::MeshRenderer>(part);
+                        developer::Put(g, "triangles", renderer != nullptr && renderer->mesh != nullptr
+                                                           ? static_cast<int>(renderer->mesh->IndexCount() / 3) : 0);
+                        developer::Put(g, "morphed", registry.all_of<character::HumanMorph>(part));
+                        developer::Put(g, "animated", registry.all_of<scene::Animator>(part));
+                        const auto* flags = registry.try_get<const scene::SceneFlags>(part);
+                        developer::Put(g, "visible", flags == nullptr || flags->visible);
+                        // How far its posed joints are from those of the part it was cut from (0 when it moves with it).
+                        const auto* mine = registry.try_get<const character::EvaluatedJoints>(part);
+                        const auto* theirs = registry.valid(garment->source) ? registry.try_get<const character::EvaluatedJoints>(garment->source) : nullptr;
+                        if (mine != nullptr && theirs != nullptr && mine->world.size() == theirs->world.size()) {
+                            float drift = 0.0f;
+                            std::size_t worst = 0;
+                            for (std::size_t j = 0; j < mine->world.size(); ++j) {
+                                const auto& a = mine->world[j].mat;
+                                const auto& b = theirs->world[j].mat;
+                                if (const float d = std::hypot(a[12] - b[12], a[13] - b[13], a[14] - b[14]); d > drift) { drift = d; worst = j; }
+                            }
+                            developer::Put(g, "jointDriftMeters", static_cast<double>(drift));
+                            if (const auto* skeleton = registry.try_get<const scene::Skeleton>(part); skeleton != nullptr && worst < skeleton->joints.size() && drift > 0.001f)
+                                developer::Put(g, "driftJoint", skeleton->joints[worst].name);
+                        }
+                        garments.add(g);
+                    }
+                    developer::Put(appearance, "garments", garments);
+                    developer::Put(appearance, "garmentItems", static_cast<int>(juce::JSON::parse(inst->state.getWithDefault("garments", "").toString()).size()));
+                    if (const auto* applied = registry.try_get<const scene::CharacterBodyApplied>(entity); applied && applied->garmentProblem.isNotEmpty())
+                        developer::Put(appearance, "garmentProblem", applied->garmentProblem);
                 }
                 developer::Put(player, "appearance", appearance);
             }
