@@ -12,6 +12,7 @@
 #include "engine/math.h"
 #include "engine/world.h"
 #include "Physics/PhysicsComponents.h"
+#include "Scene/SurfaceMaterial.h"
 
 namespace creation::assets { class ProjectSession; class AssetCatalog; }
 namespace ce::assets { struct GameResources; }
@@ -59,6 +60,11 @@ struct ObjectComponentEntry
     // at import time by composing the node's parent chain (see
     // composeTransform). Identity for meshNodeIndex == -1.
     engine::Transform meshLocalTransform;
+    // Production materials for this part: materialName (an installed material graph) for the whole part, and surfaceMaterials
+    // per surface id, which win for their surface. Empty draws the model's own materials. Every placed instance, in the
+    // editor, the Player and the server, draws with these.
+    juce::String materialName;
+    std::vector<SurfaceMaterial> surfaceMaterials;
 
     // kind == Pod
     juce::String podId;

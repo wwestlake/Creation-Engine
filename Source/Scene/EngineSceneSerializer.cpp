@@ -385,6 +385,8 @@ std::optional<ce::engine::DVec3> ApplyContent(entt::registry& reg, entt::entity 
             static_cast<int>(entityNode.getProperty("meshNodeIndex", -1)),
             entityNode.getProperty("meshNodeName").toString() });
         reg.get<MeshAssetReference>(entity).materialName = entityNode.getProperty("materialName").toString();
+        reg.get<MeshAssetReference>(entity).surfaceMaterials =
+            SurfaceMaterialsFromVar(juce::JSON::parse(entityNode.getProperty("surfaceMaterials").toString()));
     }
 
     if (const auto tintNode = entityNode.getChildWithName("Tint"); tintNode.isValid())
@@ -773,6 +775,8 @@ juce::ValueTree EngineSceneSerializer::writeEntity(entt::registry& reg, entt::en
         entityNode.setProperty("meshNodeIndex", meshAsset->nodeIndex, nullptr);
         entityNode.setProperty("meshNodeName", meshAsset->nodeName, nullptr);
         if (meshAsset->materialName.isNotEmpty()) entityNode.setProperty("materialName", meshAsset->materialName, nullptr);
+        if (!meshAsset->surfaceMaterials.empty())
+            entityNode.setProperty("surfaceMaterials", juce::JSON::toString(SurfaceMaterialsToVar(meshAsset->surfaceMaterials), true), nullptr);
     }
 
     if (auto* tint = reg.try_get<engine::Tint>(entity))

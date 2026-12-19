@@ -640,6 +640,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Scene/GeneratedGeometry.cpp
     Source/Scene/FieldGeometry.cpp
     Source/Scene/ObjectDefinitions.h
+    Source/Scene/SurfaceMaterial.h
     Source/Scene/ObjectDefinitions.cpp
     Source/Scene/ObjectDefinitionNaming.h
     Source/Scene/ObjectDefinitionNaming.cpp
@@ -875,6 +876,8 @@ add_executable(CreationEngineObjectDefinitionSmoke
 target_include_directories(CreationEngineObjectDefinitionSmoke PRIVATE Source)
 target_link_libraries(CreationEngineObjectDefinitionSmoke PRIVATE
     engine_core
+    Jolt::Jolt
+    ZLIB::ZLIB
     creation_suite_asset_system
     juce::juce_core
     juce::juce_graphics

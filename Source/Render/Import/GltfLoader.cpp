@@ -446,6 +446,7 @@ void ExtractModel(const cgltf_data& data, LoadedModel& outModel, std::vector<Mat
         const cgltf_material& src = data.materials[m];
         LoadedMaterial material;
         MaterialTextureUris textureUris;
+        if (src.name != nullptr) material.name = juce::String::fromUTF8(src.name);
 
         if (src.has_pbr_metallic_roughness) {
             const auto& pbr = src.pbr_metallic_roughness;

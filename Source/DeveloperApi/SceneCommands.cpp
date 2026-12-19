@@ -88,6 +88,10 @@ Value SceneCommands::Parameters(SceneAction action)
         case SceneAction::components:
             return Fields({{"detail", detailOpt()}, {"component", Str(64)}, {"attribute", Str(64)}}, {});
         case SceneAction::materialAssign: return Fields({{"meshAsset", Str()}, {"material", Str()}}, {"meshAsset", "material"});
+        case SceneAction::objectMaterials: return Fields({{"definition", Str()}}, {"definition"});
+        case SceneAction::objectMaterialsSet:
+            return Fields({{"definition", Str()}, {"component", Str()}, {"material", AnyStr()}, {"surfaces", Free()}, {"replace", Kind("boolean")}},
+                          {"definition", "component"});
         case SceneAction::materialSave:
             return Fields({{"name", Str(64)}, {"graph", Object({{"type", "string"}, {"minLength", 1}, {"maxLength", 1048576}})},
                            {"nodes", Object({{"type", "array"}, {"items", Free()}, {"minItems", 1}, {"maxItems", 256}})},
@@ -173,6 +177,8 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::components: return "Persisted component/attribute catalog: concise name lists by default, targeted component/attribute schema, or detail:'full' for the full catalog.";
         case SceneAction::materials: return "The materials the editor has installed and the project's material library diagnostics.";
         case SceneAction::materialAssign: return "Points a mesh asset's material slot at a named material, as the Material Graph panel's Assign does.";
+        case SceneAction::objectMaterials: return "An Object Definition's mesh parts with their production materials: each part's componentInstanceId, node, material (whole part), surfaceMaterials, and the surfaces its model has (stable surface ids, e.g. a DjehutiCAD export's <body>/surface:<n>) once the model is loaded.";
+        case SceneAction::objectMaterialsSet: return "Assigns production materials to one mesh part (component: componentInstanceId or node name) of an Object Definition and saves the definition: material names an installed material graph for the whole part (empty clears), surfaces {surfaceId: material | null} per surface (null clears; replace:true drops the others first). Placed instances of the definition in the open scene update at once; the Player and server read the saved definition.";
         case SceneAction::materialSave: return "Saves a named material graph asset into the open game's project (materials/<name>.material) and installs it, as the Material Graph panel's Compile and Save does: the graph must compile and its textures (asset:<id>) resolve. Give graph (the shared .frgraph text) or nodes [{id, type, values: {pin: number | bool | string | [r, g, b]}}] with links [{from: \"node.outputPin\", to: \"node.inputPin\"}]. Set an entity's materialName attribute to use it.";
         case SceneAction::presentationGet: return "The editor's presentation state: sun, point lights, outdoor environment and the editor camera.";
         case SceneAction::presentationSet: return "Sets the editor lighting and post-processing. gameplayReferenceGrid configures the current level and is stored by scene.save.";

@@ -16,8 +16,8 @@ namespace ce::views
 // docs/OBJECT_MODEL.md's "some components carry a position, some don't").
 class ObjectDefinitionEditorPanel::ComponentRow final : public juce::Component {
 public:
-    ComponentRow(ObjectDefinitionEditorPanel& owner, int index, juce::String displayText, bool hasTransform)
-        : owner_(owner), index_(index), hasTransform_(hasTransform) {
+    ComponentRow(ObjectDefinitionEditorPanel& owner, int index, juce::String displayText, bool hasTransform, bool hasMaterials)
+        : owner_(owner), index_(index), hasTransform_(hasTransform), hasMaterials_(hasMaterials) {
         label_.setText(displayText, juce::dontSendNotification);
         label_.setColour(juce::Label::textColourId, juce::Colours::white);
         addAndMakeVisible(label_);
@@ -28,6 +28,11 @@ public:
         }
         addAndMakeVisible(transformButton_);
 
+        materialsButton_.setVisible(hasMaterials_);
+        materialsButton_.setTooltip("Production materials for this part: the whole part, or each surface of its model.");
+        if (hasMaterials_) materialsButton_.onClick = [this] { owner_.EditComponentMaterialsAt(index_, &materialsButton_); };
+        addAndMakeVisible(materialsButton_);
+
         removeButton_.onClick = [this] { owner_.RemoveComponentAt(index_); };
         addAndMakeVisible(removeButton_);
     }
@@ -36,6 +41,7 @@ public:
         auto bounds = getLocalBounds();
         removeButton_.setBounds(bounds.removeFromRight(24).reduced(1));
         if (hasTransform_) transformButton_.setBounds(bounds.removeFromRight(88).reduced(2, 1));
+        if (hasMaterials_) materialsButton_.setBounds(bounds.removeFromRight(88).reduced(2, 1));
         label_.setBounds(bounds);
     }
 
@@ -43,8 +49,10 @@ private:
     ObjectDefinitionEditorPanel& owner_;
     int index_;
     bool hasTransform_;
+    bool hasMaterials_;
     juce::Label label_;
     juce::TextButton transformButton_{ "Transform..." };
+    juce::TextButton materialsButton_{ "Materials..." };
     juce::TextButton removeButton_{ "x" };
 };
 
@@ -221,7 +229,12 @@ void ObjectDefinitionEditorPanel::RefreshComponentRows() {
         }
         const bool hasTransform = component.kind == scene::ObjectComponentKind::Mesh ||
                                   component.kind == scene::ObjectComponentKind::Child;
-        auto* row = componentRows_.add(new ComponentRow(*this, static_cast<int>(i), displayText, hasTransform));
+        if (component.kind == scene::ObjectComponentKind::Mesh) {
+            const auto assigned = static_cast<int>(component.surfaceMaterials.size()) + (component.materialName.isNotEmpty() ? 1 : 0);
+            if (assigned > 0) displayText += "  [" + juce::String(assigned) + " material" + (assigned == 1 ? "" : "s") + "]";
+        }
+        auto* row = componentRows_.add(new ComponentRow(*this, static_cast<int>(i), displayText, hasTransform,
+                                                        component.kind == scene::ObjectComponentKind::Mesh));
         addAndMakeVisible(row);
     }
     resized();
@@ -251,6 +264,54 @@ void ObjectDefinitionEditorPanel::EditComponentTransformAt(int index, juce::Comp
     };
 
     juce::CallOutBox::launchAsynchronously(std::move(editor), anchor->getScreenBounds(), nullptr);
+}
+
+void ObjectDefinitionEditorPanel::EditComponentMaterialsAt(int index, juce::Component* anchor) {
+    if (index < 0 || static_cast<std::size_t>(index) >= components_.size() || anchor == nullptr) return;
+    const auto component = components_[static_cast<std::size_t>(index)];
+    if (component.kind != scene::ObjectComponentKind::Mesh) return;
+    const auto materials = installedMaterials ? installedMaterials() : std::vector<juce::String>{};
+    auto surfaces = partSurfaces ? partSurfaces(component) : std::vector<juce::String>{};
+    for (const auto& assigned : component.surfaceMaterials)   // keep assignments visible even before the model loads
+        if (std::find(surfaces.begin(), surfaces.end(), assigned.surfaceId) == surfaces.end()) surfaces.push_back(assigned.surfaceId);
+
+    // Item ids: 1 = model's own for the part; 2.. = materials for the part; per surface s: base (s + 1) * 10000, + 1 own, + 2.. material.
+    const auto fill = [&](juce::PopupMenu& menu, int base, const juce::String& current) {
+        menu.addItem(base + 1, "(model's own)", true, current.isEmpty());
+        for (std::size_t m = 0; m < materials.size(); ++m)
+            menu.addItem(base + 2 + static_cast<int>(m), materials[m], true, materials[m] == current);
+        if (materials.empty()) menu.addItem(-1, "No material graphs installed: save one in the Material Graph panel", false, false);
+    };
+    juce::PopupMenu menu, whole;
+    fill(whole, 0, component.materialName);
+    menu.addSubMenu("Whole part" + (component.materialName.isNotEmpty() ? ": " + component.materialName : juce::String()), whole);
+    menu.addSeparator();
+    if (surfaces.empty()) menu.addItem(-1, "This part's model has one surface (or is not loaded)", false, false);
+    for (std::size_t s = 0; s < surfaces.size(); ++s) {
+        juce::PopupMenu sub;
+        juce::String current;
+        for (const auto& assigned : component.surfaceMaterials) if (assigned.surfaceId == surfaces[s]) current = assigned.materialName;
+        fill(sub, (static_cast<int>(s) + 1) * 10000, current);
+        menu.addSubMenu(surfaces[s] + (current.isNotEmpty() ? "  -> " + current : juce::String()), sub);
+    }
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(anchor),
+                       [this, index, materials, surfaces, meshId = component.componentInstanceId](int result) {
+        if (result <= 0 || index < 0 || static_cast<std::size_t>(index) >= components_.size()) return;
+        auto& target = components_[static_cast<std::size_t>(index)];
+        if (target.componentInstanceId != meshId) return;   // the definition changed while the menu was open
+        const int surface = result / 10000 - 1;
+        const int pick = result % 10000;
+        const juce::String material = pick >= 2 && static_cast<std::size_t>(pick - 2) < materials.size() ? materials[static_cast<std::size_t>(pick - 2)] : juce::String();
+        if (surface < 0) target.materialName = material;
+        else if (static_cast<std::size_t>(surface) < surfaces.size()) {
+            auto& list = target.surfaceMaterials;
+            const auto& id = surfaces[static_cast<std::size_t>(surface)];
+            list.erase(std::remove_if(list.begin(), list.end(), [&](const auto& e) { return e.surfaceId == id; }), list.end());
+            if (material.isNotEmpty()) list.push_back({ id, material });
+        }
+        RefreshComponentRows();
+        status_.setText("Materials changed: Save to keep them", juce::dontSendNotification);
+    });
 }
 
 void ObjectDefinitionEditorPanel::SaveContent() {

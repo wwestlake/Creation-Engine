@@ -88,6 +88,9 @@ juce::ValueTree SerializeOne(const ObjectDefinition& definition)
                 entry.setProperty("meshPackVersion", component.meshPackVersion, nullptr);
                 entry.setProperty("meshNodeIndex", component.meshNodeIndex, nullptr);
                 entry.setProperty("meshNodeName", component.meshNodeName, nullptr);
+                if (component.materialName.isNotEmpty()) entry.setProperty("materialName", component.materialName, nullptr);
+                if (!component.surfaceMaterials.empty())
+                    entry.setProperty("surfaceMaterials", juce::JSON::toString(SurfaceMaterialsToVar(component.surfaceMaterials), true), nullptr);
                 entry.addChild(serializeTransform(component.meshLocalTransform, "MeshLocalTransform"), -1, nullptr);
                 break;
             case ObjectComponentKind::Pod:
@@ -159,6 +162,8 @@ ObjectDefinition RestoreOne(const juce::ValueTree& node)
             component.meshPackVersion = entry.getProperty("meshPackVersion").toString();
             component.meshNodeIndex = static_cast<int>(entry.getProperty("meshNodeIndex", -1));
             component.meshNodeName = entry.getProperty("meshNodeName").toString();
+            component.materialName = entry.getProperty("materialName").toString();
+            component.surfaceMaterials = SurfaceMaterialsFromVar(juce::JSON::parse(entry.getProperty("surfaceMaterials").toString()));
             component.meshLocalTransform = restoreTransform(entry.getChildWithName("MeshLocalTransform"));
         } else if (kindToken == "Pod") {
             component.kind = ObjectComponentKind::Pod;
@@ -316,6 +321,9 @@ entt::entity instantiateDefinition(engine::World& world, const ObjectDefinitionC
             registry.emplace<MeshAssetReference>(meshEntity, MeshAssetReference{
                 component.meshAssetId, component.meshAssetVersionId, component.meshPackId, component.meshPackVersion,
                 component.meshNodeIndex, component.meshNodeName });
+            auto& placed = registry.get<MeshAssetReference>(meshEntity);
+            placed.materialName = component.materialName;
+            placed.surfaceMaterials = component.surfaceMaterials;
             result.entities.push_back(meshEntity);
         }
     }

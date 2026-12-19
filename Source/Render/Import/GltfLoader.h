@@ -71,6 +71,9 @@ struct LoadedSkin {
 // itself. Embedded bytes retain the authored material without requiring a
 // transient extraction file.
 struct LoadedMaterial {
+    // The glTF material name. DjehutiCAD writes one material per surface, named by the stable surface id (e.g.
+    // "box1/surface:3"), which Object Definitions and scenes use to assign production materials per surface.
+    juce::String name;
     juce::Vector3D<float> baseColorFactor{ 1.0f, 1.0f, 1.0f };
     float metallicFactor = 1.0f;
     float roughnessFactor = 1.0f;
