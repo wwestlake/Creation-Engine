@@ -106,12 +106,26 @@ not also grab world objects; reaching for an item lying in the world with the gr
 instead of holding it by physics. Thresholds, reach radii and socket offsets are first estimates for headset tuning.
 
 **Desktop** (`EquipmentClient::UpdateDesktop`): input actions, bound by the game's Input Mapping (the Engine pack's
-standard mapping binds keys 1-9, H and G). `EquipSlot1`-`EquipSlot9` act on the slot whose `quick` is that number (the
+standard mapping binds keys 1-9, H, G, F and I). `EquipSlot1`-`EquipSlot9` act on the slot whose `quick` is that number (the
 right hand draws from it, or returns to it), `Holster` holsters the right hand's item in the first empty worn slot that
 takes it (quick slots first), `Drop` drops it. The Developer API's `game.client.input` presses them by name. Quick slots and holstering include the worn slots of worn items (a belt's sheath), as VR reach does.
 
+`PickUp` (F) picks up the item lying in the world that the view is on: within 2.2 m of the eye and about 12 degrees of
+the view's centre (a small item close by counts within 0.25 m of the line of sight). It goes to an empty hand that takes
+it (right first), else the first empty worn slot that takes it (a coat is put on), else storage (`items::PickUp`). The
+server checks reach and ownership as for any move.
+
+**Inventory view** (`character::InventoryView`, `Inventory`, key I). Every game's interface definition gets the Engine's
+screen canvas `engine-inventory`: everything the player carries (hands, worn slots, then storage), each row with the
+item's `icon`, name and place, a button that wears, takes off, holds or puts it away (`items::Wear`, `Stow`, `Hold`;
+storage is a worn container's storage or a `stored` slot such as pockets) and Drop. Its buttons become ordinary item
+requests. A game supplies its own look by defining a canvas with that id and the same component ids (`row-N`,
+`icon-N`, `name-N`, `place-N`, `act-N`, `drop-N`, `carrying`, `close`, `previous`, `next`). While it is open it holds
+the keyboard; I or Close shuts it.
+
 `game.client.inspect` with `include:["items"]` lists every item of the local world: definition, quantity, condition,
-container, slot, state, and the position of a world-placed item.
+container, slot, state, and the position of a world-placed item; `pickCandidate`, the item F would pick up now; and
+`inventory`, the inventory view's rows while it is open.
 
 ## FRust (server)
 
@@ -127,5 +141,6 @@ Slots take `quick` (1-9). Definitions take `stow` beside `grip`.
 - Garments are shells of the body's own parts: no cloth simulation, so a coat does not swing free of the legs, and a
   garment cannot be larger in shape than the part it is cut from (a wide skirt, a cape).
 - Body-frame sockets on a limb (thigh) do not turn with the limb; hand-frame sockets do.
-- Desktop cannot pick up an item lying in the world (VR grab can; a game plugin can with `engine_item_pick_up`).
+- The inventory view has no drag and drop between slots and no split of a stack; it shows ten rows a page.
+- Desktop shows no prompt naming the item F would pick up.
 - Remote players' grip values are not replicated, so remote hands do not curl around held items.

@@ -178,7 +178,11 @@ Session::Session()
         // "engine.*" handlers belong to Engine-supplied canvases (the VR system menu); FRust names cannot contain dots.
         // A language menu needs no script: a control whose handler is "engine.language.<code>" switches to that language.
         if (name.startsWith("engine.language.")) { localizer_.SetLanguage(name.fromFirstOccurrenceOf("engine.language.",false,false)); return; }
-        if (name.startsWith("engine.")) { if (systemHandler_) systemHandler_(name,event); return; }
+        if (name.startsWith("engine.")) {
+            for (const auto& [prefix,handler] : systemHandlers_)
+                if (name.startsWith(prefix) && handler) { handler(name,event); break; }
+            return;
+        }
         call(name);
     });
 }

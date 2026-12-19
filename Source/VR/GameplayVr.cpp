@@ -54,7 +54,7 @@ bool SimulationEnabled()
 GameplayVr::GameplayVr(ViewportComponent& viewport,Session& ui) : viewport_(viewport),ui_(ui)
 {
     ui_.setVrBridge([this](const auto& operation,const auto& arguments){return command(operation,arguments);});
-    ui_.setSystemHandler([this](const auto& handler,const auto& event){systemEvent(handler,event);});
+    ui_.setSystemHandler(SystemMenu::handlerPrefix,[this](const auto& handler,const auto& event){systemEvent(handler,event);});
 }
 
 void GameplayVr::applyPreferences(v::GameplaySettings& settings) const

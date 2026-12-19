@@ -606,6 +606,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Character/Garments.cpp
     Source/Character/EquipmentClient.h
     Source/Character/EquipmentClient.cpp
+    Source/Character/InventoryView.cpp
+    Source/Character/InventoryView.h
     Source/Animation/AnimationRetarget.h
     Source/Animation/AnimationRetarget.cpp
     Source/Views/PlaceholderPanel.h

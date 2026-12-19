@@ -7,6 +7,7 @@
 #include <creation/frust/PluginRuntime.h>
 
 #include "Project/EngineGameDocument.h"
+#include <map>
 
 namespace ce { class ViewportComponent; }
 namespace ce::gameui
@@ -57,9 +58,10 @@ public:
     void setApplicationBridge(ApplicationBridge bridge) { applicationBridge_=std::move(bridge); }
     void notifyApplication(const char* handler) { call(handler); }
     void notifyVr(const char* handler) { call(handler); }
-    // Receives events whose handler name starts with "engine." (Engine-supplied canvases), instead of FRust.
+    // Receives events whose handler name starts with `prefix` (an Engine-supplied canvas: "engine.system.",
+    // "engine.inventory."), instead of FRust. One handler per prefix; setting it again replaces it.
     using SystemHandler=std::function<void(const String&,const Event&)>;
-    void setSystemHandler(SystemHandler handler) { systemHandler_=std::move(handler); }
+    void setSystemHandler(const String& prefix,SystemHandler handler) { systemHandlers_[prefix]=std::move(handler); }
     // The language this game's interfaces show (docs/LOCALIZATION.md). Kept across open/clear.
     localization::Localizer& localizer() { return localizer_; }
     const localization::Localizer& localizer() const { return localizer_; }
@@ -74,7 +76,7 @@ private:
     static const char* hostVr(const char* operation,const char* json);
     std::function<var(const String&,const var&)> vrBridge_;
     ApplicationBridge applicationBridge_;
-    SystemHandler systemHandler_;
+    std::map<String,SystemHandler> systemHandlers_;
     static const char* returnString(String value);
 
     Runtime runtime_;

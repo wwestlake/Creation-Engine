@@ -26,7 +26,9 @@
         { "name": "EquipSlot8", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 56 } ] },
         { "name": "EquipSlot9", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 57 } ] },
         { "name": "Holster", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 72 } ] },
-        { "name": "Drop", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 71 } ] }
+        { "name": "Drop", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 71 } ] },
+        { "name": "PickUp", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 70 } ] },
+        { "name": "Inventory", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 73 } ] }
       ],
       "combos": []
     },
@@ -52,7 +54,9 @@
         { "name": "EquipSlot8", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 56 } ] },
         { "name": "EquipSlot9", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 57 } ] },
         { "name": "Holster", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 72 } ] },
-        { "name": "Drop", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 71 } ] }
+        { "name": "Drop", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 71 } ] },
+        { "name": "PickUp", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 70 } ] },
+        { "name": "Inventory", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 73 } ] }
       ],
       "combos": []
     },

@@ -2,6 +2,11 @@
 
 #include <JuceHeader.h>
 
+#include <cmath>
+
+#include "Scene/Components.h"
+#include "Scene/TransformHierarchy.h"
+
 namespace ce::character
 {
 std::vector<items::ItemRequest> EquipmentClient::UpdateVr(const entt::registry& registry, entt::entity root, const juce::String& rootInstance,
@@ -28,6 +33,40 @@ std::vector<items::ItemRequest> EquipmentClient::UpdateVr(const entt::registry& 
         juce::String reason;
         return items.CanPlace(item, 0, at, reason);
     });
+}
+
+items::ItemId EquipmentClient::PickCandidate(const entt::registry& registry, const items::ItemWorld& items,
+                                             const engine::Vec3& eye, const engine::Vec3& forward, float reach)
+{
+    const float length = std::sqrt(forward.x * forward.x + forward.y * forward.y + forward.z * forward.z);
+    if (length < 1e-4f) return 0;
+    const engine::Vec3 f{ forward.x / length, forward.y / length, forward.z / length };
+    items::ItemId best = 0;
+    float bestCos = std::cos(12.0f * 3.14159265f / 180.0f);
+    for (const auto [entity, id] : registry.view<const scene::InstanceId>().each()) {
+        const auto inside = items.Contents(items::ItemWorld::WorldPlace(id.value));
+        if (inside.empty()) continue;
+        const auto m = scene::WorldModelMatrix(registry, entity);
+        const engine::Vec3 d{ m.mat[12] - eye.x, m.mat[13] - eye.y, m.mat[14] - eye.z };
+        const float distance = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+        if (distance > reach || distance < 1e-3f) continue;
+        // A small item close by subtends a wider angle: allow up to 0.25 m off the line of sight as well.
+        const float along = (d.x * f.x + d.y * f.y + d.z * f.z);
+        const float cosine = along / distance;
+        const float off = std::sqrt(std::max(0.0f, distance * distance - along * along));
+        if (along > 0.0f && (cosine > bestCos || (off < 0.25f && cosine > 0.5f && best == 0))) {
+            best = inside.front();
+            bestCos = std::max(bestCos, cosine);
+        }
+    }
+    return best;
+}
+
+std::optional<items::ItemRequest> EquipmentClient::DesktopPickUp(const juce::String& rootInstance, const items::ItemWorld& items,
+                                                                 items::ItemId candidate)
+{
+    if (candidate == 0) return std::nullopt;
+    return items::PickUp(items, items::ItemWorld::EntityContainer(rootInstance), candidate);
 }
 
 std::vector<items::ItemRequest> EquipmentClient::UpdateDesktop(const juce::String& rootInstance, const items::ItemWorld& items,
