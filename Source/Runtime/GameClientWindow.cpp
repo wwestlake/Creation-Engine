@@ -364,6 +364,18 @@ bool GameClientContent::Start(developer::Source requested)
             auto provider=profile ? profile->provider : environment("DJEHUTI_LOCAL_PROVIDER");
             if (provider.isEmpty()) provider="memory";
             auto storePath=environment("DJEHUTI_LOCAL_STORE");
+            // A local world's session parameters, as a dedicated server takes them with --session-params: a JSON object file.
+            if (!profile) {
+                const auto parameters=environment("DJEHUTI_LOCAL_SESSION_PARAMS");
+                if (parameters.isNotEmpty()) {
+                    const juce::File file(parameters);
+                    if (!file.existsAsFile() || file.getSize()>64*1024 || !frustHost_.setSessionParameters(file.loadFileAsString().toStdString())) {
+                        launchError_="DJEHUTI_LOCAL_SESSION_PARAMS must name a JSON object file of at most 64 KiB.";
+                        ShowSceneStatus();
+                        return false;
+                    }
+                }
+            }
             if (profile) {
                 const auto store=deployment_.data.getChildFile("worlds").getChildFile("local");
                 if (provider!="memory" && !deployment::CheckWorldVersion(*deployment_.package,store,worldId,launchError_)) return false;
@@ -745,10 +757,11 @@ void GameClientContent::Tick()
                              inputActionSystem_.IsActionActive("Jump")};
     authority_->SubmitLocal(immersive.value_or(desktop));
     {
-        // Desktop equipment keys (docs/EQUIPMENT.md): 1-9 quick slots, H holster, G drop.
-        const bool focused = !immersive && juce::Process::isForegroundProcess()
-            && juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
-        for (const auto& request : equipment_.UpdateDesktop(authority_->LocalEntity(), authority_->Items(), focused))
+        // Desktop equipment actions (docs/EQUIPMENT.md): EquipSlot1-9, Holster, Drop.
+        const auto pressed = [this, immersive = immersive.has_value()](const juce::String& action) {
+            return !immersive && inputActionSystem_.WasActionPressed(action);
+        };
+        for (const auto& request : equipment_.UpdateDesktop(authority_->LocalEntity(), authority_->Items(), pressed))
             authority_->SubmitLocalItemRequest(request);
     }
     if (!immersive && inputActionSystem_.WasActionPressed("Interact")) {
@@ -1080,6 +1093,33 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
         if (authority_) {
             if (wants("gameplay")) developer::Put(result, "gameplay", authority_->Diagnostics());
             if (wants("world")) developer::Put(result, "world", authority_->InspectLocal());
+            if (wants("items")) {
+                // Every item in this world: where it is (container, slot), its state, quantity and condition.
+                static constexpr const char* states[] = { "none", "stored", "equipped", "held", "world" };
+                const auto& itemWorld = authority_->Items();
+                juce::Array<juce::var> list;
+                for (const auto id : itemWorld.AllItems()) {
+                    const auto* item = itemWorld.Find(id);
+                    if (item == nullptr || list.size() >= 512) continue;
+                    auto entry = developer::Object();
+                    developer::Put(entry, "id", static_cast<juce::int64>(id));
+                    developer::Put(entry, "definition", item->definition);
+                    developer::Put(entry, "quantity", item->quantity);
+                    developer::Put(entry, "condition", item->condition);
+                    developer::Put(entry, "container", item->at.container);
+                    developer::Put(entry, "slot", item->at.slot);
+                    developer::Put(entry, "state", juce::String(states[static_cast<int>(itemWorld.StateOf(id))]));
+                    if (item->at.container.startsWith("world:"))
+                        if (const auto at = authority_->InstancePosition(item->at.container.fromFirstOccurrenceOf("world:", false, false)))
+                            developer::Put(entry, "position", juce::Array<juce::var>{ at->x, at->y, at->z });
+                    list.add(entry);
+                }
+                auto summary = developer::Object();
+                developer::Put(summary, "player", items::ItemWorld::EntityContainer(authority_->LocalEntity()));
+                developer::Put(summary, "count", static_cast<int>(itemWorld.ItemCount()));
+                developer::Put(summary, "items", list);
+                developer::Put(result, "items", summary);
+            }
         }
     }
 

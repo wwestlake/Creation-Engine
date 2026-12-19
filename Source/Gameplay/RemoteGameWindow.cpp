@@ -428,7 +428,8 @@ private:
         const bool focused = !gameUi_.surface().blocksGameplay()
             && juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
         input_.PollOncePerFrame(focused);
-        for (const auto& request : equipment_.UpdateDesktop(client_.Entity(), client_.Items(), focused && juce::Process::isForegroundProcess()))
+        for (const auto& request : equipment_.UpdateDesktop(client_.Entity(), client_.Items(),
+                 [this](const juce::String& action) { return input_.WasActionPressed(action); }))
             client_.RequestItem(request);
         const auto level = [&](const char* action, int key) {
             return input_.Bindings().actions.isEmpty()

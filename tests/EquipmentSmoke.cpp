@@ -26,7 +26,7 @@ const char* kCatalog = R"({"items":[
   {"id":"hatchet","tags":["tool"],"mass":0.9,"fits":["hip","hand"],"object":"Hatchet"},
   {"id":"rock","tags":["stone"],"mass":1,"fits":["hand"],"object":"Rock"},
   {"id":"belt","tags":["belt"],"mass":0.3,"fits":["belt"],"object":"Belt",
-   "container":{"storage":false,"slots":[{"name":"sheath","kind":"sheath","role":"equipped","socket":"hip_l"}]}}
+   "container":{"storage":false,"slots":[{"name":"sheath","kind":"sheath","role":"equipped","socket":"hip_l","quick":2}]}}
 ]})";
 
 const char* kBody = R"({"storage":false,"slots":[
@@ -177,11 +177,19 @@ int main()
     world.Move(hatchet, 0, { body, "right" }, error);
     quick = QuickSlot(world, body, 1, 1);
     Require(quick && quick->item == hatchet && quick->to == (Location{ body, "hip_r" }), "key 1 again puts it back");
-    Require(!QuickSlot(world, body, 2, 1), "an unassigned key does nothing");
+    Require(!QuickSlot(world, body, 4, 1), "an unassigned key does nothing");
     const auto holster = Holster(world, body, 1);
     Require(holster && holster->to == (Location{ body, "hip_r" }), "holster returns to the quick slot first");
     const auto rock = world.Create("rock", 1, { body, "left" }, error);
     Require(rock != 0 && !Holster(world, body, 0), "nothing to holster a rock in");
+    // A quick slot on a worn item (the belt's sheath) answers its key like the body's own.
+    world.Move(hatchet, 0, { body, "hip_r" }, error);
+    world.Destroy(rock);
+    quick = QuickSlot(world, body, 2, 1);
+    Require(quick && quick->item == knife && quick->to == (Location{ body, "right" }), "key 2 draws the knife from the belt's sheath");
+    world.Move(knife, 0, { body, "right" }, error);
+    const auto sheathe = Holster(world, body, 1);
+    Require(sheathe && sheathe->to == (Location{ ItemWorld::ItemContainer(beltId), "sheath" }), "holster puts the knife back in the sheath");
 
     std::cout << "EquipmentSmoke " << passed << "/" << (passed + failed) << "\n";
     return failed == 0 ? 0 : 1;

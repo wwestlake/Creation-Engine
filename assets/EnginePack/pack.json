@@ -1,7 +1,7 @@
 {
   "formatVersion": 1,
   "id": "com.lagdaemon.creation-engine",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "title": "Djehuti Engine Pack",
   "defaultScene": "scenes/DefaultScene.xml",
   "defaultInputMapping": "input-mappings/standard-desktop-controls.json",

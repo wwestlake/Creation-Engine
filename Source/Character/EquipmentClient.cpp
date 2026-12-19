@@ -30,17 +30,16 @@ std::vector<items::ItemRequest> EquipmentClient::UpdateVr(const entt::registry& 
     });
 }
 
-std::vector<items::ItemRequest> EquipmentClient::UpdateDesktop(const juce::String& rootInstance, const items::ItemWorld& items, bool focused)
+std::vector<items::ItemRequest> EquipmentClient::UpdateDesktop(const juce::String& rootInstance, const items::ItemWorld& items,
+                                                               const std::function<bool(const juce::String&)>& pressed)
 {
     std::vector<items::ItemRequest> out;
     const auto container = items::ItemWorld::EntityContainer(rootInstance);
-    // Keys 1..9, then H (holster) and G (drop).
+    if (!pressed || !items.IsContainer(container)) return out;
+    // EquipSlot1..9, then Holster and Drop (the game's input mapping binds them; the Engine pack uses 1-9, H and G).
     for (int k = 0; k < 11; ++k) {
-        const int code = k < 9 ? '1' + k : k == 9 ? 'H' : 'G';
-        const bool down = focused && juce::KeyPress::isKeyCurrentlyDown(code);
-        const bool pressed = down && !keysDown_[static_cast<std::size_t>(k)];
-        keysDown_[static_cast<std::size_t>(k)] = down;
-        if (!pressed || !items.IsContainer(container)) continue;
+        const juce::String action = k < 9 ? "EquipSlot" + juce::String(k + 1) : k == 9 ? "Holster" : "Drop";
+        if (!pressed(action)) continue;
         std::optional<items::ItemRequest> request;
         if (k < 9) request = items::QuickSlot(items, container, k + 1, 1);
         else if (k == 9) request = items::Holster(items, container, 1);
