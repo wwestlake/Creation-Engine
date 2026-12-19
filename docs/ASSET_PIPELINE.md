@@ -1,5 +1,16 @@
 # Asset pipeline: compressed textures, streaming, reports
 
+## Image assets
+
+A standalone image (PNG, JPEG, TGA, BMP) becomes an image asset of the open game: kind texture, category "Image", at
+`images/<name>.<ext>` under the game's asset root (`Assets/ProjectContentAssetStore::registerImage`). One asset serves every use
+that names an image by `asset:<id>`: game UI `image`/`icon` properties, an item definition's `icon`, material texture slots,
+decals. Registering the same name again (or naming the asset) saves a new revision of the same asset, so its id and every
+reference to it stay the same; there is no duplicate. Three routes, one rule:
+- the Import panel (drop or browse an image file; Reimport updates it),
+- a Suite tool's drop into the project's VFS `Imports/` folder (result in `Imports/.results/<file>.json`, as for glTF),
+- the Developer API `assets.image.register` (base64 bytes, or the path of an entry already in the project).
+
 Step 8 of the Engine completion order (baseline item 18: O-5.3-b, c, d).
 
 ## Compressed textures

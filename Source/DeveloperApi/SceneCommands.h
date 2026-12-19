@@ -14,7 +14,7 @@ enum class SceneAction {
     list, open, create, save, assets,
     entities, entityGet, entityCreate, entityInstantiate, entityDuplicate, entityRemove, entitySet,
     components, materials, materialAssign, presentationGet, presentationSet, select, undo, redo, remove, particles, capture,
-    textures, textureSet, assetReport, texturesCompress, materialSave,
+    textures, textureSet, assetReport, texturesCompress, imageRegister, materialSave,
     contentLayers, contentLayersSet, contentLayerWrite, contentLayerRemove,
     history, graphInspect, graphReplace, graphUndo, graphRedo, podOpen, podSource, podSave,
     viewGet, viewSet, viewFocus, snapSet, pointer, profile, uiDocument, uiDocumentSet, localization, localizationSet,

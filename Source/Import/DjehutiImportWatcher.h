@@ -24,7 +24,10 @@ class ViewportComponent;
 // ImporterRegistry/AssetImporter path drag-and-drop already uses. Reuses
 // the existing pipeline end to end; adds no new HTTP endpoints.
 //
-// Format is a hard gate (only glTF/GLB accepted, per DjehutiExportContract);
+// Format is a hard gate: glTF/GLB models (per DjehutiExportContract) and
+// PNG/JPEG/TGA/BMP images. An image is registered as a project image asset
+// (ProjectContentAssetStore::registerImage), named after the file; a drop of
+// the same name updates that asset in place, keeping its id.
 // up-axis/units are advisory only, never checked here. A dropped file whose
 // glTF asset.extras carries a previously-assigned "djehuti_asset_id"
 // (GltfLoader.h's LoadedModel::djehutiAssetId) found in the project's asset
@@ -43,7 +46,8 @@ public:
     // watching (project closed). Also ensures the suite-level default
     // export contract file exists, using the same VfsService connection
     // this discovers for its own WebSocket subscription.
-    void SetProjectContent(creation::assets::ProjectSession* session, const juce::String& projectId);
+    void SetProjectContent(creation::assets::ProjectSession* session, const juce::String& projectId,
+                           const juce::String& gameAssetRoot);
 
     // Same "here's what just happened" convention as ImportPanel::onLogLine
     // -- this class has no visible surface of its own either.
@@ -60,6 +64,7 @@ private:
     scene::ObjectDefinitionCatalog* objectDefinitions_ = nullptr;
     creation::assets::ProjectSession* projectSession_ = nullptr;
     juce::String projectId_;
+    juce::String gameAssetRoot_;
 
     std::unique_ptr<ix::WebSocket> socket_;
 

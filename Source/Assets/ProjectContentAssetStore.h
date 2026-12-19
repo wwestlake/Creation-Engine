@@ -53,6 +53,28 @@ public:
                              const juce::String& displayNameOverride = {},
                              const juce::String& description = {});
 
+    // A standalone image (PNG, JPEG, TGA, BMP) registered as a project image asset: AssetKind::texture, category "Image",
+    // stored at <gameAssetRoot>images/<name>.<ext>. One image asset serves every use that names an image by `asset:<id>`:
+    // game UI images, item icons, material texture slots, decals. Registering a name again (or naming existingAssetId)
+    // saves a new revision of the same asset, so its id and every reference to it stay the same: never a duplicate.
+    struct RegisteredImage {
+        creation::assets::AssetDescriptor descriptor;
+        int width = 0, height = 0;
+        bool created = false;   // false: an existing image asset got a new revision
+    };
+    static bool registerImage(creation::assets::ProjectSession& session,
+                              const juce::String& gameAssetRoot,
+                              const juce::String& name,
+                              const juce::String& fileName,
+                              const juce::MemoryBlock& bytes,
+                              const juce::String& origin,
+                              const juce::String& existingAssetId,
+                              const juce::String& description,
+                              const juce::StringArray& tags,
+                              RegisteredImage& registered,
+                              juce::String& errorMessage);
+    static bool isImageFileName(const juce::String& fileName);
+
     // Stores bundleFiles beside an asset version already written at entryLogicalPath (a reimport's
     // new version carries its referenced files the same way a first import does).
     static bool storeBundleFiles(creation::assets::ProjectSession& session,
