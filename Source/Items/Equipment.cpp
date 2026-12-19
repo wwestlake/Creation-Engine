@@ -211,15 +211,40 @@ std::vector<ItemRequest> HandEquipment::Update(const std::array<HandInput, 2>& h
     return requests;
 }
 
+namespace
+{
+// The character's own worn slots, then the worn slots of the items it wears (a sheath on a belt), breadth first: the same
+// walk as ReachableSlots, without the reach. Hand (held) slots are not worn slots.
+std::vector<std::pair<Location, const Slot*>> WornSlots(const ItemWorld& world, const juce::String& container)
+{
+    std::vector<std::pair<Location, const Slot*>> out;
+    std::vector<juce::String> containers{ container };
+    for (std::size_t c = 0; c < containers.size() && c < 32; ++c) {
+        const auto* spec = world.Spec(containers[c]);
+        if (spec == nullptr) continue;
+        for (const auto& slot : spec->slots) {
+            if (slot.role != "equipped") continue;
+            out.push_back({ { containers[c], slot.name }, &slot });
+            const auto inSlot = world.InSlot(containers[c], slot.name);
+            if (inSlot.empty()) continue;
+            if (const auto* item = world.Find(inSlot.front()); item != nullptr)
+                if (const auto* d = world.FindDefinition(item->definition); d != nullptr && d->container)
+                    containers.push_back(ItemWorld::ItemContainer(inSlot.front()));
+        }
+    }
+    return out;
+}
+} // namespace
+
 std::optional<ItemRequest> QuickSlot(const ItemWorld& world, const juce::String& container, int key, int hand)
 {
-    const auto* spec = world.Spec(container);
     const auto handSlot = HandSlot(world, container, hand);
-    if (spec == nullptr || handSlot.isEmpty() || key < 1 || key > 9) return std::nullopt;
-    const auto found = std::find_if(spec->slots.begin(), spec->slots.end(), [&](const Slot& s) { return s.quick == key; });
-    if (found == spec->slots.end()) return std::nullopt;
-    const Location quick{ container, found->name };
-    const auto inQuick = world.InSlot(container, found->name);
+    if (world.Spec(container) == nullptr || handSlot.isEmpty() || key < 1 || key > 9) return std::nullopt;
+    const auto worn = WornSlots(world, container);
+    const auto found = std::find_if(worn.begin(), worn.end(), [&](const auto& entry) { return entry.second->quick == key; });
+    if (found == worn.end()) return std::nullopt;
+    const Location quick = found->first;
+    const auto inQuick = world.InSlot(quick.container, quick.slot);
     const ItemId holding = HeldItem(world, container, hand);
     juce::String reason;
     if (holding == 0) {
@@ -232,20 +257,16 @@ std::optional<ItemRequest> QuickSlot(const ItemWorld& world, const juce::String&
 
 std::optional<ItemRequest> Holster(const ItemWorld& world, const juce::String& container, int hand)
 {
-    const auto* spec = world.Spec(container);
     const ItemId holding = HeldItem(world, container, hand);
-    if (spec == nullptr || holding == 0) return std::nullopt;
-    std::vector<const Slot*> order;
-    for (const auto& slot : spec->slots)
-        if (slot.role == "equipped" && slot.quick > 0) order.push_back(&slot);
-    for (const auto& slot : spec->slots)
-        if (slot.role == "equipped" && slot.quick == 0) order.push_back(&slot);
+    if (world.Spec(container) == nullptr || holding == 0) return std::nullopt;
+    const auto worn = WornSlots(world, container);
+    std::vector<Location> order;
+    for (const auto& [at, slot] : worn) if (slot->quick > 0) order.push_back(at);
+    for (const auto& [at, slot] : worn) if (slot->quick == 0) order.push_back(at);
     juce::String reason;
-    for (const auto* slot : order) {
-        const Location at{ container, slot->name };
-        if (world.InSlot(container, slot->name).empty() && world.CanPlace(holding, 0, at, reason))
+    for (const auto& at : order)
+        if (world.InSlot(at.container, at.slot).empty() && world.CanPlace(holding, 0, at, reason))
             return ItemRequest{ ItemRequest::Kind::move, holding, 0, at, hand };
-    }
     return std::nullopt;
 }
 } // namespace ce::items

@@ -237,7 +237,7 @@ Value Parameters(const Command& command, const Settings& settings)
                                                 "ui", "gameUi", "world", "gameplay", "presentation", "materials",
                                                 "profile", "renderProfile", "trace", "navigation", "livePatch",
                                                 "volumes", "animation", "runtimeTextures", "textureStreaming",
-                                                "assetMemory", "contentLayers", "gamepad"}))}}, {});
+                                                "assetMemory", "contentLayers", "gamepad", "items"}))}}, {});
     if (command.action == Action{RuntimeAction::start}) {
         const auto source = settings.allowFixture && settings.allowAuthored ? Choice({"authored", "fixture"})
                            : settings.allowFixture ? Choice({"fixture"}) : Choice({"authored"});

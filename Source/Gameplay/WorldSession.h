@@ -111,6 +111,8 @@ public:
     bool SubmitLocalRequest(const juce::String& name, const juce::String& entity, Arguments arguments = {});
     juce::String LocalEntity() const;
     std::int64_t LocalHandle() const;
+    // Where an entity of this world is, by instance id, in the absolute frame.
+    [[nodiscard]] std::optional<engine::DVec3> InstancePosition(const juce::String& id) const { return PlayerAbsolute(id); }
     [[nodiscard]] int Port() const { return transport_.Port(); }
     [[nodiscard]] const juce::String& Error() const noexcept { return error_.isNotEmpty() ? error_ : spatialDiagnostic_; }
     [[nodiscard]] const juce::String& SpatialDiagnostic() const noexcept { return spatialDiagnostic_; }

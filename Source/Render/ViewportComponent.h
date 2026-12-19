@@ -575,6 +575,10 @@ private:
     const creation::assets::ProjectSession* lastProjectSession_ = nullptr;
     const creation::suite::SuiteSettings* lastSuiteSettings_ = nullptr;
     bool particleResolveQueued_ = false;
+    // Mesh references that appeared after the last resolve (objects spawned during play): each key is tried once, then a
+    // resolve is queued so the new model loads instead of the object staying invisible.
+    std::set<juce::String> meshAssetsTried_;
+    bool meshResolveQueued_ = false;
 
     // Message-thread-only desktop interaction lifecycle. Renderer access is
     // limited to a separately copied draw description below.

@@ -1759,6 +1759,18 @@ void ViewportComponent::PublishFrameSnapshot() {
         if (asset.mesh == nullptr && reference.packId.isNotEmpty()) {
             asset = assetCatalog_.Find(plainAssetKey);
         }
+        // A reference the last resolve never saw (an object spawned during play): load it once, after this snapshot.
+        if (asset.mesh == nullptr && (reference.packId.isNotEmpty() || reference.versionId.isNotEmpty())
+            && meshAssetsTried_.insert(resolvedAssetKey).second && !meshResolveQueued_
+            && (packageResources_ || (lastProjectSession_ && lastSuiteSettings_))) {
+            meshResolveQueued_ = true;
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
+                if (safe == nullptr) return;
+                safe->meshResolveQueued_ = false;
+                if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssets(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
+            });
+        }
         if (asset.mesh != nullptr && asset.material != nullptr) {
             // A part that names a material draws with it once that material is installed, else with its asset's own.
             auto material = asset.material;

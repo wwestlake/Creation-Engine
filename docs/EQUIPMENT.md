@@ -70,9 +70,13 @@ reach, and the nearest wins. Nothing starts or completes while the hand is not t
 not also grab world objects; reaching for an item lying in the world with the grab puts it in that hand's held slot
 instead of holding it by physics. Thresholds, reach radii and socket offsets are first estimates for headset tuning.
 
-**Desktop** (`EquipmentClient::UpdateDesktop`): keys 1-9 act on the slot whose `quick` is that key (the right hand
-draws from it, or returns to it), H holsters the right hand's item in the first empty worn slot that takes it (quick
-slots first), G drops it.
+**Desktop** (`EquipmentClient::UpdateDesktop`): input actions, bound by the game's Input Mapping (the Engine pack's
+standard mapping binds keys 1-9, H and G). `EquipSlot1`-`EquipSlot9` act on the slot whose `quick` is that number (the
+right hand draws from it, or returns to it), `Holster` holsters the right hand's item in the first empty worn slot that
+takes it (quick slots first), `Drop` drops it. The Developer API's `game.client.input` presses them by name. Quick slots and holstering include the worn slots of worn items (a belt's sheath), as VR reach does.
+
+`game.client.inspect` with `include:["items"]` lists every item of the local world: definition, quantity, condition,
+container, slot, state, and the position of a world-placed item.
 
 ## FRust (server)
 
@@ -87,5 +91,5 @@ Slots take `quick` (1-9). Definitions take `stow` beside `grip`.
 
 - Clothing drawn as skinned meshes fitted to the morphed body (equipment today is rigid objects at sockets).
 - Body-frame sockets on a limb (thigh) do not turn with the limb; hand-frame sockets do.
-- Desktop keys are fixed, not input-action bindings.
+- Desktop cannot pick up an item lying in the world (VR grab can; a game plugin can with `engine_item_pick_up`).
 - Remote players' grip values are not replicated, so remote hands do not curl around held items.

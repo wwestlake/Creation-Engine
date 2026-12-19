@@ -12,7 +12,7 @@ Add `--gameplay-port PORT --credentials FILE` to accept remote clients. The defa
 
 Launch the editor executable with `--join HOST --gameplay-port PORT --world WORLD --player PLAYER` to open a remote game window. Supply the gameplay credential with `DJEHUTI_GAMEPLAY_SECRET`. The optional `--project` and `--game` select the Suite asset context and authored input mappings. Reopening the client after disconnection performs a new handshake and a full state synchronization. The dedicated-server executable accepts the same join arguments for the independent console test client.
 
-A normal local Run Client session defaults to memory. Set `DJEHUTI_LOCAL_PROVIDER` to `sqlite` or `rocksdb` and set `DJEHUTI_LOCAL_STORE` to a storage directory to reopen that world on the next launch. The default world ID is derived from the project and game IDs. `DJEHUTI_LOCAL_WORLD` overrides it.
+A normal local Run Client session defaults to memory. Set `DJEHUTI_LOCAL_PROVIDER` to `sqlite` or `rocksdb` and set `DJEHUTI_LOCAL_STORE` to a storage directory to reopen that world on the next launch. The default world ID is derived from the project and game IDs. `DJEHUTI_LOCAL_WORLD` overrides it. `DJEHUTI_LOCAL_SESSION_PARAMS` names a JSON object file (at most 64 KiB) that the local world uses as its session parameters, as a dedicated server uses `--session-params`.
 
 ## Gameplay protocol
 

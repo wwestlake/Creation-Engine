@@ -15,7 +15,18 @@
         { "name": "Sprint", "kind": "digital", "bindings": [ { "source": "modifier", "code": "shift" } ] },
         { "name": "Crouch", "kind": "digital", "bindings": [ { "source": "modifier", "code": "control" } ] },
         { "name": "Interact", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 69 } ] },
-        { "name": "CameraMode", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 86 } ] }
+        { "name": "CameraMode", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 86 } ] },
+        { "name": "EquipSlot1", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 49 } ] },
+        { "name": "EquipSlot2", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 50 } ] },
+        { "name": "EquipSlot3", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 51 } ] },
+        { "name": "EquipSlot4", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 52 } ] },
+        { "name": "EquipSlot5", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 53 } ] },
+        { "name": "EquipSlot6", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 54 } ] },
+        { "name": "EquipSlot7", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 55 } ] },
+        { "name": "EquipSlot8", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 56 } ] },
+        { "name": "EquipSlot9", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 57 } ] },
+        { "name": "Holster", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 72 } ] },
+        { "name": "Drop", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 71 } ] }
       ],
       "combos": []
     },
@@ -30,7 +41,18 @@
         { "name": "Sprint", "kind": "digital", "bindings": [ { "source": "modifier", "code": "shift" } ] },
         { "name": "Crouch", "kind": "digital", "bindings": [ { "source": "modifier", "code": "control" } ] },
         { "name": "Interact", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 69 } ] },
-        { "name": "CameraMode", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 86 } ] }
+        { "name": "CameraMode", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 86 } ] },
+        { "name": "EquipSlot1", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 49 } ] },
+        { "name": "EquipSlot2", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 50 } ] },
+        { "name": "EquipSlot3", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 51 } ] },
+        { "name": "EquipSlot4", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 52 } ] },
+        { "name": "EquipSlot5", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 53 } ] },
+        { "name": "EquipSlot6", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 54 } ] },
+        { "name": "EquipSlot7", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 55 } ] },
+        { "name": "EquipSlot8", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 56 } ] },
+        { "name": "EquipSlot9", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 57 } ] },
+        { "name": "Holster", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 72 } ] },
+        { "name": "Drop", "kind": "digital", "bindings": [ { "source": "keyboard", "code": 71 } ] }
       ],
       "combos": []
     },
