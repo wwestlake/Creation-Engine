@@ -1104,6 +1104,8 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
                     auto entry = developer::Object();
                     developer::Put(entry, "id", static_cast<juce::int64>(id));
                     developer::Put(entry, "definition", item->definition);
+                    if (const auto* definition = itemWorld.FindDefinition(item->definition); definition != nullptr && definition->icon.isNotEmpty())
+                        developer::Put(entry, "icon", definition->icon);
                     developer::Put(entry, "quantity", item->quantity);
                     developer::Put(entry, "condition", item->condition);
                     developer::Put(entry, "container", item->at.container);

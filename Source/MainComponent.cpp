@@ -2064,7 +2064,7 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
     RefreshComboEventNodes();
     inputBindingsPanel_.SetActiveGame(activeGame_);
     importPanel_.SetProjectContent(&projectSession_, activeGame_.assetRoot());
-    djehutiImportWatcher_.SetProjectContent(&projectSession_, projectSession_.getProjectId());
+    djehutiImportWatcher_.SetProjectContent(&projectSession_, projectSession_.getProjectId(), activeGame_.assetRoot());
     contentBrowserPanel_.SetProjectContent(&projectSession_);
 
     if (scene.id.isEmpty()) {

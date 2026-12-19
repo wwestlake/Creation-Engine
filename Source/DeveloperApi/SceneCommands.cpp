@@ -118,6 +118,11 @@ Value SceneCommands::Parameters(SceneAction action)
                            {"offset", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}})}}, {});
         case SceneAction::texturesCompress:
             return Fields({{"everything", Kind("boolean")}, {"wait", Kind("boolean")}}, {});
+        case SceneAction::imageRegister:
+            return Fields({{"name", Str(64)}, {"fileName", Str(128)}, {"path", Str(400)},
+                           {"base64", Object({{"type", "string"}, {"minLength", 4}, {"maxLength", 12000000}})},
+                           {"asset", AnyStr()}, {"description", Object({{"type", "string"}, {"maxLength", 1024}})},
+                           {"tags", strList()}}, {"name"});
         case SceneAction::contentLayersSet:
             return Fields({{"enabled", Object({{"type", "array"}, {"items", Kind("string")}, {"maxItems", 256}})}}, {"enabled"});
         case SceneAction::contentLayerWrite:
@@ -188,6 +193,7 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::textureSet: return "Makes the runtime texture name: from graph (an Image Graph asset, asset:<id>) with params and output, or from width x height linear RGBA pixels (data = not colour). Graphs run on a worker thread; poll scene.textures.";
         case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
         case SceneAction::assetReport: return "Project asset size, memory and dependency report: concise summary by default (totals, counts, memory summary); use include:[assets,largest,unused,missing,packs,editorMemory,editorTextureStreaming,textureBuilder] with limit/offset, or detail:'full'.";
+        case SceneAction::imageRegister: return "Registers an image (PNG, JPEG, TGA or BMP): base64 bytes with fileName (its format), or path, an entry already in the project (a file a Suite tool wrote; requests are small, so large images go this way) as an image asset of the open game: kind texture, category Image, at images/<name>.<ext>. Every use that names an image by asset:<id> reads it: UI images, item icons, material texture slots. A name already registered, or asset (an image asset id), gets a new revision of that asset, keeping its id. Returns assetId, versionId, reference, width, height and created.";
         case SceneAction::texturesCompress: return "Builds the compressed (BC1/BC3/BC4, full mip chain) form of every texture asset that lacks an up-to-date one (everything: all of them). wait: build now on the editor thread and return the results; otherwise queue for the background builder and return its state.";
         case SceneAction::contentLayers: return "The open game's content layers (engine/games/<game>/layers/<id>/: layer.json and files/<logical path>): every layer found, the saved load order (lowest priority first), conflicts (paths two enabled layers provide, with the winner), base resources replaced, resources added, problems (any refuses the stack) and the content identity the network check uses.";
         case SceneAction::contentLayersSet: return "Saves the open game's load order (enabled layer ids, lowest priority first) after composing it: an order with an unknown, invalid or out-of-order layer is refused with its problems. Takes effect at the next play or client start; nothing is rebuilt.";

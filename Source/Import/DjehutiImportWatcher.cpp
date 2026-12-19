@@ -10,6 +10,7 @@
 #include <creation/services/SuiteVfsServiceClient.h>
 
 #include "Import/AssetImporter.h"
+#include "Assets/ProjectContentAssetStore.h"
 #include "Import/Importers/GltfAssetImporter.h"
 #include "Render/Import/GltfLoader.h"
 #include "Render/ViewportComponent.h"
@@ -27,11 +28,12 @@ std::optional<int> DiscoverVfsHttpPort() {
     return std::nullopt;
 }
 
-// Only glTF/GLB is accepted (the format hard-gate) -- this is the one place
+// Models: only glTF/GLB (the format hard-gate) -- this is the one place
 // that decision is made, deliberately not delegated to ImporterRegistry's
 // generic extension match, since a future importer format registered there
 // for some OTHER reason should not silently become droppable here too.
-bool IsAcceptedImportExtension(const juce::String& path) {
+// Images are the other accepted kind (ProjectContentAssetStore::isImageFileName).
+bool IsAcceptedModelExtension(const juce::String& path) {
     const auto ext = path.fromLastOccurrenceOf(".", false, false).toLowerCase();
     return path.containsChar('.') && (ext == "gltf" || ext == "glb");
 }
@@ -48,9 +50,11 @@ DjehutiImportWatcher::~DjehutiImportWatcher() {
     if (socket_) socket_->stop();
 }
 
-void DjehutiImportWatcher::SetProjectContent(creation::assets::ProjectSession* session, const juce::String& projectId) {
+void DjehutiImportWatcher::SetProjectContent(creation::assets::ProjectSession* session, const juce::String& projectId,
+                                             const juce::String& gameAssetRoot) {
     projectSession_ = session;
     projectId_ = projectId;
+    gameAssetRoot_ = gameAssetRoot;
 
     if (socket_) {
         socket_->stop();
@@ -117,8 +121,21 @@ void DjehutiImportWatcher::ProcessImportFile(const juce::String& logicalPath) {
     const auto originalName = logicalPath.fromLastOccurrenceOf("/", false, false);
 
     // The drop is read straight from the project VFS: nothing is staged on the OS file system.
-    if (!IsAcceptedImportExtension(logicalPath)) {
-        WriteResult(originalName, false, "Unsupported format -- only glTF/GLB are accepted.");
+    if (assets::ProjectContentAssetStore::isImageFileName(originalName)) {
+        juce::MemoryBlock bytes;
+        assets::ProjectContentAssetStore::RegisteredImage registered;
+        juce::String error;
+        const bool ok = projectSession_->readEntry(logicalPath, bytes) &&
+                        assets::ProjectContentAssetStore::registerImage(*projectSession_, gameAssetRoot_,
+                                                                        originalName.upToLastOccurrenceOf(".", false, false), originalName,
+                                                                        bytes, logicalPath, {}, {}, {}, registered, error);
+        if (!ok && error.isEmpty()) error = "Could not read " + logicalPath + ".";
+        WriteResult(originalName, ok, ok ? registered.descriptor.id : error);
+        if (onLogLine) onLogLine("Djehuti Bridge: " + logicalPath + " -> " + (ok ? "image asset " + registered.descriptor.id : error));
+        return;
+    }
+    if (!IsAcceptedModelExtension(logicalPath)) {
+        WriteResult(originalName, false, "Unsupported format -- glTF/GLB models and PNG/JPEG/TGA/BMP images are accepted.");
         return;
     }
     auto* importer = dynamic_cast<import::GltfAssetImporter*>(registry_.FindForExtension(originalName.fromLastOccurrenceOf(".", false, false)));

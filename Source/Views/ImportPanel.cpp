@@ -170,7 +170,7 @@ void ImportPanel::fileDragExit(const juce::StringArray&) {
 void ImportPanel::BrowseAndImport() {
     activeImportChooser_ = std::make_unique<juce::FileChooser>(
         "Import assets", juce::File(),
-        "*.gltf;*.glb;*.obj;*.wav;*.aiff;*.flac;*.png;*.jpg;*.jpeg;*.tga;*.bmp;*.hdr");
+        "*.gltf;*.glb;*.obj;*.wav;*.aiff;*.flac;*.png;*.jpg;*.jpeg;*.tga;*.bmp");
 
     activeImportChooser_->launchAsync(
         juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |

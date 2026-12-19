@@ -2,6 +2,8 @@
 // The Developer API's scene commands (DeveloperApi/SceneCommands.h), executed on the message thread through the editor's own
 // authoring code: the same cores its menus, drops, panels and Save use, and the shared entity layer (Scene/SceneAuthoring.h).
 #include "Assets/AssetReport.h"
+#include "Assets/GameResources.h"
+#include "Assets/ProjectContentAssetStore.h"
 #include "Content/ContentLayers.h"
 #include "Deployment/ExportProfile.h"
 #include "GameUi/GameUiSession.h"
@@ -72,13 +74,21 @@ juce::var WithTransform(const juce::var& arguments, juce::var patch)
     return patch;
 }
 
+// Standard base64 (RFC 4648), as every Developer API client sends it. (juce::MemoryBlock::fromBase64Encoding reads only JUCE's
+// own "<size>.<data>" form, which no client writes.)
+bool DecodeBase64(const juce::String& text, juce::MemoryBlock& bytes)
+{
+    juce::MemoryOutputStream out(bytes, false);
+    return juce::Base64::convertFromBase64(out, text);
+}
+
 bool ReadOnly(SceneAction action)
 {
     switch (action) {
         case SceneAction::list: case SceneAction::assets: case SceneAction::entities: case SceneAction::entityGet:
         case SceneAction::components: case SceneAction::materials: case SceneAction::presentationGet:
         case SceneAction::capture: case SceneAction::textures: case SceneAction::textureSet: return true;   // presentation, not the scene
-        case SceneAction::assetReport: case SceneAction::texturesCompress:
+        case SceneAction::assetReport: case SceneAction::texturesCompress: case SceneAction::imageRegister:
         case SceneAction::materialSave: return true;   // project assets, not the scene
         case SceneAction::contentLayers: case SceneAction::contentLayersSet: case SceneAction::contentLayerWrite:
         case SceneAction::contentLayerRemove: return true;   // project content layers, not the scene
@@ -111,7 +121,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                             action != SceneAction::assets && action != SceneAction::components && action != SceneAction::materials &&
                             action != SceneAction::materialAssign && action != SceneAction::presentationGet &&
                             action != SceneAction::presentationSet && action != SceneAction::assetReport &&
-                            action != SceneAction::texturesCompress && action != SceneAction::materialSave &&
+                            action != SceneAction::texturesCompress && action != SceneAction::imageRegister && action != SceneAction::materialSave &&
                             action != SceneAction::contentLayers && action != SceneAction::contentLayersSet &&
                             action != SceneAction::contentLayerWrite && action != SceneAction::contentLayerRemove &&
                             action != SceneAction::history && action != SceneAction::graphInspect &&
@@ -917,6 +927,40 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         return state;
     }
 
+    case SceneAction::imageRegister: {
+        juce::MemoryBlock bytes;
+        if (Has(arguments, "base64") == Has(arguments, "path")) Fail("invalid_arguments", "Give either base64 (with fileName) or path.", 400);
+        auto fileName = Has(arguments, "fileName") ? Get(arguments, "fileName").toString() : juce::String();
+        juce::String origin = "developer-api:" + fileName;
+        if (Has(arguments, "path")) {
+            const auto path = Get(arguments, "path").toString();
+            if (!projectSession_.readEntry(path, bytes)) Fail("not_found", path + " is not an entry of the open project.", 404);
+            if (fileName.isEmpty()) fileName = path.fromLastOccurrenceOf("/", false, false);
+            origin = path;
+        } else if (fileName.isEmpty()) {
+            Fail("invalid_arguments", "fileName gives the format of base64 bytes.", 400);
+        } else if (!DecodeBase64(Get(arguments, "base64").toString(), bytes) || bytes.getSize() == 0) {
+            Fail("invalid_arguments", "base64 is not valid.", 400);
+        }
+        juce::StringArray tags;
+        if (const auto* list = Get(arguments, "tags").getArray())
+            for (const auto& tag : *list) tags.add(tag.toString());
+        ce::assets::ProjectContentAssetStore::RegisteredImage registered;
+        juce::String error;
+        if (!ce::assets::ProjectContentAssetStore::registerImage(projectSession_, activeGame_.assetRoot(), Get(arguments, "name").toString(),
+                                                                 fileName, bytes, origin,
+                                                                 Has(arguments, "asset") ? Get(arguments, "asset").toString() : juce::String(),
+                                                                 Has(arguments, "description") ? Get(arguments, "description").toString() : juce::String(),
+                                                                 tags, registered, error))
+            Fail("invalid_arguments", error, 400);
+        contentBrowserPanel_.Refresh();
+        if (textureBuilder_) textureBuilder_->Scan(false);
+        const auto& d = registered.descriptor;
+        return Object({{"assetId", d.id}, {"versionId", d.versionId}, {"reference", ce::assets::AssetReferenceFor(d.id)},
+                       {"name", d.displayName}, {"logicalPath", d.logicalPath}, {"revision", d.revision},
+                       {"width", registered.width}, {"height", registered.height}, {"created", registered.created}});
+    }
+
     case SceneAction::textureSet: {
         const auto name = Get(arguments, "name").toString().toStdString();
         std::string error;
@@ -993,7 +1037,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
             if (Has(arguments, "text")) {
                 const auto text = Get(arguments, "text").toString();
                 bytes.append(text.toRawUTF8(), text.getNumBytesAsUTF8());
-            } else if (!bytes.fromBase64Encoding(Get(arguments, "base64").toString())) Fail("invalid_arguments", "base64 is not valid.", 400);
+            } else if (!DecodeBase64(Get(arguments, "base64").toString(), bytes)) Fail("invalid_arguments", "base64 is not valid.", 400);
             if (!projectSession_.writeEntry(root + layer + "/" + path, bytes)) Fail("storage_failure", projectSession_.getLastWriteError(), 500);
             return report();
         }

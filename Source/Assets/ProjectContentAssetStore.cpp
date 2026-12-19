@@ -5,6 +5,8 @@
 #include "Render/Import/GltfLoader.h"
 #include "Render/Import/ObjLoader.h"
 
+#include <stb_image.h>
+
 namespace ce::assets
 {
 juce::String SourceFile::baseName() const
@@ -135,6 +137,79 @@ bool ProjectContentAssetStore::importSource(creation::assets::ProjectSession& se
         return false;
     if (! storeBundleFiles(session, descriptor.logicalPath, source, bundleFiles, errorMessage))
         return false;
+    return session.commit(errorMessage);
+}
+
+bool ProjectContentAssetStore::isImageFileName(const juce::String& fileName)
+{
+    const auto extension = fileName.fromLastOccurrenceOf(".", false, false).toLowerCase();
+    return fileName.containsChar('.') && (extension == "png" || extension == "jpg" || extension == "jpeg" || extension == "tga" || extension == "bmp");
+}
+
+bool ProjectContentAssetStore::registerImage(creation::assets::ProjectSession& session,
+                                             const juce::String& gameAssetRoot,
+                                             const juce::String& name,
+                                             const juce::String& fileName,
+                                             const juce::MemoryBlock& bytes,
+                                             const juce::String& origin,
+                                             const juce::String& existingAssetId,
+                                             const juce::String& description,
+                                             const juce::StringArray& tags,
+                                             RegisteredImage& registered,
+                                             juce::String& errorMessage)
+{
+    if (! session.isValid()) { errorMessage = "Open a Djehuti Engine game before registering images."; return false; }
+    if (gameAssetRoot.isEmpty()) { errorMessage = "No game is open: an image is registered into the open game's assets."; return false; }
+    const auto displayName = name.trim();
+    const bool validName = displayName.isNotEmpty() && displayName.length() <= 64
+        && displayName.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_.")
+        && ! displayName.startsWithChar('.') && ! displayName.endsWithChar('.');
+    if (! validName) { errorMessage = "An image name is 1 to 64 letters, digits, spaces, '-', '_' or '.', not starting or ending with a dot."; return false; }
+    if (! isImageFileName(fileName)) { errorMessage = "Only PNG, JPEG, TGA and BMP images can be registered."; return false; }
+    if (bytes.getSize() == 0 || bytes.getSize() > 64u * 1024u * 1024u) { errorMessage = "An image is 1 byte to 64 MiB."; return false; }
+    int width = 0, height = 0, channels = 0;
+    if (stbi_info_from_memory(static_cast<const stbi_uc*>(bytes.getData()), static_cast<int>(bytes.getSize()), &width, &height, &channels) == 0
+        || width <= 0 || height <= 0) {
+        errorMessage = fileName + " is not a readable image (" + juce::String(stbi_failure_reason()) + ").";
+        return false;
+    }
+
+    const auto extension = fileName.fromLastOccurrenceOf(".", false, false).toLowerCase();
+    const auto& catalog = session.getManifest().assetCatalog;
+    const creation::assets::AssetDescriptor* existing = nullptr;
+    if (existingAssetId.isNotEmpty()) {
+        existing = catalog.findById(existingAssetId);
+        if (existing == nullptr) existing = catalog.findByVersionId(existingAssetId);
+        if (existing == nullptr || existing->kind != creation::assets::AssetKind::texture || existing->category != "Image") {
+            errorMessage = existingAssetId + " is not an image asset of this game.";
+            return false;
+        }
+    }
+    creation::assets::ProjectAssetService::ImportOptions options;
+    options.kind = creation::assets::AssetKind::texture;
+    options.displayName = displayName;
+    // The path is the identity a re-registration finds (saveGeneratedAsset keeps the id of the asset already at it).
+    options.logicalPath = existing != nullptr ? existing->logicalPath
+                                              : gameAssetRoot + "images/" + displayName.replaceCharacter(' ', '_') + "." + extension;
+    options.category = "Image";
+    options.description = description;
+    options.mediaType = extension == "png" ? "image/png" : extension == "tga" ? "image/x-tga" : extension == "bmp" ? "image/bmp" : "image/jpeg";
+    options.sourceApp = "Djehuti Engine";
+    options.sourceTool = "Image registration";
+    options.externalSourcePath = origin;
+    options.importerId = "creation-engine-image";
+    options.importerVersion = "1";
+    options.tags = tags;
+    if (! options.tags.contains("image")) options.tags.add("image");
+    options.compressionLevel = 1;   // image formats are compressed already
+    registered.created = existing == nullptr;
+    if (existing == nullptr)
+        for (const auto& asset : catalog.assets)
+            if (asset.logicalPath == options.logicalPath) { registered.created = false; break; }
+    if (! creation::assets::ProjectAssetService::saveGeneratedAsset(session, bytes, options, registered.descriptor, errorMessage))
+        return false;
+    registered.width = width;
+    registered.height = height;
     return session.commit(errorMessage);
 }
 
