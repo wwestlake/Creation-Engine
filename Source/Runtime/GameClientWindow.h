@@ -20,6 +20,7 @@
 #include "Render/ViewportComponent.h"
 #include "Runtime/RuntimeDeveloperInspection.h"
 #include "Runtime/CameraDirector.h"
+#include "Runtime/LoadingScreen.h"
 #include "Runtime/GameDataRuntime.h"
 #include "engine/world.h"
 
@@ -120,7 +121,8 @@ private:
     juce::String inputMappingError_;
     ViewportComponent viewport_;
     juce::Label hud_;
-    juce::Label loading_;
+    ce::runtime::LoadingScreen loading_;
+    void reportLoading(float progress);   // moves the loading screen to this fraction and paints it now
     gameui::Session gameUi_;
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
     character::EquipmentClient equipment_;
@@ -128,6 +130,7 @@ private:
     bool inventoryKeyDown_ = false;
     std::uint64_t equipmentSocketsRevision_ = 0;
     bool requestVr_{};
+    bool headsetFallbackShown_{};
     deployment::ClientLaunch deployment_;
     juce::String launchError_;
     juce::var contentLayers_;   // the content layer report of the last start (docs/CONTENT_LAYERS.md)

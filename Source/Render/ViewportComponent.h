@@ -230,6 +230,9 @@ public:
     void PublishGameplayVR(engine::vr::Origin,const std::array<vr::PointerHint,2>&);
     void InjectGameplayVR(engine::vr::FrameState);
     vr::GameplayFrame GameplayVRFrame() const;
+    // How long the headset may take to answer the OpenXR probe before the game reports "no headset" and carries on on the
+    // desktop (the probe itself runs off the render thread, so a slow runtime never freezes the window). 1..120 s.
+    void SetHeadsetTimeoutSeconds(float seconds) { headsetTimeoutSeconds_.store(juce::jlimit(1.0f, 120.0f, seconds)); }
     bool QueueGameplayHaptic(int hand,float amplitude,float seconds);
     // Impact marks (engine.decal): a copy of the scene decal `decal` (name or instance id) at `point`, its +Y along `normal`,
     // its size times `size`, for `lifetime` seconds (fading over the last one; 0 = until replaced). Kept here, not in the
@@ -491,6 +494,13 @@ private:
     GLuint vrGpuQuery_{};
     bool vrGpuPending_{}, vrCompositorPacing_{};
     double nextOpenXRRetrySeconds_ = 0.0;
+    // The OpenXR runtime lookup (xrCreateInstance + xrGetSystem) can block for a long time with no headset streaming, so it
+    // runs on a worker thread; the render thread only ever polls it.
+    struct OpenXRProbe { std::unique_ptr<vr::OpenXRProvider> provider; std::atomic<bool> done{false}; bool ok{false}; };
+    std::shared_ptr<OpenXRProbe> openXRProbe_;
+    double openXRProbeStartedSeconds_ = 0.0;
+    bool openXRProbeTimedOut_ = false;
+    std::atomic<float> headsetTimeoutSeconds_{8.0f};
     engine::vr::FrameState vrFrame_{};
     // The OpenXR eye pose already contains physical headset height.  This
     // rig is the world-space floor anchor, so adding another 1.6 m here

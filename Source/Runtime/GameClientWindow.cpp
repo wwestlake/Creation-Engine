@@ -125,12 +125,21 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
         }
         return false;
     };
-    loading_.setColour(juce::Label::textColourId, juce::Colour(0xffeaf0f5));
-    loading_.setColour(juce::Label::backgroundColourId, juce::Colour(0xff172029));
-    loading_.setJustificationType(juce::Justification::centred);
-    loading_.setFont(juce::Font(juce::FontOptions(22.0f)));
-    loading_.setText("Loading " + game_.name, juce::dontSendNotification);
-    loading_.setVisible(autoStart);
+    {
+        // The game's own loading screen (its <LoadingScreen/> settings, docs/LOADING_SCREEN.md); a game with none gets the
+        // Engine's plain one. Images come from the game's assets, from the exported package or from the project.
+        std::shared_ptr<gameui::ProjectUi> art;
+        if (deployment_) art=std::make_shared<gameui::ProjectUi>(deployment_.package->resources,game_);
+        else if (projectSession_.isValid()) art=std::make_shared<gameui::ProjectUi>(projectSession_,game_);
+        loading_.configure(game_.loadingScreen,[art](const juce::String& reference,juce::MemoryBlock& data){
+            return art && art->resolve(reference,data);
+        });
+        loading_.setProgress(0.02f);
+        viewport_.SetHeadsetTimeoutSeconds(game_.loadingScreen.headsetTimeoutSeconds);
+        loading_.setVisible(autoStart && game_.loadingScreen.enabled);
+        juce::Logger::writeToLog("Game client: loading screen "+juce::String(loading_.hasBackground() ? "with" : "without")+" artwork, "
+            +juce::String(loading_.hasLogo() ? "with" : "without")+" logo image.");
+    }
     addChildComponent(loading_);
     gameUi_.runtime().setRequest([this](const auto& action,const auto& target,const juce::var& arguments){
         if (!authority_ || fixture_) return false;
@@ -212,6 +221,12 @@ juce::String GameClientContent::LastError() const
     return runtimeWorldRunner_.LastError();
 }
 
+void GameClientContent::reportLoading(float progress)
+{
+    loading_.setProgress(progress);
+    loading_.present();
+}
+
 bool GameClientContent::prepareScripts()
 {
     const auto cache = juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE", "1").toLowerCase();
@@ -228,7 +243,8 @@ bool GameClientContent::prepareScripts()
             launchError_ = "Could not start the game script compiler.";
             return true;
         }
-        loading_.setText("Preparing game scripts", juce::dontSendNotification);
+        loading_.setProgress(-1.0f);   // compiling scripts takes as long as it takes: an animated bar, no percentage
+        loading_.present();
         startVrPresentation();
         if (gameplayVr_.wantsSystemMenu()) {
             gameui::Definition splash;
@@ -240,7 +256,7 @@ bool GameClientContent::prepareScripts()
                 "id":"engine-loading","mode":"world","extent":[640,100],"vrAttachment":"player","vrInteractive":false,
                 "origin":[-0.60,1.65,-1.40],"across":[1.20,0,0],"down":[0,-0.19,0],
                 "nodes":[{"id":"status","kind":"label","style":"loading","properties":{
-                  "x":0,"y":0,"width":640,"height":100,"text":"Preparing game scripts"
+                  "x":0,"y":0,"width":640,"height":100,"text":"Loading..."
                 }}]
               }]
             })json";
@@ -354,7 +370,7 @@ bool GameClientContent::Start(developer::Source requested)
     contentLayers_=deployment_ ? deployment_.package->layerReport : source.contentLayers;
     if (fixture_ && !source.game.scenes.isEmpty())
         scene = source.game.scenes.getFirst();
-    const auto prepare = [this](juce::String&) { PrepareScene(); return true; };
+    const auto prepare = [this](juce::String&) { reportLoading(0.68f); PrepareScene(); reportLoading(0.8f); return true; };
     if (fixture_) {
         if (!runtimeWorldRunner_.Start(std::move(source), std::move(scene), {}, prepare)) {
             ShowSceneStatus();
@@ -455,6 +471,7 @@ bool GameClientContent::Start(developer::Source requested)
             ShowSceneStatus();
             return false;
         }
+        reportLoading(0.86f);
         {
             // The client and shared plugins run exactly as in a remote client; a plugin that cannot load stops the start,
             // as a server plugin does.
@@ -504,6 +521,7 @@ bool GameClientContent::Start(developer::Source requested)
     viewport_.SetPlaying(true);
     startVrPresentation();
     gameplayVr_.recenter();
+    reportLoading(1.0f);
     loading_.setVisible(false);
     gameUi_.clear();
     auto assets=deployment_ ? std::make_shared<gameui::ProjectUi>(deployment_.package->resources,game_)
@@ -646,7 +664,7 @@ void GameClientContent::resized()
 {
     viewport_.setBounds(getLocalBounds());
     hud_.setBounds(12, 12, 250, 28);
-    loading_.setBounds(getLocalBounds().withSizeKeepingCentre(400, 64));
+    loading_.setBounds(getLocalBounds());
     gameUi_.surface().setBounds(getLocalBounds());
 }
 
@@ -659,11 +677,13 @@ void GameClientContent::timerCallback()
 {
     if (startPending_ && viewport_.IsGlReady() && prepareScripts()) {
         startPending_ = false;
+        reportLoading(0.5f);
         if (launchError_.isNotEmpty() || !Launch()) {
             gameUi_.clear();
             gameplayVr_.stop();
             vrStarted_ = false;
-            loading_.setText("Could not start " + game_.name, juce::dontSendNotification);
+            loading_.setStatus("Could not start " + game_.name);
+            loading_.setProgress(0.0f);
             ShowSceneStatus();
             if (onLaunchFailed) onLaunchFailed(LastError());
         }
@@ -674,8 +694,20 @@ void GameClientContent::timerCallback()
     if (phase_!=developer::Phase::stopped || (startPending_ && vrStarted_)) gameUi_.update();
     if (phase_==developer::Phase::running && game_.vr.presentation==engine::vr::Presentation::immersive) {
         const auto state=viewport_.GameplayVRFrame();
-        hud_.setText(state.state==engine::vr::SessionState::running ? "VR session active" : "Waiting for an OpenXR headset",
-                     juce::dontSendNotification);
+        const bool running=state.state==engine::vr::SessionState::running;
+        // No headset (the lookup failed or timed out): say so and let the desktop controls play the game.
+        const bool noHeadset=!running && !state.error.empty();
+        gameplayVr_.setDesktopFallback(noHeadset);
+        if (noHeadset != headsetFallbackShown_) {
+            headsetFallbackShown_=noHeadset;
+            juce::Logger::writeToLog(noHeadset ? "Game client: no headset ("+juce::String(state.error)+"); playing on the desktop."
+                                               : "Game client: headset found; leaving the desktop fallback.");
+        }
+        hud_.setVisible(!deployment_ || noHeadset);
+        hud_.setBounds(12, 12, noHeadset ? 620 : 250, 28);
+        hud_.setText(running ? "VR session active"
+                     : noHeadset ? "No headset found - playing on the desktop. " + juce::String(state.error)
+                     : "Waiting for an OpenXR headset", juce::dontSendNotification);
     }
     viewport_.PublishFrameSnapshot();
     viewport_.repaint();

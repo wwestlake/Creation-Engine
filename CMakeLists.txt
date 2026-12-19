@@ -582,6 +582,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Runtime/GameClientWindow.cpp
     Source/Runtime/CameraDirector.h
     Source/Runtime/CameraDirector.cpp
+    Source/Runtime/LoadingScreen.cpp
     Source/Runtime/PuppetRuntime.h
     Source/Runtime/PossessionService.h
     Source/Runtime/PossessionService.cpp
@@ -1783,3 +1784,13 @@ foreach(navigation_target CreationEngineEditor CreationEngineServer CreationEngi
         target_link_libraries(${navigation_target} PRIVATE RecastNavigation::Recast RecastNavigation::Detour)
     endif()
 endforeach()
+
+# Loading screen: aspect-ratio fitting, image decoding by content, and a rendered capture (tests/LoadingScreenSmoke.cpp).
+juce_add_console_app(CreationEngineLoadingScreenSmoke PRODUCT_NAME "CreationEngineLoadingScreenSmoke")
+target_sources(CreationEngineLoadingScreenSmoke PRIVATE tests/LoadingScreenSmoke.cpp Source/Runtime/LoadingScreen.cpp)
+juce_generate_juce_header(CreationEngineLoadingScreenSmoke)
+target_compile_definitions(CreationEngineLoadingScreenSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_include_directories(CreationEngineLoadingScreenSmoke PRIVATE Source)
+target_link_libraries(CreationEngineLoadingScreenSmoke PRIVATE
+    ZLIB::ZLIB juce::juce_core juce::juce_data_structures juce::juce_events juce::juce_graphics juce::juce_gui_basics
+    juce::juce_recommended_config_flags)

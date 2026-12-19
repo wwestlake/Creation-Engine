@@ -1,4 +1,5 @@
-﻿#include "Render/ViewportComponent.h"
+﻿#include <thread>
+#include "Render/ViewportComponent.h"
 #include "Character/BodySockets.h"
 #include "Scene/GameplayReferenceGrid.h"
 #include "Environment/EnvironmentScene.h"
@@ -1513,6 +1514,23 @@ void ViewportComponent::uploadVREditorCart()
 void ViewportComponent::newOpenGLContextCreated() {
     std::cout << "[render] newOpenGLContextCreated: GL_VERSION="
               << reinterpret_cast<const char*>(glGetString(GL_VERSION)) << std::endl;
+
+    juce::Logger::writeToLog("[render] GL " + juce::String(reinterpret_cast<const char*>(glGetString(GL_VERSION))) + ", renderer '"
+        + juce::String(reinterpret_cast<const char*>(glGetString(GL_RENDERER))) + "', vendor '"
+        + juce::String(reinterpret_cast<const char*>(glGetString(GL_VENDOR))) + "'.");
+    // Driver diagnostics (KHR_debug) go to the log: a bad GL call or shader shows up here before a driver crash. Errors
+    // and high-severity messages only, and at most 200 lines per session.
+    if (glDebugMessageCallback != nullptr) {
+        glEnable(GL_DEBUG_OUTPUT);
+        glDebugMessageCallback([](GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* message, const void*) {
+            static std::atomic<int> reported{0};
+            if (!(type == GL_DEBUG_TYPE_ERROR || severity == GL_DEBUG_SEVERITY_HIGH) || reported.fetch_add(1) >= 200) return;
+            juce::Logger::writeToLog("[gl] " + juce::String(type == GL_DEBUG_TYPE_ERROR ? "error" : "high severity") + " id=" + juce::String((int) id)
+                + " source=0x" + juce::String::toHexString((int) source) + ": " + juce::String(message, (size_t) length));
+        }, nullptr);
+    } else {
+        juce::Logger::writeToLog("[render] The driver exposes no KHR_debug callback; GL errors are not logged.");
+    }
 
     // Continuous repainting is needed for camera and VR motion, but it must
     // pace against presentation. Without a swap interval the desktop editor
@@ -3426,23 +3444,64 @@ void ViewportComponent::tryInitializeOpenXR()
     if (nowSeconds < nextOpenXRRetrySeconds_)
         return;
 
-    // A failed system lookup is normal while a Quest headset or Link is
-    // asleep. Limit retries to one deliberate attempt every five seconds.
-    nextOpenXRRetrySeconds_ = nowSeconds + 5.0;
-    auto provider = std::make_unique<vr::OpenXRProvider>();
-    if (!provider->initialize() || !provider->initializeOpenGL(openGLContext_.getRawContext(),seated)) {
-        {
-            std::lock_guard lock(vrGameplayMutex_);
-            vrGameplay_.latest.runtime=provider->runtimeName();
-            vrGameplay_.latest.error=provider->diagnostic();
+    const auto timeout = static_cast<double>(headsetTimeoutSeconds_.load());
+    const auto setError = [this](const std::string& runtime, const std::string& error) {
+        std::lock_guard lock(vrGameplayMutex_);
+        if (!runtime.empty()) vrGameplay_.latest.runtime = runtime;
+        vrGameplay_.latest.error = error;
+    };
+    if (!openXRProbe_) {
+        // A failed system lookup is normal while a Quest headset or Link is asleep. Limit retries to one deliberate
+        // attempt every five seconds, and never wait for the answer on this thread.
+        nextOpenXRRetrySeconds_ = nowSeconds + 5.0;
+        openXRProbe_ = std::make_shared<OpenXRProbe>();
+        openXRProbe_->provider = std::make_unique<vr::OpenXRProvider>();
+        openXRProbeStartedSeconds_ = nowSeconds;
+        openXRProbeTimedOut_ = false;
+        juce::Logger::writeToLog("[vr] Looking for an OpenXR headset (timeout " + juce::String(timeout, 0) + " s, off the render thread).");
+        std::thread([probe = openXRProbe_] {
+            probe->ok = probe->provider->initialize();
+            probe->done.store(true, std::memory_order_release);
+        }).detach();
+        return;
+    }
+    if (!openXRProbe_->done.load(std::memory_order_acquire)) {
+        if (!openXRProbeTimedOut_ && nowSeconds - openXRProbeStartedSeconds_ >= timeout) {
+            openXRProbeTimedOut_ = true;
+            setError({}, "No headset answered within " + std::to_string(static_cast<int>(timeout))
+                + " seconds. Continuing on the desktop; the headset will be used if it appears.");
+            juce::Logger::writeToLog("[vr] No answer from the OpenXR runtime after " + juce::String(timeout, 0)
+                + " s; continuing on the desktop while the lookup is still pending.");
         }
-        std::cout << "[vr] OpenXR headset not ready; will retry automatically." << std::endl;
+        return;
+    }
+    auto probe = std::move(openXRProbe_);
+    openXRProbe_.reset();
+    const auto lookupSeconds = nowSeconds - openXRProbeStartedSeconds_;
+    auto provider = std::move(probe->provider);
+    if (!probe->ok) {
+        setError(provider->runtimeName(), provider->diagnostic());
+        juce::Logger::writeToLog("[vr] OpenXR lookup finished in " + juce::String(lookupSeconds, 1) + " s without a headset: "
+            + juce::String(provider->diagnostic()) + " Will retry automatically.");
         provider->shutdown();
         return;
     }
-
+    juce::Logger::writeToLog("[vr] OpenXR runtime '" + juce::String(provider->runtimeName()) + "' found a headset system in "
+        + juce::String(lookupSeconds, 1) + " s; creating the graphics session.");
+    const auto sessionStart = juce::Time::getMillisecondCounterHiRes();
+    if (!provider->initializeOpenGL(openGLContext_.getRawContext(), seated)) {
+        setError(provider->runtimeName(), provider->diagnostic());
+        juce::Logger::writeToLog("[vr] OpenXR graphics session failed after "
+            + juce::String((juce::Time::getMillisecondCounterHiRes() - sessionStart) / 1000.0, 1) + " s: "
+            + juce::String(provider->diagnostic()) + " Will retry automatically.");
+        provider->shutdown();
+        return;
+    }
     openXRProvider_ = std::move(provider);
-    std::cout << "[vr] OpenXR graphics session initialized." << std::endl;
+    openXRProbeTimedOut_ = false;
+    setError({}, {});
+    juce::Logger::writeToLog("[vr] OpenXR graphics session initialized ("
+        + juce::String((juce::Time::getMillisecondCounterHiRes() - sessionStart) / 1000.0, 1) + " s).");
 }
 
 void ViewportComponent::PublishGameUi(std::vector<gameui::WorldPanel> panels)
@@ -3465,6 +3524,7 @@ void ViewportComponent::openGLContextClosing() {
         openXRProvider_.reset();
     }
     nextOpenXRRetrySeconds_ = 0.0;
+    openXRProbe_.reset();
     {
         const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
         auto view = world_.Registry().view<scene::MeshRenderer>();

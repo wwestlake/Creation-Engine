@@ -240,7 +240,7 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
     if (display_) ui_.notifyVr("on_vr_frame");
     processingUs_=std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-begin).count();
     if (!display_) {
-        if (rig_.settings().presentation==v::Presentation::immersive) return gameplay::Input{};
+        if (rig_.settings().presentation==v::Presentation::immersive && !desktopFallback_) return gameplay::Input{};
         return {};
     }
     if (!controls_.active || ui_.surface().blocksGameplay()) return gameplay::Input{};

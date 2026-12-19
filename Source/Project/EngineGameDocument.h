@@ -6,6 +6,7 @@
 
 #include "engine/world.h"
 #include "engine/vr_gameplay.h"
+#include "Runtime/LoadingScreenSettings.h"
 
 namespace juce { class ValueTree; }
 
@@ -67,6 +68,8 @@ struct GameDocumentInfo
     juce::Array<PlayerSlotInfo> playerSlots;
     engine::vr::GameplaySettings vr;
     SpatialConfigInfo spatial;
+    ce::runtime::LoadingScreenSettings loadingScreen;
+    bool hasLoadingScreen = false;   // the document carries a <LoadingScreen/> element
 
     // Input mappings are suite assets. A new Game pins the packaged mapping
     // it was created with; a designer edit publishes a project-owned asset
