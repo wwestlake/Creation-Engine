@@ -59,6 +59,26 @@ mesh hierarchy and edits slots, defaults, child-component references, and
 other reusable composition. It is not the Scene Editor and it does not edit a
 particular placed scene object.
 
+### Production materials per part and surface
+
+Each mesh part of an Object Definition (one `Component` of kind Mesh) carries its production materials:
+`materialName`, an installed material graph for the whole part, and `surfaceMaterials`, a list of
+`{surface, material}` that wins for each named surface. A surface is one glTF primitive of the part's mesh, identified
+by the primitive's material name: DjehutiCAD writes one primitive per B-rep face, named by its stable surface id
+(`<body>/surface:<n>`, a named face token, or `<body>/face:<n>`), with real-world-metre `TEXCOORD_0`
+(DjehutiCAD docs/MANUFACTURING_EXPORT.md, "Surfaces and texture coordinates").
+
+- The asset catalog registers every primitive of a part as one of its surfaces (`AssetCatalog::Asset::surfaces`); the
+  first is the part's own mesh, the rest are drawn as extra sections of the same entity (`MeshRenderer::sections`).
+- A placed instance copies both fields into its `MeshAssetReference`, which the scene also saves, so the editor, the
+  Player and every client draw the same materials. A surface without an assignment draws with the part's material,
+  else with the model's own.
+- Assign them in the Object Definition editor (a mesh row's **Materials...** button: whole part, then each surface) or
+  over the Developer API: `object.materials` lists a definition's parts, their assignments and the surfaces of each loaded
+  model; `object.materials.set` (`definition`, `component`, `material`, `surfaces` `{id: material | null}`, `replace`)
+  assigns, saves the definition and updates placed instances at once.
+- Each surface is one draw call. Exports with many faces cost more draws per instance than single-surface models.
+
 ## 4. Scene Objects and Instances
 
 A **scene object** is a record owned by a Scene. It identifies one placement

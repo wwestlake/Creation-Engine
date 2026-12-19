@@ -92,6 +92,16 @@ public:
         // asset-level, only a placed entity's scene::Animator (playback
         // position/state) is per-instance.
         std::shared_ptr<std::vector<AnimationClip>> animationClips;
+
+        // Every surface of the part (one per glTF primitive of its mesh), in source order, the first being mesh/material
+        // above. id is the primitive's material name: the stable surface id production materials are assigned by.
+        // Empty for a single-primitive asset.
+        struct Surface {
+            juce::String id;
+            std::shared_ptr<Mesh> mesh;
+            std::shared_ptr<Material> material;
+        };
+        std::vector<Surface> surfaces;
     };
 
     // A reusable animation library: a source skeleton and its clips, independent of any character mesh. Bound to a
@@ -116,6 +126,10 @@ public:
     [[nodiscard]] static juce::String PackAssetKey(const juce::String& packId,
                                                     const juce::String& version,
                                                     const juce::String& assetId);
+    // The key a placed part's mesh is registered under (as ViewportComponent resolves it): pack-qualified for a pack asset,
+    // NodeAssetKey for one node of a multi-part model.
+    [[nodiscard]] static juce::String PartAssetKey(const juce::String& assetId, const juce::String& versionId,
+                                                   const juce::String& packId, const juce::String& packVersion, int nodeIndex);
 
     // Builds a Mesh/Material (and texture/Skeleton, if the model has
     // them) from already-parsed glTF data and registers it under `name`,
@@ -273,6 +287,10 @@ private:
     // already-parsed model and registers the result under `name`.
     bool BuildAssetFromPrimitive(const juce::String& name, const LoadedModel& model, std::size_t primitiveIndex,
                                  creation::assets::VirtualFileSystem* vfs);
+    // Builds every primitive of [first, first + count) and records them as `name`'s surfaces (after name itself was built
+    // from `first`). Each extra surface is kept under "<name>#surface<k>" (it owns its texture there) but is not listed.
+    bool BuildSurfaces(const juce::String& name, const LoadedModel& model, std::size_t first, std::size_t count,
+                       creation::assets::VirtualFileSystem* vfs);
 
     std::unordered_set<std::string> loadedPacks_;
     mutable std::mutex mutex_;

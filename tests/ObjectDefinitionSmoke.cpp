@@ -27,6 +27,8 @@ int main()
     meshComponent.componentInstanceId = "mesh-component";
     meshComponent.kind = ce::scene::ObjectComponentKind::Mesh;
     meshComponent.meshAssetId = "mesh-asset";
+    meshComponent.materialName = "M_Steel";
+    meshComponent.surfaceMaterials = { { "blade/surface:2", "M_Wood" }, { "blade/face:7", "M_Brass" } };
     assembly.components.push_back(meshComponent);
 
     ce::scene::ObjectComponentEntry podComponent;
@@ -80,6 +82,15 @@ int main()
         restoredAssembly->connections.front().sourceComponentInstanceId != "pod-component" ||
         restoredAssembly->connections.front().targetComponentInstanceId != "mesh-component") {
         std::cerr << "Component assembly connection did not round-trip." << '\n';
+        return 1;
+    }
+    // Production materials (CE order "CAD and Production Material Workflow") persist with the definition.
+    const auto& restoredMesh = restoredAssembly->components.front();
+    const std::vector<ce::scene::SurfaceMaterial> expectedSurfaces{ { "blade/surface:2", "M_Wood" }, { "blade/face:7", "M_Brass" } };
+    if (restoredMesh.materialName != "M_Steel" || restoredMesh.surfaceMaterials != expectedSurfaces ||
+        ce::scene::MaterialForSurface(restoredMesh.surfaceMaterials, restoredMesh.materialName, "blade/face:7") != "M_Brass" ||
+        ce::scene::MaterialForSurface(restoredMesh.surfaceMaterials, restoredMesh.materialName, "blade/surface:9") != "M_Steel") {
+        std::cerr << "Part and surface materials did not round-trip." << '\n';
         return 1;
     }
 
@@ -151,7 +162,9 @@ int main()
         // (via WorldModelMatrix, walking Parent up to the root) must still
         // come out to 11.0 (10 dropped + 1 local), confirming the full
         // pipeline still produces the right answer end-to-end.
-        childTransform.position.x != 1.0f || childWorldX != 11.0f) {
+        childTransform.position.x != 1.0f || childWorldX != 11.0f ||
+        // A placed part draws with the definition's production materials.
+        meshRef.materialName != "M_Steel" || meshRef.surfaceMaterials != expectedSurfaces) {
         std::cerr << "Object definition instance lost authored identity, state, behavior, asset, or child composition." << '\n';
         return 1;
     }

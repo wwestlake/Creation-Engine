@@ -1773,14 +1773,24 @@ void ViewportComponent::PublishFrameSnapshot() {
         }
         if (asset.mesh != nullptr && asset.material != nullptr) {
             // A part that names a material draws with it once that material is installed, else with its asset's own.
-            auto material = asset.material;
-            if (reference.materialName.isNotEmpty())
-                if (auto named = assetCatalog_.FindMaterial(reference.materialName)) material = std::move(named);
+            // A surface named in surfaceMaterials draws with that material; a multi-surface part draws every surface.
+            const auto materialFor = [&](const juce::String& surfaceId, const std::shared_ptr<Material>& own) {
+                const auto name = scene::MaterialForSurface(reference.surfaceMaterials, reference.materialName, surfaceId);
+                if (name.isNotEmpty())
+                    if (auto named = assetCatalog_.FindMaterial(name)) return named;
+                return own;
+            };
+            auto material = materialFor(asset.surfaces.empty() ? juce::String() : asset.surfaces.front().id, asset.material);
+            std::vector<scene::MeshRenderer::Section> sections;
+            for (std::size_t s = 1; s < asset.surfaces.size(); ++s)
+                if (asset.surfaces[s].mesh != nullptr && asset.surfaces[s].material != nullptr)
+                    sections.push_back({ asset.surfaces[s].mesh, materialFor(asset.surfaces[s].id, asset.surfaces[s].material) });
             if (auto* existing = world_.Registry().try_get<scene::MeshRenderer>(entity)) {
                 if (!meshAlreadyResolved) existing->mesh = asset.mesh;
                 existing->material = material;
+                existing->sections = std::move(sections);
             } else {
-                world_.Registry().emplace<scene::MeshRenderer>(entity, scene::MeshRenderer{ asset.mesh, material });
+                world_.Registry().emplace<scene::MeshRenderer>(entity, scene::MeshRenderer{ asset.mesh, material, std::move(sections) });
             }
             // A skinned model loaded with a scene (or into a game client) gets its own joint hierarchy and clips here, as
             // placing it in the editor does (Scene/AssetPlacement.cpp); without them it would never animate.
@@ -1920,6 +1930,15 @@ void ViewportComponent::PublishFrameSnapshot() {
             }
         }
 
+        // The part's further surfaces: same transform, pose and overrides, their own mesh and material.
+        for (const auto& section : renderer.sections) {
+            if (!section.mesh || !section.material) continue;
+            auto extra = renderable;
+            extra.mesh = section.mesh;
+            extra.material = section.material;
+            drawnEntities.emplace_back(snapshot->renderables.size(), entity);
+            snapshot->renderables.push_back(std::move(extra));
+        }
         drawnEntities.emplace_back(snapshot->renderables.size(), entity);
         snapshot->renderables.push_back(std::move(renderable));
     }

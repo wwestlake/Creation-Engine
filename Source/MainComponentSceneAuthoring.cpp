@@ -91,6 +91,8 @@ bool ReadOnly(SceneAction action)
         case SceneAction::uiDocument: case SceneAction::uiDocumentSet: case SceneAction::localization:
         case SceneAction::localizationSet:
             return true;   // the editor's view and snapping, not the scene (editor.pointer edits it, as the mouse does)
+        case SceneAction::objectMaterials: case SceneAction::objectMaterialsSet:
+            return true;   // the editor's view and snapping, not the scene (editor.pointer edits it, as the mouse does)
         default: return false;
     }
 }
@@ -118,7 +120,8 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                             action != SceneAction::viewGet && action != SceneAction::viewSet && action != SceneAction::snapSet &&
                             action != SceneAction::profile && action != SceneAction::uiDocument &&
                             action != SceneAction::uiDocumentSet && action != SceneAction::localization &&
-                            action != SceneAction::localizationSet;
+                            action != SceneAction::localizationSet && action != SceneAction::objectMaterials &&
+                            action != SceneAction::objectMaterialsSet;
     if (needsScene && activeScene_.id.isEmpty()) Fail("unavailable", "No scene is open. scene.open or scene.create opens one.", 409);
 
     // A command that changed the scene is one undo step, recorded when it returns (a command that failed records what it
@@ -1119,6 +1122,70 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                        {"compositeCount", countObj(Get(encoded, "composites"))},
                        {"interfaces", summaries}});
     }
+    case SceneAction::objectMaterials: case SceneAction::objectMaterialsSet: {
+        using ce::scene::AssetCatalog;
+        const auto id = Get(arguments, "definition").toString();
+        const auto* found = objectDefinitions_.find(id);
+        if (found == nullptr) Fail("not_found", "No Object Definition \"" + id + "\".", 404);
+        auto definition = *found;
+        const auto installed = viewport_.Catalog().MaterialNames();
+        const auto isInstalled = [&](const juce::String& name) { return std::find(installed.begin(), installed.end(), name) != installed.end(); };
+        juce::Array<juce::var> unknown;
+
+        if (action == SceneAction::objectMaterialsSet) {
+            const auto wanted = Get(arguments, "component").toString();
+            ce::scene::ObjectComponentEntry* part = nullptr;
+            for (auto& c : definition.components)
+                if (c.kind == ce::scene::ObjectComponentKind::Mesh && (c.componentInstanceId == wanted || c.meshNodeName == wanted)) { part = &c; break; }
+            if (part == nullptr) Fail("not_found", "\"" + id + "\" has no mesh part \"" + wanted + "\" (componentInstanceId or node name).", 404);
+            if (Has(arguments, "material")) part->materialName = Get(arguments, "material").toString().trim();
+            if ((bool) Get(arguments, "replace")) part->surfaceMaterials.clear();
+            if (const auto* surfaces = Get(arguments, "surfaces").getDynamicObject()) {
+                for (const auto& p : surfaces->getProperties()) {
+                    const auto surface = p.name.toString();
+                    const auto material = p.value.isVoid() ? juce::String() : p.value.toString().trim();
+                    auto& list = part->surfaceMaterials;
+                    list.erase(std::remove_if(list.begin(), list.end(), [&](const auto& e) { return e.surfaceId == surface; }), list.end());
+                    if (material.isNotEmpty()) list.push_back({ surface, material });
+                }
+            }
+            juce::String error;
+            if (!objectDefinitions_.upsert(definition, error)) Fail("invalid_arguments", error, 400);
+            if (!objectDefinitions_.Save(projectSession_, id, error)) Fail("io_error", "Assigned, but the definition could not be saved: " + error, 500);
+            // Placed instances in the open scene draw with the new materials at once.
+            {
+                std::lock_guard<std::mutex> lock(world_.RegistryMutex());
+                auto& registry = world_.Registry();
+                for (const auto [entity, reference] : registry.view<ce::scene::MeshAssetReference>().each()) {
+                    const auto* parent = registry.try_get<const ce::scene::Parent>(entity);
+                    const auto* owner = parent != nullptr && registry.valid(parent->value)
+                        ? registry.try_get<const ce::scene::ObjectDefinitionRef>(parent->value) : nullptr;
+                    if (owner == nullptr || owner->definitionId != id || reference.assetId != part->meshAssetId
+                        || reference.nodeIndex != part->meshNodeIndex) continue;
+                    reference.materialName = part->materialName;
+                    reference.surfaceMaterials = part->surfaceMaterials;
+                }
+            }
+            viewport_.MarkFrameSnapshotDirty();
+        }
+
+        juce::Array<juce::var> parts;
+        for (const auto& c : definition.components) {
+            if (c.kind != ce::scene::ObjectComponentKind::Mesh) continue;
+            const auto asset = viewport_.Catalog().Find(
+                AssetCatalog::PartAssetKey(c.meshAssetId, c.meshAssetVersionId, c.meshPackId, c.meshPackVersion, c.meshNodeIndex));
+            juce::Array<juce::var> surfaces;
+            for (const auto& s : asset.surfaces) surfaces.add(s.id);
+            if (c.materialName.isNotEmpty() && !isInstalled(c.materialName)) unknown.addIfNotAlreadyThere(c.materialName);
+            for (const auto& s : c.surfaceMaterials) if (!isInstalled(s.materialName)) unknown.addIfNotAlreadyThere(s.materialName);
+            parts.add(Object({{"componentInstanceId", c.componentInstanceId}, {"node", c.meshNodeName}, {"nodeIndex", c.meshNodeIndex},
+                              {"meshAsset", c.meshAssetId}, {"material", c.materialName},
+                              {"surfaceMaterials", ce::scene::SurfaceMaterialsToVar(c.surfaceMaterials)},
+                              {"modelLoaded", asset.mesh != nullptr}, {"surfaces", surfaces}}));
+        }
+        return Object({{"definition", id}, {"parts", parts}, {"notInstalled", unknown}});
+    }
+
     case SceneAction::localization: case SceneAction::localizationSet: {
         if (activeGame_.id.isEmpty()) Fail("unavailable", "No game is open.", 409);
         ce::gameui::ProjectUi ui(projectSession_, activeGame_);

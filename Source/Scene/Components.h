@@ -13,6 +13,7 @@
 #include "engine/core_components.h"
 #include "engine/math.h"
 #include "Render/Scene/Animation.h"
+#include "Scene/SurfaceMaterial.h"
 
 namespace ce
 {
@@ -75,6 +76,13 @@ inline juce::Matrix3D<float> ToModelMatrix(const Transform& t) {
 struct MeshRenderer {
     std::shared_ptr<Mesh> mesh;
     std::shared_ptr<Material> material;
+    // A model part with several surfaces (one glTF primitive each): mesh/material above draw the first surface, these the
+    // rest, with the same transform. Each surface's material is resolved per surface (see SurfaceMaterial).
+    struct Section {
+        std::shared_ptr<Mesh> mesh;
+        std::shared_ptr<Material> material;
+    };
+    std::vector<Section> sections;
 };
 
 // Import-owned conversion from an asset's canonical model space to Djehuti
@@ -122,6 +130,9 @@ struct MeshAssetReference {
     // A named material (a material graph asset installed by name) this part draws with instead of its asset's own;
     // empty draws the asset's material. Saved with the scene, so the editor, the Player and every client agree.
     juce::String materialName;
+    // Per-surface materials, which win over materialName for their surface. Saved with the scene and copied from the Object
+    // Definition's mesh component when the object is placed.
+    std::vector<SurfaceMaterial> surfaceMaterials;
 };
 
 // Identity and authored behavior remain on the entity rather than inside a

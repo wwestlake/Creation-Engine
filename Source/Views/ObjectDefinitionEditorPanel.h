@@ -32,6 +32,11 @@ public:
     // PodEditorPanel::OpenPod.
     void OpenDefinition(const juce::String& id);
 
+    // Where the Materials... button of a mesh part finds the installed material graphs and the part's surfaces (stable
+    // surface ids of its loaded model, empty when the model has one surface or is not loaded yet).
+    std::function<std::vector<juce::String>()> installedMaterials;
+    std::function<std::vector<juce::String>(const scene::ObjectComponentEntry&)> partSurfaces;
+
     void resized() override;
     void paint(juce::Graphics& g) override;
 
@@ -54,6 +59,8 @@ private:
     // meaningful for a Mesh-kind row the moment a second Mesh component
     // exists.
     void EditComponentTransformAt(int index, juce::Component* anchor);
+    // Production materials of a mesh part: the whole part, then each surface; Save persists them with the definition.
+    void EditComponentMaterialsAt(int index, juce::Component* anchor);
     void SaveContent();
     void RefreshComponentRows();
 

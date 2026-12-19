@@ -134,6 +134,8 @@ constexpr Command commands[] = {
     {"editor.ui.document.set", Access::control, SceneAction::uiDocumentSet},
     {"editor.localization", Access::read, SceneAction::localization},
     {"editor.localization.set", Access::control, SceneAction::localizationSet},
+    {"object.materials", Access::read, SceneAction::objectMaterials},
+    {"object.materials.set", Access::control, SceneAction::objectMaterialsSet},
     {"scene.particles", Access::control, SceneAction::particles},
     {"scene.capture", Access::control, SceneAction::capture},
     {"scene.textures", Access::read, SceneAction::textures},

@@ -221,6 +221,14 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
     }
     objectDefinitionEditorPanel_ =
         std::make_unique<ce::views::ObjectDefinitionEditorPanel>(objectDefinitions_, podCatalog_, projectSession_);
+    objectDefinitionEditorPanel_->installedMaterials = [this] { return viewport_.Catalog().MaterialNames(); };
+    objectDefinitionEditorPanel_->partSurfaces = [this](const ce::scene::ObjectComponentEntry& c) {
+        std::vector<juce::String> ids;
+        const auto asset = viewport_.Catalog().Find(ce::scene::AssetCatalog::PartAssetKey(
+            c.meshAssetId, c.meshAssetVersionId, c.meshPackId, c.meshPackVersion, c.meshNodeIndex));
+        for (const auto& surface : asset.surfaces) ids.push_back(surface.id);
+        return ids;
+    };
     contentBrowserPanel_.onAssetOpened = [this](const creation::assets::AssetDescriptor& descriptor) {
         if (descriptor.kind == creation::assets::AssetKind::pod) {
             OpenPodEditor(descriptor.displayName);

@@ -295,7 +295,33 @@ bool AssetCatalog::AddFromModel(const juce::String& name, const LoadedModel& mod
     if (model.primitives.empty()) {
         return false;
     }
-    return BuildAssetFromPrimitive(name, model, 0, vfs);
+    if (!BuildAssetFromPrimitive(name, model, 0, vfs)) return false;
+    const auto count = model.meshPrimitiveRanges.empty() ? std::size_t{ 1 } : model.meshPrimitiveRanges.front().count;
+    return BuildSurfaces(name, model, 0, count, vfs);
+}
+
+bool AssetCatalog::BuildSurfaces(const juce::String& name, const LoadedModel& model, std::size_t first, std::size_t count,
+                                 creation::assets::VirtualFileSystem* vfs) {
+    if (count <= 1) return true;
+    const auto surfaceIdOf = [&](std::size_t primitive) {
+        const int index = model.primitives[primitive].materialIndex;
+        const auto named = index >= 0 && index < static_cast<int>(model.materials.size())
+            ? model.materials[static_cast<std::size_t>(index)].name : juce::String();
+        return named.isNotEmpty() ? named : "surface:" + juce::String(static_cast<int>(primitive - first));
+    };
+    for (std::size_t k = 1; k < count; ++k)
+        if (!BuildAssetFromPrimitive(name + "#surface" + juce::String(static_cast<int>(k)), model, first + k, vfs)) return false;
+    const std::lock_guard<std::mutex> lock(mutex_);
+    auto& asset = assets_[name.toStdString()];
+    asset.surfaces.clear();
+    asset.surfaces.push_back({ surfaceIdOf(first), asset.mesh, asset.material });
+    for (std::size_t k = 1; k < count; ++k) {
+        const auto key = name + "#surface" + juce::String(static_cast<int>(k));
+        const auto& part = assets_[key.toStdString()];
+        asset.surfaces.push_back({ surfaceIdOf(first + k), part.mesh, part.material });
+        names_.erase(std::remove(names_.begin(), names_.end(), key), names_.end());
+    }
+    return true;
 }
 
 bool AssetCatalog::AddNodeFromModel(const juce::String& name, const LoadedModel& model, int nodeIndex,
@@ -311,7 +337,13 @@ bool AssetCatalog::AddNodeFromModel(const juce::String& name, const LoadedModel&
     if (range.count == 0) {
         return false;
     }
-    return BuildAssetFromPrimitive(name, model, range.first, vfs);
+    return BuildAssetFromPrimitive(name, model, range.first, vfs) && BuildSurfaces(name, model, range.first, range.count, vfs);
+}
+
+juce::String AssetCatalog::PartAssetKey(const juce::String& assetId, const juce::String& versionId, const juce::String& packId,
+                                        const juce::String& packVersion, int nodeIndex) {
+    const auto base = packId.isNotEmpty() ? PackAssetKey(packId, packVersion, assetId) : assetId;
+    return nodeIndex >= 0 ? NodeAssetKey(base, packId.isNotEmpty() ? juce::String() : versionId, nodeIndex) : base;
 }
 
 juce::String AssetCatalog::NodeAssetKey(const juce::String& assetId, const juce::String& versionId, int nodeIndex) {
@@ -464,6 +496,11 @@ bool AssetCatalog::Remove(const juce::String& name) {
     const auto key = name.toStdString();
     if (assets_.erase(key) == 0) return false;
     ownedTextures_.erase(key); // no-op if this asset never owned a texture of its own.
+    for (int k = 1;; ++k) {   // its extra surfaces (BuildSurfaces)
+        const auto surfaceKey = key + "#surface" + std::to_string(k);
+        if (assets_.erase(surfaceKey) == 0) break;
+        ownedTextures_.erase(surfaceKey);
+    }
     names_.erase(std::remove(names_.begin(), names_.end(), name), names_.end());
     return true;
 }
