@@ -94,6 +94,13 @@ GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneStat
     hud_.setVisible(!deployment_);
     gameUi_.attach(viewport_,world_);
     addAndMakeVisible(gameUi_.surface());
+    // The Engine's inventory view (docs/EQUIPMENT.md): its buttons become item requests, validated by the server.
+    gameUi_.setSystemHandler(character::InventoryView::handlerPrefix,[this](const juce::String& handler,const gameui::Event&) {
+        if (!authority_) return;
+        if (const auto request=inventory_.handle(gameUi_.runtime(),handler,authority_->Items(),
+                                                 items::ItemWorld::EntityContainer(authority_->LocalEntity())))
+            authority_->SubmitLocalItemRequest(*request);
+    });
     viewport_.onToolPointer=[this,held=false](auto origin,auto direction,bool down) mutable {
         const bool pressed=down && !held;
         held=down;
@@ -514,19 +521,18 @@ bool GameClientContent::Start(developer::Source requested)
         }
     }
     const bool loaded=demo || assets->load(ui,uiError);
-    if (!loaded) juce::Logger::writeToLog(uiError);
+    if (!loaded) { juce::Logger::writeToLog(uiError); ui=gameui::Definition{}; }
     const auto packageError=loaded ? juce::String{} : "ui/interfaces.json: "+uiError;
     // Every VR session gets the Engine's system menu, with or without the game's own interfaces.
-    if (gameplayVr_.wantsSystemMenu()) {
-        if (!loaded) ui=gameui::Definition{};
-        vr::SystemMenu::AddTo(ui);
-    }
+    if (gameplayVr_.wantsSystemMenu()) vr::SystemMenu::AddTo(ui);
+    // Every game gets the Engine's inventory view, with or without interfaces of its own.
+    character::InventoryView::AddTo(ui);
     gameUi_.useStrings(*assets);
     if (demo && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_STRINGS_FIXTURE",{})=="1") {
         gameui::localizeDemonstration(ui);
         gameUi_.localizer().SetTable(gameui::demonstrationStrings());
     }
-    if (loaded || gameplayVr_.wantsSystemMenu()) {
+    {
         if (!gameUi_.open(std::move(ui),[assets](const auto& ref,auto& data){return assets->resolve(ref,data);},demo,uiError))
             juce::Logger::writeToLog(uiError);
     }
@@ -767,6 +773,24 @@ void GameClientContent::Tick()
         };
         for (const auto& request : equipment_.UpdateDesktop(authority_->LocalEntity(), authority_->Items(), pressed))
             authority_->SubmitLocalItemRequest(request);
+        // PickUp (F): the item lying in the world that the view is on. Inventory (I): the inventory view. While the view
+        // is open it holds the keyboard, so I closes it here too.
+        if (pressed("PickUp")) {
+            items::ItemId candidate = 0;
+            {
+                std::lock_guard lock(world_.RegistryMutex());
+                const auto eye = viewport_.CameraPosition(), look = viewport_.CameraForward();
+                candidate = character::EquipmentClient::PickCandidate(world_.Registry(), authority_->Items(), { eye.x, eye.y, eye.z }, { look.x, look.y, look.z });
+            }
+            if (const auto request = character::EquipmentClient::DesktopPickUp(authority_->LocalEntity(), authority_->Items(), candidate))
+                authority_->SubmitLocalItemRequest(*request);
+        }
+        const bool iDown = juce::KeyPress::isKeyCurrentlyDown('I') && juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
+        const bool closeKey = inventory_.isOpen(gameUi_.runtime()) && iDown && !inventoryKeyDown_ && !gameUi_.surface().hasKeyboardFocus(true);
+        inventoryKeyDown_ = iDown;
+        if (pressed("Inventory") || closeKey)
+            inventory_.toggle(gameUi_.runtime(), authority_->Items(), items::ItemWorld::EntityContainer(authority_->LocalEntity()));
+        inventory_.refresh(gameUi_.runtime(), authority_->Items(), items::ItemWorld::EntityContainer(authority_->LocalEntity()));
     }
     if (!immersive && inputActionSystem_.WasActionPressed("Interact")) {
         gameplay::Arguments args;
@@ -1124,6 +1148,13 @@ juce::var GameClientContent::InspectClient(const developer::Value& arguments) co
                 developer::Put(summary, "player", items::ItemWorld::EntityContainer(authority_->LocalEntity()));
                 developer::Put(summary, "count", static_cast<int>(itemWorld.ItemCount()));
                 developer::Put(summary, "items", list);
+                {
+                    const std::lock_guard lock(const_cast<engine::World&>(world_).RegistryMutex());
+                    const auto eye = viewport_.CameraPosition(), look = viewport_.CameraForward();
+                    const auto candidate = character::EquipmentClient::PickCandidate(world_.Registry(), itemWorld, { eye.x, eye.y, eye.z }, { look.x, look.y, look.z });
+                    developer::Put(summary, "pickCandidate", static_cast<juce::int64>(candidate));
+                }
+                developer::Put(summary, "inventory", inventory_.describe(const_cast<gameui::Session&>(gameUi_).runtime()));
                 developer::Put(result, "items", summary);
             }
         }
@@ -1260,7 +1291,23 @@ juce::var GameClientContent::Capture()
     folder.createDirectory();
     const auto file = folder.getChildFile("client-" + juce::String(clientNumber_) + "-"
         + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-" + juce::String(juce::Time::getMillisecondCounter() % 1000) + ".png");
-    viewport_.CaptureFrame([file](juce::Image image) {
+    // What the player sees: the drawn frame with the game's screen and HUD interfaces (a separate component over the
+    // viewport) laid over it. World panels are already in the frame.
+    // Both images are software images: the frame arrives off the message thread, where native (GPU) images cannot be drawn.
+    juce::Image overlay;
+    if (auto& surface = gameUi_.surface(); surface.isVisible() && surface.getWidth() > 0 && surface.getHeight() > 0) {
+        overlay = juce::Image(juce::Image::ARGB, surface.getWidth(), surface.getHeight(), true, juce::SoftwareImageType());
+        juce::Graphics g(overlay);
+        surface.paintEntireComponent(g, true);
+    }
+    viewport_.CaptureFrame([file, overlay](juce::Image image) {
+        if (overlay.isValid() && image.isValid()) {
+            juce::Image composed(juce::Image::ARGB, image.getWidth(), image.getHeight(), true, juce::SoftwareImageType());
+            juce::Graphics g(composed);
+            g.drawImageAt(image, 0, 0);
+            g.drawImage(overlay, composed.getBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
+            image = composed;
+        }
         const auto partial = file.withFileExtension(".partial");
         {
             juce::FileOutputStream stream(partial);

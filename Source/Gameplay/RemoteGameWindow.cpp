@@ -3,6 +3,7 @@
 #include "Character/CharacterSpawn.h"
 #include "Character/OtherBodies.h"
 #include "Character/EquipmentClient.h"
+#include "Character/InventoryView.h"
 #include "Gameplay/VrProtocol.h"
 #include "Scene/ParticleControl.h"
 
@@ -58,6 +59,10 @@ public:
         gameUi_.attach(viewport_,world_);
         gameUi_.setApplicationBridge(std::move(bridge));
         addAndMakeVisible(gameUi_.surface());
+        gameUi_.setSystemHandler(character::InventoryView::handlerPrefix,[this](const juce::String& handler,const gameui::Event&) {
+            if (const auto request=inventory_.handle(gameUi_.runtime(),handler,client_.Items(),items::ItemWorld::EntityContainer(client_.Entity())))
+                client_.RequestItem(*request);
+        });
         gameUi_.runtime().setRequest([this](const auto& action,const auto& target,const juce::var& arguments){
             gameplay::Arguments decoded;
             if (!arguments.isVoid()) {
@@ -243,8 +248,12 @@ private:
             if (demo_) ui=gameui::demonstration(gameplayVr_.isSimulated());
             juce::String uiError;
             gameUi_.useStrings(uiProject_);
-            if (demo_ || uiProject_.load(ui,uiError))
-                gameUi_.open(std::move(ui),[this](const auto& ref,auto& data){return uiProject_.resolve(ref,data);},demo_,uiError);
+            const bool loaded=demo_ || uiProject_.load(ui,uiError);
+            if (!loaded) ui=gameui::Definition{};
+            const auto packageError=loaded ? juce::String{} : "ui/interfaces.json: "+uiError;
+            character::InventoryView::AddTo(ui);   // every game gets the Engine's inventory view
+            gameUi_.open(std::move(ui),[this](const auto& ref,auto& data){return uiProject_.resolve(ref,data);},demo_,uiError);
+            if (packageError.isNotEmpty()) gameUi_.setPackageError(packageError);
             if (uiError.isNotEmpty()) juce::Logger::writeToLog(uiError);
             uiReady_=true;
         }
@@ -431,6 +440,24 @@ private:
         for (const auto& request : equipment_.UpdateDesktop(client_.Entity(), client_.Items(),
                  [this](const juce::String& action) { return input_.WasActionPressed(action); }))
             client_.RequestItem(request);
+        {
+            const auto container = items::ItemWorld::EntityContainer(client_.Entity());
+            if (input_.WasActionPressed("PickUp")) {
+                items::ItemId candidate = 0;
+                {
+                    std::lock_guard lock(world_.RegistryMutex());
+                    const auto eye = viewport_.CameraPosition(), look = viewport_.CameraForward();
+                    candidate = character::EquipmentClient::PickCandidate(world_.Registry(), client_.Items(), { eye.x, eye.y, eye.z }, { look.x, look.y, look.z });
+                }
+                if (const auto request = character::EquipmentClient::DesktopPickUp(client_.Entity(), client_.Items(), candidate))
+                    client_.RequestItem(*request);
+            }
+            const bool iDown = juce::KeyPress::isKeyCurrentlyDown('I') && juce::TopLevelWindow::getActiveTopLevelWindow() == getTopLevelComponent();
+            const bool closeKey = inventory_.isOpen(gameUi_.runtime()) && iDown && !inventoryKeyDown_ && !gameUi_.surface().hasKeyboardFocus(true);
+            inventoryKeyDown_ = iDown;
+            if (input_.WasActionPressed("Inventory") || closeKey) inventory_.toggle(gameUi_.runtime(), client_.Items(), container);
+            inventory_.refresh(gameUi_.runtime(), client_.Items(), container);
+        }
         const auto level = [&](const char* action, int key) {
             return input_.Bindings().actions.isEmpty()
                 ? (focused && juce::Process::isForegroundProcess() && juce::KeyPress::isKeyCurrentlyDown(key) ? 1000 : 0)
@@ -487,6 +514,8 @@ private:
     audio::RuntimeAudioOutput audioOutput_{presentation_.Mixer()};
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
     character::EquipmentClient equipment_;
+    character::InventoryView inventory_;
+    bool inventoryKeyDown_ = false;
     std::uint64_t equipmentSocketsRevision_ = 0;
     deployment::ClientLaunch deployment_;
     bool demo_ = false, uiReady_ = false;

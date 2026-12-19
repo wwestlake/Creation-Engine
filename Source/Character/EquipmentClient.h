@@ -5,6 +5,7 @@
 // (remote) or the in-process session (local). The game decides the arrangement: slots, sockets, quick keys.
 #include <array>
 #include <functional>
+#include <optional>
 #include <vector>
 
 #include <entt/entt.hpp>
@@ -25,6 +26,13 @@ public:
     // frame. The right hand draws and holsters.
     std::vector<items::ItemRequest> UpdateDesktop(const juce::String& rootInstance, const items::ItemWorld& items,
                                                   const std::function<bool(const juce::String&)>& pressed);
+    // Desktop pickup: the item lying in the world that the view is on, within `reach` metres of the eye and about 12
+    // degrees of the view direction (the closest to the centre wins), and the request that picks it up (PickUp: an empty
+    // hand, else a worn slot, else storage). The caller holds the registry lock.
+    [[nodiscard]] static items::ItemId PickCandidate(const entt::registry& registry, const items::ItemWorld& items,
+                                                     const engine::Vec3& eye, const engine::Vec3& forward, float reach = 2.2f);
+    [[nodiscard]] static std::optional<items::ItemRequest> DesktopPickUp(const juce::String& rootInstance, const items::ItemWorld& items,
+                                                                        items::ItemId candidate);
     [[nodiscard]] bool Claims(int hand) const { return hands_.Claims(hand); }
     [[nodiscard]] bool TakePulse(int hand) { return hands_.TakePulse(hand); }
 

@@ -108,4 +108,23 @@ private:
 // first empty worn slot that takes it (quick slots first). Nothing when there is nothing to do.
 [[nodiscard]] std::optional<ItemRequest> QuickSlot(const ItemWorld& world, const juce::String& container, int key, int hand);
 [[nodiscard]] std::optional<ItemRequest> Holster(const ItemWorld& world, const juce::String& container, int hand);
+
+// Inventory actions for one character (`container`), shared by desktop pickup and the inventory view.
+// `PickUp`: an item lying in the world goes to the first empty hand that takes it (right first), else the first empty
+// worn slot, else storage. `Wear`: to the first empty worn slot that takes it. `Stow`: into storage, the character's
+// worn containers (a pack) first, then the body's own storage. Nothing when no place takes the item.
+[[nodiscard]] std::optional<ItemRequest> PickUp(const ItemWorld& world, const juce::String& container, ItemId item);
+[[nodiscard]] std::optional<ItemRequest> Wear(const ItemWorld& world, const juce::String& container, ItemId item);
+[[nodiscard]] std::optional<ItemRequest> Stow(const ItemWorld& world, const juce::String& container, ItemId item);
+// `Hold`: into the first empty hand that takes it, right first.
+[[nodiscard]] std::optional<ItemRequest> Hold(const ItemWorld& world, const juce::String& container, ItemId item);
+
+// Everything a character carries, in a stable order: hands, then worn slots, then storage (nested containers after the
+// item that holds them).
+struct CarriedItem {
+    ItemId item = 0;
+    Location at;
+    juce::String role; // "held", "equipped" or "stored"
+};
+[[nodiscard]] std::vector<CarriedItem> Carried(const ItemWorld& world, const juce::String& container);
 } // namespace ce::items

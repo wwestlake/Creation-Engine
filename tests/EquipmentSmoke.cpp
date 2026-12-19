@@ -255,6 +255,62 @@ int main()
         Require(!ce::character::BuildGarmentSurface(source, triangles, joints, layer, 1.0f, outVertices, outIndices), "nothing covered, nothing built");
     }
 
+    // ---- Desktop pickup and the inventory actions -------------------------------------------------------------------
+    {
+        ItemWorld w;
+        Require(w.DefineCatalog(juce::JSON::parse(R"({"items":[
+            {"id":"apple","fits":["hand"],"object":"Apple"},
+            {"id":"coat","fits":["outer"],"object":"Coat"},
+            {"id":"pack","fits":["back"],"object":"Pack","container":{"storage":true,"slots":[]}}]})"), error), "inventory catalog");
+        const auto bodySpec = ItemWorld::ParseSpec(juce::JSON::parse(R"({"storage":false,"slots":[
+            {"name":"left","kind":"hand","role":"held","socket":"hand_l"},{"name":"right","kind":"hand","role":"held","socket":"hand_r"},
+            {"name":"outer","kind":"outer","role":"equipped"},{"name":"back","kind":"back","role":"equipped","socket":"back"}]})"), error);
+        Require(bodySpec && w.AttachContainer("me", *bodySpec, error), "inventory body");
+        const auto me = ItemWorld::EntityContainer("me");
+        const auto apple = w.Create("apple", 1, { ItemWorld::WorldPlace("a1"), "" }, error);
+        const auto apple2 = w.Create("apple", 1, { ItemWorld::WorldPlace("a2"), "" }, error);
+        const auto apple3 = w.Create("apple", 1, { ItemWorld::WorldPlace("a3"), "" }, error);
+        const auto coat = w.Create("coat", 1, { ItemWorld::WorldPlace("c1"), "" }, error);
+        const auto pack = w.Create("pack", 1, { ItemWorld::WorldPlace("p1"), "" }, error);
+        auto r = PickUp(w, me, apple);
+        Require(r && r->to == (Location{ me, "right" }) && r->hand == 1, "pick up into the right hand");
+        w.Move(apple, 0, r->to, error);
+        r = PickUp(w, me, apple2);
+        Require(r && r->to == (Location{ me, "left" }), "then the left hand");
+        w.Move(apple2, 0, r->to, error);
+        r = PickUp(w, me, coat);
+        Require(r && r->to == (Location{ me, "outer" }), "a coat no hand takes is put on");
+        r = PickUp(w, me, apple3);
+        Require(!r, "hands full and nowhere to store: nothing");
+        r = PickUp(w, me, pack);
+        Require(r && r->to == (Location{ me, "back" }), "a pack goes on the back");
+        w.Move(pack, 0, r->to, error);
+        r = PickUp(w, me, apple3);
+        Require(r && r->to == (Location{ ItemWorld::ItemContainer(pack), "" }), "with a pack on, into the pack");
+        Require(!PickUp(w, me, apple), "only items lying in the world are picked up");
+        r = Stow(w, me, apple);
+        Require(r && r->to == (Location{ ItemWorld::ItemContainer(pack), "" }), "stow from the hand into the pack");
+        w.Move(apple, 0, r->to, error);
+        w.Move(coat, 0, { ItemWorld::ItemContainer(pack), "" }, error);
+        r = Wear(w, me, coat);
+        Require(r && r->to == (Location{ me, "outer" }), "wear the coat from the pack");
+        Require(!Wear(w, me, apple), "an apple is not worn");
+        w.Move(coat, 0, r->to, error);
+        const auto carried = Carried(w, me);
+        Require(carried.size() == 4 && carried[0].item == apple2 && carried[0].role == "held", "carried: hands first");
+        Require(carried[1].role == "equipped" && carried[2].role == "equipped" && carried[3].item == apple && carried[3].role == "stored",
+                "then worn, then what is in the pack");
+        Require(!Stow(w, me, pack), "a pack is not stowed inside itself");
+        ItemWorld pw;
+        pw.DefineCatalog(juce::JSON::parse(R"({"items":[{"id":"coin","fits":["pocket","hand"],"object":"Coin"}]})"), error);
+        const auto pocketSpec = ItemWorld::ParseSpec(juce::JSON::parse(R"({"storage":false,"slots":[
+            {"name":"right","kind":"hand","role":"held","socket":"hand_r"},{"name":"pockets","kind":"pocket","role":"stored"}]})"), error);
+        pw.AttachContainer("you", *pocketSpec, error);
+        const auto coin = pw.Create("coin", 1, { ItemWorld::EntityContainer("you"), "right" }, error);
+        const auto pocketed = Stow(pw, ItemWorld::EntityContainer("you"), coin);
+        Require(pocketed && pocketed->to.slot == "pockets", "stow into a stored slot (pockets)");
+    }
+
     std::cout << "EquipmentSmoke " << passed << "/" << (passed + failed) << "\n";
     return failed == 0 ? 0 : 1;
 }

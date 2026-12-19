@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <utility>
 
 namespace ce::items
@@ -268,5 +269,103 @@ std::optional<ItemRequest> Holster(const ItemWorld& world, const juce::String& c
         if (world.InSlot(at.container, at.slot).empty() && world.CanPlace(holding, 0, at, reason))
             return ItemRequest{ ItemRequest::Kind::move, holding, 0, at, hand };
     return std::nullopt;
+}
+
+namespace
+{
+bool Empty(const ItemWorld& world, const Location& at) { return world.InSlot(at.container, at.slot).empty(); }
+// Storage places, worn containers (breadth first from the character) before the character's own: each container's
+// general storage, and its "stored" slots (pockets).
+std::vector<Location> StoragePlaces(const ItemWorld& world, const juce::String& container, ItemId except)
+{
+    std::vector<Location> out;
+    std::vector<juce::String> containers{ container };
+    for (std::size_t c = 0; c < containers.size() && c < 64; ++c)
+        for (const auto id : world.Contents(containers[c])) {
+            const auto inner = ItemWorld::ItemContainer(id);
+            if (id != except && world.Spec(inner) != nullptr) containers.push_back(inner);
+        }
+    const auto add = [&](const juce::String& c) {
+        const auto* spec = world.Spec(c);
+        if (spec == nullptr) return;
+        if (spec->storage) out.push_back({ c, {} });
+        for (const auto& slot : spec->slots)
+            if (slot.role == "stored") out.push_back({ c, slot.name });
+    };
+    for (std::size_t c = 1; c < containers.size(); ++c) add(containers[c]);
+    add(container);
+    return out;
+}
+} // namespace
+
+std::optional<ItemRequest> Wear(const ItemWorld& world, const juce::String& container, ItemId item)
+{
+    juce::String reason;
+    for (const auto& [at, slot] : WornSlots(world, container)) {
+        (void)slot;
+        if (at.container != ItemWorld::ItemContainer(item) && Empty(world, at) && world.CanPlace(item, 0, at, reason))
+            return ItemRequest{ ItemRequest::Kind::move, item, 0, at, -1 };
+    }
+    return std::nullopt;
+}
+
+std::optional<ItemRequest> Stow(const ItemWorld& world, const juce::String& container, ItemId item)
+{
+    juce::String reason;
+    const auto* instance = world.Find(item);
+    for (const auto& at : StoragePlaces(world, container, item))
+        if (instance == nullptr || instance->at != at)
+            if (world.CanPlace(item, 0, at, reason)) return ItemRequest{ ItemRequest::Kind::move, item, 0, at, -1 };
+    return std::nullopt;
+}
+
+std::optional<ItemRequest> Hold(const ItemWorld& world, const juce::String& container, ItemId item)
+{
+    juce::String reason;
+    for (const int hand : { 1, 0 }) {
+        const auto slot = HandSlot(world, container, hand);
+        const Location at{ container, slot };
+        if (slot.isNotEmpty() && Empty(world, at) && world.CanPlace(item, 0, at, reason))
+            return ItemRequest{ ItemRequest::Kind::move, item, 0, at, hand };
+    }
+    return std::nullopt;
+}
+
+std::optional<ItemRequest> PickUp(const ItemWorld& world, const juce::String& container, ItemId item)
+{
+    const auto* instance = world.Find(item);
+    if (instance == nullptr || !instance->at.container.startsWith("world:") || world.Spec(container) == nullptr) return std::nullopt;
+    if (auto held = Hold(world, container, item)) return held;
+    if (auto worn = Wear(world, container, item)) return worn;
+    return Stow(world, container, item);
+}
+
+std::vector<CarriedItem> Carried(const ItemWorld& world, const juce::String& container)
+{
+    std::vector<CarriedItem> out;
+    const auto* spec = world.Spec(container);
+    if (spec == nullptr) return out;
+    std::set<ItemId> seen;
+    const auto add = [&](ItemId id, const Location& at, const juce::String& role) {
+        if (seen.insert(id).second) out.push_back({ id, at, role });
+    };
+    for (const auto& slot : spec->slots)
+        if (slot.role == "held") for (const auto id : world.InSlot(container, slot.name)) add(id, { container, slot.name }, "held");
+    for (const auto& [at, slot] : WornSlots(world, container)) {
+        (void)slot;
+        for (const auto id : world.InSlot(at.container, at.slot)) add(id, at, "equipped");
+    }
+    // Storage: walk every container reachable from the character, nested ones after their holder.
+    std::vector<juce::String> containers{ container };
+    for (std::size_t c = 0; c < containers.size() && c < 64; ++c)
+        for (const auto id : world.Contents(containers[c])) {
+            const auto* item = world.Find(id);
+            if (item == nullptr) continue;
+            if (item->at.slot.isEmpty()) add(id, item->at, "stored");
+            else if (!seen.contains(id)) add(id, item->at, world.FindSlot(item->at.container, item->at.slot) != nullptr
+                                                              ? world.FindSlot(item->at.container, item->at.slot)->role : juce::String("stored"));
+            if (world.Spec(ItemWorld::ItemContainer(id)) != nullptr) containers.push_back(ItemWorld::ItemContainer(id));
+        }
+    return out;
 }
 } // namespace ce::items

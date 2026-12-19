@@ -8,6 +8,7 @@
 #include "GameUi/GameUiSession.h"
 #include "VR/GameplayVr.h"
 #include "Character/EquipmentClient.h"
+#include "Character/InventoryView.h"
 #include "Deployment/ClientLaunch.h"
 #include "Interaction/EditorInteraction.h"
 #include "Frust/EngineFrustHost.h"
@@ -123,6 +124,8 @@ private:
     gameui::Session gameUi_;
     vr::GameplayVr gameplayVr_{viewport_,gameUi_};
     character::EquipmentClient equipment_;
+    character::InventoryView inventory_;
+    bool inventoryKeyDown_ = false;
     std::uint64_t equipmentSocketsRevision_ = 0;
     bool requestVr_{};
     deployment::ClientLaunch deployment_;
