@@ -1574,6 +1574,13 @@ void ViewportComponent::newOpenGLContextCreated() {
     const auto shaderDirectory=juce::File(CE_SHADER_SOURCE_DIR);
 #endif
     shaderComposer_=std::make_unique<ShaderComposer>(shaderDirectory);
+    // Linked programs persist between sessions beside the executable (like logs/ and world-cache/), keyed by sources and driver.
+    // DJEHUTI_SHADER_CACHE=0 turns it off.
+    {
+        const auto* setting = std::getenv("DJEHUTI_SHADER_CACHE");
+        if (setting == nullptr || std::strcmp(setting, "0") != 0)
+            shaderComposer_->SetBinaryCacheDirectory(juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("shader-cache"));
+    }
 
     // Proves the composer handles more than one program/variant: the
     // unlit debug program is compiled and cached here even though the
@@ -2335,7 +2342,7 @@ void ViewportComponent::renderOpenGL() {
             const auto& stats = shaderComposer_->GetStats();
             diagnostics::RenderDiagnostics::Instance().Event("shader-cache", {
                 { "hits", static_cast<juce::int64>(stats.hits) }, { "misses", static_cast<juce::int64>(stats.misses) }, { "compiles", static_cast<juce::int64>(stats.compiles) },
-                { "failures", static_cast<juce::int64>(stats.failures) }, { "evictions", static_cast<juce::int64>(stats.evictions) }, { "compileMs", stats.compileMs },
+                { "failures", static_cast<juce::int64>(stats.failures) }, { "evictions", static_cast<juce::int64>(stats.evictions) }, { "compileMs", stats.compileMs }, { "binaryLoads", static_cast<juce::int64>(stats.binaryLoads) }, { "binaryLoadFailures", static_cast<juce::int64>(stats.binaryLoadFailures) }, { "binaryWrites", static_cast<juce::int64>(stats.binaryWrites) }, { "binaryLoadMs", stats.binaryLoadMs },
                 { "programs", static_cast<juce::int64>(shaderComposer_->ProgramCount()) }, { "graphCompiles", static_cast<juce::int64>(material::MaterialGraphCompileCount()) },
                 { "meshUploads", static_cast<juce::int64>(assetCatalog_.MeshUploadCount()) }, { "meshShares", static_cast<juce::int64>(assetCatalog_.MeshShareCount()) } });
         }

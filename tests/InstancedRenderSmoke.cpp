@@ -146,6 +146,31 @@ private:
             composer_->SetMaterialProgramLimit(0);
             for (int i = 0; i < 5; ++i) composer_->BeginFrame();
             Expect(composer_->TrimUnused(3) == 1 && composer_->Generation() == generation + 1, "unused material programs are released and the generation changes");
+            {
+                // Persistent program-binary cache: a second session (a new composer over the same directory) loads instead of compiling.
+                GLint formats = 0;
+                glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &formats);
+                const auto directory = juce::File::getSpecialLocation(juce::File::tempDirectory).getChildFile("ce_shader_cache_smoke");
+                directory.deleteRecursively();
+                if (formats == 0) std::cout << "program binaries are not supported here; persistent cache check skipped\n";
+                else {
+                    ce::ShaderComposer first(juce::File(CE_SHADER_SOURCE_DIR));
+                    first.SetBinaryCacheDirectory(directory);
+                    auto* p1 = first.GetProgram(context_, "programs/pbr_lit.vert", "programs/pbr_lit.frag");
+                    Expect(p1 != nullptr && first.GetStats().compiles == 1 && first.GetStats().binaryWrites == 1, "a compiled program is written to the binary cache");
+                    ce::ShaderComposer second(juce::File(CE_SHADER_SOURCE_DIR));
+                    second.SetBinaryCacheDirectory(directory);
+                    auto* p2 = second.GetProgram(context_, "programs/pbr_lit.vert", "programs/pbr_lit.frag");
+                    Expect(p2 != nullptr && second.GetStats().compiles == 0 && second.GetStats().binaryLoads == 1, "a new session loads the stored binary without compiling");
+                    Expect(p2 != nullptr && glGetUniformLocation(p2->getProgramID(), "uModel") >= 0, "a loaded binary exposes the program's uniforms");
+                    for (const auto& file : directory.findChildFiles(juce::File::findFiles, false, "*.glbin")) file.replaceWithText("damaged");
+                    ce::ShaderComposer third(juce::File(CE_SHADER_SOURCE_DIR));
+                    third.SetBinaryCacheDirectory(directory);
+                    auto* p3 = third.GetProgram(context_, "programs/pbr_lit.vert", "programs/pbr_lit.frag");
+                    Expect(p3 != nullptr && third.GetStats().compiles == 1 && third.GetStats().binaryLoads == 0, "a damaged binary is ignored and the program is compiled");
+                    directory.deleteRecursively();
+                }
+            }
             Expect(composer_->GetProgram(context_, "programs/pbr_lit.vert", "programs/pbr_lit.frag") == a, "programs that are not material graphs are never released");
             composer_->SetMaterialProgramLimit(512);
         }

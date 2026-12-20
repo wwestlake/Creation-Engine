@@ -170,11 +170,18 @@ juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext&
         return fail("[shader] ERROR: source composition failed for " + juce::String(key));
 
     auto program = std::make_unique<juce::OpenGLShaderProgram>(context);
-    if (!program->addVertexShader(vertexSource) || !program->addFragmentShader(fragmentSource) ||
-        !program->link())
-        return fail("[shader] ERROR compiling " + juce::String(key) + ": " + program->getLastError());
-    ++stats_.compiles;
-    stats_.compileMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagStart).count();
+    const auto binaryFile = BinaryFileFor(vertexSource, fragmentSource);
+    if (binaryFile != juce::File() && TryLoadBinary(*program, binaryFile)) {
+        stats_.binaryLoadMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagStart).count();
+    } else {
+        if (binaryFile != juce::File()) juce::gl::glProgramParameteri(program->getProgramID(), juce::gl::GL_PROGRAM_BINARY_RETRIEVABLE_HINT, juce::gl::GL_TRUE);
+        if (!program->addVertexShader(vertexSource) || !program->addFragmentShader(fragmentSource) ||
+            !program->link())
+            return fail("[shader] ERROR compiling " + juce::String(key) + ": " + program->getLastError());
+        ++stats_.compiles;
+        stats_.compileMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagStart).count();
+        if (binaryFile != juce::File()) SaveBinary(*program, binaryFile);
+    }
 
     if (diagnostics::RenderDiagnostics::Enabled()) {
         // The composed GLSL of every program built, so what the driver compiled can be read exactly as it received it.
@@ -199,6 +206,56 @@ juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext&
     entry.evictable = materialSource.isNotEmpty();
     byProgram_[entry.program.get()] = &entry;
     return entry.program.get();
+}
+
+juce::File ShaderComposer::BinaryFileFor(const juce::String& vertexSource, const juce::String& fragmentSource) const {
+    if (binaryCacheDirectory_ == juce::File()) return {};
+    // The binary is valid only for the GPU, driver and GL version that produced it, and for exactly these sources.
+    const auto* renderer = reinterpret_cast<const char*>(juce::gl::glGetString(juce::gl::GL_RENDERER));
+    const auto* version = reinterpret_cast<const char*>(juce::gl::glGetString(juce::gl::GL_VERSION));
+    const auto* vendor = reinterpret_cast<const char*>(juce::gl::glGetString(juce::gl::GL_VENDOR));
+    const juce::String identity = juce::String(vendor != nullptr ? vendor : "") + "|" + (renderer != nullptr ? renderer : "") + "|" + (version != nullptr ? version : "")
+        + "|v1|" + vertexSource + "\n\x01\n" + fragmentSource;
+    return binaryCacheDirectory_.getChildFile(juce::String(ContentKey(identity)) + ".glbin");
+}
+
+bool ShaderComposer::TryLoadBinary(juce::OpenGLShaderProgram& program, const juce::File& file) {
+    using namespace juce::gl;
+    juce::MemoryBlock block;
+    if (!file.existsAsFile() || !file.loadFileAsData(block) || block.getSize() < 8) return false;
+    std::uint32_t format = 0, size = 0;
+    std::memcpy(&format, block.getData(), 4);
+    std::memcpy(&size, static_cast<const char*>(block.getData()) + 4, 4);
+    if (size == 0 || block.getSize() != static_cast<std::size_t>(size) + 8) { file.deleteFile(); return false; }
+    glProgramParameteri(program.getProgramID(), GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
+    glProgramBinary(program.getProgramID(), format, static_cast<const char*>(block.getData()) + 8, static_cast<GLsizei>(size));
+    GLint linked = 0;
+    glGetProgramiv(program.getProgramID(), GL_LINK_STATUS, &linked);
+    if (linked == GL_FALSE) {   // another driver build, or a damaged file: compile it afresh
+        ++stats_.binaryLoadFailures;
+        file.deleteFile();
+        return false;
+    }
+    ++stats_.binaryLoads;
+    return true;
+}
+
+void ShaderComposer::SaveBinary(juce::OpenGLShaderProgram& program, const juce::File& file) {
+    using namespace juce::gl;
+    GLint length = 0;
+    glGetProgramiv(program.getProgramID(), GL_PROGRAM_BINARY_LENGTH, &length);
+    if (length <= 0) return;
+    juce::MemoryBlock block(static_cast<std::size_t>(length) + 8);
+    GLsizei written = 0;
+    GLenum format = 0;
+    glGetProgramBinary(program.getProgramID(), length, &written, &format, static_cast<char*>(block.getData()) + 8);
+    if (written <= 0) return;
+    const std::uint32_t format32 = static_cast<std::uint32_t>(format), size32 = static_cast<std::uint32_t>(written);
+    std::memcpy(block.getData(), &format32, 4);
+    std::memcpy(static_cast<char*>(block.getData()) + 4, &size32, 4);
+    block.setSize(static_cast<std::size_t>(written) + 8, true);
+    if (!binaryCacheDirectory_.createDirectory().wasOk()) return;
+    if (file.replaceWithData(block.getData(), block.getSize())) ++stats_.binaryWrites;
 }
 
 std::size_t ShaderComposer::TrimUnused(std::uint64_t unusedFrames) {
