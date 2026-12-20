@@ -1819,9 +1819,22 @@ void ViewportComponent::PublishFrameSnapshot() {
             };
             auto material = materialFor(asset.surfaces.empty() ? juce::String() : asset.surfaces.front().id, asset.material);
             std::vector<scene::MeshRenderer::Section> sections;
-            for (std::size_t s = 1; s < asset.surfaces.size(); ++s)
+            const auto addSurface = [&](std::size_t s) {
                 if (asset.surfaces[s].mesh != nullptr && asset.surfaces[s].material != nullptr)
                     sections.push_back({ asset.surfaces[s].mesh, materialFor(asset.surfaces[s].id, asset.surfaces[s].material) });
+            };
+            if (!asset.merged.empty()) {
+                // Surfaces drawn alike are drawn as one mesh; a surface this part gives its own material is drawn alone.
+                for (const auto& group : asset.merged) {
+                    const bool overridden = std::any_of(group.surfaceIndices.begin(), group.surfaceIndices.end(), [&](std::size_t s) {
+                        return scene::MaterialForSurface(reference.surfaceMaterials, reference.materialName, asset.surfaces[s].id).isNotEmpty();
+                    });
+                    if (overridden || group.surfaceIndices.size() == 1) for (const auto s : group.surfaceIndices) addSurface(s);
+                    else sections.push_back({ group.mesh, group.material });
+                }
+            } else {
+                for (std::size_t s = 1; s < asset.surfaces.size(); ++s) addSurface(s);
+            }
             if (auto* existing = world_.Registry().try_get<scene::MeshRenderer>(entity)) {
                 if (!meshAlreadyResolved) existing->mesh = asset.mesh;
                 existing->material = material;

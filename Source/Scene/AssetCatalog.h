@@ -103,6 +103,16 @@ public:
             std::shared_ptr<Material> material;
         };
         std::vector<Surface> surfaces;
+
+        // The surfaces after 0 regrouped for drawing: surfaces with the same opaque, untextured material that are cut from
+        // one vertex array are drawn as ONE mesh (their index lists joined). Each entry names the surfaces it covers, so a
+        // part that overrides any of them draws those surfaces one by one instead. Empty when nothing could be merged.
+        struct MergedSection {
+            std::vector<std::size_t> surfaceIndices;   // into `surfaces`, all >= 1
+            std::shared_ptr<Mesh> mesh;
+            std::shared_ptr<Material> material;
+        };
+        std::vector<MergedSection> merged;
     };
 
     // A reusable animation library: a source skeleton and its clips, independent of any character mesh. Bound to a
@@ -297,6 +307,7 @@ private:
                                  creation::assets::VirtualFileSystem* vfs);
     // Builds every primitive of [first, first + count) and records them as `name`'s surfaces (after name itself was built
     // from `first`). Each extra surface is kept under "<name>#surface<k>" (it owns its texture there) but is not listed.
+    void BuildMergedSections(const std::string& assetKey, const LoadedModel& model, std::size_t first);
     bool BuildSurfaces(const juce::String& name, const LoadedModel& model, std::size_t first, std::size_t count,
                        creation::assets::VirtualFileSystem* vfs);
 
