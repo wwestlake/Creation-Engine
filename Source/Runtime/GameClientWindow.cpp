@@ -1,6 +1,7 @@
 #include "Scene/GameplayReferenceGrid.h"
 #include "Character/HumanMorph.h"
 #include "GameClientWindow.h"
+#include "Diagnostics/StartupStatus.h"
 #include "Scene/ParticleControl.h"
 #include <creation/suite/SuiteStoragePaths.h>
 
@@ -223,6 +224,7 @@ juce::String GameClientContent::LastError() const
 
 void GameClientContent::reportLoading(float progress)
 {
+    ce::diagnostics::StartupStatus::instance().setActivity("Loading the game client (" + std::to_string(static_cast<int>(progress * 100.0f)) + "%)");
     loading_.setProgress(progress);
     loading_.present();
 }
@@ -244,6 +246,8 @@ bool GameClientContent::prepareScripts()
             return true;
         }
         loading_.setProgress(-1.0f);   // compiling scripts takes as long as it takes: an animated bar, no percentage
+        ce::diagnostics::StartupStatus::instance().setActivity("Compiling the game's scripts (separate process)");
+        juce::Logger::writeToLog("[startup] Compiling the game's scripts in a separate process.");
         loading_.present();
         startVrPresentation();
         if (gameplayVr_.wantsSystemMenu()) {

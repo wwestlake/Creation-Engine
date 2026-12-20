@@ -562,6 +562,8 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Diagnostics/EngineLog.cpp
     Source/Diagnostics/JuceLoggerBridge.h
     Source/Diagnostics/JuceLoggerBridge.cpp
+    Source/Diagnostics/ThreadStackSampler.cpp
+    Source/Diagnostics/StartupStatus.h
     Source/Diagnostics/EngineLogVfsWriter.h
     Source/Diagnostics/EngineLogVfsWriter.cpp
     Source/Diagnostics/Profiler.h

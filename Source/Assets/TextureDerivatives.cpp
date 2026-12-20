@@ -4,6 +4,7 @@
 #include "Material/MaterialAssets.h"
 
 #include <creation/assets/ProjectAssetService.h>
+#include <creation/services/SuiteVfsServiceClient.h>
 
 #include <stb_image.h>
 #include <zlib.h>
@@ -40,29 +41,58 @@ juce::var Row(const TextureCompression& result, const creation::assets::AssetDes
 }
 } // namespace
 
-bool GpuTextureUpToDate(const creation::assets::ProjectSession& session, const creation::assets::AssetDescriptor& source)
+namespace
 {
-    if (!material::IsImageTextureAsset(source)) return true;
-    const auto* derived = material::FindGpuTexture(session.getManifest().assetCatalog, source);
-    if (derived == nullptr) return false;
-    juce::MemoryBlock bytes;
-    if (!session.readEntry(derived->logicalPath, bytes)) return false;
-    const auto header = material::ParseGpuTexture(bytes.getData(), bytes.getSize());
-    return header && header->sourceRevision == RevisionOf(source);
+juce::String LogicalPathOf(const juce::String& path)
+{
+    auto normalized = path.replaceCharacter('\\', '/').trim();
+    while (normalized.startsWithChar('/')) normalized = normalized.substring(1);
+    return normalized;
 }
 
-std::vector<creation::assets::AssetDescriptor> TexturesNeedingCompression(const creation::assets::ProjectSession& session, bool everything)
+// Whether the compressed form of `source` exists in the catalog and was made from its current revision. Reads only the first
+// bytes of the derived file (a ranged request), never the mip chain.
+bool UpToDateThroughClient(const creation::services::SuiteVfsServiceClient& client, const juce::String& projectId,
+                           const creation::assets::AssetCatalog& catalog, const creation::assets::AssetDescriptor& source)
+{
+    if (!material::IsImageTextureAsset(source)) return true;
+    const auto* derived = material::FindGpuTexture(catalog, source);
+    if (derived == nullptr) return false;
+    juce::MemoryBlock head;
+    juce::int64 total = 0;
+    if (!client.readProjectEntryRange(projectId, LogicalPathOf(derived->logicalPath), 0, static_cast<juce::int64>(material::gpuTexturePeekBytes), head, total))
+        return false;
+    const auto revision = material::PeekGpuTextureSourceRevision(head.getData(), head.getSize());
+    return revision && *revision == RevisionOf(source);
+}
+
+std::vector<creation::assets::AssetDescriptor> ScanCatalog(const juce::String& projectId, const creation::assets::AssetCatalog& catalog, bool everything)
 {
     std::vector<creation::assets::AssetDescriptor> out;
-    if (!session.isValid()) return out;
-    const auto& catalog = session.getManifest().assetCatalog;
+    creation::services::SuiteVfsServiceClient client;
+    if (!everything && !client.discover()) return out;
     for (const auto& descriptor : catalog.query({ creation::assets::AssetKind::texture })) {
         if (!material::IsImageTextureAsset(descriptor)) continue;
         // Only the latest version of each texture: older versions are history, not something a game draws.
         if (const auto* latest = catalog.findById(descriptor.id); latest != nullptr && latest->versionId != descriptor.versionId) continue;
-        if (everything || !GpuTextureUpToDate(session, descriptor)) out.push_back(descriptor);
+        if (everything || !UpToDateThroughClient(client, projectId, catalog, descriptor)) out.push_back(descriptor);
     }
     return out;
+}
+} // namespace
+
+bool GpuTextureUpToDate(const creation::assets::ProjectSession& session, const creation::assets::AssetDescriptor& source)
+{
+    if (!material::IsImageTextureAsset(source)) return true;
+    creation::services::SuiteVfsServiceClient client;
+    if (!client.discover()) return false;
+    return UpToDateThroughClient(client, session.getProjectId(), session.getManifest().assetCatalog, source);
+}
+
+std::vector<creation::assets::AssetDescriptor> TexturesNeedingCompression(const creation::assets::ProjectSession& session, bool everything)
+{
+    if (!session.isValid()) return {};
+    return ScanCatalog(session.getProjectId(), session.getManifest().assetCatalog, everything);
 }
 
 TextureCompression CompressTextureSource(const creation::assets::AssetDescriptor& source, const juce::MemoryBlock& image)
@@ -146,6 +176,7 @@ GpuTextureBuilder::~GpuTextureBuilder()
 {
     stopTimer();
     if (job_.valid()) job_.wait();
+    if (scan_.valid()) scan_.wait();
 }
 
 int GpuTextureBuilder::Scan(bool everything)
@@ -163,36 +194,69 @@ int GpuTextureBuilder::Scan(bool everything)
     return queued;
 }
 
+void GpuTextureBuilder::StartScan(bool everything)
+{
+    auto* session = session_ ? session_() : nullptr;
+    if (session == nullptr || !session->isValid() || scan_.valid()) return;
+    scanProjectId_ = session->getProjectId().toStdString();
+    scanRevision_ = static_cast<int>(session->getManifest().revision);
+    // The worker gets its own copies: it never touches the session, which the message thread may change meanwhile.
+    scan_ = std::async(std::launch::async, [projectId = session->getProjectId().toStdString(), catalog = session->getManifest().assetCatalog, everything] {
+        return ScanCatalog(juce::String(projectId), catalog, everything);
+    });
+}
+
+void GpuTextureBuilder::CollectScan()
+{
+    if (!scan_.valid() || scan_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+    auto found = scan_.get();
+    auto* session = session_ ? session_() : nullptr;
+    if (session == nullptr || !session->isValid() || session->getProjectId().toStdString() != scanProjectId_) return;   // another project meanwhile
+    int queued = 0;
+    for (auto& source : found) {
+        const bool already = std::any_of(queue_.begin(), queue_.end(), [&](const auto& q) { return q.versionId == source.versionId; })
+                          || (job_.valid() && jobName_ == source.versionId);
+        if (already) continue;
+        queue_.push_back(std::move(source));
+        ++queued;
+    }
+    if (queued > 0) juce::Logger::writeToLog("Texture compression: " + juce::String(queued) + " texture(s) need a compressed form.");
+}
+
 void GpuTextureBuilder::timerCallback()
 {
     auto* session = session_ ? session_() : nullptr;
     if (session == nullptr || !session->isValid()) { queue_.clear(); projectId_.clear(); return; }
-    // A new project, or a change saved by any tool: look again for textures without an up-to-date compressed form.
+    CollectScan();
+    // A new project, or a change saved by any tool: look again (on a worker thread) for textures without an up-to-date compressed form.
     const int revision = static_cast<int>(session->getManifest().revision);
     if (session->getProjectId() != projectId_ || revision != lastRevision_) {
         projectId_ = session->getProjectId();
         lastRevision_ = revision;
-        if (!job_.valid()) Scan();
+        scanAgain_ = true;
     }
+    if (scanAgain_ && !scan_.valid() && !job_.valid()) { scanAgain_ = false; StartScan(false); }
     if (job_.valid()) {
         if (job_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         Finish(job_.get());
         jobName_.clear();
     }
-    while (!queue_.empty()) {
+    if (!queue_.empty()) {
         auto source = queue_.front();
         queue_.pop_front();
-        juce::MemoryBlock image;
-        if (!session->readEntry(source.logicalPath, image)) {
-            TextureCompression failed;
-            failed.source = source;
-            failed.problem = "The image of \"" + source.displayName + "\" could not be read from the project.";
-            Finish(std::move(failed));
-            continue;
-        }
         jobName_ = source.versionId;
-        job_ = std::async(std::launch::async, [source, image = std::move(image)] { return CompressTextureSource(source, image); });
-        return;
+        // The image is read and compressed on the worker: reading it is an HTTP request to the project service.
+        job_ = std::async(std::launch::async, [source, projectId = session->getProjectId().toStdString()] {
+            creation::services::SuiteVfsServiceClient client;
+            juce::MemoryBlock image;
+            if (!client.discover() || !client.readProjectEntry(juce::String(projectId), LogicalPathOf(source.logicalPath), image)) {
+                TextureCompression failed;
+                failed.source = source;
+                failed.problem = "The image of \"" + source.displayName + "\" could not be read from the project.";
+                return failed;
+            }
+            return CompressTextureSource(source, image);
+        });
     }
 }
 
