@@ -31,7 +31,9 @@ public:
     Mesh(const Mesh&) = delete;
     Mesh& operator=(const Mesh&) = delete;
 
-    void Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices);
+    // `sharedVertices`: a vertex buffer several meshes use. Empty -> filled with these vertices; already filled -> reused as is (the
+    // caller guarantees it holds exactly `vertices`), so primitives that share one vertex array cost one GPU copy.
+    void Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices, std::shared_ptr<gl::Buffer> sharedVertices = nullptr);
     // Keeps the data now and uploads it on the first draw (on the GL thread): for a mesh made on another thread, such as a
     // garment built from the body it covers. Bounds and counts are known at once.
     void Stage(std::vector<Vertex> vertices, std::vector<GLuint> indices);
@@ -58,6 +60,8 @@ public:
     [[nodiscard]] const Bounds& bounds() const noexcept { return bounds_; }
     // Vertex and index bytes uploaded (for memory reports), and the counts.
     [[nodiscard]] std::size_t GpuBytes() const noexcept { return gpuBytes_; }
+    // The GL name of the vertex buffer (equal for meshes uploaded with one shared vertex buffer).
+    [[nodiscard]] unsigned int VertexBufferId() const noexcept { return vertexBuffer_->Id(); }
     [[nodiscard]] std::size_t VertexCount() const noexcept { return vertexCount_; }
     [[nodiscard]] std::size_t IndexCount() const noexcept { return static_cast<std::size_t>(indexCount_); }
 
@@ -66,7 +70,7 @@ private:
     void MeasureBounds(const std::vector<Vertex>& vertices);
     std::shared_ptr<const CpuData> cpu_;
     std::unique_ptr<CpuData> staged_;
-    gl::Buffer vertexBuffer_;
+    std::shared_ptr<gl::Buffer> vertexBuffer_ = std::make_shared<gl::Buffer>();
     gl::Buffer indexBuffer_;
     gl::Buffer instanceBuffer_;
     gl::VertexArray vertexArray_;

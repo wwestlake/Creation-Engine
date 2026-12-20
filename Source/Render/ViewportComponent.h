@@ -633,7 +633,7 @@ private:
     // at startup.
     std::mutex snapshotMutex_;
     // Context-owned GPU resources. Snapshot descriptors are CPU-only and can outlive a context.
-    std::map<scene::Geometry, std::unique_ptr<Mesh>, std::owner_less<scene::Geometry>> generatedMeshes_;
+    std::map<scene::Geometry, std::shared_ptr<Mesh>, std::owner_less<scene::Geometry>> generatedMeshes_;   // identical geometry shares one GPU mesh (AssetCatalog::GetOrUploadMesh)
     std::atomic<int> generatedMeshCount_{0};
     std::atomic<int> drawCalls_{0}, instancedDraws_{0}, drawnObjects_{0}, meshPassMicros_{0};
     std::atomic<int> translucentDraws_{0};

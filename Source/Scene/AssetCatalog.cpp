@@ -1,4 +1,7 @@
+#include <cstring>
+#include <cstdio>
 #include "Scene/AssetCatalog.h"
+#include "Diagnostics/RenderDiagnostics.h"
 
 #include <algorithm>
 #include <set>
@@ -366,14 +369,76 @@ std::optional<AssetCatalog::ModelHierarchy> AssetCatalog::FindModelHierarchy(con
     return found->second;
 }
 
+namespace {
+// 64-bit FNV-1a over 8-byte words, seeded; two seeds give a 128-bit content key.
+std::uint64_t HashBytes(const void* data, std::size_t size, std::uint64_t seed) {
+    std::uint64_t h = 1469598103934665603ull ^ seed;
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    std::size_t i = 0;
+    for (; i + 8 <= size; i += 8) {
+        std::uint64_t word;
+        std::memcpy(&word, bytes + i, 8);
+        h = (h ^ word) * 1099511628211ull;
+        h ^= h >> 29;
+    }
+    for (; i < size; ++i) h = (h ^ bytes[i]) * 1099511628211ull;
+    return h;
+}
+} // namespace
+
+std::shared_ptr<Mesh> AssetCatalog::GetOrUploadMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices) {
+    const auto vBytes = vertices.size() * sizeof(Vertex);
+    const auto iBytes = indices.size() * sizeof(GLuint);
+    char key[96];
+    std::snprintf(key, sizeof(key), "%zu:%zu:%016llx%016llx%016llx", vertices.size(), indices.size(),
+                  static_cast<unsigned long long>(HashBytes(vertices.data(), vBytes, 0x9e3779b97f4a7c15ull)),
+                  static_cast<unsigned long long>(HashBytes(vertices.data(), vBytes, 0xc2b2ae3d27d4eb4full)),
+                  static_cast<unsigned long long>(HashBytes(indices.data(), iBytes, 0x165667b19e3779f9ull)));
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (const auto found = meshesByContent_.find(key); found != meshesByContent_.end())
+            if (auto existing = found->second.lock()) {
+                const auto shares = ++meshShares_;
+                if (diagnostics::RenderDiagnostics::Enabled() && shares % 50 == 0)
+                    diagnostics::RenderDiagnostics::Instance().Event("mesh-share", { { "uploads", static_cast<juce::int64>(meshUploads_.load()) }, { "shares", static_cast<juce::int64>(shares) } });
+                return existing;
+            }
+    }
+    char vertexKey[64];
+    std::snprintf(vertexKey, sizeof(vertexKey), "%zu:%016llx%016llx", vertices.size(),
+                  static_cast<unsigned long long>(HashBytes(vertices.data(), vBytes, 0x9e3779b97f4a7c15ull)),
+                  static_cast<unsigned long long>(HashBytes(vertices.data(), vBytes, 0xc2b2ae3d27d4eb4full)));
+    std::shared_ptr<gl::Buffer> vertexBuffer;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        auto& slot = vertexBuffersByContent_[vertexKey];
+        vertexBuffer = slot.lock();
+        if (vertexBuffer == nullptr) { vertexBuffer = std::make_shared<gl::Buffer>(); slot = vertexBuffer; }
+        else ++vertexBufferShares_;
+    }
+    auto mesh = std::make_shared<Mesh>();
+    mesh->Upload(vertices, indices, vertexBuffer);
+    ++meshUploads_;
+    if (diagnostics::RenderDiagnostics::Enabled())
+        diagnostics::RenderDiagnostics::Instance().Event("mesh-upload", { { "key", juce::String(key) }, { "vertices", static_cast<juce::int64>(vertices.size()) },
+                                                                          { "uploads", static_cast<juce::int64>(meshUploads_.load()) }, { "shares", static_cast<juce::int64>(meshShares_.load()) }, { "vertexBufferShares", static_cast<juce::int64>(vertexBufferShares_.load()) } });
+    const std::lock_guard<std::mutex> lock(mutex_);
+    meshesByContent_[key] = mesh;
+    if (meshesByContent_.size() % 512 == 0) {
+        for (auto it = vertexBuffersByContent_.begin(); it != vertexBuffersByContent_.end();) it = it->second.expired() ? vertexBuffersByContent_.erase(it) : std::next(it);
+    }
+    if (meshesByContent_.size() % 512 == 0)
+        for (auto it = meshesByContent_.begin(); it != meshesByContent_.end();) it = it->second.expired() ? meshesByContent_.erase(it) : std::next(it);
+    return mesh;
+}
+
 bool AssetCatalog::BuildAssetFromPrimitive(const juce::String& name, const LoadedModel& model, std::size_t primitiveIndex,
                                            creation::assets::VirtualFileSystem* vfs) {
     if (primitiveIndex >= model.primitives.size()) {
         return false;
     }
 
-    auto mesh = std::make_shared<Mesh>();
-    mesh->Upload(model.primitives[primitiveIndex].vertices, model.primitives[primitiveIndex].indices);
+    auto mesh = GetOrUploadMesh(model.primitives[primitiveIndex].vertices, model.primitives[primitiveIndex].indices);
 
     auto material = std::make_shared<Material>();
     std::unique_ptr<gl::Texture2D> texture;

@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 
 #include <map>
 
@@ -285,6 +286,13 @@ private:
     // Shared body of AddFromModel/AddNodeFromModel -- builds mesh/
     // material/texture/skeleton/animations from ONE primitive of an
     // already-parsed model and registers the result under `name`.
+public:
+    // How many distinct GPU meshes were uploaded and how many requests reused one already uploaded.
+    [[nodiscard]] std::uint64_t MeshUploadCount() const noexcept { return meshUploads_.load(); }
+    [[nodiscard]] std::uint64_t MeshShareCount() const noexcept { return meshShares_.load(); }
+    // GL thread. Returns the shared GPU mesh for these exact bytes, uploading it only the first time.
+    std::shared_ptr<Mesh> GetOrUploadMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices);
+private:
     bool BuildAssetFromPrimitive(const juce::String& name, const LoadedModel& model, std::size_t primitiveIndex,
                                  creation::assets::VirtualFileSystem* vfs);
     // Builds every primitive of [first, first + count) and records them as `name`'s surfaces (after name itself was built
@@ -305,6 +313,11 @@ private:
     std::unordered_map<std::string, std::shared_ptr<Material>> materials_;
     std::unordered_map<std::string, std::shared_ptr<gl::Texture2D>> loadedTextures_;
     std::unordered_map<std::string, std::shared_ptr<gl::Texture2DArray>> loadedLayerSets_;
+    // Identical static geometry (same vertex and index bytes) shares one GPU mesh across nodes, models and instances.
+    std::unordered_map<std::string, std::weak_ptr<Mesh>> meshesByContent_;
+    // Meshes cut from one vertex array (glTF primitives sharing an accessor) share its GPU buffer.
+    std::unordered_map<std::string, std::weak_ptr<gl::Buffer>> vertexBuffersByContent_;
+    std::atomic<std::uint64_t> meshUploads_{ 0 }, meshShares_{ 0 }, vertexBufferShares_{ 0 };
     struct RuntimeEntry { std::shared_ptr<gl::Texture2D> texture; int width = 1; int height = 1; };
     std::map<std::string, RuntimeEntry> runtimeTextures_;
     render::TextureStreamer streamer_;

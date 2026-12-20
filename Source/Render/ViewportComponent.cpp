@@ -583,6 +583,8 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         else groupIt->nodeIndices.push_back(item.nodeIndex);
     }
 
+    if (diagnostics::RenderDiagnostics::Enabled())
+        diagnostics::RenderDiagnostics::Instance().Event("resolve-groups", { { "groups", static_cast<juce::int64>(groups.size()) }, { "pendingNodes", static_cast<juce::int64>(pending.size()) } });
     int groupNumber = 0;
     for (const auto& group : groups)
     {
@@ -2879,9 +2881,8 @@ void ViewportComponent::renderOpenGL() {
             if (!renderable.generated || !usedGeometry.insert(renderable.generated).second) continue;
             auto [slot, created] = generatedMeshes_.try_emplace(renderable.generated);
             if (created) {
-                slot->second = std::make_unique<Mesh>();
                 const auto& geometry = *renderable.generated;
-                slot->second->Upload(geometry.vertices, std::vector<GLuint>(geometry.indices.begin(), geometry.indices.end()));
+                slot->second = assetCatalog_.GetOrUploadMesh(geometry.vertices, std::vector<GLuint>(geometry.indices.begin(), geometry.indices.end()));
             }
         }
     }
