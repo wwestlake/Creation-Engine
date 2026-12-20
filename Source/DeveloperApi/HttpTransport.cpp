@@ -2,6 +2,8 @@
 
 #include <httplib.h>
 
+#include "Diagnostics/StartupStatus.h"
+
 #include <algorithm>
 #include <thread>
 
@@ -80,6 +82,21 @@ struct HttpTransport::Impl {
             const auto prefix = req.has_param("prefix") ? req.get_param_value("prefix") : std::string{};
             const auto command = req.has_param("command") ? req.get_param_value("command") : std::string{};
             Write(res, {200, this->api.Discovery(*Authenticate(req), detail, prefix, command)});
+        });
+        // Answered on a server thread without the message thread, so it works while the editor is busy starting.
+        server.Get("/v1/health", [this](const httplib::Request&, httplib::Response& res) {
+            const auto s = diagnostics::StartupStatus::instance().snapshot();
+            const char* phase = s.phase == diagnostics::StartupStatus::Phase::ready ? "ready"
+                              : s.phase == diagnostics::StartupStatus::Phase::failed ? "failed" : "initializing";
+            // "responsive" is the message thread answering; "busy" is it silent for a while but the editor still progressing.
+            Write(res, {200, Object({{"phase", String(phase)},
+                                     {"activity", String(s.activity)},
+                                     {"progress", static_cast<double>(s.progress)},
+                                     {"secondsSinceStart", s.secondsSinceStart},
+                                     {"secondsSinceProgress", s.secondsSinceProgress},
+                                     {"responsive", s.messageThreadStalledSeconds <= 0.0},
+                                     {"messageThreadStalledSeconds", s.messageThreadStalledSeconds},
+                                     {"blockingOperation", String(s.blockingOperation)}})});
         });
         server.Get("/v1/openapi", [this](const httplib::Request&, httplib::Response& res) {
             Write(res, {200, this->api.OpenApi()});

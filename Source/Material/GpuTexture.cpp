@@ -328,6 +328,14 @@ bool IsGpuTexturePayload(const void* data, std::size_t size)
     return data != nullptr && size >= 4 && std::memcmp(data, magic, 4) == 0;
 }
 
+std::optional<std::uint32_t> PeekGpuTextureSourceRevision(const void* data, std::size_t size)
+{
+    if (!IsGpuTexturePayload(data, size) || size < fixedHeaderBytes) return std::nullopt;
+    const auto* p = static_cast<const std::uint8_t*>(data);
+    if (GetU32(p + 4) != payloadVersion) return std::nullopt;
+    return GetU32(p + 24);
+}
+
 std::optional<GpuTextureHeader> ParseGpuTexture(const void* data, std::size_t size, std::string* error)
 {
     const auto fail = [error](const char* why) -> std::optional<GpuTextureHeader> {

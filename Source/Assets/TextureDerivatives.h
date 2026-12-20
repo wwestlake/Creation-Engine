@@ -7,6 +7,7 @@
 #include <deque>
 #include <functional>
 #include <future>
+#include <string>
 #include <vector>
 
 namespace ce::assets
@@ -48,17 +49,25 @@ public:
     ~GpuTextureBuilder() override;
     // Queues what needs building now (everything with `everything`). Returns how many were queued.
     int Scan(bool everything = false);
-    [[nodiscard]] bool Busy() const { return !queue_.empty() || job_.valid(); }
+    [[nodiscard]] bool Busy() const { return !queue_.empty() || job_.valid() || scan_.valid() || scanAgain_; }
     // Queue, work in progress and what was built or failed since the editor started.
     [[nodiscard]] juce::var Describe() const;
 
 private:
     void timerCallback() override;
     void Finish(TextureCompression result);
+    // The scan and the reading of source images ask the project service over HTTP, once per texture, which on a large project
+    // takes minutes; both run on worker threads so the message thread (and the loading screen) stay responsive.
+    void StartScan(bool everything);
+    void CollectScan();
 
     std::function<creation::assets::ProjectSession*()> session_;
     std::deque<creation::assets::AssetDescriptor> queue_;
     std::future<TextureCompression> job_;
+    std::future<std::vector<creation::assets::AssetDescriptor>> scan_;
+    std::string scanProjectId_;
+    int scanRevision_ = -1;
+    bool scanAgain_ = false;
     juce::String jobName_;
     juce::String projectId_;
     int lastRevision_ = -1;

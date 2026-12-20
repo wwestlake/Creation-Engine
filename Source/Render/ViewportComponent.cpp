@@ -1,4 +1,5 @@
 ﻿#include <thread>
+#include "Diagnostics/StartupStatus.h"
 #include "Render/ViewportComponent.h"
 #include "Character/BodySockets.h"
 #include "Scene/GameplayReferenceGrid.h"
@@ -471,6 +472,7 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
     // nodeIndex mirrors MeshAssetReference::nodeIndex -- -1 means "whole
     // model / first primitive" (today's exact single-mesh behavior); >= 0
     // addresses one part of a multi-part model (docs/OBJECT_MODEL.md).
+    diagnostics::StartupStatus::instance().setActivity("Resolving project assets");
     struct PendingAsset { juce::String id; juce::String versionId; int nodeIndex; };
     struct PendingPack { juce::String id; juce::String version; };
     std::vector<PendingAsset> pending;
@@ -579,8 +581,11 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         else groupIt->nodeIndices.push_back(item.nodeIndex);
     }
 
+    int groupNumber = 0;
     for (const auto& group : groups)
     {
+        diagnostics::StartupStatus::instance().setActivity("Loading model " + std::to_string(++groupNumber) + " of " + std::to_string(groups.size())
+                                                           + ": " + group.id.toStdString());
         LoadedModel model;
         creation::assets::MaterializedAssetLease lease;
         juce::String error;
@@ -622,6 +627,7 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
         if (!packageResources_) creation::assets::AssetMaterializer::releaseLease(lease,releaseError);
     }
 
+    diagnostics::StartupStatus::instance().setActivity("Resolving materials and particle assets");
     ResolveMaterialAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session));
     resolveParticleAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session));
 

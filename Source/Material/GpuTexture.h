@@ -56,6 +56,10 @@ struct GpuTextureHeader
                                                         std::uint64_t sourceBytes);
 
 [[nodiscard]] bool IsGpuTexturePayload(const void* data, std::size_t size);
+// The revision of the image a compressed texture was made from, read from the first bytes only (enough: the fixed header).
+// Lets a caller ask "is this derived texture current?" with a tiny ranged read instead of downloading every mip level.
+inline constexpr std::size_t gpuTexturePeekBytes = 64;
+[[nodiscard]] std::optional<std::uint32_t> PeekGpuTextureSourceRevision(const void* data, std::size_t size);
 // Parses and checks a payload: every level inside it and of the right size. A truncated or foreign file gives nothing.
 [[nodiscard]] std::optional<GpuTextureHeader> ParseGpuTexture(const void* data, std::size_t size, std::string* error = nullptr);
 // Decodes one level to RGBA8 (for checks, reports and a GPU without S3TC). Empty on a bad level.

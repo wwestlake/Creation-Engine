@@ -1,6 +1,7 @@
 #include <JuceHeader.h>
 
 #include "Diagnostics/JuceLoggerBridge.h"
+#include "Diagnostics/StartupStatus.h"
 #include "Diagnostics/UiWatchdog.h"
 #include "MainComponent.h"
 #include "Gameplay/RemoteGameWindow.h"
@@ -94,6 +95,7 @@ public:
         // storage service is found or started, and answers, before anything opens a project.
         if (const auto service = creation::services::SuiteVfsServiceClient::checkService(); !service.ready) {
             splashWindow_.reset();
+            ce::diagnostics::StartupStatus::instance().setFailed(service.problem.toStdString());
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, getApplicationName() + " cannot start",
                 service.problem, "Close", nullptr, juce::ModalCallbackFunction::create([this](int) { quit(); }));
             return;
@@ -176,6 +178,8 @@ private:
     {
         if (splashWindow_ == nullptr) return;
         auto reportProgress = [this](const juce::String& status, float progress) {
+            ce::diagnostics::StartupStatus::instance().report(status.toStdString(), progress);
+            juce::Logger::writeToLog("[startup] " + juce::String(juce::roundToInt(progress * 100.0f)) + "% " + status);
             if (splashWindow_ == nullptr) return;
 
             splashWindow_->report(status, progress);
