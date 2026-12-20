@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
+#include <map>
 #include <functional>
 #include <vector>
 
@@ -48,7 +50,7 @@ public:
     // What a caster draw needs: the light's view-projection, and the depth program for a variant.
     struct DepthPass {
         const Matrix& viewProjection;
-        std::function<juce::OpenGLShaderProgram*(bool skinned, bool textured)> program;
+        std::function<juce::OpenGLShaderProgram*(bool skinned, bool masked, bool textured)> program;   // masked: cuts holes by alpha (textured implies masked)
         bool isPoint = false;
         juce::Vector3D<float> lightPos{};
         float lightFar = 50.0f;
@@ -65,13 +67,17 @@ public:
         std::array<float, kMaxPointShadows> pointRanges{};
         float milliseconds = 0.0f;                    // CPU time of the depth passes
         int casterDraws = 0;
+        int layersDrawn = 0;      // shadow map layers redrawn this frame
+        int layersReused = 0;     // layers whose light matrix and casters were unchanged, so last frame's depth was kept
     };
 
+    // `casterSignature` (non-zero) identifies everything the casters' depth depends on besides the light: a layer drawn last frame
+    // with the same light matrix and signature is kept as it is. Zero redraws every layer.
     // Draws this frame's shadow maps. `lights` are the frame's ranked lights; shadow-casting spots get a shadowIndex.
     // Restores the framebuffer and viewport that were bound on entry.
     Frame Render(ShaderComposer& composer, const juce::OpenGLContext& context, const Settings& settings, const Camera& camera,
                  juce::Vector3D<float> sunDirection, float sunIntensity, std::vector<LocalLight>& lights,
-                 const std::function<int(const DepthPass&)>& drawCasters);
+                 const std::function<int(const DepthPass&)>& drawCasters, std::uint64_t casterSignature = 0);
 
     // Binds the maps to kSunUnit / kSpotUnit and sets the shadow uniforms of a lit program (pbr_lit, material_host).
     void Bind(juce::OpenGLShaderProgram& program, const Frame& frame, const Camera& camera) const;
@@ -81,14 +87,16 @@ public:
 
 private:
     void Ensure(const Settings& settings);
-    juce::OpenGLShaderProgram* DepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool textured);
-    juce::OpenGLShaderProgram* PointDepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool textured);
+    // layer (texture, index) -> hash of the light matrix and caster signature it was last drawn with
+    std::map<std::pair<unsigned int, int>, std::uint64_t> layerKeys_;
+    juce::OpenGLShaderProgram* DepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool masked, bool textured);
+    juce::OpenGLShaderProgram* PointDepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool masked, bool textured);
 
     unsigned int framebuffer_ = 0, sunMaps_ = 0, spotMaps_ = 0;
     std::array<unsigned int, kMaxPointShadows> pointMaps_{};
     int sunResolution_ = 0, spotResolution_ = 0, pointResolution_ = 0;
-    std::array<juce::OpenGLShaderProgram*, 4> depthPrograms_{};
-    std::array<juce::OpenGLShaderProgram*, 4> pointDepthPrograms_{};
+    std::array<juce::OpenGLShaderProgram*, 8> depthPrograms_{};
+    std::array<juce::OpenGLShaderProgram*, 8> pointDepthPrograms_{};
 };
 
 } // namespace ce

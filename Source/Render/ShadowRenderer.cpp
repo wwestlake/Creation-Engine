@@ -104,6 +104,7 @@ void ShadowRenderer::Ensure(const Settings& settings)
     const int sun = std::clamp(settings.sunResolution, 256, 8192);
     const int spot = std::clamp(settings.spotResolution, 256, 4096);
     const int point = std::clamp(settings.pointResolution, 128, 2048);
+    if (sun != sunResolution_ || spot != spotResolution_ || point != pointResolution_) layerKeys_.clear();
     if (sun != sunResolution_) { AllocateArray(sunMaps_, sun, kCascades); sunResolution_ = sun; }
     if (spot != spotResolution_) { AllocateArray(spotMaps_, spot, kMaxSpotShadows); spotResolution_ = spot; }
     if (point != pointResolution_) {
@@ -112,24 +113,28 @@ void ShadowRenderer::Ensure(const Settings& settings)
     }
 }
 
-juce::OpenGLShaderProgram* ShadowRenderer::DepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool textured)
+juce::OpenGLShaderProgram* ShadowRenderer::DepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool masked, bool textured)
 {
-    auto& slot = depthPrograms_[static_cast<std::size_t>((skinned ? 1 : 0) + (textured ? 2 : 0))];
+    masked = masked || textured;
+    auto& slot = depthPrograms_[static_cast<std::size_t>((skinned ? 1 : 0) + (masked ? 2 : 0) + (textured ? 4 : 0))];
     if (slot == nullptr) {
         std::vector<juce::String> defines;
         if (skinned) defines.push_back("USE_SKINNING");
+        if (masked) defines.push_back("ALPHA_MASK");
         if (textured) defines.push_back("USE_ALBEDO_TEXTURE");
         slot = composer.GetProgram(context, "programs/shadow_depth.vert", "programs/shadow_depth.frag", defines);
     }
     return slot;
 }
 
-juce::OpenGLShaderProgram* ShadowRenderer::PointDepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool textured)
+juce::OpenGLShaderProgram* ShadowRenderer::PointDepthProgram(ShaderComposer& composer, const juce::OpenGLContext& context, bool skinned, bool masked, bool textured)
 {
-    auto& slot = pointDepthPrograms_[static_cast<std::size_t>((skinned ? 1 : 0) + (textured ? 2 : 0))];
+    masked = masked || textured;
+    auto& slot = pointDepthPrograms_[static_cast<std::size_t>((skinned ? 1 : 0) + (masked ? 2 : 0) + (textured ? 4 : 0))];
     if (slot == nullptr) {
         std::vector<juce::String> defines;
         if (skinned) defines.push_back("USE_SKINNING");
+        if (masked) defines.push_back("ALPHA_MASK");
         if (textured) defines.push_back("USE_ALBEDO_TEXTURE");
         slot = composer.GetProgram(context, "programs/shadow_point_depth.vert", "programs/shadow_point_depth.frag", defines);
     }
@@ -138,7 +143,7 @@ juce::OpenGLShaderProgram* ShadowRenderer::PointDepthProgram(ShaderComposer& com
 
 ShadowRenderer::Frame ShadowRenderer::Render(ShaderComposer& composer, const juce::OpenGLContext& context, const Settings& settings,
                                              const Camera& camera, juce::Vector3D<float> sunDirection, float sunIntensity,
-                                             std::vector<LocalLight>& lights, const std::function<int(const DepthPass&)>& drawCasters)
+                                             std::vector<LocalLight>& lights, const std::function<int(const DepthPass&)>& drawCasters, std::uint64_t casterSignature)
 {
     Frame frame;
     for (auto& light : lights) light.shadowIndex = -1;
@@ -158,13 +163,32 @@ ShadowRenderer::Frame ShadowRenderer::Render(ShaderComposer& composer, const juc
     glPolygonOffset(2.0f, 4.0f);
     glDepthMask(GL_TRUE);
 
-    const auto program = [&](bool skinned, bool textured) { return DepthProgram(composer, context, skinned, textured); };
+    const auto program = [&](bool skinned, bool masked, bool textured) { return DepthProgram(composer, context, skinned, masked, textured); };
+    // True when this layer already holds the depth these casters and this light matrix would give.
+    const auto keyOf = [&](const Matrix& viewProjection) {
+        std::uint64_t h = 1469598103934665603ull ^ casterSignature;
+        const auto* bytes = reinterpret_cast<const unsigned char*>(viewProjection.data());
+        for (std::size_t i = 0; i < sizeof(float) * 16; ++i) h = (h ^ bytes[i]) * 1099511628211ull;
+        return h;
+    };
+    const auto reusable = [&](unsigned int texture, int layer, const Matrix& viewProjection) {
+        if (casterSignature == 0) return false;
+        const auto found = layerKeys_.find({ texture, layer });
+        return found != layerKeys_.end() && found->second == keyOf(viewProjection);
+    };
+    const auto remember = [&](unsigned int texture, int layer, const Matrix& viewProjection) {
+        if (casterSignature != 0) layerKeys_[{ texture, layer }] = keyOf(viewProjection);
+        else layerKeys_.erase({ texture, layer });
+    };
     const auto drawLayer = [&](unsigned int texture, int layer, int resolution, const Matrix& viewProjection) {
+        if (reusable(texture, layer, viewProjection)) { ++frame.layersReused; return true; }
         glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, texture, 0, layer);
         glViewport(0, 0, resolution, resolution);
         glClear(GL_DEPTH_BUFFER_BIT);
         if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
         frame.casterDraws += drawCasters(DepthPass{ viewProjection, program });
+        remember(texture, layer, viewProjection);
+        ++frame.layersDrawn;
         return true;
     };
 
@@ -232,7 +256,7 @@ ShadowRenderer::Frame ShadowRenderer::Render(ShaderComposer& composer, const juc
 
     // Omnidirectional point lights (torches, lanterns, campfires) that ask for shadows, best-ranked first.
     // Renders 6 cubemap faces at 90 deg FOV with linear distance depth for true 360-degree geological occlusion.
-    const auto pointProgram = [&](bool skinned, bool textured) { return PointDepthProgram(composer, context, skinned, textured); };
+    const auto pointProgram = [&](bool skinned, bool masked, bool textured) { return PointDepthProgram(composer, context, skinned, masked, textured); };
     static const std::array<std::pair<Vec, Vec>, 6> cubeFaces{{
         { Vec{ 1, 0, 0 }, Vec{ 0, -1, 0 } },  // +X
         { Vec{ -1, 0, 0 }, Vec{ 0, -1, 0 } }, // -X
@@ -253,12 +277,15 @@ ShadowRenderer::Frame ShadowRenderer::Render(ShaderComposer& composer, const juc
         for (int face = 0; face < 6; ++face) {
             const auto vp = Multiply(proj, LookAt(light.position, light.position + cubeFaces[static_cast<std::size_t>(face)].first,
                                                   cubeFaces[static_cast<std::size_t>(face)].second));
+            if (reusable(pointMaps_[static_cast<std::size_t>(pIdx)], face, vp)) { ++frame.layersReused; continue; }
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face,
                                    pointMaps_[static_cast<std::size_t>(pIdx)], 0);
             glViewport(0, 0, pointResolution_, pointResolution_);
             glClear(GL_DEPTH_BUFFER_BIT);
             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
                 frame.casterDraws += drawCasters(DepthPass{ vp, pointProgram, true, light.position, farPlane });
+                remember(pointMaps_[static_cast<std::size_t>(pIdx)], face, vp);
+                ++frame.layersDrawn;
             }
         }
         ++frame.pointCount;
@@ -309,6 +336,7 @@ void ShadowRenderer::Bind(juce::OpenGLShaderProgram& program, const Frame& frame
 
 void ShadowRenderer::Release()
 {
+    layerKeys_.clear();
     if (framebuffer_ != 0) glDeleteFramebuffers(1, &framebuffer_);
     if (sunMaps_ != 0) glDeleteTextures(1, &sunMaps_);
     if (spotMaps_ != 0) glDeleteTextures(1, &spotMaps_);

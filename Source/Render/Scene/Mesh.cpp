@@ -14,12 +14,26 @@ using namespace juce::gl;
 
 namespace ce {
 
-void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices, std::shared_ptr<gl::Buffer> sharedVertices) {
+Mesh::VertexInfo Mesh::Analyze(const std::vector<Vertex>& vertices) {
+    VertexInfo info;
+    for (const auto& vertex : vertices) {
+        for (int slot = 0; slot < 4; ++slot)
+            if (vertex.materialWeights[slot] > 0.0f && vertex.materialIds[slot] >= 8.0f) info.needsPalette = true;
+        if (vertex.boneWeights[0] + vertex.boneWeights[1] + vertex.boneWeights[2] + vertex.boneWeights[3] > 0.0f) info.skinned = true;
+    }
+    Mesh scratch;
+    scratch.MeasureBounds(vertices);
+    info.bounds = scratch.bounds_;
+    return info;
+}
+
+void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices, std::shared_ptr<gl::Buffer> sharedVertices,
+                  const VertexInfo* known) {
     // Preserve legacy 0..7 identity mapping with zero overhead when no vertex addresses layer >= 8.
     // When a volumetric terrain mesh addresses layers in 8..63, build a compact 16-slot per-mesh palette
     // so material_host smoothly interpolates up to 16 active layers per chunk from a 64-layer Texture2DArray.
-    bool needsPalette = false;
-    for (const auto& vertex : vertices) {
+    bool needsPalette = known != nullptr && known->needsPalette;
+    if (known == nullptr) for (const auto& vertex : vertices) {
         for (int slot = 0; slot < 4; ++slot) {
             if (vertex.materialWeights[slot] > 0.0f && vertex.materialIds[slot] >= 8.0f) {
                 needsPalette = true;
@@ -81,6 +95,18 @@ void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>
     gpuBytes_ = vertices.size() * sizeof(Vertex) + indices.size() * sizeof(GLuint);
     vertexCount_ = vertices.size();
 
+    CreateLayout();
+
+    indexCount_ = static_cast<GLsizei>(indices.size());
+    if (known != nullptr) bounds_ = known->bounds; else MeasureBounds(vertices);
+    const bool skinned = known != nullptr ? known->skinned : std::any_of(vertices.begin(), vertices.end(), [](const Vertex& v) {
+        return v.boneWeights[0] + v.boneWeights[1] + v.boneWeights[2] + v.boneWeights[3] > 0.0f;
+    });
+    if (skinned) cpu_ = std::make_shared<const CpuData>(CpuData{ vertices, indices });
+    else cpu_.reset();
+}
+
+void Mesh::CreateLayout() {
     vertexArray_.Bind();
     vertexBuffer_->Bind(GL_ARRAY_BUFFER);
     indexBuffer_.Bind(GL_ELEMENT_ARRAY_BUFFER);
@@ -98,14 +124,6 @@ void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>
     // Locations 7-10 are the per-instance model matrix (instanced draws only).
     vertexArray_.SetAttribute(11, 4, sizeof(Vertex), offsetof(Vertex, color));
     gl::VertexArray::Unbind();
-
-    indexCount_ = static_cast<GLsizei>(indices.size());
-    MeasureBounds(vertices);
-    const bool skinned = std::any_of(vertices.begin(), vertices.end(), [](const Vertex& v) {
-        return v.boneWeights[0] + v.boneWeights[1] + v.boneWeights[2] + v.boneWeights[3] > 0.0f;
-    });
-    if (skinned) cpu_ = std::make_shared<const CpuData>(CpuData{ vertices, indices });
-    else cpu_.reset();
 }
 
 void Mesh::MeasureBounds(const std::vector<Vertex>& vertices) {
@@ -166,8 +184,26 @@ Mesh::~Mesh() {
     Retired().push_back(std::move(retired));
 }
 
+void Mesh::StageShared(std::shared_ptr<gl::Buffer> vertexBuffer, std::size_t vertexCount, const VertexInfo& info, std::vector<GLuint> indices) {
+    vertexBuffer_ = std::move(vertexBuffer);
+    vertexCount_ = vertexCount;
+    bounds_ = info.bounds;
+    indexCount_ = static_cast<GLsizei>(indices.size());
+    gpuBytes_ = indices.size() * sizeof(GLuint);
+    cpu_.reset();
+    stagedIndices_ = std::move(indices);
+    stagedShared_ = true;
+}
+
 void Mesh::UploadStaged() {
     DeleteRetired();
+    if (stagedShared_) {
+        stagedShared_ = false;
+        indexBuffer_.Upload(GL_ELEMENT_ARRAY_BUFFER, stagedIndices_.data(), stagedIndices_.size() * sizeof(GLuint));
+        std::vector<GLuint>().swap(stagedIndices_);
+        CreateLayout();
+        return;
+    }
     if (!staged_) return;
     const auto data = std::move(staged_);
     Upload(data->vertices, data->indices);

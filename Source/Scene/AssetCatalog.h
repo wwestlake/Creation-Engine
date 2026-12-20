@@ -71,6 +71,19 @@ public:
         juce::Matrix3D<float> modelSpaceBasis;
     };
 
+    // The mesh of one surface (glTF primitive), made on first use. Surfaces drawn through a joined section never need one unless a
+    // part overrides them; it shares the vertex buffer of the section that drew them and is created without any GL call.
+    struct LazySurfaceMesh {
+        std::shared_ptr<gl::Buffer> vertices;
+        std::size_t vertexCount = 0;
+        Mesh::VertexInfo info;
+        std::vector<GLuint> indices;
+        std::shared_ptr<Mesh> Realize();
+    private:
+        std::mutex mutex;
+        std::shared_ptr<Mesh> mesh;
+    };
+
     struct Asset {
         // Durable source identity. GPU data is a cache; scenes store these
         // values, so a placed item can be resolved after reopening.
@@ -101,6 +114,8 @@ public:
             juce::String id;
             std::shared_ptr<Mesh> mesh;
             std::shared_ptr<Material> material;
+            std::shared_ptr<LazySurfaceMesh> lazy;   // set when `mesh` is empty
+            [[nodiscard]] std::shared_ptr<Mesh> GetMesh() const { return mesh != nullptr ? mesh : lazy != nullptr ? lazy->Realize() : nullptr; }
         };
         std::vector<Surface> surfaces;
 
@@ -303,11 +318,14 @@ public:
     // GL thread. Returns the shared GPU mesh for these exact bytes, uploading it only the first time.
     std::shared_ptr<Mesh> GetOrUploadMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices);
 private:
+    struct VertexSet { std::string key; Mesh::VertexInfo info; };
+    VertexSet VertexSetFor(const std::vector<Vertex>& vertices);
+    std::shared_ptr<gl::Buffer> SharedVertexBuffer(const VertexSet& set);
+    std::shared_ptr<Mesh> GetOrUploadMesh(const std::vector<Vertex>& vertices, const VertexSet& set, const std::vector<GLuint>& indices);
     bool BuildAssetFromPrimitive(const juce::String& name, const LoadedModel& model, std::size_t primitiveIndex,
                                  creation::assets::VirtualFileSystem* vfs);
     // Builds every primitive of [first, first + count) and records them as `name`'s surfaces (after name itself was built
     // from `first`). Each extra surface is kept under "<name>#surface<k>" (it owns its texture there) but is not listed.
-    void BuildMergedSections(const std::string& assetKey, const LoadedModel& model, std::size_t first);
     bool BuildSurfaces(const juce::String& name, const LoadedModel& model, std::size_t first, std::size_t count,
                        creation::assets::VirtualFileSystem* vfs);
 
@@ -328,7 +346,9 @@ private:
     std::unordered_map<std::string, std::weak_ptr<Mesh>> meshesByContent_;
     // Meshes cut from one vertex array (glTF primitives sharing an accessor) share its GPU buffer.
     std::unordered_map<std::string, std::weak_ptr<gl::Buffer>> vertexBuffersByContent_;
-    std::atomic<std::uint64_t> meshUploads_{ 0 }, meshShares_{ 0 }, vertexBufferShares_{ 0 };
+    std::atomic<std::uint64_t> meshUploads_{ 0 }, meshShares_{ 0 }, vertexBufferShares_{ 0 }, vertexSetMemoHits_{ 0 };
+    struct VertexSetMemo { std::vector<Vertex> bytes; std::string key; Mesh::VertexInfo info; };
+    std::vector<VertexSetMemo> recentVertexSets_;   // the last few distinct vertex arrays handed to GetOrUploadMesh (guarded by mutex_)
     struct RuntimeEntry { std::shared_ptr<gl::Texture2D> texture; int width = 1; int height = 1; };
     std::map<std::string, RuntimeEntry> runtimeTextures_;
     render::TextureStreamer streamer_;
