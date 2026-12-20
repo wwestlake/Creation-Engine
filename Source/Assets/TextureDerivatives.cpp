@@ -1,4 +1,5 @@
 #include "Assets/TextureDerivatives.h"
+#include "Diagnostics/RenderDiagnostics.h"
 
 #include "Material/GpuTexture.h"
 #include "Material/MaterialAssets.h"
@@ -270,7 +271,12 @@ void GpuTextureBuilder::Finish(TextureCompression result)
         // The image may have changed while it was compressed: then this result is stale and the next scan redoes it.
         const auto* current = session->getManifest().assetCatalog.findByVersionId(result.source.versionId);
         if (current == nullptr || current->revision != result.source.revision) return;
-        ok = SaveGpuTexture(*session, result, saved, error) && session->commit(error);
+        {
+            diagnostics::RenderDiagnostics::ScopedBlock diagBlock("texture derivative save + manifest commit", 0.0);
+            diagBlock.Detail(result.source.displayName + " -> " + result.format + " " + juce::String(result.width) + "x" + juce::String(result.height)
+                             + ", compressed in " + juce::String(result.milliseconds, 0) + " ms");
+            ok = SaveGpuTexture(*session, result, saved, error) && session->commit(error);
+        }
         if (!ok) result.problem = "\"" + result.source.displayName + "\": " + error;
     }
     if (ok) {

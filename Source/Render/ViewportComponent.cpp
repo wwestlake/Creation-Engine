@@ -1,6 +1,7 @@
 ﻿#include <thread>
 #include "Diagnostics/StartupStatus.h"
 #include "Render/ViewportComponent.h"
+#include "Diagnostics/RenderDiagnostics.h"
 #include "Character/BodySockets.h"
 #include "Scene/GameplayReferenceGrid.h"
 #include "Environment/EnvironmentScene.h"
@@ -444,6 +445,7 @@ void ViewportComponent::UsePackageAssets(assets::GameResources resources,juce::F
 void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSession& session,
                                              const creation::suite::SuiteSettings& settings)
 {
+    diagnostics::RenderDiagnostics::ScopedBlock diagBlock("ResolveProjectAssets", 0.0);
     // Project content is CPU data until Mesh::Upload runs under a current
     // OpenGL context. Startup can deserialize the last scene before JUCE
     // creates that context, so defer instead of issuing a no-op upload and
@@ -640,7 +642,13 @@ void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSess
 void ViewportComponent::ResolveMaterialAssets(const assets::GameResources& resources)
 {
     if (!resources) return;
-    auto library = material::LoadMaterialLibrary(resources);
+    diagnostics::RenderDiagnostics::ScopedBlock diagBlock("ResolveMaterialAssets", 0.0);
+    auto library = [&] {
+        diagnostics::RenderDiagnostics::ScopedBlock loadBlock("LoadMaterialLibrary (decodes and compiles every material graph in the project)", 0.0);
+        auto loaded = material::LoadMaterialLibrary(resources);
+        loadBlock.Detail(juce::String(static_cast<int>(loaded.materials.size())) + " materials");
+        return loaded;
+    }();
     std::vector<std::string> problems;
     for (const auto& loaded : library.materials) {
         for (const auto& problem : loaded.problems) problems.push_back("Material \"" + loaded.name.toStdString() + "\": " + problem);
@@ -1137,6 +1145,7 @@ void ViewportComponent::copyDesktopGizmoForRender()
 }
 
 void ViewportComponent::RunOnGLThread(std::function<void()> work, bool blockUntilFinished) {
+    diagnostics::RenderDiagnostics::ScopedBlock block(blockUntilFinished ? "RunOnGLThread blocking wait" : "RunOnGLThread queue", 5.0);
     openGLContext_.executeOnGLThread([work = std::move(work)](juce::OpenGLContext&) { work(); }, blockUntilFinished);
 }
 
@@ -1518,6 +1527,7 @@ void ViewportComponent::uploadVREditorCart()
 }
 
 void ViewportComponent::newOpenGLContextCreated() {
+    diagnostics::RenderDiagnostics::Instance().OnContextCreated();
     std::cout << "[render] newOpenGLContextCreated: GL_VERSION="
               << reinterpret_cast<const char*>(glGetString(GL_VERSION)) << std::endl;
 
@@ -1708,6 +1718,7 @@ void ViewportComponent::PublishFrameSnapshot() {
     if (!isPlaying_ && !frameSnapshotDirty_)
         return;
 
+    diagnostics::RenderDiagnostics::ScopedBlock diagBlock("PublishFrameSnapshot (message thread; copies every RenderableEntity)", 2.0);
     const double nowSeconds = juce::Time::getMillisecondCounterHiRes() / 1000.0;
     const float deltaSeconds = lastSnapshotTimeSeconds_ > 0.0
         ? static_cast<float>(nowSeconds - lastSnapshotTimeSeconds_) : 0.0f;
@@ -2296,9 +2307,10 @@ void ViewportComponent::releaseGameplayVRGraphics()
 void ViewportComponent::renderOpenGL() {
     const auto frameStart=frameTiming_.Begin();
     const juce::ScopeGuard frameEnd{[this,frameStart]{ frameTiming_.End(frameStart); }};
+    diagnostics::RenderDiagnostics::Instance().FrameBegin();
     diagnostics::Profiler::Laps renderLaps(renderProfiler_);
     const juce::ScopeGuard profileEnd{[this,&renderLaps]{
-        renderLaps.Lap("overlays, UI, capture and submit", "render");
+        renderLaps.Lap("overlays, UI, capture and submit", "render"); diagnostics::RenderDiagnostics::Instance().Lap("overlays, UI, capture and submit");
         renderProfiler_.EndUnit(renderLaps.Elapsed());
     }};
     using Clock=std::chrono::steady_clock;
@@ -2482,7 +2494,7 @@ void ViewportComponent::renderOpenGL() {
         lastDrawnView_ = parallelView ? editorView : EditorView{};
         if (!parallelView) { lastDrawnView_.position = cameraPos; lastDrawnView_.forward = lastCameraForward_; }
     }
-    renderLaps.Lap("frame setup (VR, camera, gizmos)", "render");
+    renderLaps.Lap("frame setup (VR, camera, gizmos)", "render"); diagnostics::RenderDiagnostics::Instance().Lap("frame setup (VR, camera, gizmos)");
 
     std::int64_t gpuMicros=-1;
     bool measureGpu=false;
@@ -3295,7 +3307,7 @@ void ViewportComponent::renderOpenGL() {
         glBindVertexArray(0);
         glEnable(GL_DEPTH_TEST);
     };
-    renderLaps.Lap("scene preparation (snapshot, lights, particles, decals)", "render");
+    renderLaps.Lap("scene preparation (snapshot, lights, particles, decals)", "render"); diagnostics::RenderDiagnostics::Instance().Lap("scene preparation (snapshot, lights, particles, decals)");
     {
         ShadowRenderer::Settings shadowSettings;
         {
@@ -3309,12 +3321,12 @@ void ViewportComponent::renderOpenGL() {
         spotShadows_.store(shadowFrame.spotCount, std::memory_order_relaxed);
         sunShadows_.store(shadowFrame.sun ? 1 : 0, std::memory_order_relaxed);
     }
-    renderLaps.Lap("shadows", "render");
+    renderLaps.Lap("shadows", "render"); diagnostics::RenderDiagnostics::Instance().Lap("shadows");
     if (!parallelView) drawSky(camera_);   // a parallel view has no sky: every pixel would look the same way
     drawMeshes(camera_, parallelView ? shadingEye : camera_.Position());
-    renderLaps.Lap("sky and meshes (animation, skinning, draws)", "render");
+    renderLaps.Lap("sky and meshes (animation, skinning, draws)", "render"); diagnostics::RenderDiagnostics::Instance().Lap("sky and meshes (animation, skinning, draws)");
     endPost(mainTarget);
-    renderLaps.Lap("post-processing", "render");
+    renderLaps.Lap("post-processing", "render"); diagnostics::RenderDiagnostics::Instance().Lap("post-processing");
     // Terrain inspection overlays: collision geometry over the surface, then chunk bounds and the brush cursor as lines.
     if (frameSnapshot != nullptr && frameSnapshot->terrainDebug && terrainDebugProgram_ != nullptr) {
         const auto& debug = *frameSnapshot->terrainDebug;
@@ -3410,7 +3422,10 @@ void ViewportComponent::renderOpenGL() {
             const auto height = juce::roundToInt(scale * renderSurfaceHost_.getHeight());
             std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height * 4);
             glPixelStorei(GL_PACK_ALIGNMENT, 1);
-            glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            {
+                diagnostics::RenderDiagnostics::ScopedBlock block("glReadPixels (frame capture, synchronous)", 0.0);
+                glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            }
             juce::Image image(juce::Image::ARGB, width, height, false);
             juce::Image::BitmapData data(image, juce::Image::BitmapData::writeOnly);
             for (int y = 0; y < height; ++y)
@@ -3544,6 +3559,7 @@ void ViewportComponent::openGLContextClosing() {
     terrainDebugProgram_ = nullptr;
     skyProgram_ = nullptr;
     if (skyVertexArray_ != 0) { glDeleteVertexArrays(1, &skyVertexArray_); skyVertexArray_ = 0; }
+    diagnostics::RenderDiagnostics::Instance().Release();
     shadowRenderer_.Release();
     postProcessor_.Release();
     particleSystem_.Release();

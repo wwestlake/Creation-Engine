@@ -1,4 +1,5 @@
 #include "Render/ShadowRenderer.h"
+#include "Diagnostics/RenderDiagnostics.h"
 
 #include <algorithm>
 #include <chrono>
@@ -52,6 +53,8 @@ void AllocateArray(unsigned int texture, int resolution, int layers)
 {
     glBindTexture(GL_TEXTURE_2D_ARRAY, texture);
     glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, resolution, resolution, layers, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+    ce::diagnostics::RenderDiagnostics::Instance().Alloc("shadow-map", static_cast<std::int64_t>(resolution) * resolution * layers * 4,
+                                                         "array " + juce::String(resolution) + "x" + juce::String(resolution) + " x" + juce::String(layers));
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_BORDER);
@@ -66,6 +69,8 @@ void AllocateArray(unsigned int texture, int resolution, int layers)
 void AllocateCube(unsigned int texture, int resolution)
 {
     glBindTexture(GL_TEXTURE_CUBE_MAP, texture);
+    ce::diagnostics::RenderDiagnostics::Instance().Alloc("shadow-map", static_cast<std::int64_t>(resolution) * resolution * 6 * 4,
+                                                         "cube " + juce::String(resolution) + "x" + juce::String(resolution));
     for (int face = 0; face < 6; ++face) {
         glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_DEPTH_COMPONENT32F, resolution, resolution, 0,
                      GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);

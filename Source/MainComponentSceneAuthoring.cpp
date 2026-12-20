@@ -1,4 +1,5 @@
 #include "Scene/GameplayReferenceGrid.h"
+#include "Diagnostics/RenderDiagnostics.h"
 // The Developer API's scene commands (DeveloperApi/SceneCommands.h), executed on the message thread through the editor's own
 // authoring code: the same cores its menus, drops, panels and Save use, and the shared entity layer (Scene/SceneAuthoring.h).
 #include "Assets/AssetReport.h"
@@ -111,6 +112,8 @@ bool ReadOnly(SceneAction action)
 
 ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneAction action, const ce::developer::Value& arguments)
 {
+    ce::diagnostics::RenderDiagnostics::ScopedBlock diagBlock("developer scene command (message thread)", 5.0);
+    diagBlock.Detail("SceneAction " + juce::String(static_cast<int>(action)));
     using namespace ce::developer;
     namespace authoring = ce::scene::authoring;
 

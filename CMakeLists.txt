@@ -397,6 +397,14 @@ add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp Source/
 target_include_directories(CreationEngineEnvironmentSmoke PRIVATE Source)
 add_test(NAME creation_engine_environment COMMAND CreationEngineEnvironmentSmoke)
 
+add_executable(CreationEngineRenderDiagnosticsSmoke tests/RenderDiagnosticsSmoke.cpp)
+target_include_directories(CreationEngineRenderDiagnosticsSmoke PRIVATE Source)
+target_compile_definitions(CreationEngineRenderDiagnosticsSmoke PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0 JUCE_WEB_BROWSER=0)
+target_link_libraries(CreationEngineRenderDiagnosticsSmoke PRIVATE juce::juce_core juce::juce_opengl ZLIB::ZLIB)
+add_test(NAME creation_engine_render_diagnostics_enabled COMMAND CreationEngineRenderDiagnosticsSmoke enabled)
+set_tests_properties(creation_engine_render_diagnostics_enabled PROPERTIES ENVIRONMENT "DJEHUTI_RENDER_DIAG=${CMAKE_CURRENT_BINARY_DIR}/render_diag_test")
+add_test(NAME creation_engine_render_diagnostics_disabled COMMAND CreationEngineRenderDiagnosticsSmoke disabled)
+
 add_executable(CreationEngineRuntimeAudioSmoke tests/RuntimeAudioSmoke.cpp Source/Audio/RuntimeMixer.cpp Source/Audio/AcousticGeometry.cpp)
 target_include_directories(CreationEngineRuntimeAudioSmoke PRIVATE Source)
 target_link_libraries(CreationEngineRuntimeAudioSmoke PRIVATE juce::juce_audio_basics juce::juce_audio_formats ZLIB::ZLIB)
@@ -1241,6 +1249,21 @@ target_link_libraries(CreationEngineLayeredMaterialRenderSmoke PRIVATE
     juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
 creation_engine_stage_package_dlls(CreationEngineLayeredMaterialRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
 creation_engine_stage_package_dlls(CreationEngineLayeredMaterialRenderSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+
+# Dumps the exact GLSL generated for material graphs (no GL context needed); see docs/RENDER_DIAGNOSTICS.md.
+juce_add_console_app(CreationEngineMaterialGlslDump PRODUCT_NAME "MaterialGlslDump")
+juce_generate_juce_header(CreationEngineMaterialGlslDump)
+target_sources(CreationEngineMaterialGlslDump PRIVATE tests/MaterialGlslDump.cpp Source/Render/Shaders/ShaderComposer.cpp)
+target_include_directories(CreationEngineMaterialGlslDump PRIVATE Source third_party)
+target_compile_definitions(CreationEngineMaterialGlslDump PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0
+    CE_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Source/Render/Shaders")
+target_link_libraries(CreationEngineMaterialGlslDump PRIVATE
+    creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
+    juce::juce_gui_basics juce::juce_opengl
+    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+creation_engine_stage_package_dlls(CreationEngineMaterialGlslDump "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+creation_engine_stage_package_dlls(CreationEngineMaterialGlslDump "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
 
 # Draws repeated objects one by one and as one instanced draw through the real material host shader and compares the pixels,
 # then times both. Needs a window and an OpenGL context, so it is not part of the default test run.

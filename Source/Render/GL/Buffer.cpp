@@ -1,4 +1,5 @@
 #include "Render/GL/Buffer.h"
+#include "Diagnostics/RenderDiagnostics.h"
 
 using namespace juce::gl;
 
@@ -8,23 +9,28 @@ Buffer::~Buffer() {
     Release();
 }
 
-Buffer::Buffer(Buffer&& other) noexcept : id_(other.id_) {
+Buffer::Buffer(Buffer&& other) noexcept : id_(other.id_), sizeBytes_(other.sizeBytes_) {
     other.id_ = 0;
+    other.sizeBytes_ = 0;
 }
 
 Buffer& Buffer::operator=(Buffer&& other) noexcept {
     if (this != &other) {
         Release();
         id_ = other.id_;
+        sizeBytes_ = other.sizeBytes_;
         other.id_ = 0;
+        other.sizeBytes_ = 0;
     }
     return *this;
 }
 
 void Buffer::Release() {
     if (id_ != 0) {
+        ce::diagnostics::RenderDiagnostics::Instance().Alloc("buffer", -static_cast<std::int64_t>(sizeBytes_));
         glDeleteBuffers(1, &id_);
         id_ = 0;
+        sizeBytes_ = 0;
     }
 }
 
@@ -34,6 +40,10 @@ void Buffer::Upload(GLenum target, const void* data, std::size_t sizeBytes, GLen
     }
     glBindBuffer(target, id_);
     glBufferData(target, static_cast<GLsizeiptr>(sizeBytes), data, usage);
+    // A re-upload replaces the old storage: count the difference, and name streaming buffers apart from static geometry.
+    ce::diagnostics::RenderDiagnostics::Instance().Alloc(usage == GL_STATIC_DRAW ? "buffer" : "buffer-stream",
+                                                         static_cast<std::int64_t>(sizeBytes) - (usage == GL_STATIC_DRAW ? static_cast<std::int64_t>(sizeBytes_) : 0));
+    sizeBytes_ = sizeBytes;
 }
 
 void Buffer::Bind(GLenum target) const {

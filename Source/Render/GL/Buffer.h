@@ -29,6 +29,7 @@ private:
     void Release();
 
     GLuint id_ = 0;
+    std::size_t sizeBytes_ = 0;   // for render diagnostics (live buffer bytes)
 };
 
 } // namespace ce::gl
