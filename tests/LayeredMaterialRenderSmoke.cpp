@@ -74,6 +74,49 @@ ce::material::MaterialCompileResult Compile(const ns::NodeTypeRegistry& registry
     return ce::material::CompileMaterialGraph(graph, registry);
 }
 
+// baseColor <- a constant colour; normal <- Normal Map fed by a constant colour (a flat tangent-space map unless `encoded` says otherwise).
+bool gVaryingUv = false;   // BuildQuad gives the quad UVs that change across it (a normal map needs a UV gradient for its tangent frame)
+
+ce::material::MaterialCompileResult CompileWithNormalMap(const ns::NodeTypeRegistry& registry, ns::Vec3Default encodedColour = ns::Vec3Default{0.5f, 0.5f, 1.0f})
+{
+    ns::Graph graph("NormalMapSmoke");
+    std::string error;
+    auto* colour = ns::AddRegisteredNode(graph, registry, "material.constant.color", &error);
+    auto* encoded = ns::AddRegisteredNode(graph, registry, "material.constant.color", &error);
+    auto* normalMap = ns::AddRegisteredNode(graph, registry, "material.normalmap", &error);
+    auto* output = ns::AddRegisteredNode(graph, registry, "material.surface.output", &error);
+    if (colour == nullptr || encoded == nullptr || normalMap == nullptr || output == nullptr) return {};
+    SetDefault(*colour, "value", ns::Vec3Default{0.2f, 0.6f, 0.9f});
+    SetDefault(*encoded, "value", encodedColour);
+    if (!graph.Connect(colour->Id(), colour->Outputs().front().id, output->Id(), InputPin(*output, "baseColor")).has_value()) return {};
+    if (!graph.Connect(encoded->Id(), encoded->Outputs().front().id, normalMap->Id(), InputPin(*normalMap, "value")).has_value()) return {};
+    if (!graph.Connect(normalMap->Id(), normalMap->Outputs().front().id, output->Id(), InputPin(*output, "normal")).has_value()) return {};
+    return ce::material::CompileMaterialGraph(graph, registry);
+}
+
+// One Texture Sample read by three component masks (a normal map's channels), joined into the base colour.
+ce::material::MaterialCompileResult CompileSampleReadThreeTimes(const ns::NodeTypeRegistry& registry)
+{
+    ns::Graph graph("SingleSampleSmoke");
+    std::string error;
+    auto* sample = ns::AddRegisteredNode(graph, registry, "material.texture.sample2d", &error);
+    auto* append = ns::AddRegisteredNode(graph, registry, "material.append", &error);
+    auto* output = ns::AddRegisteredNode(graph, registry, "material.surface.output", &error);
+    if (sample == nullptr || append == nullptr || output == nullptr) return {};
+    SetDefault(*sample, "texture", std::string("single-sample.png"));
+    const char* channels[3] = { "r", "g", "b" };
+    const char* pins[3] = { "x", "y", "z" };
+    for (int i = 0; i < 3; ++i) {
+        auto* mask = ns::AddRegisteredNode(graph, registry, "material.componentmask", &error);
+        if (mask == nullptr) return {};
+        SetDefault(*mask, "channel", std::string(channels[i]));
+        if (!graph.Connect(sample->Id(), sample->Outputs().front().id, mask->Id(), InputPin(*mask, "value")).has_value()) return {};
+        if (!graph.Connect(mask->Id(), mask->Outputs().front().id, append->Id(), InputPin(*append, pins[i])).has_value()) return {};
+    }
+    if (!graph.Connect(append->Id(), append->Outputs().front().id, output->Id(), InputPin(*output, "baseColor")).has_value()) return {};
+    return ce::material::CompileMaterialGraph(graph, registry);
+}
+
 // A quad in the XY plane facing +Z. Four columns of vertices; the left two carry layer 0, the right two layer 1,
 // so the middle triangles blend. `blend` false leaves every vertex without material data.
 void BuildQuad(bool blend, std::vector<ce::Vertex>& vertices, std::vector<GLuint>& indices)
@@ -86,6 +129,7 @@ void BuildQuad(bool blend, std::vector<ce::Vertex>& vertices, std::vector<GLuint
             vertex.position[1] = row == 0 ? -1.0f : 1.0f;
             vertex.normal[2] = 1.0f;
             vertex.uv[0] = vertex.uv[1] = 0.1f; // no usable UVs
+            if (gVaryingUv) { vertex.uv[0] = 0.5f * (vertex.position[0] + 1.0f); vertex.uv[1] = 0.5f * (vertex.position[1] + 1.0f); }
             if (blend) {
                 vertex.materialIds[0] = column < 2 ? 0.0f : 1.0f;
                 vertex.materialWeights[0] = 1.0f;
@@ -135,7 +179,7 @@ private:
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-        auto* program = material.Resolve(*composer_, context_);
+        auto* program = material.Resolve(*composer_, context_, false);
         if (program == nullptr) { Fail("the material's shader program did not compile and link"); return {}; }
         const float identity4[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         const float identity3[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -262,6 +306,38 @@ private:
             std::cout << "triplanar range " << projected.first << ".." << projected.second << ", UV control range " << flat.first << ".." << flat.second << "\n";
             Expect(projected.second - projected.first > 60, "triplanar projection shows the pattern without UVs");
             Expect(flat.second - flat.first < 6, "the same texture sampled by constant UVs is flat");
+        }
+
+        // 4. Normal Map node: the generated shader builds and links, and a flat map leaves the lit colour as it was.
+        {
+            auto flatNormal = makeMaterial(CompileWithNormalMap(registry));
+            const auto mapped = At(Render(*flatNormal, false), 64, 64);
+            auto plain = makeMaterial(Compile(registry, "material.constant.color", "", 0.0f));
+            const auto control = At(Render(*plain, false), 64, 64);
+            std::cout << "flat normal map: " << mapped.r << "," << mapped.g << "," << mapped.b << " control " << control.r << "," << control.g << "," << control.b << "\n";
+            Expect(std::abs(mapped.r - control.r) < 3 && std::abs(mapped.g - control.g) < 3 && std::abs(mapped.b - control.b) < 3 && mapped.b > 40,
+                   "a flat Normal Map leaves the surface lit as without one");
+        }
+
+        // 4b. With real UVs the tangent frame exists: a map tilted away from the surface turns the normal away from the sun.
+        {
+            gVaryingUv = true;
+            auto flat = makeMaterial(CompileWithNormalMap(registry));
+            const auto flatPixel = At(Render(*flat, false), 64, 64);
+            auto tilted = makeMaterial(CompileWithNormalMap(registry, ns::Vec3Default{0.95f, 0.5f, 0.55f}));
+            const auto tiltedPixel = At(Render(*tilted, false), 64, 64);
+            gVaryingUv = false;
+            std::cout << "normal map tilted: " << tiltedPixel.g << " vs flat " << flatPixel.g << "\n";
+            Expect(tiltedPixel.g + 25 < flatPixel.g, "a tilted tangent-space normal changes the lighting through the derived tangent frame");
+        }
+
+        // 5. One fetch per Texture Sample node, however many nodes read it.
+        {
+            const auto compiled = CompileSampleReadThreeTimes(registry);
+            Expect(compiled.ok, "a sample read by three masks compiles");
+            std::size_t fetches = 0;
+            for (auto at = compiled.source.evaluateFunction.find("texture("); at != std::string::npos; at = compiled.source.evaluateFunction.find("texture(", at + 1)) ++fetches;
+            Expect(fetches == 1, "a Texture Sample is fetched once (" + std::to_string(fetches) + " fetches generated)");
         }
 
         // 3. Existing materials are unaffected.

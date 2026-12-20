@@ -94,3 +94,9 @@ Warehouse (Debug editor):
 | Capture 13c, warm | 0 | 29 | 433 ms | 66.5 s |
 
 On this driver compiling is quick, so the saving is half a second per start; the cache matters more on drivers and graphs that link slowly, and for a packaged game it is what the build-time preparation stage (PR-H) pre-fills.
+
+## PR-E2/F: last known good shader, flat fallback, Normal Map node
+- `Material::Resolve`: when an edited material graph does not build, the material keeps drawing with its last source that did (`UsingLastGood()`); a material that never built draws flat magenta (`UsingFallback()`, `ApplyUniforms` sets the flat colour) instead of vanishing. The composer remembers the failure, so a broken graph is compiled and logged once, not every frame (`InstancedRenderSmoke`: 20 later frames add no compile or failure).
+- Suite `material.normalmap` (Normal Map): tangent-space map to the world-space normal Material Output takes, with a derivative-based tangent frame (no stored tangents) and a flipGreen option. The warehouse production materials wire a decoded tangent-space vector straight into Normal, which is read as world space; `build_production_materials.py` should be changed to use this node on the raw sample (game repo, not part of this PR).
+- The compiler assigns each Texture Sample to a local once (`ceSampleN`), so a sample read by three component masks is one fetch.
+- Tests (`LayeredMaterialRenderSmoke`, real GL): a flat Normal Map renders identically to no map; with UVs a tilted map darkens the surface (78 vs 172 green); a sample read three times generates one `texture(` call. The test's stale `Material::Resolve` call was fixed.

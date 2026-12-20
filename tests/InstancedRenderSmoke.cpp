@@ -172,6 +172,30 @@ private:
                 }
             }
             Expect(composer_->GetProgram(context_, "programs/pbr_lit.vert", "programs/pbr_lit.frag") == a, "programs that are not material graphs are never released");
+
+            {
+                // A graph that stops building: the last good program keeps drawing, a never-built one draws flat, nothing is recompiled or relogged.
+                const juce::String good = "void EvaluateMaterial(in vec2 vUV, in vec3 worldPosition, in vec3 worldNormal, in vec3 cameraVector, in float time,\n"
+                                          "                      out vec3 baseColor, out float metallic, out float roughness, out vec3 normal) {\n"
+                                          "    baseColor = vec3(0.2, 0.4, 0.6); metallic = 0.0; roughness = 0.5; normal = worldNormal;\n}\n"
+                                          "vec3 EvaluateWorldPositionOffset(in vec3 localPosition, in vec3 worldPosition, in vec3 worldNormal,\n"
+                                          "                                 in vec3 cameraVector, in float time, in vec2 vUV) { return vec3(0.0); }\n";
+                ce::Material edited;
+                edited.compiledMaterialSource = good;
+                auto* goodProgram = edited.Resolve(*composer_, context_, false);
+                Expect(goodProgram != nullptr && !edited.UsingFallback() && !edited.UsingLastGood(), "a valid material graph builds");
+                edited.compiledMaterialSource = "not glsl at all";
+                auto* kept = edited.Resolve(*composer_, context_, false);
+                const auto failuresAfterEdit = composer_->GetStats().failures, compilesAfterEdit = composer_->GetStats().compiles;
+                Expect(kept == goodProgram && edited.UsingLastGood() && !edited.UsingFallback(), "a graph that no longer builds keeps drawing with its last good program");
+                for (int i = 0; i < 20; ++i) edited.Resolve(*composer_, context_, false);
+                Expect(composer_->GetStats().failures == failuresAfterEdit && composer_->GetStats().compiles == compilesAfterEdit, "a broken graph is not compiled again on later frames");
+                edited.compiledMaterialSource = good;
+                Expect(edited.Resolve(*composer_, context_, false) == goodProgram && !edited.UsingLastGood(), "fixing the graph returns to the built program");
+                ce::Material neverBuilt;
+                neverBuilt.compiledMaterialSource = "also not glsl";
+                Expect(neverBuilt.Resolve(*composer_, context_, false) != nullptr && neverBuilt.UsingFallback(), "a graph that never built draws flat instead of disappearing");
+            }
             composer_->SetMaterialProgramLimit(512);
         }
         std::vector<ce::Vertex> vertices;

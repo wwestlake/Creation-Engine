@@ -142,6 +142,11 @@ public:
         for (auto& variant : variants_) variant = {};
     }
 
+    // True while a material whose graph does not build is drawn with the flat error colour (no earlier good version exists).
+    [[nodiscard]] bool UsingFallback() const noexcept { return variants_[0].usingFallback || variants_[1].usingFallback; }
+    // True while a material whose newest graph does not build is drawn with its last good version.
+    [[nodiscard]] bool UsingLastGood() const noexcept { return variants_[0].usingLastGood || variants_[1].usingLastGood; }
+
 private:
     struct Variant {
         juce::OpenGLShaderProgram* program = nullptr;
@@ -149,6 +154,9 @@ private:
         juce::String materialSource;
         bool resolved = false;
         std::uint64_t generation = 0;   // the composer's Generation() when `program` was looked up
+        juce::String lastGoodSource;    // the last compiled material source that built; drawn while a newer one does not build
+        bool usingLastGood = false;
+        bool usingFallback = false;     // no source of this material ever built: drawn flat with FallbackColour()
     };
     Variant variants_[2];   // unskinned, skinned
 };
