@@ -3,6 +3,8 @@
 #include "Diagnostics/RenderDiagnostics.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include <chrono>
 #include <iostream>
 
@@ -108,6 +110,23 @@ juce::String ShaderComposer::ComposeSource(const juce::String& entryRelativePath
     return versionLine + "\n" + defineBlock + resolvedRest;
 }
 
+namespace {
+// 128-bit content identity of generated material text (two seeded FNV-1a passes), replacing a lone 64-bit juce hash.
+std::string ContentKey(const juce::String& text) {
+    const auto utf8 = text.toUTF8();
+    const auto size = std::strlen(utf8.getAddress());
+    std::uint64_t a = 1469598103934665603ull, b = 0x9e3779b97f4a7c15ull;
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto c = static_cast<unsigned char>(utf8.getAddress()[i]);
+        a = (a ^ c) * 1099511628211ull;
+        b = (b ^ c) * 0x100000001b3ull ^ (b >> 29);
+    }
+    char buffer[48];
+    std::snprintf(buffer, sizeof(buffer), "%016llx%016llx.%zu", static_cast<unsigned long long>(a), static_cast<unsigned long long>(b), size);
+    return buffer;
+}
+} // namespace
+
 juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext& context,
                                                         const juce::String& vertexEntry,
                                                         const juce::String& fragmentEntry,
@@ -120,38 +139,42 @@ juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext&
     for (const auto& define : sortedDefines) {
         keyString << "|" << define;
     }
-    // materialSource is per-call generated text, not a path -- a content
-    // hash identifies it uniquely (and cheaply) for cache-keying purposes,
-    // same idea as defines above but for text instead of short tokens.
+    // materialSource is per-call generated text, not a path: its 128-bit content hash identifies it.
     if (materialSource.isNotEmpty()) {
-        keyString << "|material:" << static_cast<juce::int64>(materialSource.hashCode64());
+        keyString << "|material:" << juce::String(ContentKey(materialSource));
     }
     const std::string key = keyString.toStdString();
 
     if (auto it = cache_.find(key); it != cache_.end()) {
-        std::cout << "[shader] cache hit: " << key << std::endl;
+        ++stats_.hits;
+        it->second.lastUsedFrame = frame_;
         diagnostics::RenderDiagnostics::Instance().CountShaderCacheHit();
-        return it->second.get();
+        return it->second.program.get();   // null for a program already known to fail: not compiled again, not logged again
     }
 
-    std::cout << "[shader] compiling: " << key << std::endl;
+    ++stats_.misses;
     const auto diagStart = std::chrono::steady_clock::now();
+    const auto fail = [&](const juce::String& message) -> juce::OpenGLShaderProgram* {
+        ++stats_.failures;
+        auto& entry = cache_[key];
+        entry.error = message.toStdString();
+        entry.lastUsedFrame = frame_;
+        entry.evictable = materialSource.isNotEmpty();
+        juce::Logger::writeToLog(message);
+        return nullptr;
+    };
 
     const juce::String vertexSource = ComposeSource(vertexEntry, sortedDefines, materialSource);
     const juce::String fragmentSource = ComposeSource(fragmentEntry, sortedDefines, materialSource);
-    if (vertexSource.isEmpty() || fragmentSource.isEmpty()) {
-        std::cout << "[shader] ERROR: source composition failed for " << key << std::endl;
-        juce::Logger::writeToLog("[shader] ERROR: source composition failed for " + juce::String(key));
-        return nullptr;
-    }
+    if (vertexSource.isEmpty() || fragmentSource.isEmpty())
+        return fail("[shader] ERROR: source composition failed for " + juce::String(key));
 
     auto program = std::make_unique<juce::OpenGLShaderProgram>(context);
     if (!program->addVertexShader(vertexSource) || !program->addFragmentShader(fragmentSource) ||
-        !program->link()) {
-        std::cout << "[shader] ERROR compiling " << key << ": " << program->getLastError() << std::endl;
-        juce::Logger::writeToLog("[shader] ERROR compiling " + juce::String(key) + ": " + program->getLastError());
-        return nullptr;
-    }
+        !program->link())
+        return fail("[shader] ERROR compiling " + juce::String(key) + ": " + program->getLastError());
+    ++stats_.compiles;
+    stats_.compileMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagStart).count();
 
     if (diagnostics::RenderDiagnostics::Enabled()) {
         // The composed GLSL of every program built, so what the driver compiled can be read exactly as it received it.
@@ -166,12 +189,32 @@ juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext&
                                     { "fragmentTextureSamples", fragmentSource.indexOfIgnoreCase("texture(") >= 0 ? CountOccurrences(fragmentSource, "texture(") : 0 },
                                     { "fragmentLoops", CountOccurrences(fragmentSource, "for (") + CountOccurrences(fragmentSource, "for(") },
                                     { "materialSourceChars", materialSource.length() },
+                                    { "cacheHits", static_cast<juce::int64>(stats_.hits) }, { "cacheMisses", static_cast<juce::int64>(stats_.misses) },
                                     { "composeAndLinkMs", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagStart).count() } });
     }
 
-    auto* rawPtr = program.get();
-    cache_.emplace(key, std::move(program));
-    return rawPtr;
+    auto& entry = cache_[key];
+    entry.program = std::move(program);
+    entry.lastUsedFrame = frame_;
+    entry.evictable = materialSource.isNotEmpty();
+    byProgram_[entry.program.get()] = &entry;
+    return entry.program.get();
+}
+
+std::size_t ShaderComposer::TrimUnused(std::uint64_t unusedFrames) {
+    std::size_t evictableCount = 0;
+    for (const auto& [key, entry] : cache_) if (entry.evictable) ++evictableCount;
+    if (evictableCount <= maxMaterialPrograms_) return 0;
+    std::size_t released = 0;
+    for (auto it = cache_.begin(); it != cache_.end() && evictableCount - released > maxMaterialPrograms_;) {
+        if (it->second.evictable && frame_ - it->second.lastUsedFrame >= unusedFrames) {
+            if (it->second.program) byProgram_.erase(it->second.program.get());
+            it = cache_.erase(it);
+            ++released;
+        } else ++it;
+    }
+    if (released > 0) { ++generation_; stats_.evictions += released; }
+    return released;
 }
 
 } // namespace ce

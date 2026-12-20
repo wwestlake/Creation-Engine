@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <unordered_map>
 
@@ -147,6 +148,7 @@ private:
         bool hadTexture = false;
         juce::String materialSource;
         bool resolved = false;
+        std::uint64_t generation = 0;   // the composer's Generation() when `program` was looked up
     };
     Variant variants_[2];   // unskinned, skinned
 };

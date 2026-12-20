@@ -7,10 +7,14 @@ juce::OpenGLShaderProgram* Material::Resolve(ShaderComposer& composer, const juc
     std::vector<juce::String> defines;
     if (skinned) defines.push_back("USE_SKINNING");
     if (compiledMaterialSource.isNotEmpty()) {
-        if (variant.resolved && compiledMaterialSource == variant.materialSource) return variant.program;
+        if (variant.resolved && compiledMaterialSource == variant.materialSource && variant.generation == composer.Generation()) {
+            composer.Touch(variant.program);
+            return variant.program;
+        }
         variant.program = composer.GetProgram(context, "programs/material_host.vert", "programs/material_host.frag",
                                               defines, compiledMaterialSource);
         variant.materialSource = compiledMaterialSource;
+        variant.generation = composer.Generation();
         variant.resolved = true;
         return variant.program;
     }

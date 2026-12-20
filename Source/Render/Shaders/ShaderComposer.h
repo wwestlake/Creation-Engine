@@ -1,6 +1,8 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -61,6 +63,25 @@ public:
                                            const std::vector<juce::String>& defines = {},
                                            const juce::String& materialSource = {});
 
+    struct Stats {
+        std::uint64_t hits = 0, misses = 0, compiles = 0, failures = 0, evictions = 0;
+        double compileMs = 0.0;
+    };
+    [[nodiscard]] const Stats& GetStats() const noexcept { return stats_; }
+    [[nodiscard]] std::size_t ProgramCount() const noexcept { return cache_.size(); }
+    // Advances the frame counter used to decide which material programs are unused; call once per rendered frame (GL thread).
+    void BeginFrame() { ++frame_; }
+    // Marks a program as used this frame (cheap); call when a cached program pointer is reused without asking GetProgram.
+    void Touch(const juce::OpenGLShaderProgram* program) {
+        if (const auto it = byProgram_.find(program); it != byProgram_.end()) it->second->lastUsedFrame = frame_;
+    }
+    // Bumps whenever programs were released: anything holding a program pointer from GetProgram must look it up again.
+    [[nodiscard]] std::uint64_t Generation() const noexcept { return generation_; }
+    // Releases material-graph programs not used for `unusedFrames` frames while more than the limit are cached. GL thread.
+    // Returns the number released. Non-material programs (post, shadow, particles...) are never released.
+    std::size_t TrimUnused(std::uint64_t unusedFrames = 600);
+    void SetMaterialProgramLimit(std::size_t limit) { maxMaterialPrograms_ = limit; }
+
     // The complete GLSL a program would be compiled from, without needing a GL context (for diagnostics and shader dumps).
     [[nodiscard]] juce::String ComposeForDiagnostics(const juce::String& entryRelativePath, const std::vector<juce::String>& defines,
                                                      const juce::String& materialSource) {
@@ -77,7 +98,18 @@ private:
     creation::assets::VirtualFileSystem* vfs_ = nullptr; // non-null in VFS mode.
     juce::String vfsRootPrefix_;                        // prepended to relative paths in VFS mode.
 
-    std::unordered_map<std::string, std::unique_ptr<juce::OpenGLShaderProgram>> cache_;
+    struct Entry {
+        std::unique_ptr<juce::OpenGLShaderProgram> program;   // null for a program that failed to build (kept so it is not rebuilt)
+        std::string error;                                     // why it failed, with the key, logged once
+        std::uint64_t lastUsedFrame = 0;
+        bool evictable = false;                                // material-graph programs only: they can be rebuilt on demand
+    };
+    std::unordered_map<std::string, Entry> cache_;
+    std::unordered_map<const juce::OpenGLShaderProgram*, Entry*> byProgram_;
+    std::uint64_t frame_ = 0;
+    std::uint64_t generation_ = 1;
+    std::size_t maxMaterialPrograms_ = 512;
+    Stats stats_;
 };
 
 } // namespace ce

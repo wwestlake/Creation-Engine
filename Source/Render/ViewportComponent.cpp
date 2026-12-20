@@ -2328,6 +2328,18 @@ void ViewportComponent::renderOpenGL() {
     const auto frameStart=frameTiming_.Begin();
     const juce::ScopeGuard frameEnd{[this,frameStart]{ frameTiming_.End(frameStart); }};
     diagnostics::RenderDiagnostics::Instance().FrameBegin();
+    if (shaderComposer_) {
+        shaderComposer_->BeginFrame();
+        if (++shaderTrimCounter_ % 300 == 0) shaderComposer_->TrimUnused();   // bounded growth: unused material programs are released
+        if (diagnostics::RenderDiagnostics::Enabled() && shaderTrimCounter_ % 60 == 0) {
+            const auto& stats = shaderComposer_->GetStats();
+            diagnostics::RenderDiagnostics::Instance().Event("shader-cache", {
+                { "hits", static_cast<juce::int64>(stats.hits) }, { "misses", static_cast<juce::int64>(stats.misses) }, { "compiles", static_cast<juce::int64>(stats.compiles) },
+                { "failures", static_cast<juce::int64>(stats.failures) }, { "evictions", static_cast<juce::int64>(stats.evictions) }, { "compileMs", stats.compileMs },
+                { "programs", static_cast<juce::int64>(shaderComposer_->ProgramCount()) }, { "graphCompiles", static_cast<juce::int64>(material::MaterialGraphCompileCount()) },
+                { "meshUploads", static_cast<juce::int64>(assetCatalog_.MeshUploadCount()) }, { "meshShares", static_cast<juce::int64>(assetCatalog_.MeshShareCount()) } });
+        }
+    }
     diagnostics::Profiler::Laps renderLaps(renderProfiler_);
     const juce::ScopeGuard profileEnd{[this,&renderLaps]{
         renderLaps.Lap("overlays, UI, capture and submit", "render"); diagnostics::RenderDiagnostics::Instance().Lap("overlays, UI, capture and submit");

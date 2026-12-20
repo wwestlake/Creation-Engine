@@ -130,6 +130,25 @@ private:
     void Run()
     {
         composer_ = std::make_unique<ce::ShaderComposer>(juce::File(CE_SHADER_SOURCE_DIR));
+        {
+            // Shader program cache: same inputs share one program, a failing program is built (and logged) once, unused material programs are released.
+            auto* a = composer_->GetProgram(context_, "programs/pbr_lit.vert", "programs/pbr_lit.frag");
+            auto* b = composer_->GetProgram(context_, "programs/pbr_lit.vert", "programs/pbr_lit.frag");
+            Expect(a != nullptr && a == b, "identical shader requests share one program");
+            Expect(composer_->GetStats().compiles == 1 && composer_->GetStats().hits >= 1, "an identical request is a cache hit, not a second compile");
+            const auto failuresBefore = composer_->GetStats().failures, missesBefore = composer_->GetStats().misses;
+            const juce::String broken = "this is not glsl";
+            const auto* f1 = composer_->GetProgram(context_, "programs/material_host.vert", "programs/material_host.frag", {}, broken);
+            const auto* f2 = composer_->GetProgram(context_, "programs/material_host.vert", "programs/material_host.frag", {}, broken);
+            Expect(f1 == nullptr && f2 == nullptr && composer_->GetStats().failures == failuresBefore + 1 && composer_->GetStats().misses == missesBefore + 1,
+                   "a program that fails to build is not compiled again");
+            const auto generation = composer_->Generation();
+            composer_->SetMaterialProgramLimit(0);
+            for (int i = 0; i < 5; ++i) composer_->BeginFrame();
+            Expect(composer_->TrimUnused(3) == 1 && composer_->Generation() == generation + 1, "unused material programs are released and the generation changes");
+            Expect(composer_->GetProgram(context_, "programs/pbr_lit.vert", "programs/pbr_lit.frag") == a, "programs that are not material graphs are never released");
+            composer_->SetMaterialProgramLimit(512);
+        }
         std::vector<ce::Vertex> vertices;
         std::vector<GLuint> indices;
         BuildQuad(vertices, indices);
