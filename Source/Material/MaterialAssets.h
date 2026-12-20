@@ -10,6 +10,7 @@
 #include "node_system/graph.h"
 #include "node_system/type_registry.h"
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -101,7 +102,7 @@ struct LoadedMaterial
     juce::String name;
     creation::assets::AssetDescriptor asset;
     std::string graphText;
-    std::unique_ptr<node_system::Graph> graph;
+    std::shared_ptr<node_system::Graph> graph;   // shared: a MaterialLoadCache hands the same decoded graph to every library built from it
     MaterialCompileResult compiled;
     std::vector<ResolvedReference> references;
     std::vector<std::string> problems;     // everything wrong with this material, each a complete sentence
@@ -122,7 +123,27 @@ struct MaterialLibrary
 // Reads every material graph asset the resources list, compiles each and resolves its texture references. Nothing is
 // uploaded and no GL context is needed, so a headless server runs the same code as the editor. A material with a problem is
 // still returned, with the problems listed, so a host can report them and use the rest.
-[[nodiscard]] MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources);
+// Decoded and compiled materials kept between loads so an unchanged material is neither read, decoded nor compiled again.
+// Level 1 is keyed by the asset's version and revision (no read at all); level 2 by a hash of the document, so a re-saved
+// document with the same graph reuses its compile. Texture references are always resolved afresh (they depend on the catalog).
+struct MaterialLoadCache
+{
+    struct Decoded
+    {
+        juce::String storedName;
+        std::string graphText;
+        std::shared_ptr<node_system::Graph> graph;
+        MaterialCompileResult compiled;
+        std::string decodeProblem;   // set when the document could not be decoded; graph is then null
+    };
+    std::map<std::string, std::shared_ptr<const Decoded>> byRevision;
+    std::map<std::string, std::shared_ptr<const Decoded>> byContent;
+    std::size_t revisionHits = 0, contentHits = 0, compiles = 0;
+};
+// Graphs compiled by LoadMaterialLibrary since the process started (for diagnostics and regression tests).
+[[nodiscard]] std::size_t MaterialGraphCompileCount() noexcept;
+// With a cache, only materials whose version, revision or document changed are decoded and compiled.
+[[nodiscard]] MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources, MaterialLoadCache* cache = nullptr);
 
 // The bytes of a resolved texture asset.
 [[nodiscard]] bool ReadTexture(const assets::GameResources& resources, const ResolvedReference& reference, juce::MemoryBlock& bytes,

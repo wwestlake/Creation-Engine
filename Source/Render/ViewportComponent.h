@@ -570,6 +570,10 @@ private:
     // Material graph assets installed into the catalog, by name -> asset version, so a scene reopen does not rebuild what is
     // already there; and what loading them found, for diagnostics.
     std::map<juce::String, juce::String> installedMaterials_;
+    // Decoded and compiled material graphs, kept so a project change re-reads only the materials that changed.
+    material::MaterialLoadCache materialLoadCache_;
+    // Material problems already written to the log, so an unchanged invalid material is reported once, not on every resolve.
+    std::set<std::string> loggedMaterialProblems_;
     mutable std::mutex materialDiagnosticsMutex_;
     juce::var materialDiagnostics_;
     std::set<std::pair<juce::String,juce::String>> resolvedPackagePacks_;

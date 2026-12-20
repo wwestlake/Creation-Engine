@@ -1,3 +1,4 @@
+#include <atomic>
 #include "Material/MaterialAssets.h"
 #include "Material/GpuTexture.h"
 
@@ -278,7 +279,20 @@ juce::var MaterialLibrary::Describe() const
     return juce::var(object);
 }
 
-MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources)
+namespace {
+std::atomic<std::size_t> gGraphCompiles{ 0 };
+// 128-bit content key (two seeded 64-bit FNV-1a passes) plus the size: identifies a document's exact bytes.
+juce::String ContentHash(const juce::MemoryBlock& bytes)
+{
+    const auto* data = static_cast<const unsigned char*>(bytes.getData());
+    std::uint64_t a = 1469598103934665603ull, b = 0x9e3779b97f4a7c15ull;
+    for (std::size_t i = 0; i < bytes.getSize(); ++i) { a = (a ^ data[i]) * 1099511628211ull; b = (b ^ data[i]) * 0x100000001b3ull ^ (b >> 31); }
+    return juce::String::toHexString(static_cast<juce::int64>(a)) + juce::String::toHexString(static_cast<juce::int64>(b)) + "-" + juce::String(static_cast<juce::int64>(bytes.getSize()));
+}
+}
+std::size_t MaterialGraphCompileCount() noexcept { return gGraphCompiles.load(); }
+
+MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources, MaterialLoadCache* cache)
 {
     MaterialLibrary library;
     if (!resources || !resources.catalog) return library;
@@ -291,22 +305,49 @@ MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources)
         LoadedMaterial material;
         material.asset = descriptor;
         material.name = descriptor.displayName;
-        juce::MemoryBlock bytes;
-        if (!resources.read(descriptor.logicalPath, bytes)) {
-            material.problems.push_back("Its document (" + descriptor.logicalPath.toStdString() + ") could not be read from the project.");
+        const std::string revisionKey = (descriptor.id + "|" + descriptor.versionId + "|" + juce::String(descriptor.revision) + "|" + descriptor.logicalPath).toStdString();
+        std::shared_ptr<const MaterialLoadCache::Decoded> decoded;
+        if (cache != nullptr) {
+            if (const auto it = cache->byRevision.find(revisionKey); it != cache->byRevision.end()) { decoded = it->second; ++cache->revisionHits; }
+        }
+        if (decoded == nullptr) {
+            juce::MemoryBlock bytes;
+            if (!resources.read(descriptor.logicalPath, bytes)) {
+                material.problems.push_back("Its document (" + descriptor.logicalPath.toStdString() + ") could not be read from the project.");
+                library.materials.push_back(std::move(material));
+                continue;
+            }
+            const auto contentKey = juce::String(descriptor.mediaType) + "|" + ContentHash(bytes);
+            if (cache != nullptr) {
+                if (const auto it = cache->byContent.find(contentKey.toStdString()); it != cache->byContent.end()) { decoded = it->second; ++cache->contentHits; }
+            }
+            if (decoded == nullptr) {
+                auto fresh = std::make_shared<MaterialLoadCache::Decoded>();
+                std::unique_ptr<node_system::Graph> graph;
+                std::string error;
+                if (!DecodeMaterialAsset(descriptor, bytes, fresh->storedName, fresh->graphText, graph, error)) fresh->decodeProblem = error;
+                else {
+                    fresh->graph = std::move(graph);
+                    fresh->compiled = CompileMaterialGraph(*fresh->graph, registry);
+                    ++gGraphCompiles;
+                    if (cache != nullptr) ++cache->compiles;
+                }
+                decoded = fresh;
+                if (cache != nullptr) cache->byContent[contentKey.toStdString()] = decoded;
+            }
+            if (cache != nullptr) cache->byRevision[revisionKey] = decoded;
+        }
+        if (!decoded->decodeProblem.empty()) {
+            material.problems.push_back(decoded->decodeProblem);
             library.materials.push_back(std::move(material));
             continue;
         }
-        juce::String storedName;
-        std::string error;
-        if (!DecodeMaterialAsset(descriptor, bytes, storedName, material.graphText, material.graph, error)) {
-            material.problems.push_back(error);
-            library.materials.push_back(std::move(material));
-            continue;
-        }
+        material.graphText = decoded->graphText;
+        material.graph = decoded->graph;
+        const auto& storedName = decoded->storedName;
         if (storedName != material.name)
             material.problems.push_back("The document is named \"" + storedName.toStdString() + "\" but its asset is named \"" + material.name.toStdString() + "\".");
-        material.compiled = CompileMaterialGraph(*material.graph, registry);
+        material.compiled = decoded->compiled;
         if (!material.compiled.ok) {
             for (const auto& message : material.compiled.errors) material.problems.push_back("The graph does not compile: " + message);
         } else {

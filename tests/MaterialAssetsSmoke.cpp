@@ -212,6 +212,25 @@ int main()
                    && ce::assets::FindReferencedAsset(p.catalog.get(), "asset:9f3c") != nullptr, "one lookup rule for every asset kind");
     }
 
+    // Incremental loading: an unchanged project compiles nothing again; a new material compiles only itself.
+    {
+        Project p;
+        p.AddAsset("rock", AssetKind::texture, "Games/lab/textures/rock.png", Bytes("r"));
+        p.AddMaterial("M_A", "asset:rock");
+        p.AddMaterial("M_B", "asset:rock;asset:rock");
+        MaterialLoadCache cache;
+        const auto before = MaterialGraphCompileCount();
+        const auto first = LoadMaterialLibrary(p.View(), &cache);
+        expect(first.materials.size() == 2 && MaterialGraphCompileCount() - before == 2 && cache.compiles == 2, "the first load compiles both graphs");
+        const auto second = LoadMaterialLibrary(p.View(), &cache);
+        expect(MaterialGraphCompileCount() - before == 2 && cache.revisionHits == 2, "an unchanged project compiles no graph again and reads no document");
+        expect(second.materials.size() == 2 && second.materials[0].usable() && second.materials[0].compiled.source.evaluateFunction == first.materials[0].compiled.source.evaluateFunction,
+               "the cached result is the same compiled shader");
+        p.AddMaterial("M_C", "asset:rock");
+        const auto third = LoadMaterialLibrary(p.View(), &cache);
+        expect(third.materials.size() == 3 && MaterialGraphCompileCount() - before == 3, "adding one material compiles only that material");
+    }
+
     // An empty project and an absent view are fine.
     expect(LoadMaterialLibrary({}).materials.empty() && LoadMaterialLibrary(Project{}.View()).materials.empty(), "no materials is not an error");
 
