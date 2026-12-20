@@ -1,4 +1,5 @@
 #include "Render/GL/Texture2D.h"
+#include "Diagnostics/RenderDiagnostics.h"
 
 #include "Material/GpuTexture.h"
 
@@ -166,7 +167,12 @@ void Texture2D::UploadCurrent(int width, int height, int channels, const std::ui
 
     glBindTexture(GL_TEXTURE_2D, id_);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), width, height, 0, format, GL_UNSIGNED_BYTE, pixels);
+    {
+        diagnostics::RenderDiagnostics::ScopedBlock diagBlock("glTexImage2D upload", 2.0);
+        glTexImage2D(GL_TEXTURE_2D, 0, static_cast<GLint>(format), width, height, 0, format, GL_UNSIGNED_BYTE, pixels);
+        diagBlock.Detail(juce::String(width) + "x" + juce::String(height) + " x" + juce::String(channels) + (generateMipmaps ? " +mipmaps" : ""));
+    }
+    diagnostics::RenderDiagnostics::Instance().CountTextureUpload(static_cast<std::int64_t>(width) * height * channels);
     width_ = width;
     height_ = height;
     compressedFormat_ = 0;
@@ -252,6 +258,10 @@ void Texture2D::UploadCompressed(const CompressedLevels& levels) {
             bytes += rgba.size();
         }
     }
+    diagnostics::RenderDiagnostics::Instance().CountTextureUpload(static_cast<std::int64_t>(bytes));
+    diagnostics::RenderDiagnostics::Instance().Event("texture-upload", { { "format", static_cast<int>(levels.format) }, { "native", native },
+        { "levels", static_cast<int>(levels.levels.size()) }, { "fullWidth", levels.fullWidth }, { "fullHeight", levels.fullHeight },
+        { "bytes", static_cast<juce::int64>(bytes) } });
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_BASE_LEVEL, 0);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(levels.levels.size()) - 1);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);

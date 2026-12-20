@@ -1,5 +1,7 @@
 #include "Render/Scene/Mesh.h"
 
+#include "Diagnostics/RenderDiagnostics.h"
+
 #include <mutex>
 
 #include <algorithm>
@@ -180,6 +182,7 @@ void Mesh::DrawInstanced(const float* matrices, std::size_t count) {
         glVertexAttribPointer(location, 4, GL_FLOAT, GL_FALSE, 16 * sizeof(float), reinterpret_cast<const void*>(column * 4 * sizeof(float)));
         glVertexAttribDivisor(location, 1);
     }
+    diagnostics::RenderDiagnostics::Instance().CountDraw(indexCount_, static_cast<std::int64_t>(count));
     glDrawElementsInstanced(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr, static_cast<GLsizei>(count));
     // Leave the VAO as an ordinary draw expects it: the per-instance arrays off, so a plain draw reads no instance data.
     for (GLuint column = 0; column < 4; ++column) {
@@ -202,6 +205,7 @@ void Mesh::BindLayerPalette(juce::OpenGLShaderProgram& program) const {
 void Mesh::Draw() {
     UploadStaged();
     vertexArray_.Bind();
+    diagnostics::RenderDiagnostics::Instance().CountDraw(indexCount_);
     glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr);
     gl::VertexArray::Unbind();
 }

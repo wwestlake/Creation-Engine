@@ -61,6 +61,12 @@ public:
                                            const std::vector<juce::String>& defines = {},
                                            const juce::String& materialSource = {});
 
+    // The complete GLSL a program would be compiled from, without needing a GL context (for diagnostics and shader dumps).
+    [[nodiscard]] juce::String ComposeForDiagnostics(const juce::String& entryRelativePath, const std::vector<juce::String>& defines,
+                                                     const juce::String& materialSource) {
+        return ComposeSource(entryRelativePath, defines, materialSource);
+    }
+
 private:
     bool ReadTextByRelativePath(const juce::String& relativePath, juce::String& outText) const;
     juce::String ComposeSource(const juce::String& entryRelativePath, const std::vector<juce::String>& defines,

@@ -1,9 +1,20 @@
 #include "Render/Shaders/ShaderComposer.h"
 
+#include "Diagnostics/RenderDiagnostics.h"
+
 #include <algorithm>
+#include <chrono>
 #include <iostream>
 
 namespace ce {
+
+namespace {
+int CountOccurrences(const juce::String& text, const juce::String& needle) {
+    int count = 0;
+    for (int at = text.indexOf(needle); at >= 0; at = text.indexOf(at + needle.length(), needle)) ++count;
+    return count;
+}
+} // namespace
 
 ShaderComposer::ShaderComposer(juce::File shaderRoot) : shaderRoot_(std::move(shaderRoot)) {}
 
@@ -119,10 +130,12 @@ juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext&
 
     if (auto it = cache_.find(key); it != cache_.end()) {
         std::cout << "[shader] cache hit: " << key << std::endl;
+        diagnostics::RenderDiagnostics::Instance().CountShaderCacheHit();
         return it->second.get();
     }
 
     std::cout << "[shader] compiling: " << key << std::endl;
+    const auto diagStart = std::chrono::steady_clock::now();
 
     const juce::String vertexSource = ComposeSource(vertexEntry, sortedDefines, materialSource);
     const juce::String fragmentSource = ComposeSource(fragmentEntry, sortedDefines, materialSource);
@@ -138,6 +151,22 @@ juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext&
         std::cout << "[shader] ERROR compiling " << key << ": " << program->getLastError() << std::endl;
         juce::Logger::writeToLog("[shader] ERROR compiling " + juce::String(key) + ": " + program->getLastError());
         return nullptr;
+    }
+
+    if (diagnostics::RenderDiagnostics::Enabled()) {
+        // The composed GLSL of every program built, so what the driver compiled can be read exactly as it received it.
+        const auto hash = juce::String::toHexString(static_cast<juce::int64>(keyString.hashCode64()));
+        const auto stem = "glsl/" + hash + "_" + juce::File::createLegalFileName(fragmentEntry.fromLastOccurrenceOf("/", false, false));
+        auto& diag = diagnostics::RenderDiagnostics::Instance();
+        diag.DumpText(stem + ".vert", vertexSource);
+        diag.DumpText(stem + ".frag", fragmentSource);
+        diag.Event("shader-link", { { "key", juce::String(key) }, { "dump", stem },
+                                    { "vertexLines", vertexSource.retainCharacters("\n").length() },
+                                    { "fragmentLines", fragmentSource.retainCharacters("\n").length() },
+                                    { "fragmentTextureSamples", fragmentSource.indexOfIgnoreCase("texture(") >= 0 ? CountOccurrences(fragmentSource, "texture(") : 0 },
+                                    { "fragmentLoops", CountOccurrences(fragmentSource, "for (") + CountOccurrences(fragmentSource, "for(") },
+                                    { "materialSourceChars", materialSource.length() },
+                                    { "composeAndLinkMs", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - diagStart).count() } });
     }
 
     auto* rawPtr = program.get();

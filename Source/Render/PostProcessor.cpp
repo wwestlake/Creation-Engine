@@ -1,4 +1,5 @@
 #include "Render/PostProcessor.h"
+#include "Diagnostics/RenderDiagnostics.h"
 
 #include <algorithm>
 #include <chrono>
@@ -19,6 +20,11 @@ unsigned int MakeTexture(GLint internalFormat, GLenum format, GLenum type, int w
     glGenTextures(1, &texture);
     glBindTexture(GL_TEXTURE_2D, texture);
     glTexImage2D(GL_TEXTURE_2D, 0, internalFormat, width, height, 0, format, type, nullptr);
+    {
+        const int bytesPerPixel = internalFormat == GL_RGBA16F ? 8 : internalFormat == GL_R8 ? 1 : 4;
+        ce::diagnostics::RenderDiagnostics::Instance().Alloc("render-target", static_cast<std::int64_t>(width) * height * bytesPerPixel,
+                                                             juce::String(width) + "x" + juce::String(height) + " format " + juce::String(internalFormat));
+    }
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

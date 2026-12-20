@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "Diagnostics/RenderDiagnostics.h"
 #include "DeveloperApi/ProjectFileCommands.h"
 #include "Content/ContentLayers.h"
 #include "GameUi/GameUiDesigner.h"
@@ -1927,6 +1928,7 @@ void MainComponent::saveSessionToDisk(bool userInitiated)
 
 bool MainComponent::SaveActiveScene(juce::String& error)
 {
+    ce::diagnostics::RenderDiagnostics::ScopedBlock diagBlock("SaveActiveScene (scene serialise + manifest commit)", 0.0);
     if (playModeSceneSnapshot_.isValid()) { error = "Stop the runtime before saving the authored scene."; return false; }
     if (!projectSession_.isValid()) { error = "No active project session to save."; return false; }
     if (activeGame_.id.isEmpty() || activeScene_.id.isEmpty()) { error = "No active game scene to save."; return false; }
