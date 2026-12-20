@@ -33,10 +33,22 @@ public:
 
     // `sharedVertices`: a vertex buffer several meshes use. Empty -> filled with these vertices; already filled -> reused as is (the
     // caller guarantees it holds exactly `vertices`), so primitives that share one vertex array cost one GPU copy.
-    void Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices, std::shared_ptr<gl::Buffer> sharedVertices = nullptr);
+    // What an upload derives from the vertices alone (bounds, whether a layer palette is needed, whether bones weigh in). A caller
+    // that uploads many meshes over one vertex array computes it once and passes it to each Upload instead of rescanning.
+    struct VertexInfo {
+        Bounds bounds{};
+        bool needsPalette = false;
+        bool skinned = false;
+    };
+    [[nodiscard]] static VertexInfo Analyze(const std::vector<Vertex>& vertices);
+    void Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices, std::shared_ptr<gl::Buffer> sharedVertices = nullptr,
+                const VertexInfo* known = nullptr);
     // Keeps the data now and uploads it on the first draw (on the GL thread): for a mesh made on another thread, such as a
     // garment built from the body it covers. Bounds and counts are known at once.
     void Stage(std::vector<Vertex> vertices, std::vector<GLuint> indices);
+    // A mesh over a vertex buffer that is already filled (see Upload's sharedVertices): only its indices are kept now and are
+    // uploaded, with the vertex array object, on the first draw. Any thread; costs no GL work and no vertex scan.
+    void StageShared(std::shared_ptr<gl::Buffer> vertexBuffer, std::size_t vertexCount, const VertexInfo& info, std::vector<GLuint> indices);
 
     // The vertex and index data of a skinned mesh (one with bone weights), kept after upload: garments are built from the
     // body they cover (Character/Garments.h). Null for an unskinned mesh.
@@ -67,6 +79,9 @@ public:
 
 private:
     void UploadStaged();
+    void CreateLayout();
+    std::vector<GLuint> stagedIndices_;
+    bool stagedShared_ = false;
     void MeasureBounds(const std::vector<Vertex>& vertices);
     std::shared_ptr<const CpuData> cpu_;
     std::unique_ptr<CpuData> staged_;

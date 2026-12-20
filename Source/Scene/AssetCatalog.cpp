@@ -303,6 +303,15 @@ bool AssetCatalog::AddFromModel(const juce::String& name, const LoadedModel& mod
     return BuildSurfaces(name, model, 0, count, vfs);
 }
 
+std::shared_ptr<Mesh> AssetCatalog::LazySurfaceMesh::Realize() {
+    const std::lock_guard<std::mutex> lock(mutex);
+    if (mesh == nullptr) {
+        mesh = std::make_shared<Mesh>();
+        mesh->StageShared(vertices, vertexCount, info, indices);
+    }
+    return mesh;
+}
+
 bool AssetCatalog::BuildSurfaces(const juce::String& name, const LoadedModel& model, std::size_t first, std::size_t count,
                                  creation::assets::VirtualFileSystem* vfs) {
     if (count <= 1) return true;
@@ -312,68 +321,114 @@ bool AssetCatalog::BuildSurfaces(const juce::String& name, const LoadedModel& mo
             ? model.materials[static_cast<std::size_t>(index)].name : juce::String();
         return named.isNotEmpty() ? named : "surface:" + juce::String(static_cast<int>(primitive - first));
     };
-    for (std::size_t k = 1; k < count; ++k)
-        if (!BuildAssetFromPrimitive(name + "#surface" + juce::String(static_cast<int>(k)), model, first + k, vfs)) return false;
+    // A surface that is opaque, untextured and unskinned needs no mesh or material object of its own: it is drawn through the
+    // joined mesh of its group, and only builds its own mesh (from the shared vertex buffer, on first use) if a part overrides it.
+    std::vector<signed char> hasDiskTexture(model.materials.size(), -1);   // existsAsFile() once per material, not per primitive
+    const auto isPlain = [&](std::size_t primitive) {
+        if (model.skin.has_value()) return false;
+        const int index = model.primitives[primitive].materialIndex;
+        if (index < 0 || index >= static_cast<int>(model.materials.size())) return true;
+        const auto& src = model.materials[static_cast<std::size_t>(index)];
+        if (src.alphaMode == "MASK" || src.alphaMode == "BLEND") return false;
+        if (src.baseColorTextureBytes.getSize() > 0) return false;
+        if (vfs != nullptr) return src.baseColorTextureVirtualPath.isEmpty();
+        auto& cached = hasDiskTexture[static_cast<std::size_t>(index)];
+        if (cached < 0)
+            cached = (src.baseColorTexturePath.existsAsFile() || src.metallicRoughnessTexturePath.existsAsFile() || src.normalTexturePath.existsAsFile()) ? 1 : 0;
+        return cached == 0;
+    };
+
+    struct Plain { std::size_t surface; std::size_t primitive; std::string groupKey; };
+    std::vector<Plain> plain;
+    std::vector<Asset::Surface> surfaces(count);
+    std::map<std::string, std::shared_ptr<Material>> materialsBySignature;
+    std::map<std::string, std::pair<VertexSet, std::shared_ptr<gl::Buffer>>> vertexSets;
+    for (std::size_t k = 1; k < count; ++k) {
+        const auto primitive = first + k;
+        if (isPlain(primitive)) {
+            const auto& vertices = model.primitives[primitive].vertices;
+            const auto set = VertexSetFor(vertices);
+            if (!set.info.needsPalette && !set.info.skinned) {
+                const int index = model.primitives[primitive].materialIndex;
+                const bool valid = index >= 0 && index < static_cast<int>(model.materials.size());
+                const auto* src = valid ? &model.materials[static_cast<std::size_t>(index)] : nullptr;
+                char sig[160];
+                if (src != nullptr)
+                    std::snprintf(sig, sizeof(sig), "%.6f,%.6f,%.6f|%.6f|%.6f|%.6f|%.6f", src->baseColorFactor.x, src->baseColorFactor.y, src->baseColorFactor.z,
+                                  src->metallicFactor, src->roughnessFactor, src->baseColorAlpha, src->alphaCutoff);
+                else std::snprintf(sig, sizeof(sig), "default");
+                auto& material = materialsBySignature[sig];
+                if (material == nullptr) {
+                    material = std::make_shared<Material>();
+                    if (src != nullptr) {
+                        material->albedo = src->baseColorFactor;
+                        material->metallic = src->metallicFactor;
+                        material->roughness = src->roughnessFactor;
+                        material->blendMode = BlendMode::opaque;
+                        material->opacity = src->baseColorAlpha;
+                        material->alphaCutoff = src->alphaCutoff;
+                    }
+                }
+                auto& entry = vertexSets[set.key];
+                if (entry.second == nullptr) { entry.first = set; entry.second = SharedVertexBuffer(set); }
+                auto lazy = std::make_shared<LazySurfaceMesh>();
+                lazy->vertices = entry.second;
+                lazy->vertexCount = vertices.size();
+                lazy->info = set.info;
+                lazy->indices = model.primitives[primitive].indices;
+                surfaces[k] = { surfaceIdOf(primitive), nullptr, material, std::move(lazy) };
+                plain.push_back({ k, primitive, set.key + "|" + sig });
+                continue;
+            }
+        }
+        // Textured, translucent, masked or skinned: a full asset of its own, as before.
+        if (!BuildAssetFromPrimitive(name + "#surface" + juce::String(static_cast<int>(k)), model, primitive, vfs)) return false;
+    }
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         auto& asset = assets_[name.toStdString()];
-        asset.surfaces.clear();
-        asset.surfaces.push_back({ surfaceIdOf(first), asset.mesh, asset.material });
+        surfaces[0] = { surfaceIdOf(first), asset.mesh, asset.material };
         for (std::size_t k = 1; k < count; ++k) {
+            if (surfaces[k].lazy != nullptr) continue;
             const auto key = name + "#surface" + juce::String(static_cast<int>(k));
             const auto& part = assets_[key.toStdString()];
-            asset.surfaces.push_back({ surfaceIdOf(first + k), part.mesh, part.material });
+            surfaces[k] = { surfaceIdOf(first + k), part.mesh, part.material };
             names_.erase(std::remove(names_.begin(), names_.end(), key), names_.end());
         }
+        asset.surfaces = surfaces;
     }
-    BuildMergedSections(name.toStdString(), model, first);
-    return true;
-}
 
-void AssetCatalog::BuildMergedSections(const std::string& assetKey, const LoadedModel& model, std::size_t first) {
-    std::vector<Asset::Surface> surfaces;
-    {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        const auto found = assets_.find(assetKey);
-        if (found == assets_.end()) return;
-        surfaces = found->second.surfaces;
-    }
-    // Group by (vertex array, material signature). Only opaque, untextured, unskinned surfaces merge: their draw order does
-    // not matter and one material draws them all.
-    std::map<std::string, std::vector<std::size_t>> groups;
-    for (std::size_t s = 1; s < surfaces.size(); ++s) {
-        const auto& surface = surfaces[s];
-        if (surface.mesh == nullptr || surface.material == nullptr || surface.mesh->Cpu() != nullptr) continue;
-        const auto& m = *surface.material;
-        if (m.albedoTexture != nullptr || m.compiledMaterialSource.isNotEmpty() || m.blendMode != BlendMode::opaque) continue;
-        char sig[200];
-        std::snprintf(sig, sizeof(sig), "%u|%.6f,%.6f,%.6f|%.6f|%.6f", surface.mesh->VertexBufferId(), m.albedo.x, m.albedo.y, m.albedo.z, m.metallic, m.roughness);
-        groups[sig].push_back(s);
-    }
+    // Draw sections: plain surfaces of one vertex array and one material become one mesh (their index lists joined); every other
+    // surface stays a section of its own.
+    std::map<std::string, std::vector<std::size_t>> groups;   // group key -> positions in `plain`
+    for (std::size_t p = 0; p < plain.size(); ++p) groups[plain[p].groupKey].push_back(p);
     std::vector<Asset::MergedSection> merged;
-    std::vector<bool> covered(surfaces.size(), false);
-    for (const auto& [signature, members] : groups) {
-        if (members.size() < 2) continue;
+    std::vector<bool> covered(count, false);
+    for (const auto& [groupKey, members] : groups) {
         const auto& primitives = model.primitives;
-        const auto& vertices = primitives[first + members.front()].vertices;
         std::vector<GLuint> joined;
-        for (const auto member : members) joined.insert(joined.end(), primitives[first + member].indices.begin(), primitives[first + member].indices.end());
+        std::vector<std::size_t> indices;
+        for (const auto p : members) {
+            const auto& list = primitives[plain[p].primitive].indices;
+            joined.insert(joined.end(), list.begin(), list.end());
+            indices.push_back(plain[p].surface);
+            covered[plain[p].surface] = true;
+        }
+        const auto& vertices = primitives[plain[members.front()].primitive].vertices;
         Asset::MergedSection section;
-        section.surfaceIndices = members;
-        section.mesh = GetOrUploadMesh(vertices, joined);
-        section.material = surfaces[members.front()].material;
-        for (const auto member : members) covered[member] = true;
+        section.surfaceIndices = std::move(indices);
+        section.mesh = GetOrUploadMesh(vertices, VertexSetFor(vertices), joined);
+        section.material = surfaces[section.surfaceIndices.front()].material;
         merged.push_back(std::move(section));
     }
-    // Surfaces no group took stay as single-surface entries, so the list always covers every surface after the first.
-    for (std::size_t s = 1; s < surfaces.size(); ++s)
+    for (std::size_t s = 1; s < count; ++s)
         if (!covered[s]) merged.push_back({ { s }, surfaces[s].mesh, surfaces[s].material });
-    if (merged.size() >= surfaces.size() - 1) return;   // nothing merged
     if (diagnostics::RenderDiagnostics::Enabled())
-        diagnostics::RenderDiagnostics::Instance().Event("merged-sections", { { "asset", juce::String(assetKey) }, { "surfaces", static_cast<juce::int64>(surfaces.size()) },
+        diagnostics::RenderDiagnostics::Instance().Event("merged-sections", { { "asset", name }, { "surfaces", static_cast<juce::int64>(count) },
                                                                              { "draws", static_cast<juce::int64>(merged.size() + 1) } });
     const std::lock_guard<std::mutex> lock(mutex_);
-    if (const auto found = assets_.find(assetKey); found != assets_.end()) found->second.merged = std::move(merged);
+    if (const auto found = assets_.find(name.toStdString()); found != assets_.end()) found->second.merged = std::move(merged);
+    return true;
 }
 
 bool AssetCatalog::AddNodeFromModel(const juce::String& name, const LoadedModel& model, int nodeIndex,
@@ -435,13 +490,46 @@ std::uint64_t HashBytes(const void* data, std::size_t size, std::uint64_t seed) 
 }
 } // namespace
 
-std::shared_ptr<Mesh> AssetCatalog::GetOrUploadMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices) {
+AssetCatalog::VertexSet AssetCatalog::VertexSetFor(const std::vector<Vertex>& vertices) {
     const auto vBytes = vertices.size() * sizeof(Vertex);
-    const auto iBytes = indices.size() * sizeof(GLuint);
-    char key[96];
-    std::snprintf(key, sizeof(key), "%zu:%zu:%016llx%016llx%016llx", vertices.size(), indices.size(),
+    // Primitives cut from one vertex array arrive as separate copies of it. Match a copy against the few arrays seen last by a
+    // memcmp (fast even in a Debug build) so its hash and its bounds/palette/skin scan are paid once per array, not per primitive.
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto& memo : recentVertexSets_)
+            if (memo.bytes.size() == vertices.size() && std::memcmp(memo.bytes.data(), vertices.data(), vBytes) == 0) {
+                ++vertexSetMemoHits_;
+                return { memo.key, memo.info };
+            }
+    }
+    char vk[64];
+    std::snprintf(vk, sizeof(vk), "%zu:%016llx%016llx", vertices.size(),
                   static_cast<unsigned long long>(HashBytes(vertices.data(), vBytes, 0x9e3779b97f4a7c15ull)),
-                  static_cast<unsigned long long>(HashBytes(vertices.data(), vBytes, 0xc2b2ae3d27d4eb4full)),
+                  static_cast<unsigned long long>(HashBytes(vertices.data(), vBytes, 0xc2b2ae3d27d4eb4full)));
+    VertexSet set{ vk, Mesh::Analyze(vertices) };
+    const std::lock_guard<std::mutex> lock(mutex_);
+    recentVertexSets_.push_back({ vertices, set.key, set.info });
+    if (recentVertexSets_.size() > 4) recentVertexSets_.erase(recentVertexSets_.begin());
+    return set;
+}
+
+std::shared_ptr<gl::Buffer> AssetCatalog::SharedVertexBuffer(const VertexSet& set) {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    auto& slot = vertexBuffersByContent_[set.key];
+    auto buffer = slot.lock();
+    if (buffer == nullptr) { buffer = std::make_shared<gl::Buffer>(); slot = buffer; }
+    else ++vertexBufferShares_;
+    return buffer;
+}
+
+std::shared_ptr<Mesh> AssetCatalog::GetOrUploadMesh(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices) {
+    return GetOrUploadMesh(vertices, VertexSetFor(vertices), indices);
+}
+
+std::shared_ptr<Mesh> AssetCatalog::GetOrUploadMesh(const std::vector<Vertex>& vertices, const VertexSet& set, const std::vector<GLuint>& indices) {
+    const auto iBytes = indices.size() * sizeof(GLuint);
+    char key[200];
+    std::snprintf(key, sizeof(key), "%s:%zu:%016llx", set.key.c_str(), indices.size(),
                   static_cast<unsigned long long>(HashBytes(indices.data(), iBytes, 0x165667b19e3779f9ull)));
     {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -453,31 +541,19 @@ std::shared_ptr<Mesh> AssetCatalog::GetOrUploadMesh(const std::vector<Vertex>& v
                 return existing;
             }
     }
-    char vertexKey[64];
-    std::snprintf(vertexKey, sizeof(vertexKey), "%zu:%016llx%016llx", vertices.size(),
-                  static_cast<unsigned long long>(HashBytes(vertices.data(), vBytes, 0x9e3779b97f4a7c15ull)),
-                  static_cast<unsigned long long>(HashBytes(vertices.data(), vBytes, 0xc2b2ae3d27d4eb4full)));
-    std::shared_ptr<gl::Buffer> vertexBuffer;
-    {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        auto& slot = vertexBuffersByContent_[vertexKey];
-        vertexBuffer = slot.lock();
-        if (vertexBuffer == nullptr) { vertexBuffer = std::make_shared<gl::Buffer>(); slot = vertexBuffer; }
-        else ++vertexBufferShares_;
-    }
+    auto vertexBuffer = SharedVertexBuffer(set);
     auto mesh = std::make_shared<Mesh>();
-    mesh->Upload(vertices, indices, vertexBuffer);
-    ++meshUploads_;
-    if (diagnostics::RenderDiagnostics::Enabled())
+    mesh->Upload(vertices, indices, vertexBuffer, &set.info);
+    const auto uploads = ++meshUploads_;
+    if (diagnostics::RenderDiagnostics::Enabled() && (uploads <= 20 || uploads % 50 == 0))
         diagnostics::RenderDiagnostics::Instance().Event("mesh-upload", { { "key", juce::String(key) }, { "vertices", static_cast<juce::int64>(vertices.size()) },
-                                                                          { "uploads", static_cast<juce::int64>(meshUploads_.load()) }, { "shares", static_cast<juce::int64>(meshShares_.load()) }, { "vertexBufferShares", static_cast<juce::int64>(vertexBufferShares_.load()) } });
+                                                                          { "uploads", static_cast<juce::int64>(uploads) }, { "shares", static_cast<juce::int64>(meshShares_.load()) }, { "vertexBufferShares", static_cast<juce::int64>(vertexBufferShares_.load()) } });
     const std::lock_guard<std::mutex> lock(mutex_);
     meshesByContent_[key] = mesh;
     if (meshesByContent_.size() % 512 == 0) {
         for (auto it = vertexBuffersByContent_.begin(); it != vertexBuffersByContent_.end();) it = it->second.expired() ? vertexBuffersByContent_.erase(it) : std::next(it);
-    }
-    if (meshesByContent_.size() % 512 == 0)
         for (auto it = meshesByContent_.begin(); it != meshesByContent_.end();) it = it->second.expired() ? meshesByContent_.erase(it) : std::next(it);
+    }
     return mesh;
 }
 

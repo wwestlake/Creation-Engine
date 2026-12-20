@@ -56,3 +56,26 @@ Warehouse results (capture 10, Debug editor, RX 480):
 | Entity move (`scene.entity.set`) | 0 | 0 | |
 
 Free VRAM stays flat; tracked buffers 66 MB. Still open: the cold load is ~10 min in Debug, dominated by per-primitive mesh creation (18,448 uploads) rather than materials; persistent program-binary cache (PR-C), off-thread compile (PR-E), normal-map fix (PR-F), lifetime (PR-G), game-build preparation (PR-H) and shadow triangle budget remain.
+
+## PR-E1: joined surfaces without per-primitive meshes, and shadow caster culling and reuse
+Measured cause of the ~10 minute cold load (debugger samples of the GL thread): per glTF primitive, `AssetCatalog` hashed and scanned the whole 12,050-vertex array again and created a Mesh, a Material and map entries for every one of 18,568 CAD faces, then threw most of them away in the merge step. Now:
+- `AssetCatalog::VertexSetFor` matches a primitive's vertex array against the last four arrays by memcmp, so its hash, bounds, palette and skin scan run once per array (`Mesh::Analyze`, `Mesh::Upload(..., known)`).
+- `BuildSurfaces` classifies primitives first. Opaque, untextured, unskinned ones get a shared Material (by colour signature) and a `LazySurfaceMesh`; no Mesh object is made. They are grouped by (vertex array, material) and each group is uploaded once as a joined mesh (`Asset::merged`). A part that overrides a surface realises that surface's mesh on demand (`Asset::Surface::GetMesh`, `Mesh::StageShared`: index data only, uploaded on first draw, sharing the group's vertex buffer).
+- Textured, masked, translucent and skinned primitives keep the old per-primitive path.
+
+Shadows: the depth fragment program contained a runtime-conditional `discard` for masked materials, which forced late depth tests for every opaque caster. Opaque casters now use a program compiled without it (`ALPHA_MASK`). Casters are culled against the light's frustum (lossless: they would be clipped anyway), and a shadow layer whose light matrix and caster signature (meshes, materials, transforms, particle meshes) are unchanged is reused (`ShadowRenderer::Render(..., casterSignature)`); skinned casters disable reuse.
+
+Warehouse (desktop RX 480, Debug editor, capture 12 vs capture 10):
+
+| | Before | After |
+| --- | --- | --- |
+| Cold load from editor start to ready | ~10 min | ~115 s |
+| `ResolveProjectAssets` | 654.8 s | 83.7 s |
+| Mesh uploads | 18,448 | 300 |
+| Shadow pass GPU, layers redrawn | 130-220 ms | 1.6 ms (578 draws, 730 k triangles after culling, from 1.18 k draws, 1.68 M) |
+| Shadow pass GPU, unchanged | 130-220 ms | 0.001 ms (3 of 3 layers reused) |
+| Shadow laps over 8 ms in the session | every frame | 0 |
+| Tracked buffers across 4 scene transitions | | flat at 66,018,896 bytes, 776 allocations |
+| Free VRAM | 8.09 GB | 8.08 GB |
+
+Still open: the remaining 84 s of load (glTF parse, material resolution 14 s, per-entity resolution), the periodic 100-250 ms main-pass timestamp gaps that appear when frames are otherwise idle (probably swap/compositor wait attributed to the next lap; not yet proven), Release-build timings.

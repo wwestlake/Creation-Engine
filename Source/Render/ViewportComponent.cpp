@@ -1825,8 +1825,8 @@ void ViewportComponent::PublishFrameSnapshot() {
             auto material = materialFor(asset.surfaces.empty() ? juce::String() : asset.surfaces.front().id, asset.material);
             std::vector<scene::MeshRenderer::Section> sections;
             const auto addSurface = [&](std::size_t s) {
-                if (asset.surfaces[s].mesh != nullptr && asset.surfaces[s].material != nullptr)
-                    sections.push_back({ asset.surfaces[s].mesh, materialFor(asset.surfaces[s].id, asset.surfaces[s].material) });
+                if (auto surfaceMesh = asset.surfaces[s].GetMesh(); surfaceMesh != nullptr && asset.surfaces[s].material != nullptr)
+                    sections.push_back({ std::move(surfaceMesh), materialFor(asset.surfaces[s].id, asset.surfaces[s].material) });
             };
             if (!asset.merged.empty()) {
                 // Surfaces drawn alike are drawn as one mesh; a surface this part gives its own material is drawn alone.
@@ -1834,7 +1834,7 @@ void ViewportComponent::PublishFrameSnapshot() {
                     const bool overridden = std::any_of(group.surfaceIndices.begin(), group.surfaceIndices.end(), [&](std::size_t s) {
                         return scene::MaterialForSurface(reference.surfaceMaterials, reference.materialName, asset.surfaces[s].id).isNotEmpty();
                     });
-                    if (overridden || group.surfaceIndices.size() == 1) for (const auto s : group.surfaceIndices) addSurface(s);
+                    if (overridden) for (const auto s : group.surfaceIndices) addSurface(s);
                     else sections.push_back({ group.mesh, group.material });
                 }
             } else {
@@ -3021,20 +3021,100 @@ void ViewportComponent::renderOpenGL() {
 
     // Shadow casters: every opaque or masked object, drawn as depth from a light. Masked ones cut their holes in the shadow.
     ShadowRenderer::Frame shadowFrame;
+    int shadowCastersCulled = 0;
+    // Everything the casters' depth depends on besides the light (which objects, where, with which cutout), so a shadow map whose
+    // light matrix and casters are unchanged is kept from the last frame (ShadowRenderer). Includes bones and particle meshes.
+    std::uint64_t casterSignature = 0;
+    if (frameSnapshot != nullptr) {
+        std::uint64_t h = 1469598103934665603ull;
+        bool animated = false;
+        const auto mix = [&h](const void* data, std::size_t size) {
+            const auto* bytes = static_cast<const unsigned char*>(data);
+            std::size_t i = 0;
+            for (; i + 8 <= size; i += 8) { std::uint64_t word; std::memcpy(&word, bytes + i, 8); h = (h ^ word) * 1099511628211ull; h ^= h >> 29; }
+            for (; i < size; ++i) h = (h ^ bytes[i]) * 1099511628211ull;
+        };
+        for (const auto& batch : batches) {
+            for (const auto member : batch.members) {
+                const auto& renderable = frameSnapshot->renderables[member];
+                if (!renderable.material || renderable.overlay || IsBlendedDraw(renderable)) continue;
+                const void* meshKey = renderable.generated ? static_cast<const void*>(generatedMeshes_.at(renderable.generated).get()) : static_cast<const void*>(renderable.mesh.get());
+                const void* materialKey = renderable.material.get();
+                mix(&meshKey, sizeof(meshKey));
+                mix(&materialKey, sizeof(materialKey));
+                const auto cutoff = renderable.material->alphaCutoff;
+                const auto blend = static_cast<int>(renderable.material->blendMode);
+                mix(&cutoff, sizeof(cutoff));
+                mix(&blend, sizeof(blend));
+                mix(renderable.worldTransform.mat, sizeof(float) * 16);
+                if (!renderable.boneMatrices.empty()) animated = true;   // skinned casters (bones, body morph) change per frame: never reuse
+            }
+        }
+        for (std::size_t m = 0; m < shadowMeshCount; ++m) {
+            const auto& instances = particleMeshes[m];
+            mix(&instances.count, sizeof(instances.count));
+            if (instances.count > 0) mix(instances.matrices.data(), instances.matrices.size() * sizeof(float));
+        }
+        casterSignature = animated ? 0 : (h == 0 ? 1 : h);
+    }
     const auto drawCasters = [&](const ShadowRenderer::DepthPass& pass) {
         int draws = 0;
         if (frameSnapshot == nullptr) return draws;
+        // The light's frustum: a caster wholly outside it cannot put depth in this map (the same test the clip stage would make).
+        std::array<std::array<float, 4>, 6> planes{};
+        {
+            const auto& m = pass.viewProjection;
+            const auto row = [&](int i) { return std::array<float, 4>{ m[static_cast<std::size_t>(i)], m[static_cast<std::size_t>(4 + i)], m[static_cast<std::size_t>(8 + i)], m[static_cast<std::size_t>(12 + i)] }; };
+            const auto r0 = row(0), r1 = row(1), r2 = row(2), r3 = row(3);
+            for (int k = 0; k < 4; ++k) {
+                planes[0][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] + r0[static_cast<std::size_t>(k)];
+                planes[1][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] - r0[static_cast<std::size_t>(k)];
+                planes[2][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] + r1[static_cast<std::size_t>(k)];
+                planes[3][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] - r1[static_cast<std::size_t>(k)];
+                planes[4][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] + r2[static_cast<std::size_t>(k)];
+                planes[5][static_cast<std::size_t>(k)] = r3[static_cast<std::size_t>(k)] - r2[static_cast<std::size_t>(k)];
+            }
+            for (auto& plane : planes) {
+                const float length = std::sqrt(plane[0] * plane[0] + plane[1] * plane[1] + plane[2] * plane[2]);
+                if (length > 0.0f) for (auto& v : plane) v /= length;
+            }
+        }
+        const auto castsIntoView = [&](const auto& renderable, const Mesh& mesh) {
+            if (!renderable.boneMatrices.empty() || mesh.VertexCount() == 0) return true;   // animated bounds are not known
+            const auto& bounds = mesh.bounds();
+            const float cx = 0.5f * (bounds.minimum.x + bounds.maximum.x), cy = 0.5f * (bounds.minimum.y + bounds.maximum.y), cz = 0.5f * (bounds.minimum.z + bounds.maximum.z);
+            const float dx = bounds.maximum.x - bounds.minimum.x, dy = bounds.maximum.y - bounds.minimum.y, dz = bounds.maximum.z - bounds.minimum.z;
+            const auto* t = renderable.worldTransform.mat;
+            const float wx = t[0] * cx + t[4] * cy + t[8] * cz + t[12], wy = t[1] * cx + t[5] * cy + t[9] * cz + t[13], wz = t[2] * cx + t[6] * cy + t[10] * cz + t[14];
+            const auto axis = [&](int c) { return std::sqrt(t[c] * t[c] + t[c + 1] * t[c + 1] + t[c + 2] * t[c + 2]); };
+            const float radius = 0.5f * std::sqrt(dx * dx + dy * dy + dz * dz) * std::max({ axis(0), axis(4), axis(8) });
+            for (const auto& plane : planes)
+                if (plane[0] * wx + plane[1] * wy + plane[2] * wz + plane[3] < -radius) return false;
+            return true;
+        };
+        std::vector<float> visibleMatrices;
         for (std::size_t batchIndex = 0; batchIndex < batches.size(); ++batchIndex) {
             const auto& batch = batches[batchIndex];
             const auto& renderable = frameSnapshot->renderables[batch.members.front()];
             if (!renderable.material || renderable.overlay || IsBlendedDraw(renderable)) continue;
             auto* mesh = renderable.generated ? generatedMeshes_.at(renderable.generated).get() : renderable.mesh.get();
             if (mesh == nullptr) continue;
+            const float* drawMatrices = batch.instanced ? batchMatrices[batchIndex].data() : nullptr;
+            std::size_t drawCount = batch.members.size();
+            if (batch.instanced) {
+                visibleMatrices.clear();
+                for (std::size_t i = 0; i < batch.members.size(); ++i)
+                    if (castsIntoView(frameSnapshot->renderables[batch.members[i]], *mesh))
+                        visibleMatrices.insert(visibleMatrices.end(), batchMatrices[batchIndex].begin() + static_cast<std::ptrdiff_t>(i * 16), batchMatrices[batchIndex].begin() + static_cast<std::ptrdiff_t>(i * 16 + 16));
+                drawCount = visibleMatrices.size() / 16;
+                if (drawCount == 0) { ++shadowCastersCulled; continue; }
+                if (drawCount != batch.members.size()) drawMatrices = visibleMatrices.data();
+            } else if (!castsIntoView(renderable, *mesh)) { ++shadowCastersCulled; continue; }
             const auto& material = *renderable.material;
             const bool masked = material.blendMode == BlendMode::masked;
             const bool textured = masked && material.albedoTexture != nullptr && material.albedoTexture->IsValid();
             const bool skinned = !renderable.boneMatrices.empty();
-            auto* program = pass.program(skinned, textured);
+            auto* program = pass.program(skinned, masked, textured);
             if (program == nullptr) return draws;
             program->use();
             program->setUniformMat4("uLightViewProjection", pass.viewProjection.data(), 1, GL_FALSE);
@@ -3044,7 +3124,7 @@ void ViewportComponent::renderOpenGL() {
             }
             program->setUniformMat4("uModel", renderable.worldTransform.mat, 1, GL_FALSE);
             program->setUniform("uInstanced", batch.instanced ? 1 : 0);
-            program->setUniform("uAlphaCutoff", masked ? juce::jlimit(0.0f, 1.0f, material.alphaCutoff) : -1.0f);
+            if (masked) program->setUniform("uAlphaCutoff", juce::jlimit(0.0f, 1.0f, material.alphaCutoff));
             if (textured) {
                 material.albedoTexture->Bind(0);
                 program->setUniform("uAlbedoTexture", 0);
@@ -3056,7 +3136,7 @@ void ViewportComponent::renderOpenGL() {
                     program->setUniformMat4(("uBoneMatrices[" + juce::String(b) + "]").toRawUTF8(),
                                             renderable.boneMatrices[static_cast<std::size_t>(b)].mat, 1, GL_FALSE);
             }
-            if (batch.instanced) mesh->DrawInstanced(batchMatrices[batchIndex].data(), batch.members.size());
+            if (batch.instanced) mesh->DrawInstanced(drawMatrices, drawCount);
             else mesh->Draw();
             ++draws;
         }
@@ -3064,7 +3144,7 @@ void ViewportComponent::renderOpenGL() {
         for (std::size_t m = 0; m < shadowMeshCount; ++m) {
             const auto& instances = particleMeshes[m];
             if (!instances.material || !instances.mesh || instances.material->IsBlended()) continue;
-            auto* program = pass.program(false, false);
+            auto* program = pass.program(false, false, false);
             if (program == nullptr) return draws;
             program->use();
             program->setUniformMat4("uLightViewProjection", pass.viewProjection.data(), 1, GL_FALSE);
@@ -3073,7 +3153,6 @@ void ViewportComponent::renderOpenGL() {
                 program->setUniform("uLightFar", pass.lightFar);
             }
             program->setUniform("uInstanced", 1);
-            program->setUniform("uAlphaCutoff", -1.0f);
             instances.mesh->DrawInstanced(instances.matrices.data(), instances.count);
             ++draws;
         }
@@ -3346,7 +3425,13 @@ void ViewportComponent::renderOpenGL() {
             shadowSettings = shadowSettings_;
         }
         shadowFrame = shadowRenderer_.Render(*shaderComposer_, openGLContext_, shadowSettings, parallelView ? shadowFitCamera : camera_, sunLightSnapshot.direction,
-                                             sunLightSnapshot.intensity, frameLights, drawCasters);
+                                             sunLightSnapshot.intensity, frameLights, drawCasters, casterSignature);
+        if (diagnostics::RenderDiagnostics::Enabled()) {
+            static int shadowEventCounter = 0;
+            if (++shadowEventCounter % 60 == 0)
+                diagnostics::RenderDiagnostics::Instance().Event("shadow-cache", { { "layersDrawn", shadowFrame.layersDrawn }, { "layersReused", shadowFrame.layersReused },
+                                                                                  { "casterDraws", shadowFrame.casterDraws }, { "castersCulled", shadowCastersCulled } });
+        }
         shadowMicros_.store(static_cast<int>(shadowFrame.milliseconds * 1000.0f), std::memory_order_relaxed);
         shadowCasterDraws_.store(shadowFrame.casterDraws, std::memory_order_relaxed);
         spotShadows_.store(shadowFrame.spotCount, std::memory_order_relaxed);
