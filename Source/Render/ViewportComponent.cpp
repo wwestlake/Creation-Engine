@@ -647,8 +647,10 @@ void ViewportComponent::ResolveMaterialAssets(const assets::GameResources& resou
     diagnostics::RenderDiagnostics::ScopedBlock diagBlock("ResolveMaterialAssets", 0.0);
     auto library = [&] {
         diagnostics::RenderDiagnostics::ScopedBlock loadBlock("LoadMaterialLibrary (decodes and compiles every material graph in the project)", 0.0);
-        auto loaded = material::LoadMaterialLibrary(resources);
-        loadBlock.Detail(juce::String(static_cast<int>(loaded.materials.size())) + " materials");
+        const auto compilesBefore = materialLoadCache_.compiles;
+        auto loaded = material::LoadMaterialLibrary(resources, &materialLoadCache_);
+        loadBlock.Detail(juce::String(static_cast<int>(loaded.materials.size())) + " materials, " + juce::String(static_cast<int>(materialLoadCache_.compiles - compilesBefore))
+                         + " compiled, " + juce::String(static_cast<int>(materialLoadCache_.revisionHits)) + " revision hits, " + juce::String(static_cast<int>(materialLoadCache_.contentHits)) + " content hits (running totals for hits)");
         return loaded;
     }();
     std::vector<std::string> problems;
@@ -669,7 +671,10 @@ void ViewportComponent::ResolveMaterialAssets(const assets::GameResources& resou
         else installedMaterials_.erase(loaded.name);
     }
     for (const auto& problem : library.problems) problems.push_back(problem);
-    for (const auto& problem : problems) diagnostics::EngineLog::Error("Material", juce::String(problem));
+    for (auto it = loggedMaterialProblems_.begin(); it != loggedMaterialProblems_.end();)
+        it = std::find(problems.begin(), problems.end(), *it) == problems.end() ? loggedMaterialProblems_.erase(it) : std::next(it);
+    for (const auto& problem : problems)
+        if (loggedMaterialProblems_.insert(problem).second) diagnostics::EngineLog::Error("Material", juce::String(problem));
     auto description = library.Describe();
     if (auto* object = description.getDynamicObject()) {
         juce::Array<juce::var> messages;
