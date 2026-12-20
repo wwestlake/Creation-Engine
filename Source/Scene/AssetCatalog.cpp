@@ -314,17 +314,66 @@ bool AssetCatalog::BuildSurfaces(const juce::String& name, const LoadedModel& mo
     };
     for (std::size_t k = 1; k < count; ++k)
         if (!BuildAssetFromPrimitive(name + "#surface" + juce::String(static_cast<int>(k)), model, first + k, vfs)) return false;
-    const std::lock_guard<std::mutex> lock(mutex_);
-    auto& asset = assets_[name.toStdString()];
-    asset.surfaces.clear();
-    asset.surfaces.push_back({ surfaceIdOf(first), asset.mesh, asset.material });
-    for (std::size_t k = 1; k < count; ++k) {
-        const auto key = name + "#surface" + juce::String(static_cast<int>(k));
-        const auto& part = assets_[key.toStdString()];
-        asset.surfaces.push_back({ surfaceIdOf(first + k), part.mesh, part.material });
-        names_.erase(std::remove(names_.begin(), names_.end(), key), names_.end());
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        auto& asset = assets_[name.toStdString()];
+        asset.surfaces.clear();
+        asset.surfaces.push_back({ surfaceIdOf(first), asset.mesh, asset.material });
+        for (std::size_t k = 1; k < count; ++k) {
+            const auto key = name + "#surface" + juce::String(static_cast<int>(k));
+            const auto& part = assets_[key.toStdString()];
+            asset.surfaces.push_back({ surfaceIdOf(first + k), part.mesh, part.material });
+            names_.erase(std::remove(names_.begin(), names_.end(), key), names_.end());
+        }
     }
+    BuildMergedSections(name.toStdString(), model, first);
     return true;
+}
+
+void AssetCatalog::BuildMergedSections(const std::string& assetKey, const LoadedModel& model, std::size_t first) {
+    std::vector<Asset::Surface> surfaces;
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        const auto found = assets_.find(assetKey);
+        if (found == assets_.end()) return;
+        surfaces = found->second.surfaces;
+    }
+    // Group by (vertex array, material signature). Only opaque, untextured, unskinned surfaces merge: their draw order does
+    // not matter and one material draws them all.
+    std::map<std::string, std::vector<std::size_t>> groups;
+    for (std::size_t s = 1; s < surfaces.size(); ++s) {
+        const auto& surface = surfaces[s];
+        if (surface.mesh == nullptr || surface.material == nullptr || surface.mesh->Cpu() != nullptr) continue;
+        const auto& m = *surface.material;
+        if (m.albedoTexture != nullptr || m.compiledMaterialSource.isNotEmpty() || m.blendMode != BlendMode::opaque) continue;
+        char sig[200];
+        std::snprintf(sig, sizeof(sig), "%u|%.6f,%.6f,%.6f|%.6f|%.6f", surface.mesh->VertexBufferId(), m.albedo.x, m.albedo.y, m.albedo.z, m.metallic, m.roughness);
+        groups[sig].push_back(s);
+    }
+    std::vector<Asset::MergedSection> merged;
+    std::vector<bool> covered(surfaces.size(), false);
+    for (const auto& [signature, members] : groups) {
+        if (members.size() < 2) continue;
+        const auto& primitives = model.primitives;
+        const auto& vertices = primitives[first + members.front()].vertices;
+        std::vector<GLuint> joined;
+        for (const auto member : members) joined.insert(joined.end(), primitives[first + member].indices.begin(), primitives[first + member].indices.end());
+        Asset::MergedSection section;
+        section.surfaceIndices = members;
+        section.mesh = GetOrUploadMesh(vertices, joined);
+        section.material = surfaces[members.front()].material;
+        for (const auto member : members) covered[member] = true;
+        merged.push_back(std::move(section));
+    }
+    // Surfaces no group took stay as single-surface entries, so the list always covers every surface after the first.
+    for (std::size_t s = 1; s < surfaces.size(); ++s)
+        if (!covered[s]) merged.push_back({ { s }, surfaces[s].mesh, surfaces[s].material });
+    if (merged.size() >= surfaces.size() - 1) return;   // nothing merged
+    if (diagnostics::RenderDiagnostics::Enabled())
+        diagnostics::RenderDiagnostics::Instance().Event("merged-sections", { { "asset", juce::String(assetKey) }, { "surfaces", static_cast<juce::int64>(surfaces.size()) },
+                                                                             { "draws", static_cast<juce::int64>(merged.size() + 1) } });
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (const auto found = assets_.find(assetKey); found != assets_.end()) found->second.merged = std::move(merged);
 }
 
 bool AssetCatalog::AddNodeFromModel(const juce::String& name, const LoadedModel& model, int nodeIndex,

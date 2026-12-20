@@ -145,6 +145,33 @@ private:
             separate.Upload(vertices, indices);
             Expect(first.VertexBufferId() != 0 && first.VertexBufferId() == second.VertexBufferId(), "meshes given one shared vertex buffer must use the same GL buffer");
             Expect(separate.VertexBufferId() != first.VertexBufferId(), "a mesh uploaded without a shared buffer must keep its own GL buffer");
+            // Joining two meshes' index lists over one shared vertex array draws exactly what drawing them one by one draws.
+            {
+                std::vector<GLuint> head(indices.begin(), indices.begin() + 3), tail(indices.begin() + 3, indices.end());
+                ce::Mesh partA, partB, joinedMesh;
+                auto buffer = std::make_shared<ce::gl::Buffer>();
+                partA.Upload(vertices, head, buffer);
+                partB.Upload(vertices, tail, buffer);
+                joinedMesh.Upload(vertices, indices, buffer);
+                ce::Material flat;
+                flat.albedo = { 0.8f, 0.5f, 0.2f };
+                auto* flatProgram = Prepare(flat);
+                if (flatProgram != nullptr) {
+                    const float identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+                    const float normal[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+                    flatProgram->setUniformMat4("uModel", identity, 1, GL_FALSE);
+                    flatProgram->setUniformMat3("uNormalMatrix", normal, 1, GL_FALSE);
+                    flatProgram->setUniform("uInstanced", 0);
+                    partA.Draw(); partB.Draw();
+                    const auto separate2 = Read();
+                    Prepare(flat);
+                    flatProgram->setUniformMat4("uModel", identity, 1, GL_FALSE);
+                    flatProgram->setUniformMat3("uNormalMatrix", normal, 1, GL_FALSE);
+                    flatProgram->setUniform("uInstanced", 0);
+                    joinedMesh.Draw();
+                    Expect(Read() == separate2, "a mesh with joined index lists must draw the same pixels as its parts drawn separately");
+                }
+            }
             Expect(second.IndexCount() == 3 && first.IndexCount() == indices.size(), "shared vertex buffers must not change each mesh's own index data");
         }
         ce::Material material; // the fixed albedo/metallic/roughness path

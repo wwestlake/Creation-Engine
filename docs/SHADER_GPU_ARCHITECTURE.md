@@ -24,3 +24,19 @@ The negative free-memory values in the PR 223 capture were the driver reporting 
 ### Still open after PR-A (next PRs)
 - The warehouse now loads and holds VRAM, but renders 18,379 draws (560k triangles) in the main pass and ~36k in shadows: median GPU 607 ms for sky and meshes, 182 ms shadows per frame in the Debug editor. Primitives that share a material must be merged or batched per model (static batching); this is the next corrective work.
 - Everything in order sections 3 to 8 other than instance streaming and mesh sharing (shader caches, incremental asset resolution, scheduling, lifecycle, material fallback, normal space).
+
+## PR-A2: merged surface sections (draw reduction)
+CAD-exported models give every face its own glTF primitive and material (unique surface id, identical content). `AssetCatalog::BuildMergedSections` groups the surfaces after the first by (shared vertex buffer, opaque untextured material values) and joins their index lists into one mesh over the shared vertex buffer (`Asset::merged`). `ViewportComponent`'s asset resolver draws the merged mesh for a group unless the part assigns a material to any surface in it, in which case that group's surfaces draw one by one, so per-surface identity and overrides are kept. Skinned, textured, graph-material and translucent surfaces are never merged.
+
+Warehouse (desktop RX 480, Debug editor, capture 9 vs capture 7), steady frame:
+
+| | Before | After |
+| --- | --- | --- |
+| Main pass draws | 18,379 | 394 |
+| Shadow pass draws | ~36,000 | 1,182 |
+| Main pass (sky and meshes) GPU median / max | 607 / 783 ms | 1.7 / 114 ms |
+| Shadows GPU median / max | 182 / 260 ms | 115 / 160 ms |
+| Free VRAM | 8.07 GB | 8.09 GB |
+| Load of the 63 models (Debug) | ~13 min | ~11 min |
+
+Shadows are now triangle-bound (1.68 M triangles over the cascades), not draw-bound; that, and the load time (message-thread asset resolution), are for later PRs. No driver reset occurred.
