@@ -80,7 +80,7 @@ private:
         glEnable(GL_DEPTH_TEST);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        auto* program = material.Resolve(*composer_, context_);
+        auto* program = material.Resolve(*composer_, context_, false);
         if (program == nullptr) { Fail("the material's shader program did not compile and link"); return nullptr; }
         const float identity4[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
         program->use();
@@ -89,7 +89,7 @@ private:
         program->setUniformMat4("uProjection", identity4, 1, GL_FALSE);
         program->setUniform("uCameraPos", 0.0f, 0.0f, 5.0f);
         program->setUniform("uTime", 0.0f);
-        material.ApplyUniforms(*program);
+        material.ApplyUniforms(*program, juce::Vector3D<float>(1.0f, 1.0f, 1.0f));
         program->setUniform("uSunLight.direction", 0.3f, -0.4f, -1.0f);
         program->setUniform("uSunLight.color", 1.0f, 1.0f, 1.0f);
         program->setUniform("uSunLight.intensity", 3.0f);
@@ -135,6 +135,18 @@ private:
         BuildQuad(vertices, indices);
         ce::Mesh mesh;
         mesh.Upload(vertices, indices);
+        {
+            // Meshes cut from one vertex array share one GPU vertex buffer; unshared meshes keep their own.
+            auto sharedBuffer = std::make_shared<ce::gl::Buffer>();
+            ce::Mesh first, second, separate;
+            first.Upload(vertices, indices, sharedBuffer);
+            const std::vector<GLuint> otherIndices{ indices.begin(), indices.begin() + 3 };
+            second.Upload(vertices, otherIndices, sharedBuffer);
+            separate.Upload(vertices, indices);
+            Expect(first.VertexBufferId() != 0 && first.VertexBufferId() == second.VertexBufferId(), "meshes given one shared vertex buffer must use the same GL buffer");
+            Expect(separate.VertexBufferId() != first.VertexBufferId(), "a mesh uploaded without a shared buffer must keep its own GL buffer");
+            Expect(second.IndexCount() == 3 && first.IndexCount() == indices.size(), "shared vertex buffers must not change each mesh's own index data");
+        }
         ce::Material material; // the fixed albedo/metallic/roughness path
         material.albedo = {0.8f, 0.5f, 0.2f};
 

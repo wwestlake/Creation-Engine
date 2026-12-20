@@ -1,6 +1,7 @@
 #include "Render/Scene/Mesh.h"
 
 #include "Diagnostics/RenderDiagnostics.h"
+#include "Render/GL/InstanceRing.h"
 
 #include <mutex>
 
@@ -13,7 +14,7 @@ using namespace juce::gl;
 
 namespace ce {
 
-void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices) {
+void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices, std::shared_ptr<gl::Buffer> sharedVertices) {
     // Preserve legacy 0..7 identity mapping with zero overhead when no vertex addresses layer >= 8.
     // When a volumetric terrain mesh addresses layers in 8..63, build a compact 16-slot per-mesh palette
     // so material_host smoothly interpolates up to 16 active layers per chunk from a 64-layer Texture2DArray.
@@ -73,13 +74,15 @@ void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>
         uploadPtr = remapped.data();
     }
 
-    vertexBuffer_.Upload(GL_ARRAY_BUFFER, uploadPtr, vertices.size() * sizeof(Vertex));
+    const bool shared = sharedVertices != nullptr;
+    if (shared) vertexBuffer_ = std::move(sharedVertices);
+    if (!shared || vertexBuffer_->Id() == 0) vertexBuffer_->Upload(GL_ARRAY_BUFFER, uploadPtr, vertices.size() * sizeof(Vertex));
     indexBuffer_.Upload(GL_ELEMENT_ARRAY_BUFFER, indices.data(), indices.size() * sizeof(GLuint));
     gpuBytes_ = vertices.size() * sizeof(Vertex) + indices.size() * sizeof(GLuint);
     vertexCount_ = vertices.size();
 
     vertexArray_.Bind();
-    vertexBuffer_.Bind(GL_ARRAY_BUFFER);
+    vertexBuffer_->Bind(GL_ARRAY_BUFFER);
     indexBuffer_.Bind(GL_ELEMENT_ARRAY_BUFFER);
     vertexArray_.SetAttribute(0, 3, sizeof(Vertex), offsetof(Vertex, position));
     vertexArray_.SetAttribute(1, 3, sizeof(Vertex), offsetof(Vertex, normal));
@@ -133,7 +136,8 @@ void Mesh::Stage(std::vector<Vertex> vertices, std::vector<GLuint> indices) {
 
 namespace {
 struct RetiredGl {
-    gl::Buffer vertices, indices, instances;
+    std::shared_ptr<gl::Buffer> vertices;
+    gl::Buffer indices, instances;
     gl::VertexArray array;
 };
 std::mutex& RetiredMutex() { static std::mutex mutex; return mutex; }
@@ -172,14 +176,15 @@ void Mesh::UploadStaged() {
 void Mesh::DrawInstanced(const float* matrices, std::size_t count) {
     if (count == 0) return;
     UploadStaged();
-    instanceBuffer_.Upload(GL_ARRAY_BUFFER, matrices, count * 16 * sizeof(float), GL_STREAM_DRAW);
+    // One shared ring per context instead of a glBufferData orphan per draw (see InstanceRing.h).
+    const auto slice = gl::InstanceRing::Write(matrices, count * 16 * sizeof(float));
     vertexArray_.Bind();
-    instanceBuffer_.Bind(GL_ARRAY_BUFFER);
+    glBindBuffer(GL_ARRAY_BUFFER, slice.buffer);
     // A mat4 attribute takes four consecutive locations, one column each.
     for (GLuint column = 0; column < 4; ++column) {
         const GLuint location = 7 + column;
         glEnableVertexAttribArray(location);
-        glVertexAttribPointer(location, 4, GL_FLOAT, GL_FALSE, 16 * sizeof(float), reinterpret_cast<const void*>(column * 4 * sizeof(float)));
+        glVertexAttribPointer(location, 4, GL_FLOAT, GL_FALSE, 16 * sizeof(float), reinterpret_cast<const void*>(slice.offset + column * 4 * sizeof(float)));
         glVertexAttribDivisor(location, 1);
     }
     diagnostics::RenderDiagnostics::Instance().CountDraw(indexCount_, static_cast<std::int64_t>(count));

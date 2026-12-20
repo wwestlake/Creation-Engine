@@ -397,6 +397,10 @@ add_executable(CreationEngineEnvironmentSmoke tests/EnvironmentSmoke.cpp Source/
 target_include_directories(CreationEngineEnvironmentSmoke PRIVATE Source)
 add_test(NAME creation_engine_environment COMMAND CreationEngineEnvironmentSmoke)
 
+add_executable(CreationEngineInstanceRingSmoke tests/InstanceRingSmoke.cpp)
+target_include_directories(CreationEngineInstanceRingSmoke PRIVATE Source)
+add_test(NAME creation_engine_instance_ring COMMAND CreationEngineInstanceRingSmoke)
+
 add_executable(CreationEngineRenderDiagnosticsSmoke tests/RenderDiagnosticsSmoke.cpp)
 target_include_directories(CreationEngineRenderDiagnosticsSmoke PRIVATE Source)
 target_compile_definitions(CreationEngineRenderDiagnosticsSmoke PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_INCLUDED=1 JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0 JUCE_WEB_BROWSER=0)
@@ -502,6 +506,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Render/RuntimeTextureGenerator.cpp
     Source/Render/GL/Buffer.h
     Source/Render/GL/Buffer.cpp
+    Source/Render/GL/InstanceRing.cpp
     Source/Render/GL/VertexArray.h
     Source/Render/GL/VertexArray.cpp
     Source/Render/GL/Texture2D.h
@@ -1232,6 +1237,7 @@ target_sources(CreationEngineLayeredMaterialRenderSmoke PRIVATE
     tests/LayeredMaterialRenderSmoke.cpp
     Source/Render/Shaders/ShaderComposer.cpp
     Source/Render/GL/Buffer.cpp
+    Source/Render/GL/InstanceRing.cpp
     Source/Render/GL/VertexArray.cpp
     Source/Render/GL/Texture2D.cpp
     Source/Render/GL/Texture2DArray.cpp
@@ -1273,6 +1279,7 @@ target_sources(CreationEngineInstancedRenderSmoke PRIVATE
     tests/InstancedRenderSmoke.cpp
     Source/Render/Shaders/ShaderComposer.cpp
     Source/Render/GL/Buffer.cpp
+    Source/Render/GL/InstanceRing.cpp
     Source/Render/GL/VertexArray.cpp
     Source/Render/GL/Texture2D.cpp
     Source/Render/GL/Texture2DArray.cpp
