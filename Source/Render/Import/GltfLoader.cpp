@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstring>
 #include <array>
+#include <map>
 #include <unordered_map>
 #include <utility>
 
@@ -472,6 +473,9 @@ void ExtractModel(const cgltf_data& data, LoadedModel& outModel, std::vector<Mat
     }
 
     outModel.meshPrimitiveRanges.resize(data.meshes_count);
+    // Primitives of one mesh (a CAD export has one per face) usually read the same accessors: convert that vertex array once and
+    // copy it, instead of converting every vertex again for every primitive.
+    std::map<std::array<const void*, 6>, std::size_t> convertedVertexArrays;
     for (cgltf_size meshIndex = 0; meshIndex < data.meshes_count; ++meshIndex) {
         const cgltf_mesh& mesh = data.meshes[meshIndex];
         const std::size_t rangeStart = outModel.primitives.size();
@@ -502,9 +506,16 @@ void ExtractModel(const cgltf_data& data, LoadedModel& outModel, std::vector<Mat
             const cgltf_size colorComponents = colorAccessor == nullptr ? 0 : cgltf_num_components(colorAccessor->type);
 
             LoadedPrimitive loaded;
-            loaded.vertices.resize(positionAccessor->count);
+            const std::array<const void*, 6> vertexKey{ positionAccessor, normalAccessor, uvAccessor, jointsAccessor, weightsAccessor, colorAccessor };
+            const auto converted = convertedVertexArrays.find(vertexKey);
+            const bool reuseVertices = converted != convertedVertexArrays.end();
+            if (reuseVertices) loaded.vertices = outModel.primitives[converted->second].vertices;
+            else {
+                convertedVertexArrays[vertexKey] = outModel.primitives.size();
+                loaded.vertices.resize(positionAccessor->count);
+            }
 
-            for (cgltf_size v = 0; v < positionAccessor->count; ++v) {
+            for (cgltf_size v = 0; !reuseVertices && v < positionAccessor->count; ++v) {
                 Vertex& vertex = loaded.vertices[v];
 
                 float pos[3] = { 0.0f, 0.0f, 0.0f };

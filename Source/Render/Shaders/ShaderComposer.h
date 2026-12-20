@@ -65,7 +65,8 @@ public:
 
     struct Stats {
         std::uint64_t hits = 0, misses = 0, compiles = 0, failures = 0, evictions = 0;
-        double compileMs = 0.0;
+        std::uint64_t binaryLoads = 0, binaryLoadFailures = 0, binaryWrites = 0;   // persistent program-binary cache
+        double compileMs = 0.0, binaryLoadMs = 0.0;
     };
     [[nodiscard]] const Stats& GetStats() const noexcept { return stats_; }
     [[nodiscard]] std::size_t ProgramCount() const noexcept { return cache_.size(); }
@@ -81,6 +82,10 @@ public:
     // Returns the number released. Non-material programs (post, shadow, particles...) are never released.
     std::size_t TrimUnused(std::uint64_t unusedFrames = 600);
     void SetMaterialProgramLimit(std::size_t limit) { maxMaterialPrograms_ = limit; }
+    // A directory that keeps linked program binaries between sessions (the driver's own binary format). A program whose composed
+    // sources, GPU, driver and GL version match a stored binary is loaded instead of compiled; anything that does not load is
+    // compiled normally and replaces it. An invalid or empty directory turns the cache off.
+    void SetBinaryCacheDirectory(const juce::File& directory) { binaryCacheDirectory_ = directory; }
 
     // The complete GLSL a program would be compiled from, without needing a GL context (for diagnostics and shader dumps).
     [[nodiscard]] juce::String ComposeForDiagnostics(const juce::String& entryRelativePath, const std::vector<juce::String>& defines,
@@ -109,6 +114,10 @@ private:
     std::uint64_t frame_ = 0;
     std::uint64_t generation_ = 1;
     std::size_t maxMaterialPrograms_ = 512;
+    juce::File binaryCacheDirectory_;
+    bool TryLoadBinary(juce::OpenGLShaderProgram& program, const juce::File& file);
+    void SaveBinary(juce::OpenGLShaderProgram& program, const juce::File& file);
+    juce::File BinaryFileFor(const juce::String& vertexSource, const juce::String& fragmentSource) const;
     Stats stats_;
 };
 

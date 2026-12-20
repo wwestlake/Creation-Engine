@@ -79,3 +79,18 @@ Warehouse (desktop RX 480, Debug editor, capture 12 vs capture 10):
 | Free VRAM | 8.09 GB | 8.08 GB |
 
 Still open: the remaining 84 s of load (glTF parse, material resolution 14 s, per-entity resolution), the periodic 100-250 ms main-pass timestamp gaps that appear when frames are otherwise idle (probably swap/compositor wait attributed to the next lap; not yet proven), Release-build timings.
+
+## PR-C: persistent program-binary cache, and glTF vertex-array memo
+`ShaderComposer::SetBinaryCacheDirectory` keeps each linked program's driver binary (`glGetProgramBinary`) in `shader-cache/` beside the editor executable (like `logs/` and `world-cache/`; `DJEHUTI_SHADER_CACHE=0` turns it off). The file name is a 128-bit hash of the composed vertex and fragment source plus GL vendor, renderer and version, so a driver update, another GPU or any shader edit selects a different file; an unreadable or rejected binary is deleted and the program is compiled normally. `shader-cache` diagnostics report `binaryLoads`, `binaryLoadFailures`, `binaryWrites`, `binaryLoadMs`. Tested in `InstancedRenderSmoke` (write, reload by a second composer with no compile and working uniforms, damaged file falls back to compile).
+
+`GltfLoader` converts a vertex array once per distinct accessor set and copies it for the other primitives of the model (CAD exports read one array 295 times).
+
+Warehouse (Debug editor):
+
+| Run | Shader compiles | Binary loads | Compile / binary load time | `ResolveProjectAssets` |
+| --- | --- | --- | --- | --- |
+| Capture 12 (no cache, no glTF memo) | 29 | 0 | 919 ms | 83.7 s |
+| Capture 13b, partly warm | 19 | 10 | 1,060 ms + 17 ms | 71.4 s |
+| Capture 13c, warm | 0 | 29 | 433 ms | 66.5 s |
+
+On this driver compiling is quick, so the saving is half a second per start; the cache matters more on drivers and graphs that link slowly, and for a packaged game it is what the build-time preparation stage (PR-H) pre-fills.
