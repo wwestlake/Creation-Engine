@@ -40,3 +40,19 @@ Warehouse (desktop RX 480, Debug editor, capture 9 vs capture 7), steady frame:
 | Load of the 63 models (Debug) | ~13 min | ~11 min |
 
 Shadows are now triangle-bound (1.68 M triangles over the cascades), not draw-bound; that, and the load time (message-thread asset resolution), are for later PRs. No driver reset occurred.
+
+## PR-D: incremental material loading
+`material::LoadMaterialLibrary` takes a `MaterialLoadCache`. Level 1 is keyed by asset id, version id, revision and path; level 2 by media type plus a 128-bit content hash. A material whose revision or content is unchanged is not decoded or compiled again (texture references are re-resolved every time). `ViewportComponent` owns the cache and logs each material problem once instead of on every resolve (no "Scratch" flooding).
+
+## PR-B: shader program cache
+`ShaderComposer` memoizes programs by entries, defines and a 128-bit hash of the material source. A failed compile is remembered and logged once. Per-call console output is gone. Material-graph programs are evictable (`TrimUnused`, 600 frames unused, called every 300 frames, limit 512); built-in programs never are. `Material::Resolve` re-validates its cached program through a generation counter. `shader-cache` diagnostics events report hits, misses, compiles, failures, evictions, compile ms, program count, graph compiles and mesh uploads.
+
+Warehouse results (capture 10, Debug editor, RX 480):
+
+| Action | Graph compiles | Shader compiles | Notes |
+| --- | --- | --- | --- |
+| Cold load (46 materials) | 46 | 29 (787 ms total) | LoadMaterialLibrary 644 ms |
+| Unchanged `scene.save` | 0 | 0 | save 4.7 s (serialise + manifest) |
+| Entity move (`scene.entity.set`) | 0 | 0 | |
+
+Free VRAM stays flat; tracked buffers 66 MB. Still open: the cold load is ~10 min in Debug, dominated by per-primitive mesh creation (18,448 uploads) rather than materials; persistent program-binary cache (PR-C), off-thread compile (PR-E), normal-map fix (PR-F), lifetime (PR-G), game-build preparation (PR-H) and shadow triangle budget remain.

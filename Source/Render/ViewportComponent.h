@@ -572,6 +572,7 @@ private:
     std::map<juce::String, juce::String> installedMaterials_;
     // Decoded and compiled material graphs, kept so a project change re-reads only the materials that changed.
     material::MaterialLoadCache materialLoadCache_;
+    std::uint64_t shaderTrimCounter_ = 0;
     // Material problems already written to the log, so an unchanged invalid material is reported once, not on every resolve.
     std::set<std::string> loggedMaterialProblems_;
     mutable std::mutex materialDiagnosticsMutex_;
