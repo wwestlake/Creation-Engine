@@ -52,9 +52,13 @@ DjehutiImportWatcher::~DjehutiImportWatcher() {
 
 void DjehutiImportWatcher::SetProjectContent(creation::assets::ProjectSession* session, const juce::String& projectId,
                                              const juce::String& gameAssetRoot) {
+    // Every scene load calls this. The subscription belongs to the project, not the scene: keep a live one for the same
+    // project instead of stopping and reconnecting the socket (a thread join on the message thread) on each transition.
+    const bool sameProject = socket_ != nullptr && session != nullptr && session == projectSession_ && projectId == projectId_;
     projectSession_ = session;
     projectId_ = projectId;
     gameAssetRoot_ = gameAssetRoot;
+    if (sameProject) return;
 
     if (socket_) {
         socket_->stop();
