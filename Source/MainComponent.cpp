@@ -2100,7 +2100,7 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
     if (!ce::project::EngineGameDocumentStore::loadScene(projectSession_, activeGame_, scene, world_, errorMessage)) return false;
     activeScene_ = scene;
     ReportStartupProgress("Resolving project assets...", 0.93f);
-    viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
+    viewport_.ResolveProjectAssetsAsync(projectSession_, suiteSettings_);   // models load on a worker; the editor stays responsive
     ReportStartupProgress("Preparing runtime level...", 0.95f);
     frustHost_.prepareLevel(static_cast<std::int64_t>(world_.CurrentTick()));
     interactions_.select(entt::null);

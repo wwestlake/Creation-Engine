@@ -100,3 +100,16 @@ On this driver compiling is quick, so the saving is half a second per start; the
 - Suite `material.normalmap` (Normal Map): tangent-space map to the world-space normal Material Output takes, with a derivative-based tangent frame (no stored tangents) and a flipGreen option. The warehouse production materials wire a decoded tangent-space vector straight into Normal, which is read as world space; `build_production_materials.py` should be changed to use this node on the raw sample (game repo, not part of this PR).
 - The compiler assigns each Texture Sample to a local once (`ceSampleN`), so a sample read by three component masks is one fetch.
 - Tests (`LayeredMaterialRenderSmoke`, real GL): a flat Normal Map renders identically to no map; with UVs a tilted map darkens the surface (78 vs 172 green); a sample read three times generates one `texture(` call. The test's stale `Material::Resolve` call was fixed.
+
+## PR-E3: asset resolution off the message thread
+`ViewportComponent::ResolveProjectAssets` now hands the work to a single worker thread (`AssetResolveLoop`; requests made while it runs are coalesced into one more pass). The worker decodes each model and material, and passes GPU creation to the GL thread one model at a time. Callers that read the Catalog straight afterwards (spawning, placing, undo) keep the old behaviour because `ResolveProjectAssets` waits for the worker; opening a scene, the deferred startup resolve and the retry callbacks use `ResolveProjectAssetsAsync` and return at once. `StartupStatus` activity shows "Loading model n of m" during the load and "Ready" at the end. The packaged player keeps the inline path. The destructor stops and joins the worker before the GL context detaches.
+
+Message-thread responsiveness during the warehouse cold load (Debug editor, `/v1/health` polled every 2 s):
+
+| Build | Cold load, polls with a stalled message thread | Longest stall |
+| --- | --- | --- |
+| Before (capture 12) | whole load | ~75 s |
+| Startup path still synchronous (capture 14) | 21 of 150 | 37 s |
+| This change (capture 14c) | 1 of 30 (before the first frame, scene deserialisation) | ~2 s |
+
+Scene transitions (reception to warehouse and back, twice, warm): 8-15 s each; the message thread still stalls for the 4 s `SaveActiveScene` (serialise plus manifest commit) and the 2-3 s scene deserialise at the start of each open. GPU buffers stay at 66,018,896 bytes in 776 allocations across all four transitions.

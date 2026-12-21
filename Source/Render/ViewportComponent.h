@@ -6,6 +6,7 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <limits>
@@ -13,6 +14,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <thread>
 
 #include <JuceHeader.h>
 #include "Assets/GameResources.h"
@@ -405,6 +407,12 @@ public:
     void UsePackageAssets(assets::GameResources,juce::File cacheDirectory);
     void ResolveProjectAssets(const creation::assets::ProjectSession& session,
                               const creation::suite::SuiteSettings& settings);
+    // The same resolve without waiting: the work runs on a worker thread (model decode off the message thread, GPU creation
+    // handed to the GL thread one model at a time), so the editor stays responsive and shows Loading progress. Use it where
+    // nothing needs the Catalog immediately (opening a scene).
+    void ResolveProjectAssetsAsync(const creation::assets::ProjectSession& session,
+                                   const creation::suite::SuiteSettings& settings);
+    [[nodiscard]] bool AssetResolveBusy() const;
     // True once the GL context exists, so project assets resolve immediately instead of being deferred. A host that needs
     // the Catalog populated at a given moment (spawning a character) waits for this first.
     [[nodiscard]] bool IsGlReady() const noexcept { return glReady_.load(std::memory_order_acquire); }
@@ -587,6 +595,15 @@ private:
     std::mutex particleAssetMutex_;
     std::map<juce::String, std::shared_ptr<gl::Texture2D>> particleTextures_;
     std::set<juce::String> particleAssetsTried_;
+    bool ScheduleProjectAssets(const creation::assets::ProjectSession& session, const creation::suite::SuiteSettings& settings);
+    void ResolveProjectAssetsNow(const creation::assets::ProjectSession& session, const creation::suite::SuiteSettings& settings);
+    void AssetResolveLoop();
+    mutable std::mutex assetResolveMutex_;
+    std::condition_variable assetResolveCv_;
+    std::thread assetResolveThread_;
+    const creation::assets::ProjectSession* assetResolveSession_ = nullptr;
+    const creation::suite::SuiteSettings* assetResolveSettings_ = nullptr;
+    bool assetResolveQueued_ = false, assetResolveRunning_ = false, assetResolveStop_ = false;
     const creation::assets::ProjectSession* lastProjectSession_ = nullptr;
     const creation::suite::SuiteSettings* lastSuiteSettings_ = nullptr;
     bool particleResolveQueued_ = false;
