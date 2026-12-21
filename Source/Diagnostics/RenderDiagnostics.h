@@ -239,8 +239,10 @@ private:
     // the same time (a game client window next to the editor viewport) would read its queries from the wrong context, which
     // fails every poll, and share the queue across threads; found 2026-12-20 when closing a game client hung the editor with
     // the render thread stuck in PollGpu. The first thread to render owns the timing; other contexts are not timed.
+    // Owned by context, not thread: JUCE runs several contexts on one shared render thread, so a thread test would let a
+    // second context poll queries that belong to the first (found 2026-12-21: GL_INVALID_OPERATION in glGetQueryObjectuiv).
     bool OwnsGpuTiming() {
-        const std::size_t me = std::hash<std::thread::id>{}(std::this_thread::get_id()) | 1u;
+        const std::size_t me = reinterpret_cast<std::size_t>(juce::OpenGLContext::getCurrentContext()) | 1u;
         std::size_t expected = 0;
         return gpuOwner_.compare_exchange_strong(expected, me) || expected == me;
     }

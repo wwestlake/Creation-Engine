@@ -2,6 +2,7 @@
 #include "Diagnostics/StartupStatus.h"
 #include "Render/ViewportComponent.h"
 #include "Render/GL/Retirement.h"
+#include "Render/GL/InstanceRing.h"
 #include "Diagnostics/RenderDiagnostics.h"
 #include "Character/BodySockets.h"
 #include "Scene/GameplayReferenceGrid.h"
@@ -510,6 +511,12 @@ bool ViewportComponent::AssetResolveBusy() const
 {
     const std::lock_guard<std::mutex> lock(assetResolveMutex_);
     return assetResolveQueued_ || assetResolveRunning_;
+}
+
+void ViewportComponent::WaitForAssetResolveIdle()
+{
+    std::unique_lock<std::mutex> lock(assetResolveMutex_);
+    assetResolveCv_.wait(lock, [this] { return !assetResolveQueued_ && !assetResolveRunning_; });
 }
 
 void ViewportComponent::AssetResolveLoop()
@@ -3766,6 +3773,7 @@ void ViewportComponent::PublishGameUi(std::vector<gameui::WorldPanel> panels)
 }
 
 void ViewportComponent::openGLContextClosing() {
+    gl::InstanceRing::ReleaseCurrentContext();
     gl::ForgetContext(&openGLContext_);   // while this context is still current: deletes what other threads queued for it
     releaseGameplayVRGraphics();
     gameUiRenderer_.release();
