@@ -30,6 +30,8 @@ bool SideMayUse(Side side, const std::string& capability);
 struct Descriptor
 {
     std::string name, version, module, source;
+    std::string sourceHash;   // declared SHA-256 of the module text (optional in the descriptor)
+    std::string contentHash;  // SHA-256 of the module text actually installed
     Side side = Side::shared;
     std::vector<std::string> requires_, capabilities;
 };

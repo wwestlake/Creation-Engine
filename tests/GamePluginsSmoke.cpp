@@ -72,6 +72,23 @@ int main()
     bad.data["code/plugins/math-helpers.plugin.json"] = R"({"name":"math-helpers","version":"1","side":"shared","module":"math.frust","requires":["math-helpers"],"capabilities":["engine_lod_level"]})";
     Expect(!Discover(bad, refused, error) && error.find("cycle") != std::string::npos, "a dependency cycle must be refused");
 
+    // Content identity: a descriptor that declares its module's SHA-256 accepts exactly that module, so a stale or
+    // edited install is refused instead of silently running.
+    {
+        Files hashed = files;
+        Catalog probe;
+        Expect(Discover(hashed, probe, error), error.c_str());
+        const auto realHash = probe.Find("math-helpers")->contentHash;
+        Expect(realHash.size() == 64, "content hash is a SHA-256 hex string");
+        hashed.data["code/plugins/math-helpers.plugin.json"] = "{\"name\":\"math-helpers\",\"version\":\"1.0.0\",\"side\":\"shared\",\"module\":\"math.frust\",\"sourceHash\":\"" + realHash + "\",\"capabilities\":[\"engine_lod_level\"]}";
+        Catalog accepted;
+        Expect(Discover(hashed, accepted, error), error.c_str());
+        Expect(accepted.Find("math-helpers")->sourceHash == realHash, "the declared hash is kept");
+        hashed.data["code/plugins/math.frust"] += "// an old install would differ here\n";
+        Catalog stale;
+        Expect(!Discover(hashed, stale, error) && error.find("stale or damaged") != std::string::npos, "a module that no longer matches its descriptor hash must be refused");
+    }
+
     // Unknown functions belong to no side.
     Expect(!SideMayUse(Side::server, "engine_made_up") && !SideMayUse(Side::client, "engine_gameplay_write_int") && SideMayUse(Side::server, "engine_gameplay_write_int"),
            "capability sets");

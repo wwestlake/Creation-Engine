@@ -1,6 +1,7 @@
 #include "GamePlugins.h"
 
 #include <juce_core/juce_core.h>
+#include <juce_cryptography/juce_cryptography.h>
 
 #include <algorithm>
 #include <cctype>
@@ -134,6 +135,16 @@ bool Catalog::Discover(const std::vector<std::string>& entries, const std::strin
         }
         if (!read(folder + descriptor.module, descriptor.source)) {
             error = "Plugin " + descriptor.name + " module " + descriptor.module + " is missing.";
+            return false;
+        }
+        // Content identity: a descriptor may declare the SHA-256 of its module; an installed module that
+        // differs is a stale or hand-edited install and must not silently run.
+        descriptor.contentHash = juce::SHA256(descriptor.source.data(), descriptor.source.size()).toHexString().toStdString();
+        descriptor.sourceHash = object->getProperty("sourceHash").toString().toLowerCase().toStdString();
+        if (!descriptor.sourceHash.empty() && descriptor.sourceHash != descriptor.contentHash) {
+            error = "Plugin " + descriptor.name + " " + descriptor.version + ": installed module " + descriptor.module
+                + " (sha256 " + descriptor.contentHash.substr(0, 12) + ") does not match the descriptor (sha256 "
+                + descriptor.sourceHash.substr(0, 12) + "). The plugin install is stale or damaged; reinstall it.";
             return false;
         }
         // The declared capabilities are the contract: each must be one this side may have, and the module may use no others.
