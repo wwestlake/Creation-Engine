@@ -18,6 +18,7 @@
 #include <mutex>
 #include <map>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -90,7 +91,7 @@ public:
 
     // Start of a render frame: collects finished GPU timestamps, resets per-frame counters, samples GPU memory now and then.
     void FrameBegin() {
-        if (!Enabled()) return;
+        if (!Enabled() || !OwnsGpuTiming()) return;
         ++frame_;
         PollGpu();
         draws_ = 0;
@@ -106,7 +107,7 @@ public:
     // Marks the end of a render section: its CPU time, the draws and triangles issued since the previous mark, and (read back
     // a few frames later, asynchronously) its GPU time. Sampled frames and slow sections are logged.
     void Lap(const char* name) {
-        if (!Enabled()) return;
+        if (!Enabled() || !OwnsGpuTiming()) return;
         const auto now = Clock::now();
         const double cpuMs = std::chrono::duration<double, std::milli>(now - lapStart_).count();
         lapStart_ = now;
@@ -123,9 +124,10 @@ public:
 
     void CountDraw(std::int64_t indices, std::int64_t instances = 1) {
         if (!Enabled()) return;
+        ++totalDraws_;
+        if (!OwnsGpuTiming()) return;
         ++draws_;
         triangles_ += indices / 3 * instances;
-        ++totalDraws_;
     }
 
     void CountTextureUpload(std::int64_t bytes) { if (Enabled()) { textureBytes_ += bytes; ++textureUploads_; } }
@@ -148,7 +150,7 @@ public:
 
     // Free GPU memory in KB (GL_ATI_meminfo): total free, largest free block, per pool; logged with allocation counters.
     void SampleGpuMemory() {
-        if (!Enabled()) return;
+        if (!Enabled() || !OwnsGpuTiming()) return;
         using namespace juce::gl;
         juce::var texture, buffer, renderbuffer;
         if (hasAtiMemInfo_) {
@@ -184,7 +186,7 @@ public:
 
     // Releases the timestamp query objects (GL thread, before the context goes away).
     void Release() {
-        if (!Enabled()) return;
+        if (!Enabled() || !OwnsGpuTiming()) return;
         using namespace juce::gl;
         for (auto& pending : pending_) if (pending.query != 0) glDeleteQueries(1, &pending.query);
         pending_.clear();
@@ -230,6 +232,17 @@ private:
     };
 
     RenderDiagnostics() : start_(Clock::now()) {}
+
+    // GPU timestamp queries, frame counters and the pending-query queue belong to one GL context. Another context rendering at
+    // the same time (a game client window next to the editor viewport) would read its queries from the wrong context, which
+    // fails every poll, and share the queue across threads; found 2026-12-20 when closing a game client hung the editor with
+    // the render thread stuck in PollGpu. The first thread to render owns the timing; other contexts are not timed.
+    bool OwnsGpuTiming() {
+        const std::size_t me = std::hash<std::thread::id>{}(std::this_thread::get_id()) | 1u;
+        std::size_t expected = 0;
+        return gpuOwner_.compare_exchange_strong(expected, me) || expected == me;
+    }
+    std::atomic<std::size_t> gpuOwner_{ 0 };
 
     double MillisecondsSinceStart() const { return std::chrono::duration<double, std::milli>(Clock::now() - start_).count(); }
 
