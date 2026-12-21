@@ -1,6 +1,7 @@
 ﻿#include <thread>
 #include "Diagnostics/StartupStatus.h"
 #include "Render/ViewportComponent.h"
+#include "Render/GL/Retirement.h"
 #include "Diagnostics/RenderDiagnostics.h"
 #include "Character/BodySockets.h"
 #include "Scene/GameplayReferenceGrid.h"
@@ -1640,6 +1641,7 @@ void ViewportComponent::uploadVREditorCart()
 }
 
 void ViewportComponent::newOpenGLContextCreated() {
+    gl::RegisterContext(&openGLContext_);
     diagnostics::RenderDiagnostics::Instance().OnContextCreated();
     std::cout << "[render] newOpenGLContextCreated: GL_VERSION="
               << reinterpret_cast<const char*>(glGetString(GL_VERSION)) << std::endl;
@@ -2438,6 +2440,7 @@ void ViewportComponent::releaseGameplayVRGraphics()
 }
 
 void ViewportComponent::renderOpenGL() {
+    gl::Drain(&openGLContext_);
     const auto frameStart=frameTiming_.Begin();
     const juce::ScopeGuard frameEnd{[this,frameStart]{ frameTiming_.End(frameStart); }};
     diagnostics::RenderDiagnostics::Instance().FrameBegin();
@@ -3541,7 +3544,8 @@ void ViewportComponent::renderOpenGL() {
                                              sunLightSnapshot.intensity, frameLights, drawCasters, casterSignature);
         if (diagnostics::RenderDiagnostics::Enabled()) {
             static int shadowEventCounter = 0;
-            if (++shadowEventCounter % 60 == 0)
+            // Every redraw is recorded (that is what an invalidation test looks for); reuse frames only 1 in 60.
+            if (shadowFrame.layersDrawn > 0 || ++shadowEventCounter % 60 == 0)
                 diagnostics::RenderDiagnostics::Instance().Event("shadow-cache", { { "layersDrawn", shadowFrame.layersDrawn }, { "layersReused", shadowFrame.layersReused },
                                                                                   { "casterDraws", shadowFrame.casterDraws }, { "castersCulled", shadowCastersCulled } });
         }
@@ -3762,6 +3766,7 @@ void ViewportComponent::PublishGameUi(std::vector<gameui::WorldPanel> panels)
 }
 
 void ViewportComponent::openGLContextClosing() {
+    gl::ForgetContext(&openGLContext_);   // while this context is still current: deletes what other threads queued for it
     releaseGameplayVRGraphics();
     gameUiRenderer_.release();
     gameUiTextureCount_.store(0,std::memory_order_relaxed);

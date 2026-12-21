@@ -1,4 +1,5 @@
 #include "Render/GL/Texture2D.h"
+#include "Render/GL/Retirement.h"
 #include "Diagnostics/RenderDiagnostics.h"
 
 #include "Material/GpuTexture.h"
@@ -59,7 +60,7 @@ Texture2D::~Texture2D() {
 }
 
 Texture2D::Texture2D(Texture2D&& other) noexcept
-    : id_(other.id_), width_(other.width_), height_(other.height_), deferred_(std::move(other.deferred_)) {
+    : id_(other.id_), owner_(other.owner_), width_(other.width_), height_(other.height_), deferred_(std::move(other.deferred_)) {
     other.id_ = 0;
 }
 
@@ -67,6 +68,7 @@ Texture2D& Texture2D::operator=(Texture2D&& other) noexcept {
     if (this != &other) {
         Release();
         id_ = other.id_;
+        owner_ = other.owner_;
         width_ = other.width_;
         height_ = other.height_;
         deferred_ = std::move(other.deferred_);
@@ -77,7 +79,7 @@ Texture2D& Texture2D::operator=(Texture2D&& other) noexcept {
 
 void Texture2D::Release() {
     if (id_ != 0) {
-        glDeleteTextures(1, &id_);
+        Delete(Kind::texture, owner_, id_);
         id_ = 0;
     }
 }
@@ -163,6 +165,7 @@ void Texture2D::UploadCurrent(int width, int height, int channels, const std::ui
 
     if (id_ == 0) {
         glGenTextures(1, &id_);
+        owner_ = CurrentOwner();
     }
 
     glBindTexture(GL_TEXTURE_2D, id_);
@@ -237,6 +240,7 @@ void Texture2D::UploadCompressed(const CompressedLevels& levels) {
     // A new texture object each time: redefining fewer, smaller levels in place would keep the old ones' memory.
     Release();
     glGenTextures(1, &id_);
+    owner_ = CurrentOwner();
     glBindTexture(GL_TEXTURE_2D, id_);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     std::size_t bytes = 0;

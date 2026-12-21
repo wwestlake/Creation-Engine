@@ -99,6 +99,7 @@ private:
     };
 
     mutable GLuint id_ = 0;
+    mutable juce::OpenGLContext* owner_ = nullptr;   // the context whose name id_ is (see Retirement.h)
     mutable int width_ = 0;
     mutable int height_ = 0;
     std::shared_ptr<Deferred> deferred_;

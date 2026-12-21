@@ -25,9 +25,8 @@ public:
     };
 
     Mesh() = default;
-    // Off the GL thread (a garment rebuilt on the message thread) its GL objects are handed to the GL thread, which
-    // deletes them before its next upload or draw.
-    ~Mesh();
+    // Its GL objects delete through gl/Retirement.h: on their own context's thread, never from another thread or context.
+    ~Mesh() = default;
     Mesh(const Mesh&) = delete;
     Mesh& operator=(const Mesh&) = delete;
 

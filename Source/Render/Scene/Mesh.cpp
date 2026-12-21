@@ -152,37 +152,6 @@ void Mesh::Stage(std::vector<Vertex> vertices, std::vector<GLuint> indices) {
     staged_ = std::make_unique<CpuData>(CpuData{ std::move(vertices), std::move(indices) });
 }
 
-namespace {
-struct RetiredGl {
-    std::shared_ptr<gl::Buffer> vertices;
-    gl::Buffer indices, instances;
-    gl::VertexArray array;
-};
-std::mutex& RetiredMutex() { static std::mutex mutex; return mutex; }
-// Never destroyed: whatever is left at exit has no GL context to be deleted in.
-std::vector<std::unique_ptr<RetiredGl>>& Retired() { static auto* retired = new std::vector<std::unique_ptr<RetiredGl>>(); return *retired; }
-
-void DeleteRetired() {
-    std::vector<std::unique_ptr<RetiredGl>> doomed;
-    {
-        const std::lock_guard<std::mutex> lock(RetiredMutex());
-        if (Retired().empty()) return;
-        doomed.swap(Retired());
-    }
-    doomed.clear();   // here, on the GL thread
-}
-} // namespace
-
-Mesh::~Mesh() {
-    if (juce::OpenGLContext::getCurrentContext() != nullptr) return;   // the members delete their GL objects now
-    auto retired = std::make_unique<RetiredGl>();
-    retired->vertices = std::move(vertexBuffer_);
-    retired->indices = std::move(indexBuffer_);
-    retired->instances = std::move(instanceBuffer_);
-    retired->array = std::move(vertexArray_);
-    const std::lock_guard<std::mutex> lock(RetiredMutex());
-    Retired().push_back(std::move(retired));
-}
 
 void Mesh::StageShared(std::shared_ptr<gl::Buffer> vertexBuffer, std::size_t vertexCount, const VertexInfo& info, std::vector<GLuint> indices) {
     vertexBuffer_ = std::move(vertexBuffer);
@@ -196,7 +165,6 @@ void Mesh::StageShared(std::shared_ptr<gl::Buffer> vertexBuffer, std::size_t ver
 }
 
 void Mesh::UploadStaged() {
-    DeleteRetired();
     if (stagedShared_) {
         stagedShared_ = false;
         indexBuffer_.Upload(GL_ELEMENT_ARRAY_BUFFER, stagedIndices_.data(), stagedIndices_.size() * sizeof(GLuint));
