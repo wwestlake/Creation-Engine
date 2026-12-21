@@ -113,3 +113,6 @@ Message-thread responsiveness during the warehouse cold load (Debug editor, `/v1
 | This change (capture 14c) | 1 of 30 (before the first frame, scene deserialisation) | ~2 s |
 
 Scene transitions (reception to warehouse and back, twice, warm): 8-15 s each; the message thread still stalls for the 4 s `SaveActiveScene` (serialise plus manifest commit) and the 2-3 s scene deserialise at the start of each open. GPU buffers stay at 66,018,896 bytes in 776 allocations across all four transitions.
+
+## PR-H: build-time shader preparation
+Developer API `assets.shaders.prepare` (control token) links, on the GL thread, every program the installed materials need (static and skinned variant of each) so `shader-cache/` holds their driver binaries, and writes `shader-cache/manifest.json` (GPU renderer, GL version, material count, per-file sizes, programs compiled versus loaded). It refuses while assets are still resolving. A game build runs it after the project's materials resolve and ships the folder with the game; a player on the same GPU and driver then starts with zero shader compiles (warm start measured in PR-C: 0 compiles, 29 binary loads), and any other GPU or driver misses the file name and compiles normally. Measured on the warehouse project: 46 materials, 0 failures, 101 program binaries from an empty cache (first call), 0 compiles on a repeat call.

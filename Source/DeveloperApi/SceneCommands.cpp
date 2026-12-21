@@ -118,6 +118,8 @@ Value SceneCommands::Parameters(SceneAction action)
                            {"offset", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}})}}, {});
         case SceneAction::texturesCompress:
             return Fields({{"everything", Kind("boolean")}, {"wait", Kind("boolean")}}, {});
+        case SceneAction::shadersPrepare:
+            return Fields({}, {});
         case SceneAction::imageRegister:
             return Fields({{"name", Str(64)}, {"fileName", Str(128)}, {"path", Str(400)},
                            {"base64", Object({{"type", "string"}, {"minLength", 4}, {"maxLength", 12000000}})},
@@ -189,6 +191,7 @@ const char* SceneCommands::Describe(SceneAction action)
         case SceneAction::presentationSet: return "Sets the editor lighting and post-processing. gameplayReferenceGrid configures the current level and is stored by scene.save.";
         case SceneAction::capture: return "Writes the editor viewport's next drawn frame to logs/captures/editor-*.png beside the executable and returns its path, as game.client.capture does for a client.";
         case SceneAction::particles: return "Controls a particle emitter in the editor's live preview: play, stop, burst count, restart, spawn a one-shot copy at position, or set the rate to value.";
+        case SceneAction::shadersPrepare: return "Build-time shader preparation: links every program the installed materials need and stores the driver binaries in shader-cache/ with a manifest.json (GPU, driver, files). Run after the project's materials are resolved; ship the folder with a game build.";
         case SceneAction::textures: return "The editor viewport's runtime textures (runtime:<name>): size, revision, source, state and timing.";
         case SceneAction::textureSet: return "Makes the runtime texture name: from graph (an Image Graph asset, asset:<id>) with params and output, or from width x height linear RGBA pixels (data = not colour). Graphs run on a worker thread; poll scene.textures.";
         case SceneAction::select: return "Selects an entity in the editor (empty clears the selection).";
