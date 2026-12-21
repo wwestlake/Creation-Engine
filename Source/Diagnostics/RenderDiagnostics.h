@@ -10,11 +10,13 @@
 #include <juce_opengl/juce_opengl.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <initializer_list>
+#include <memory>
 #include <mutex>
 #include <map>
 #include <string>
@@ -254,15 +256,58 @@ private:
         return directory_;
     }
 
+    // Records are queued here and written by a thread of their own. The writer used to write and FlushFileBuffers every line
+    // on the render thread: about 25 ms per record on this machine, several records per sampled frame, which made every
+    // section look 25-30 ms long and every "main pass" GPU timestamp gap include the render thread's own file stalls. The
+    // measurement was the stall (found 2026-12-21). The writer flushes at least every 200 ms, so a driver hang still
+    // leaves its last fraction of a second on disk.
     void Append(const juce::String& line) {
-        const std::lock_guard<std::mutex> lock(mutex_);
-        if (stream_ == nullptr) {
-            const auto file = Directory().getChildFile("render_diag.jsonl");
-            stream_ = std::make_unique<juce::FileOutputStream>(file);
-            if (!stream_->openedOk()) { stream_.reset(); return; }
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            if (!writerStarted_) {
+                writerStarted_ = true;
+                writer_ = std::thread([this] { WriterLoop(); });
+            }
+            queue_.push_back(line.replaceCharacters("\r\n", "  "));
+            if (queue_.size() > 200000) queue_.pop_front();   // bounded: the oldest record goes first
         }
-        stream_->writeText(line.replaceCharacters("\r\n", "  ") + "\n", false, false, "\n");
-        stream_->flush(); // FlushFileBuffers: the line is on disk before the next GL call can hang the driver
+        queueCv_.notify_one();
+    }
+
+    void WriterLoop() {
+        std::unique_ptr<juce::FileOutputStream> stream;
+        for (;;) {
+            std::vector<juce::String> batch;
+            bool stop = false;
+            {
+                std::unique_lock<std::mutex> lock(mutex_);
+                queueCv_.wait_for(lock, std::chrono::milliseconds(200), [this] { return stopWriter_ || !queue_.empty(); });
+                batch.assign(queue_.begin(), queue_.end());
+                queue_.clear();
+                stop = stopWriter_;
+            }
+            if (!batch.empty()) {
+                if (stream == nullptr) {
+                    const auto file = Directory().getChildFile("render_diag.jsonl");
+                    stream = std::make_unique<juce::FileOutputStream>(file);
+                    if (!stream->openedOk()) stream.reset();
+                }
+                if (stream != nullptr) {
+                    for (const auto& line : batch) stream->writeText(line + "\n", false, false, "\n");
+                    stream->flush();
+                }
+            }
+            if (stop) return;
+        }
+    }
+
+    ~RenderDiagnostics() {
+        {
+            const std::lock_guard<std::mutex> lock(mutex_);
+            stopWriter_ = true;
+        }
+        queueCv_.notify_all();
+        if (writer_.joinable()) writer_.join();
     }
 
     void IssueTimestamp(const char* name, double cpuMs, std::int64_t draws, std::int64_t triangles, bool log) {
@@ -309,7 +354,10 @@ private:
     }
 
     std::mutex mutex_;
-    std::unique_ptr<juce::FileOutputStream> stream_;
+    std::condition_variable queueCv_;
+    std::deque<juce::String> queue_;
+    std::thread writer_;
+    bool writerStarted_ = false, stopWriter_ = false;
     juce::File directory_;
     Clock::time_point start_, lapStart_{}, frameStart_{};
     std::deque<Pending> pending_;
