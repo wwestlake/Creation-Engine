@@ -14,6 +14,7 @@ namespace ce {
 // position+normal+uv Vertex struct every Mesh uses.
 class GridRenderer final {
 public:
+    [[nodiscard]] bool IsBuilt() const noexcept { return vertexCount_ != 0; }
     // Builds a grid spanning [-halfSize, halfSize] on both axes with a
     // line every `step` units. Needs a live GL context — call after
     // newOpenGLContextCreated, same rule as everything else that uploads

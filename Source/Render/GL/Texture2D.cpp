@@ -163,6 +163,7 @@ void Texture2D::UploadCurrent(int width, int height, int channels, const std::ui
             return;
     }
 
+    if (id_ != 0 && OwnerGone(owner_)) Release();   // made by a context that closed
     if (id_ == 0) {
         glGenTextures(1, &id_);
         owner_ = CurrentOwner();
@@ -306,7 +307,7 @@ void Texture2D::Bind(unsigned int textureUnit) const {
         if (levels) const_cast<Texture2D*>(this)->UploadCompressed(*levels);
     }
     glActiveTexture(GL_TEXTURE0 + textureUnit);
-    glBindTexture(GL_TEXTURE_2D, id_);
+    glBindTexture(GL_TEXTURE_2D, OwnerGone(owner_) ? 0 : id_);
 }
 
 } // namespace ce::gl

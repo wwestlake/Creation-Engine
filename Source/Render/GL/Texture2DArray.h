@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Render/GL/Retirement.h"
 #include <cstdint>
 #include <vector>
 
@@ -42,7 +43,7 @@ private:
     void Release();
 
     GLuint id_ = 0;
-    juce::OpenGLContext* owner_ = nullptr;   // the context whose name id_ is (see Retirement.h)
+    Owner owner_ = 0;   // the context whose name id_ is (see Retirement.h)
     int layers_ = 0;
 };
 

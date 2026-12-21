@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Render/GL/Retirement.h"
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -99,7 +100,7 @@ private:
     };
 
     mutable GLuint id_ = 0;
-    mutable juce::OpenGLContext* owner_ = nullptr;   // the context whose name id_ is (see Retirement.h)
+    mutable Owner owner_ = 0;   // the context whose name id_ is (see Retirement.h)
     mutable int width_ = 0;
     mutable int height_ = 0;
     std::shared_ptr<Deferred> deferred_;

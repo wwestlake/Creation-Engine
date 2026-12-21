@@ -165,7 +165,7 @@ bool Texture2DArray::CreateFromPixels(int width, int height, int layers, const s
 void Texture2DArray::Bind(unsigned int textureUnit) const
 {
     glActiveTexture(GL_TEXTURE0 + textureUnit);
-    glBindTexture(GL_TEXTURE_2D_ARRAY, id_);
+    glBindTexture(GL_TEXTURE_2D_ARRAY, OwnerGone(owner_) ? 0 : id_);
 }
 
 } // namespace ce::gl

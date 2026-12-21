@@ -108,7 +108,11 @@ public:
 
     // Marks the end of a render section: its CPU time, the draws and triangles issued since the previous mark, and (read back
     // a few frames later, asynchronously) its GPU time. Sampled frames and slow sections are logged.
+    // The last section a thread finished (any context), so a GL error report can say which pass it followed.
+    static const char*& LastSection() { thread_local const char* name = "none"; return name; }
+
     void Lap(const char* name) {
+        if (Enabled()) LastSection() = name;
         if (!Enabled() || !OwnsGpuTiming()) return;
         const auto now = Clock::now();
         const double cpuMs = std::chrono::duration<double, std::milli>(now - lapStart_).count();

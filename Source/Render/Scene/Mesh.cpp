@@ -180,6 +180,7 @@ void Mesh::UploadStaged() {
 void Mesh::DrawInstanced(const float* matrices, std::size_t count) {
     if (count == 0) return;
     UploadStaged();
+    if (!vertexArray_.Valid()) return;
     // One shared ring per context instead of a glBufferData orphan per draw (see InstanceRing.h).
     const auto slice = gl::InstanceRing::Write(matrices, count * 16 * sizeof(float));
     vertexArray_.Bind();
@@ -213,6 +214,7 @@ void Mesh::BindLayerPalette(juce::OpenGLShaderProgram& program) const {
 
 void Mesh::Draw() {
     UploadStaged();
+    if (!vertexArray_.Valid()) return;   // uploaded by a context that has closed: nothing to draw until it is uploaded again
     vertexArray_.Bind();
     diagnostics::RenderDiagnostics::Instance().CountDraw(indexCount_);
     glDrawElements(GL_TRIANGLES, indexCount_, GL_UNSIGNED_INT, nullptr);

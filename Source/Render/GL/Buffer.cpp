@@ -37,6 +37,7 @@ void Buffer::Release() {
 }
 
 void Buffer::Upload(GLenum target, const void* data, std::size_t sizeBytes, GLenum usage) {
+    if (id_ != 0 && OwnerGone(owner_)) Release();   // the context that made it closed; this is a new one
     if (id_ == 0) {
         glGenBuffers(1, &id_);
         owner_ = CurrentOwner();
@@ -50,7 +51,7 @@ void Buffer::Upload(GLenum target, const void* data, std::size_t sizeBytes, GLen
 }
 
 void Buffer::Bind(GLenum target) const {
-    glBindBuffer(target, id_);
+    glBindBuffer(target, OwnerGone(owner_) ? 0 : id_);
 }
 
 } // namespace ce::gl

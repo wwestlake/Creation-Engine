@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Render/GL/Retirement.h"
 #include <JuceHeader.h>
 
 namespace ce::gl {
@@ -30,13 +31,15 @@ public:
     void SetAttribute(GLuint index, int componentCount, GLsizei strideBytes, std::size_t offsetBytes);
 
     GLuint Id() const { return id_; }
+    // False before the first Bind and after the context that created it closed (the layout must then be built again).
+    [[nodiscard]] bool Valid() const noexcept;
 
 private:
     void EnsureCreated();
     void Release();
 
     GLuint id_ = 0;
-    juce::OpenGLContext* owner_ = nullptr;   // the context whose name id_ is (see Retirement.h)
+    Owner owner_ = 0;   // the context whose name id_ is (see Retirement.h)
 };
 
 } // namespace ce::gl
