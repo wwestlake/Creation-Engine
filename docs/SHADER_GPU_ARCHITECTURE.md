@@ -116,3 +116,24 @@ Scene transitions (reception to warehouse and back, twice, warm): 8-15 s each; t
 
 ## PR-H: build-time shader preparation
 Developer API `assets.shaders.prepare` (control token) links, on the GL thread, every program the installed materials need (static and skinned variant of each) so `shader-cache/` holds their driver binaries, and writes `shader-cache/manifest.json` (GPU renderer, GL version, material count, per-file sizes, programs compiled versus loaded). It refuses while assets are still resolving. A game build runs it after the project's materials resolve and ships the folder with the game; a player on the same GPU and driver then starts with zero shader compiles (warm start measured in PR-C: 0 compiles, 29 binary loads), and any other GPU or driver misses the file name and compiles normally. Measured on the warehouse project: 46 materials, 0 failures, 101 program binaries from an empty cache (first call), 0 compiles on a repeat call.
+
+## Acceptance matrix (2026-12-20, RX 480 8 GB, driver 24.9.1, warehouse scene of the VRGame project)
+Evidence: `tech-research/gpu-timeout-2026-12-20/capture10..18` in the game repository. Debug = Debug editor, Release = Release editor.
+
+| Metric | Previous | Debug now | Release now |
+| --- | --- | --- | --- |
+| Warehouse cold load to ready | about 10 min | about 85 s | about 40 s (shader cache empty), 32 s warm |
+| `ResolveProjectAssets` | 654.8 s | 66 s | 31 s cold, 26 s warm (materials are 20-25 s of that) |
+| Mesh creations | 18,448 | 300 (89 shared) | 191 |
+| Shadow pass GPU | 130-220 ms | 1.6 ms when layers redraw, about 0.001 ms unchanged | median 0.00 ms, max 0.99 ms |
+| Shader compiles on ordinary save or movement | 0 | 0 | not separately run |
+| Shader compiles, warm start | 29 | 0 (29 binary loads) | 0 (11 binary loads) |
+| Graph edit of one material | not measured | 1 graph + 1 program compile (98 ms), nothing else | not run |
+| Invalid graph | log flood risk | rejected at save, 0 compiles, 0 log lines in 3 attempts | not run |
+| Parameter edit | not measured | parameters are uniforms (`uMaterial_*`), no recompile by construction; not timed live | not run |
+| Tracked GPU buffers | 66 MB | 66,018,896 bytes / 776 allocations, flat across 4 scene transitions | not run |
+| Message thread during cold load | stalled for the whole load | 1 of 30 polls stalled | 0 of 16 polls stalled |
+| Scene transition freeze | 20-30 s | 8-15 s per transition; the 4 s scene save and 2-3 s deserialise still on the message thread | not run |
+| Fixture persistence | not tested | 1,559 entities identical after save and reopen | |
+
+Not established: the root cause of the earlier GPU timeout. About 10% of sampled main-pass laps in Debug are 100-250 ms with no known cause. `runtime.start` stalls the message thread for about 170 s in Debug while game scripts compile in-process.
