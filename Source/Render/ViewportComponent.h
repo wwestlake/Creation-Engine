@@ -413,6 +413,9 @@ public:
     void ResolveProjectAssetsAsync(const creation::assets::ProjectSession& session,
                                    const creation::suite::SuiteSettings& settings);
     [[nodiscard]] bool AssetResolveBusy() const;
+    // Build-time shader preparation: links every program the installed materials need (skinned and static) so the persistent
+    // binary cache holds them, then writes shader-cache/manifest.json. Returns what was prepared. Blocks on the GL thread.
+    [[nodiscard]] juce::var PrepareShaders();
     // True once the GL context exists, so project assets resolve immediately instead of being deferred. A host that needs
     // the Catalog populated at a given moment (spawning a character) waits for this first.
     [[nodiscard]] bool IsGlReady() const noexcept { return glReady_.load(std::memory_order_acquire); }

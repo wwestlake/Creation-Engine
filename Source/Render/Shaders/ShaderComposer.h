@@ -86,6 +86,7 @@ public:
     // sources, GPU, driver and GL version match a stored binary is loaded instead of compiled; anything that does not load is
     // compiled normally and replaces it. An invalid or empty directory turns the cache off.
     void SetBinaryCacheDirectory(const juce::File& directory) { binaryCacheDirectory_ = directory; }
+    [[nodiscard]] const juce::File& BinaryCacheDirectory() const noexcept { return binaryCacheDirectory_; }
 
     // The complete GLSL a program would be compiled from, without needing a GL context (for diagnostics and shader dumps).
     [[nodiscard]] juce::String ComposeForDiagnostics(const juce::String& entryRelativePath, const std::vector<juce::String>& defines,

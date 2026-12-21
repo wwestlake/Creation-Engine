@@ -464,6 +464,47 @@ void ViewportComponent::ResolveProjectAssetsAsync(const creation::assets::Projec
     ScheduleProjectAssets(session, settings);
 }
 
+juce::var ViewportComponent::PrepareShaders()
+{
+    auto result = std::make_unique<juce::DynamicObject>();
+    RunOnGLThread([&] {
+        if (!shaderComposer_) return;
+        const auto before = shaderComposer_->GetStats();
+        int materials = 0, failed = 0;
+        for (const auto& name : assetCatalog_.MaterialNames()) {
+            const auto material = assetCatalog_.FindMaterial(name);
+            if (!material) continue;
+            ++materials;
+            for (const bool skinned : { false, true })
+                if (material->Resolve(*shaderComposer_, openGLContext_, skinned) == nullptr) ++failed;
+        }
+        const auto after = shaderComposer_->GetStats();
+        const auto directory = shaderComposer_->BinaryCacheDirectory();
+        juce::Array<juce::var> files;
+        if (directory.isDirectory())
+            for (const auto& file : directory.findChildFiles(juce::File::findFiles, false, "*.glbin")) {
+                auto entry = std::make_unique<juce::DynamicObject>();
+                entry->setProperty("file", file.getFileName());
+                entry->setProperty("bytes", static_cast<juce::int64>(file.getSize()));
+                files.add(juce::var(entry.release()));
+            }
+        const auto* renderer = reinterpret_cast<const char*>(juce::gl::glGetString(juce::gl::GL_RENDERER));
+        const auto* version = reinterpret_cast<const char*>(juce::gl::glGetString(juce::gl::GL_VERSION));
+        result->setProperty("renderer", juce::String(renderer != nullptr ? renderer : ""));
+        result->setProperty("glVersion", juce::String(version != nullptr ? version : ""));
+        result->setProperty("materials", materials);
+        result->setProperty("programFailures", failed);
+        result->setProperty("compiled", static_cast<juce::int64>(after.compiles - before.compiles));
+        result->setProperty("loadedFromCache", static_cast<juce::int64>(after.binaryLoads - before.binaryLoads));
+        result->setProperty("binaryFiles", files);
+        result->setProperty("cacheDirectory", directory.getFullPathName());
+        // The manifest names what a package should ship for this GPU; a machine with another GPU or driver misses and compiles.
+        if (directory.isDirectory())
+            directory.getChildFile("manifest.json").replaceWithText(juce::JSON::toString(juce::var(result.get())));
+    }, true);
+    return juce::var(result.release());
+}
+
 bool ViewportComponent::AssetResolveBusy() const
 {
     const std::lock_guard<std::mutex> lock(assetResolveMutex_);

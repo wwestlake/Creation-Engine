@@ -146,6 +146,7 @@ constexpr Command commands[] = {
     {"scene.texture.set", Access::control, SceneAction::textureSet},
     {"assets.report", Access::read, SceneAction::assetReport},
     {"assets.textures.compress", Access::control, SceneAction::texturesCompress},
+    {"assets.shaders.prepare", Access::control, SceneAction::shadersPrepare},
     {"assets.image.register", Access::control, SceneAction::imageRegister},
 };
 

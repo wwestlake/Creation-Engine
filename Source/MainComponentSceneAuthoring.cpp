@@ -89,7 +89,7 @@ bool ReadOnly(SceneAction action)
         case SceneAction::list: case SceneAction::assets: case SceneAction::entities: case SceneAction::entityGet:
         case SceneAction::components: case SceneAction::materials: case SceneAction::presentationGet:
         case SceneAction::capture: case SceneAction::textures: case SceneAction::textureSet: return true;   // presentation, not the scene
-        case SceneAction::assetReport: case SceneAction::texturesCompress: case SceneAction::imageRegister:
+        case SceneAction::assetReport: case SceneAction::texturesCompress: case SceneAction::shadersPrepare: case SceneAction::imageRegister:
         case SceneAction::materialSave: return true;   // project assets, not the scene
         case SceneAction::contentLayers: case SceneAction::contentLayersSet: case SceneAction::contentLayerWrite:
         case SceneAction::contentLayerRemove: return true;   // project content layers, not the scene
@@ -124,7 +124,7 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
                             action != SceneAction::assets && action != SceneAction::components && action != SceneAction::materials &&
                             action != SceneAction::materialAssign && action != SceneAction::presentationGet &&
                             action != SceneAction::presentationSet && action != SceneAction::assetReport &&
-                            action != SceneAction::texturesCompress && action != SceneAction::imageRegister && action != SceneAction::materialSave &&
+                            action != SceneAction::texturesCompress && action != SceneAction::shadersPrepare && action != SceneAction::imageRegister && action != SceneAction::materialSave &&
                             action != SceneAction::contentLayers && action != SceneAction::contentLayersSet &&
                             action != SceneAction::contentLayerWrite && action != SceneAction::contentLayerRemove &&
                             action != SceneAction::history && action != SceneAction::graphInspect &&
@@ -911,6 +911,11 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
         if (wants("editorTextureStreaming")) Put(out, "editorTextureStreaming", viewport_.DescribeTextureStreaming());
         if (wants("textureBuilder") && textureBuilder_) Put(out, "textureBuilder", textureBuilder_->Describe());
         return out;
+    }
+
+    case SceneAction::shadersPrepare: {
+        if (viewport_.AssetResolveBusy()) Fail("conflict", "Assets are still resolving; prepare shaders when loading has finished.", 409);
+        return viewport_.PrepareShaders();
     }
 
     case SceneAction::texturesCompress: {
