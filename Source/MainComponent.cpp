@@ -1639,6 +1639,42 @@ bool MainComponent::StopRuntime()
     return true;
 }
 
+bool MainComponent::ScriptsReadyForPlay() {
+    if (scriptsPreparedForPlay_) { scriptsPreparedForPlay_ = false; return true; }
+    const auto cache = juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE", "1").toLowerCase();
+    if (fixtureRuntime_ || !projectSession_.isValid() || activeGame_.id.isEmpty() || cache.startsWithChar('0') || cache.startsWithChar('f')
+        || juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE_DIR", {}).isEmpty())
+        return true;
+    if (scriptPrep_ != nullptr) return false;   // already compiling
+    scriptPrepReport_ = std::make_unique<juce::TemporaryFile>(".txt");
+    scriptPrep_ = std::make_unique<juce::ChildProcess>();
+    const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
+    if (!scriptPrep_->start({exe, "--prepare-game-scripts", projectSession_.getProjectId(), activeGame_.id,
+                             scriptPrepReport_->getFile().getFullPathName()}, 0)) {
+        scriptPrep_.reset();
+        scriptPrepReport_.reset();
+        return true;   // could not start the helper: compile in this process as before
+    }
+    juce::Logger::writeToLog("[startup] Compiling the game's scripts in a separate process before Play.");
+    SetPlaybackStatus("Compiling the game's scripts (separate process); Play starts when they are ready...");
+    return false;
+}
+
+void MainComponent::PollScriptPreparation() {
+    if (scriptPrep_ == nullptr || scriptPrep_->isRunning()) return;
+    const auto exitCode = scriptPrep_->getExitCode();
+    const auto report = scriptPrepReport_ != nullptr ? scriptPrepReport_->getFile().loadFileAsString() : juce::String();
+    scriptPrep_.reset();
+    scriptPrepReport_.reset();
+    if (exitCode != 0) {
+        SetPlaybackStatus("Cannot start Play: " + (report.isEmpty() ? juce::String("the game script compiler failed.") : report));
+        return;
+    }
+    scriptsPreparedForPlay_ = true;
+    SetPlaying(true);
+    scriptsPreparedForPlay_ = false;
+}
+
 void MainComponent::SetPlaying(bool playing) {
     if (isPlaying_ == playing) {
         return;
@@ -1646,6 +1682,7 @@ void MainComponent::SetPlaying(bool playing) {
 
     if (playing) {
         const bool newSession = !playModeSceneSnapshot_.isValid();
+        if (newSession && !ScriptsReadyForPlay()) return;
         // Edits made just before Play are recorded before the world becomes the running game.
         if (newSession && projectSession_.isValid() && activeScene_.id.isNotEmpty()) (void)sceneHistory_.Checkpoint("Edit");
         juce::String error;
@@ -1700,6 +1737,7 @@ void MainComponent::SetPlaying(bool playing) {
 }
 
 void MainComponent::timerCallback() {
+    PollScriptPreparation();
     if (startupProjectRetryPending_ && !projectSession_.isValid()) {
         const double nowSeconds = juce::Time::getMillisecondCounterHiRes() / 1000.0;
         if (nowSeconds >= nextStartupProjectRetrySeconds_) {

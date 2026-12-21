@@ -1,5 +1,7 @@
 #include <JuceHeader.h>
 
+#include <cstdlib>
+
 #include "Diagnostics/JuceLoggerBridge.h"
 #include "Diagnostics/StartupStatus.h"
 #include "Diagnostics/UiWatchdog.h"
@@ -38,6 +40,15 @@ public:
         juce::Logger::writeToLog("Djehuti Engine " + getApplicationVersion() + " starting: " +
             juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName() + " " + parameters);
         const juce::ArgumentList arguments("Djehuti Engine", parameters);
+        // Compiled game scripts persist across sessions by default (content-keyed by the FRust host), beside the
+        // shader cache next to the executable, and compile in a separate process rather than on the message thread.
+        // FRUST_JIT_CACHE=0 turns it off; FRUST_JIT_CACHE_DIR picks another folder. Set before the host reads it.
+        if (juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE_DIR", {}).isEmpty()) {
+            const auto dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("script-cache");
+            if (dir.createDirectory().wasOk()) {
+                _putenv_s("FRUST_JIT_CACHE_DIR", dir.getFullPathName().toRawUTF8());
+            }
+        }
         if (!arguments.containsOption("--prepare-game-scripts") && !ce::deployment::IsExportCommand(arguments))
             watchdog_ = std::make_unique<ce::diagnostics::UiWatchdog>();
         if (const auto index = arguments.indexOfOption("--prepare-game-scripts"); index >= 0) {
