@@ -413,6 +413,9 @@ public:
     void ResolveProjectAssetsAsync(const creation::assets::ProjectSession& session,
                                    const creation::suite::SuiteSettings& settings);
     [[nodiscard]] bool AssetResolveBusy() const;
+    // The resolve worker reads the ProjectSession while it runs. Anything that changes the session (a scene save commits the
+    // manifest, a scene load replaces project state) first waits here, so the worker never reads strings that are being written.
+    void WaitForAssetResolveIdle();
     // Build-time shader preparation: links every program the installed materials need (skinned and static) so the persistent
     // binary cache holds them, then writes shader-cache/manifest.json. Returns what was prepared. Blocks on the GL thread.
     [[nodiscard]] juce::var PrepareShaders();

@@ -128,6 +128,13 @@ private:
     bool beginAutomaticPlayerPossession(bool placeAtSpawn, juce::String& error);
     void releaseEditorPossession();
     void SetPlaying(bool playing);
+    // Compiles the game's scripts into the persistent cache in a separate process before Play, so the message thread never
+    // waits on code generation. True when Play may proceed now; false while the compile runs (Play resumes by itself).
+    bool ScriptsReadyForPlay();
+    void PollScriptPreparation();
+    std::unique_ptr<juce::ChildProcess> scriptPrep_;
+    std::unique_ptr<juce::TemporaryFile> scriptPrepReport_;
+    bool scriptsPreparedForPlay_ = false;
     bool StopRuntime();
     ce::developer::Phase RuntimePhase() const;
     ce::developer::RuntimeOperations RuntimeOperations();

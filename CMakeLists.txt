@@ -215,7 +215,7 @@ target_compile_definitions(engine_developer_api PRIVATE JUCE_GLOBAL_MODULE_SETTI
     $<$<CONFIG:Debug>:DEBUG=1> $<$<CONFIG:Debug>:_DEBUG=1>)
 target_link_libraries(engine_developer_api
     PUBLIC engine_core engine_game_data engine_steam
-    PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
+    PRIVATE engine_sqlite_persistence engine_rocksdb_persistence juce::juce_cryptography Threads::Threads)
 if(WIN32)
     target_link_libraries(engine_developer_api PRIVATE ws2_32)
 endif()
@@ -236,10 +236,10 @@ target_compile_definitions(engine_game_data PRIVATE JUCE_GLOBAL_MODULE_SETTINGS_
     $<$<CONFIG:Debug>:DEBUG=1> $<$<CONFIG:Debug>:_DEBUG=1>)
 target_link_libraries(engine_game_data
     PUBLIC engine_core
-    PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
+    PRIVATE engine_sqlite_persistence engine_rocksdb_persistence juce::juce_cryptography Threads::Threads)
 
 add_executable(CreationEnginePersistenceSmoke tests/PersistenceSmoke.cpp)
-target_link_libraries(CreationEnginePersistenceSmoke PRIVATE engine_sqlite_persistence engine_rocksdb_persistence Threads::Threads)
+target_link_libraries(CreationEnginePersistenceSmoke PRIVATE engine_sqlite_persistence engine_rocksdb_persistence juce::juce_cryptography Threads::Threads)
 add_test(NAME creation_engine_persistence_smoke COMMAND CreationEnginePersistenceSmoke)
 add_test(NAME creation_engine_sqlite_conformance
     COMMAND CreationEnginePersistenceSmoke --sqlite "${CMAKE_CURRENT_BINARY_DIR}/Testing")
@@ -385,7 +385,7 @@ set(creation_engine_game_ui_model
 )
 add_executable(CreationEngineGamePluginsSmoke tests/GamePluginsSmoke.cpp Source/Plugins/GamePlugins.cpp)
 target_include_directories(CreationEngineGamePluginsSmoke PRIVATE Source)
-target_link_libraries(CreationEngineGamePluginsSmoke PRIVATE juce::juce_core ZLIB::ZLIB)
+target_link_libraries(CreationEngineGamePluginsSmoke PRIVATE juce::juce_core juce::juce_cryptography ZLIB::ZLIB)
 add_test(NAME creation_engine_game_plugins COMMAND CreationEngineGamePluginsSmoke)
 
 add_executable(CreationEngineGeometryCodecSmoke tests/GeometryCodecSmoke.cpp Source/Scene/GeneratedGeometry.cpp)
@@ -506,6 +506,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Render/RuntimeTextureGenerator.cpp
     Source/Render/GL/Buffer.h
     Source/Render/GL/Buffer.cpp
+    Source/Render/GL/Retirement.cpp
     Source/Render/GL/InstanceRing.cpp
     Source/Render/GL/VertexArray.h
     Source/Render/GL/VertexArray.cpp
@@ -1237,6 +1238,7 @@ target_sources(CreationEngineLayeredMaterialRenderSmoke PRIVATE
     tests/LayeredMaterialRenderSmoke.cpp
     Source/Render/Shaders/ShaderComposer.cpp
     Source/Render/GL/Buffer.cpp
+    Source/Render/GL/Retirement.cpp
     Source/Render/GL/InstanceRing.cpp
     Source/Render/GL/VertexArray.cpp
     Source/Render/GL/Texture2D.cpp
@@ -1279,6 +1281,7 @@ target_sources(CreationEngineInstancedRenderSmoke PRIVATE
     tests/InstancedRenderSmoke.cpp
     Source/Render/Shaders/ShaderComposer.cpp
     Source/Render/GL/Buffer.cpp
+    Source/Render/GL/Retirement.cpp
     Source/Render/GL/InstanceRing.cpp
     Source/Render/GL/VertexArray.cpp
     Source/Render/GL/Texture2D.cpp

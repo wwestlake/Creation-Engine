@@ -29,6 +29,7 @@ private:
     void Release();
 
     GLuint id_ = 0;
+    juce::OpenGLContext* owner_ = nullptr;   // the context whose name id_ is (see Retirement.h)
     std::size_t sizeBytes_ = 0;   // for render diagnostics (live buffer bytes)
 };
 

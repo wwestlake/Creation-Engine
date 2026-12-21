@@ -2,6 +2,8 @@
 
 #include "Json.h"
 
+#include <juce_cryptography/juce_cryptography.h>
+
 #include <algorithm>
 
 namespace ce::developer
@@ -79,6 +81,13 @@ bool ProjectFileCommands::ValidPath(const std::string& path, std::string& why)
     return true;
 }
 
+namespace {
+std::string Sha256Hex(const std::string& text)
+{
+    return juce::SHA256(text.data(), text.size()).toHexString().toStdString();
+}
+} // namespace
+
 Value ProjectFileCommands::Execute(ProjectFileAction action, const Value& arguments)
 {
     ProjectFilesProvider provider;
@@ -108,7 +117,7 @@ Value ProjectFileCommands::Execute(ProjectFileAction action, const Value& argume
             std::string text;
             if (!files->read || !files->read(path, text)) Reject("not_found", "That code file does not exist.", 404);
             if (text.size() > maxFileBytes) Reject("resource_limit", "The file is larger than one response can carry.", 429);
-            return Object({{"path", Utf8(path)}, {"text", Utf8(text)}});
+            return Object({{"path", Utf8(path)}, {"text", Utf8(text)}, {"sha256", Utf8(Sha256Hex(text))}});
         }
         case ProjectFileAction::write: {
             const auto text = Text(Get(arguments, "text"));
@@ -116,7 +125,7 @@ Value ProjectFileCommands::Execute(ProjectFileAction action, const Value& argume
             std::string error;
             if (!files->write || !files->write(path, text, error))
                 Reject("storage_failure", error.empty() ? "The project refused the write." : error.c_str(), 500);
-            return Object({{"path", Utf8(path)}, {"bytes", static_cast<int>(text.size())}});
+            return Object({{"path", Utf8(path)}, {"bytes", static_cast<int>(text.size())}, {"sha256", Utf8(Sha256Hex(text))}});
         }
         case ProjectFileAction::remove: {
             if (!files->remove || !files->remove(path)) Reject("not_found", "That code file does not exist or could not be removed.", 404);

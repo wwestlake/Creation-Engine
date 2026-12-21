@@ -1,4 +1,5 @@
 #include "Render/GL/VertexArray.h"
+#include "Render/GL/Retirement.h"
 
 using namespace juce::gl;
 
@@ -8,7 +9,7 @@ VertexArray::~VertexArray() {
     Release();
 }
 
-VertexArray::VertexArray(VertexArray&& other) noexcept : id_(other.id_) {
+VertexArray::VertexArray(VertexArray&& other) noexcept : id_(other.id_), owner_(other.owner_) {
     other.id_ = 0;
 }
 
@@ -16,6 +17,7 @@ VertexArray& VertexArray::operator=(VertexArray&& other) noexcept {
     if (this != &other) {
         Release();
         id_ = other.id_;
+        owner_ = other.owner_;
         other.id_ = 0;
     }
     return *this;
@@ -23,7 +25,7 @@ VertexArray& VertexArray::operator=(VertexArray&& other) noexcept {
 
 void VertexArray::Release() {
     if (id_ != 0) {
-        glDeleteVertexArrays(1, &id_);
+        Delete(Kind::vertexArray, owner_, id_);
         id_ = 0;
     }
 }
@@ -31,6 +33,7 @@ void VertexArray::Release() {
 void VertexArray::EnsureCreated() {
     if (id_ == 0) {
         glGenVertexArrays(1, &id_);
+        owner_ = CurrentOwner();
     }
 }
 

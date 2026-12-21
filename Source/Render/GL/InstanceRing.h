@@ -17,6 +17,9 @@ public:
     // Uploads `bytes` of data and returns where it lives; the caller binds `buffer` and offsets its attribute pointers.
     static Slice Write(const void* data, std::size_t bytes);
     static std::uint64_t TotalOrphans();
+    // Deletes the current context's ring. Call from the context's closing callback: a later context created at the same
+    // address would otherwise find this one's buffer number and adopt (and orphan) an unrelated buffer of its own.
+    static void ReleaseCurrentContext();
 };
 
 } // namespace ce::gl

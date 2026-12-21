@@ -137,3 +137,33 @@ Evidence: `tech-research/gpu-timeout-2026-12-20/capture10..18` in the game repos
 | Fixture persistence | not tested | 1,559 entities identical after save and reopen | |
 
 Not established: the root cause of the earlier GPU timeout. About 10% of sampled main-pass laps in Debug are 100-250 ms with no known cause. `runtime.start` stalls the message thread for about 170 s in Debug while game scripts compile in-process.
+
+## Stability and responsiveness order, 2026-12-21
+
+Measured and changed (Debug and Release, RX 480, warehouse scene):
+
+- **GL object lifetime.** Buffers, vertex arrays and textures record the context that created them and are deleted only
+  on that context (`Render/GL/Retirement`); other threads queue the name for the owning context's next frame. The old
+  global retired-mesh list deleted names under whichever context drew next. The instance ring is released with its context.
+  This is the evidence-based candidate for the `atio6axx.dll` shutdown crash. It was never reproduced directly, so it is
+  not proven. 10/10 client open/close cycles were stable on the final build.
+- **Open defect.** The game client still logs bursts of `GL_INVALID_OPERATION` on `glBindVertexArray`,
+  `glVertexAttribPointer` and `glDrawElements` when it opens. `AssetCatalog::GetOrUploadMesh` hands one `Mesh` (VAO plus
+  buffers owned by one context) to every viewport, but the editor and the client use separate non-shared contexts.
+  Each context needs its own VAO over shared data or its own mesh upload. Not fixed.
+- **Diagnostics were the "main pass spike".** The render diagnostics flushed to disk on the render thread for every
+  record (about 25 ms), so section times and GPU timestamp gaps contained the file stall. Records now go to a writer
+  thread. Idle warehouse, Release: CPU frame median 7.9 ms, p95 13.2, p99 15.5, max 46.3; GPU median 2.5, p95 5.3, p99 9.5,
+  max 13.7. Debug: CPU median 12.9, p95 20.5, p99 28.4, max 56.9; GPU median 2.2, p95 8.3, p99 14.3, max 40.7.
+  The GPU-timeout root cause (memory exhaustion) is still not established; no timeout was observed in these runs.
+- **Shadow invalidation.** No change: 0 redraws. Moving a caster or a light: exactly 1 redraw each.
+- **Message thread.** Log flush is off-thread with a bounded backlog. Script compilation for Play runs in a child
+  process (cold ~3.5 min, not on the message thread) with a persistent content-keyed cache by default. VFS service
+  discovery is cached (it cost ~17 s per game-client open). The import watcher keeps its subscription across scene loads.
+  Scene open and save still run on the message thread (Release open ~2.9 s, save ~2.4 s; Debug open ~6-8 s, save ~4-5 s);
+  `ProjectSession` is not thread-safe, so moving them needs a snapshot-then-persist design. Not done.
+  A first scene save after startup took 36 s once in Debug with the resolve worker running; not diagnosed.
+- **Plugins.** Descriptors carry `sourceHash`; `project.code.read/write` return `sha256`; a stale or damaged installed
+  module is refused with an explicit message. Other projects must reinstall the portal plugin (2.1.0).
+- **Not done:** 19-material reference comparison, normal-map and seam image checks, packaged-game artifact test,
+  glow render verification in a game client, automated threshold tests beyond the plugin hash test.

@@ -1,4 +1,5 @@
 #include "Render/GL/Texture2DArray.h"
+#include "Render/GL/Retirement.h"
 
 #include <algorithm>
 #include <cmath>
@@ -39,7 +40,7 @@ std::vector<std::uint8_t> Resample(const std::uint8_t* source, int sourceWidth, 
 
 Texture2DArray::~Texture2DArray() { Release(); }
 
-Texture2DArray::Texture2DArray(Texture2DArray&& other) noexcept : id_(other.id_), layers_(other.layers_)
+Texture2DArray::Texture2DArray(Texture2DArray&& other) noexcept : id_(other.id_), owner_(other.owner_), layers_(other.layers_)
 {
     other.id_ = 0;
     other.layers_ = 0;
@@ -50,6 +51,7 @@ Texture2DArray& Texture2DArray::operator=(Texture2DArray&& other) noexcept
     if (this != &other) {
         Release();
         id_ = other.id_;
+        owner_ = other.owner_;
         layers_ = other.layers_;
         other.id_ = 0;
         other.layers_ = 0;
@@ -60,7 +62,7 @@ Texture2DArray& Texture2DArray::operator=(Texture2DArray&& other) noexcept
 void Texture2DArray::Release()
 {
     if (id_ != 0) {
-        glDeleteTextures(1, &id_);
+        Delete(Kind::texture, owner_, id_);
         id_ = 0;
         layers_ = 0;
     }
@@ -146,6 +148,7 @@ bool Texture2DArray::CreateFromPixels(int width, int height, int layers, const s
     }
     Release();
     glGenTextures(1, &id_);
+    owner_ = CurrentOwner();
     glBindTexture(GL_TEXTURE_2D_ARRAY, id_);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_RGBA8, width, height, layers, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);

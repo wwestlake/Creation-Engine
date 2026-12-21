@@ -36,6 +36,7 @@ private:
     void Release();
 
     GLuint id_ = 0;
+    juce::OpenGLContext* owner_ = nullptr;   // the context whose name id_ is (see Retirement.h)
 };
 
 } // namespace ce::gl
