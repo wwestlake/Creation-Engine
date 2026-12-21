@@ -13,6 +13,18 @@ juce::OpenGLShaderProgram* Material::Resolve(ShaderComposer& composer, const juc
         }
         variant.program = composer.GetProgram(context, "programs/material_host.vert", "programs/material_host.frag",
                                               defines, compiledMaterialSource);
+        variant.usingLastGood = variant.usingFallback = false;
+        if (variant.program != nullptr) variant.lastGoodSource = compiledMaterialSource;
+        else if (variant.lastGoodSource.isNotEmpty() && variant.lastGoodSource != compiledMaterialSource) {
+            // The edited graph does not build (the composer remembers and logged why, once): keep drawing the last one that did.
+            variant.program = composer.GetProgram(context, "programs/material_host.vert", "programs/material_host.frag", defines, variant.lastGoodSource);
+            variant.usingLastGood = variant.program != nullptr;
+        }
+        if (variant.program == nullptr) {
+            // Never built: a flat, visibly wrong surface instead of an object that silently disappears.
+            variant.program = composer.GetProgram(context, vertexEntry, fragmentEntry, defines);
+            variant.usingFallback = variant.program != nullptr;
+        }
         variant.materialSource = compiledMaterialSource;
         variant.generation = composer.Generation();
         variant.resolved = true;
@@ -25,6 +37,7 @@ juce::OpenGLShaderProgram* Material::Resolve(ShaderComposer& composer, const juc
     variant.program = composer.GetProgram(context, vertexEntry, fragmentEntry, defines);
     variant.hadTexture = hasTexture;
     variant.materialSource.clear();
+    variant.usingLastGood = variant.usingFallback = false;
     variant.resolved = true;
     return variant.program;
 }
@@ -37,6 +50,12 @@ void Material::ApplyUniforms(juce::OpenGLShaderProgram& program, juce::Vector3D<
     // Transparency applies to both paths: the host shaders compute alpha themselves.
     program.setUniform("uOpacity", blendMode == BlendMode::opaque || blendMode == BlendMode::masked ? 1.0f : juce::jlimit(0.0f, 1.0f, opacity));
     program.setUniform("uAlphaCutoff", blendMode == BlendMode::masked ? juce::jlimit(0.0f, 1.0f, alphaCutoff) : -1.0f);
+    if (UsingFallback()) {
+        program.setUniform("uAlbedo", 0.8f, 0.1f, 0.8f);
+        program.setUniform("uMetallic", 0.0f);
+        program.setUniform("uRoughness", 0.6f);
+        return;
+    }
     if (compiledMaterialSource.isNotEmpty()) {
         return;
     }
