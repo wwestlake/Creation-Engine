@@ -258,6 +258,14 @@ ce::developer::Value MainComponent::ExecuteSceneCommand(ce::developer::SceneActi
 
     case SceneAction::save: {
         juce::String error;
+        if (Has(arguments, "background") && static_cast<bool>(Get(arguments, "background"))) {
+            // What Ctrl+S does: capture now, finish on a worker. The next synchronous save, scene switch or close waits for it.
+            SaveActiveSceneInBackground(true);
+            auto state = sceneAck();
+            Put(state, "saved", false);
+            Put(state, "queued", true);
+            return state;
+        }
         if (!SaveActiveScene(error)) Fail("failed", error, 500);
         headerBar_.setStatusText("Saved " + activeGame_.name + " / " + activeScene_.name);
         auto state = isFullDetail() ? sceneState() : sceneAck();

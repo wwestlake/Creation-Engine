@@ -477,6 +477,7 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
 }
 
 MainComponent::~MainComponent() {
+    WaitForSaveIdle();
     editInputWatcher_.reset();
     removeKeyListener(commandManager_.getKeyMappings());
     stopTimer();
@@ -619,7 +620,7 @@ bool MainComponent::perform(const juce::ApplicationCommandTarget::InvocationInfo
     }
     if (info.commandID == kNewGameCommand) { createGame(); return true; }
     if (info.commandID == kNewSceneCommand) { createScene(); return true; }
-    if (info.commandID == kSaveCommand) { saveSessionToDisk(true); return true; }
+    if (info.commandID == kSaveCommand) { saveSessionToDisk(true, true); return true; }
     if (info.commandID == kImportCommand)
     {
         if (dockManager_ != nullptr) dockManager_->activatePanel("content-browser");
@@ -1922,6 +1923,7 @@ void MainComponent::createNewProject()
 void MainComponent::openProject(const juce::String& projectId)
 {
     if (playModeSceneSnapshot_.isValid() && !StopRuntime()) return;
+    WaitForSaveIdle();
     juce::String err;
     if (! creation::assets::ProjectWorkspaceService::openProject(suiteSettings_, projectId, projectSession_, err))
     {
@@ -1938,7 +1940,7 @@ void MainComponent::openProject(const juce::String& projectId)
     saveAppSettings();
 }
 
-void MainComponent::saveSessionToDisk(bool userInitiated)
+void MainComponent::saveSessionToDisk(bool userInitiated, bool inBackground)
 {
     if (playModeSceneSnapshot_.isValid()) {
         if (userInitiated) headerBar_.setStatusText("Stop the runtime before saving the authored scene.");
@@ -1955,6 +1957,10 @@ void MainComponent::saveSessionToDisk(bool userInitiated)
         if (userInitiated) headerBar_.setStatusText("No active game scene to save.");
         return;
     }
+    if (inBackground) {
+        SaveActiveSceneInBackground(userInitiated);
+        return;
+    }
     juce::String error;
     if (!SaveActiveScene(error)) {
         headerBar_.setStatusText(error);
@@ -1964,8 +1970,93 @@ void MainComponent::saveSessionToDisk(bool userInitiated)
         headerBar_.setStatusText("Saved " + activeGame_.name + " / " + activeScene_.name);
 }
 
+void MainComponent::SaveActiveSceneInBackground(bool userInitiated)
+{
+    if (playModeSceneSnapshot_.isValid() || !projectSession_.isValid() || activeGame_.id.isEmpty() || activeScene_.id.isEmpty()) return;
+    {
+        std::lock_guard<std::mutex> lock(backgroundSave_.mutex);
+        if (backgroundSave_.running) {
+            backgroundSave_.again = true;   // one more save, from the world as it is when this one has finished
+            backgroundSave_.againUser = backgroundSave_.againUser || userInitiated;
+            return;
+        }
+    }
+    // Message thread, short: an independent copy of the world as it is now.
+    const auto game = activeGame_;
+    const auto scene = activeScene_;
+    auto document = ce::project::EngineGameDocumentStore::captureSceneDocument(game, scene, world_);
+    backgroundSave_.before = projectSession_.getManifest();
+    backgroundSave_.session = projectSession_;
+    backgroundSave_.gameName = game.name;
+    backgroundSave_.sceneName = scene.name;
+    backgroundSave_.userInitiated = userInitiated;
+    {
+        std::lock_guard<std::mutex> lock(backgroundSave_.mutex);
+        backgroundSave_.running = true;
+        backgroundSave_.finished = false;
+    }
+    if (userInitiated) headerBar_.setStatusText("Saving " + game.name + " / " + scene.name + "...");
+    juce::Component::SafePointer<MainComponent> self(this);
+    backgroundSave_.worker = std::thread([this, self, game, scene, document = std::move(document)]() mutable {
+        juce::String error;
+        bool ok = ce::project::EngineGameDocumentStore::persistSceneDocument(backgroundSave_.session, game, scene, document, error);
+        if (ok && !backgroundSave_.session.commit(error)) { error = "Project save failed: " + error; ok = false; }
+        else if (!ok) error = "Scene save failed: " + error;
+        {
+            std::lock_guard<std::mutex> lock(backgroundSave_.mutex);
+            backgroundSave_.ok = ok;
+            backgroundSave_.error = error;
+            backgroundSave_.finished = true;
+        }
+        juce::MessageManager::callAsync([self] { if (self != nullptr) self->FinishBackgroundSave(); });
+    });
+}
+
+void MainComponent::FinishBackgroundSave()
+{
+    bool again = false, againUser = false;
+    {
+        std::lock_guard<std::mutex> lock(backgroundSave_.mutex);
+        if (!backgroundSave_.running || !backgroundSave_.finished) return;
+    }
+    if (backgroundSave_.worker.joinable()) backgroundSave_.worker.join();
+    juce::String error;
+    bool ok;
+    {
+        std::lock_guard<std::mutex> lock(backgroundSave_.mutex);
+        ok = backgroundSave_.ok;
+        error = backgroundSave_.error;
+        backgroundSave_.running = false;
+        backgroundSave_.finished = false;
+        again = backgroundSave_.again;
+        againUser = backgroundSave_.againUser;
+        backgroundSave_.again = backgroundSave_.againUser = false;
+    }
+    juce::String adoptError;
+    if (ok && !projectSession_.adoptCommitted(backgroundSave_.before, backgroundSave_.session, adoptError)) {
+        juce::Logger::writeToLog("[project] background save committed but could not be adopted: " + adoptError);
+        ok = false;
+        error = "The save finished but this session could not take it over: " + adoptError;
+    }
+    backgroundSave_.session = {};
+    if (!ok) headerBar_.setStatusText(error);
+    else if (backgroundSave_.userInitiated) headerBar_.setStatusText("Saved " + backgroundSave_.gameName + " / " + backgroundSave_.sceneName);
+    if (again) SaveActiveSceneInBackground(againUser);
+}
+
+void MainComponent::WaitForSaveIdle()
+{
+    if (backgroundSave_.worker.joinable()) backgroundSave_.worker.join();
+    {
+        std::lock_guard<std::mutex> lock(backgroundSave_.mutex);
+        backgroundSave_.again = backgroundSave_.againUser = false;   // the caller saves the current world itself
+    }
+    FinishBackgroundSave();
+}
+
 bool MainComponent::SaveActiveScene(juce::String& error)
 {
+    WaitForSaveIdle();
     ce::diagnostics::RenderDiagnostics::ScopedBlock diagBlock("SaveActiveScene (scene serialise + manifest commit)", 0.0);
     if (playModeSceneSnapshot_.isValid()) { error = "Stop the runtime before saving the authored scene."; return false; }
     if (!projectSession_.isValid()) { error = "No active project session to save."; return false; }
@@ -2089,6 +2180,7 @@ bool MainComponent::LoadLastOpenedGameAndScene(juce::String& errorMessage)
 bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, const ce::project::SceneDocumentInfo& scene,
                                      juce::String& errorMessage)
 {
+    WaitForSaveIdle();
     if (playModeSceneSnapshot_.isValid() && !StopRuntime()) {
         errorMessage = "Could not stop the current runtime.";
         return false;
