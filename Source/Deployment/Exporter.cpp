@@ -413,6 +413,12 @@ bool FindRuntime(const juce::File& templateRoot,const Profile& p,bool client,Run
         for (const auto& shader : shaders)
             if (shader.hasFileExtension("vert;frag;glsl") && !add(Normalize(shader.getRelativePathFrom(result.root)),true))
                 return false;
+        // Linked programs prepared at build time (Scene.shadersPrepare) travel with the client so a first start loads them
+        // instead of linking. They are keyed by driver and sources, so another GPU simply misses and compiles; absence is fine.
+        const auto cache=result.root.getChildFile("shader-cache");
+        if (cache.isDirectory())
+            for (const auto& entry : cache.findChildFiles(juce::File::findFiles,false,"*.glbin;manifest.json"))
+                if (!add("shader-cache/"+entry.getFileName(),true)) return false;
     }
     if (!add("THIRD-PARTY-NOTICES.txt",true)) return false;
     for (const auto& file : result.root.getChildFile("licenses").findChildFiles(juce::File::findFiles,false))

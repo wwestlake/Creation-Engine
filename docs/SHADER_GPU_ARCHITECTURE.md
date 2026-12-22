@@ -197,3 +197,19 @@ Measured and changed (Debug and Release, RX 480, warehouse scene):
   occlusion maps on 7 materials and a constant roughness map on dark_walnut are reported as warnings. The 3 artworks have no normal map.
   There are no approved reference renders in the repository; `tech-research/gpu-timeout-2026-12-20/baseline-views-debug` holds 6
   Debug views of the warehouse (brick and fieldstone checked by eye: no visible seams) as a candidate baseline awaiting approval.
+
+### Follow-up 2026-12-22
+
+- **Delta manifest commit** (Suite PR 273): the VFS service has `POST /project/manifest/delta`; `ProjectSession::commit` sends only the
+  changed descriptors, removed keys and changed top-level fields and falls back to the full conditional write on a missing route,
+  conflict or failure. Debug scene save: manifest commit 3.65 s to 1.8 s (client diff 1.2 s in Debug, service 0.6 s), save median
+  4.4 s to about 2.6 s. Scene save and open are still on the message thread (they touch the non-thread-safe ProjectSession and the
+  GL-owned world); moving them needs a session snapshot design and is not done.
+- **Packaged game**: the exporter now ships `shader-cache/*.glbin` and its manifest when the runtime template holds them, and the
+  client reads `shader-cache` beside its executable (warm start: 0 compiles, 13 binary loads, verified in the editor). No
+  distribution runtime templates are built on this machine, so a real export and a start of the exported game were not run.
+- **Return-portal glow**: not implemented in the game (WAREHOUSE_ACCEPTANCE says so) and no specification of the effect exists.
+  The ring uses the shared portal builder and renders with its dormant tint in the editor view. Needs a design decision.
+- **Client shutdown, Debug vs Release**: 16 Debug and 7 Release start/stop cycles, all stable, 0 GL errors; the original
+  `atio6axx.dll` access violation has not recurred but was never reproduced on purpose either.
+
