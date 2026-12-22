@@ -32,6 +32,9 @@ public:
     void Pump(const Handler& handler);
     bool Send(ConnectionId connection, Lane lane, std::string_view wire);
     void Disconnect(ConnectionId connection, bool drain = true);
+    // How long a silent peer is kept before it is dropped. A client loading a large scene on its message thread cannot service the
+    // transport for that long, so the server lengthens it across a scene change and restores the default afterwards.
+    void SetSilenceLimit(ConnectionId connection, std::uint32_t maximumMs);
     void Flush();
     [[nodiscard]] int Port() const;
     [[nodiscard]] Metrics GetMetrics() const;

@@ -178,6 +178,19 @@ void Transport::Disconnect(ConnectionId connection, bool drain)
     }
 }
 
+void Transport::SetSilenceLimit(ConnectionId connection, std::uint32_t maximumMs)
+{
+    for (const auto& [peer, id] : state_->connections)
+        if (id == connection) {
+            // ENet drops a peer when the oldest unacknowledged packet is older than the maximum, or older than the minimum
+            // once its retransmission timeout has backed off past limit times the original. A long allowance must lift all
+            // three, or the backoff rule still drops a client after about a second of silence.
+            if (maximumMs > 6000) enet_peer_timeout(peer, 1u << 20, maximumMs, maximumMs);
+            else enet_peer_timeout(peer, 8, 1000, maximumMs);
+            return;
+        }
+}
+
 void Transport::Flush() { if (state_->host != nullptr) enet_host_flush(state_->host); }
 int Transport::Port() const { return state_->host == nullptr ? 0 : state_->host->address.port; }
 Transport::Metrics Transport::GetMetrics() const { return state_->metrics; }

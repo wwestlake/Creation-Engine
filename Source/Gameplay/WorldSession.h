@@ -41,6 +41,9 @@ struct SessionPolicy {
     // character a Player Start asks for. presentCharacter runs after each character physics step with the velocity that
     // was requested.
     std::function<void()> spawnCharacters;
+    // For a host without rendered characters: adds a character for one more player slot when a joining player finds none
+    // free (a scene with one Player Start still admits every player up to the capacity). Returns false when it cannot.
+    std::function<bool(const juce::String& slotId)> provisionSlot;
     std::function<void(std::int64_t entity, float velocityX, float velocityZ, float dt)> presentCharacter;
     float requestDistance = 8.0f;
     Authenticate authenticate;
@@ -133,8 +136,17 @@ private:
     struct Request { juce::String name, target; std::int64_t sequence; Arguments arguments; bool fromClient = false; };
     struct CharacterInput { std::int64_t handle; float x, z, jump; };
     struct ItemRequestEntry { bool drop = false; items::ItemId item = 0; int quantity = 0; juce::String container, slot; int hand = -1; std::int64_t sequence = 0; };
+    // How long a silent client is kept: the default, and across a full world resynchronization, which a client restores on
+    // its message thread (a large scene takes seconds) without servicing the transport.
+    static constexpr std::uint32_t defaultSilenceLimitMs = 6000, loadSilenceLimitMs = 90000;
+
     struct Client {
         juce::String challenge;
+        engine::Vec3 loggedPosition{};
+        bool positionLogged = false;
+        Clock::time_point awaitingSince{};
+        bool awaitingLoad = false; // a scene change was sent: the client may be loading it with the transport unserviced
+        Clock::time_point lastMoveLog{};
         Clock::time_point admissionDeadline{}, lastInput{}, lastBudgetReset{}, lastResync{};
         Identity identity;
         Input input;
@@ -208,6 +220,7 @@ private:
     bool Admit(Client& client, Identity identity, const std::function<void()>& admitted = {});
     void Leave(Client& client);
     void ApplyInputs();
+    void LogPlayerMovement(Clock::time_point now);
     void ApplyRequests();
     bool ReadVrInput(ConnectionId,Client&,Lane,const Message&);
     void ApplyVrRequests();

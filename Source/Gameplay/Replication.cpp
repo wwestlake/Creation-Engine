@@ -330,6 +330,12 @@ void WorldSession::Publish(bool initialOnly)
                     StripPrivateState(entry);
                 }
             }
+            const bool periodic = !(client.synchronize || client.baseline == 0 || structural || spatialChanged);
+            if (!periodic && !client.awaitingLoad) {
+                client.awaitingLoad = true;
+                client.awaitingSince = std::chrono::steady_clock::now();
+                transport_.SetSilenceLimit(id, loadSilenceLimitMs);
+            }
             const auto baseline = nextBaseline_++;
             const auto controlled = relevant.contains(player.entityId) ? player.entityId : juce::String{};
             const bool started = spatial_ ? QueueSpatialBaseline(client, baseline, tick, controlled, visible, relevant, app, membership)
@@ -345,6 +351,10 @@ void WorldSession::Publish(bool initialOnly)
             }
             baselineMaxMicros_ = std::max(baselineMaxMicros_, static_cast<std::uint64_t>(
                 std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - syncBegan).count()));
+            if (client.baseline == 0 || client.synchronize)
+                juce::Logger::writeToLog(juce::String(client.baseline == 0 ? "[net] initial" : "[net] full") + " world state sent to " + client.identity.playerId + ": baseline "
+                    + juce::String(static_cast<juce::int64>(baseline)) + ", scene " + runner_.Scene().id + ", "
+                    + juce::String(static_cast<int>(relevant.size())) + " relevant entities");
             client.baseline = baseline;
             client.baselineTick = tick;
             client.baselinePoses = std::move(relevant);
