@@ -413,9 +413,7 @@ public:
     void ResolveProjectAssetsAsync(const creation::assets::ProjectSession& session,
                                    const creation::suite::SuiteSettings& settings);
     [[nodiscard]] bool AssetResolveBusy() const;
-    // The resolve worker reads the ProjectSession while it runs. Anything that changes the session (a scene save commits the
-    // manifest, a scene load replaces project state) first waits here, so the worker never reads strings that are being written.
-    void WaitForAssetResolveIdle();
+
     // Build-time shader preparation: links every program the installed materials need (skinned and static) so the persistent
     // binary cache holds them, then writes shader-cache/manifest.json. Returns what was prepared. Blocks on the GL thread.
     [[nodiscard]] juce::var PrepareShaders();
@@ -607,8 +605,10 @@ private:
     mutable std::mutex assetResolveMutex_;
     std::condition_variable assetResolveCv_;
     std::thread assetResolveThread_;
-    const creation::assets::ProjectSession* assetResolveSession_ = nullptr;
-    const creation::suite::SuiteSettings* assetResolveSettings_ = nullptr;
+    // The worker reads copies taken on the message thread when the job was queued: a scene save or load changes the live
+    // session (manifest, write errors) while a resolve can run for tens of seconds, and nothing may wait for it.
+    std::shared_ptr<const creation::assets::ProjectSession> assetResolveSession_;
+    std::shared_ptr<const creation::suite::SuiteSettings> assetResolveSettings_;
     bool assetResolveQueued_ = false, assetResolveRunning_ = false, assetResolveStop_ = false;
     const creation::assets::ProjectSession* lastProjectSession_ = nullptr;
     const creation::suite::SuiteSettings* lastSuiteSettings_ = nullptr;

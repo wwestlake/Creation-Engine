@@ -1969,7 +1969,6 @@ bool MainComponent::SaveActiveScene(juce::String& error)
     ce::diagnostics::RenderDiagnostics::ScopedBlock diagBlock("SaveActiveScene (scene serialise + manifest commit)", 0.0);
     if (playModeSceneSnapshot_.isValid()) { error = "Stop the runtime before saving the authored scene."; return false; }
     if (!projectSession_.isValid()) { error = "No active project session to save."; return false; }
-    viewport_.WaitForAssetResolveIdle();   // the resolve worker reads this session
     if (activeGame_.id.isEmpty() || activeScene_.id.isEmpty()) { error = "No active game scene to save."; return false; }
     juce::String sceneError;
     if (!ce::project::EngineGameDocumentStore::saveScene(projectSession_, activeGame_, activeScene_, world_, sceneError)) {
@@ -1977,6 +1976,7 @@ bool MainComponent::SaveActiveScene(juce::String& error)
         return false;
     }
     juce::String commitError;
+    ce::diagnostics::RenderDiagnostics::ScopedBlock commitBlock("SaveActiveScene: manifest commit", 0.0);
     if (!projectSession_.commit(commitError)) {
         error = "Project save failed: " + commitError;
         return false;
@@ -2093,7 +2093,6 @@ bool MainComponent::LoadGameAndScene(const ce::project::GameDocumentInfo& game, 
         errorMessage = "Could not stop the current runtime.";
         return false;
     }
-    viewport_.WaitForAssetResolveIdle();   // a previous load's resolve worker still reads the project session
     activeGame_ = game;
     RefreshGameData();
     ReportStartupProgress("Loading Game: " + game.name, 0.88f);

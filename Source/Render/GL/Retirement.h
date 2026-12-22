@@ -2,6 +2,8 @@
 
 #include <juce_opengl/juce_opengl.h>
 
+#include <cstdint>
+
 namespace ce::gl {
 
 // GL object names belong to the context that created them. Deleting a name from a thread with no current
@@ -11,13 +13,19 @@ namespace ce::gl {
 // owner deletes it on its own thread (Drain, each frame and when it closes).
 enum class Kind { buffer, vertexArray, texture };
 
-[[nodiscard]] juce::OpenGLContext* CurrentOwner() noexcept;
+// An owner is one incarnation of a context: the same OpenGLContext object closes and is created again (a window hidden and
+// shown, a component re-parented), and its new GL objects share nothing with the old ones, so the owner is a generation
+// number, never the context's address. 0 means no context.
+using Owner = std::uint64_t;
+[[nodiscard]] Owner CurrentOwner() noexcept;
+// True when `owner` names an incarnation that has closed: its names mean nothing now (or, worse, mean something else).
+[[nodiscard]] bool OwnerGone(Owner owner) noexcept;
 
 // Called from the owning context's callbacks.
 void RegisterContext(juce::OpenGLContext* context);
 void Drain(juce::OpenGLContext* context);      // owner current: deletes its queued names
 void ForgetContext(juce::OpenGLContext* context);  // owner closing and current: drains, then drops anything queued later
 
-void Delete(Kind kind, juce::OpenGLContext* owner, unsigned int name);
+void Delete(Kind kind, Owner owner, unsigned int name);
 
 } // namespace ce::gl

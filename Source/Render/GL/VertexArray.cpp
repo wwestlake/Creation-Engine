@@ -30,7 +30,12 @@ void VertexArray::Release() {
     }
 }
 
+bool VertexArray::Valid() const noexcept {
+    return id_ != 0 && !OwnerGone(owner_);
+}
+
 void VertexArray::EnsureCreated() {
+    if (id_ != 0 && OwnerGone(owner_)) id_ = 0;   // made by a context that closed; the layout is gone with it
     if (id_ == 0) {
         glGenVertexArrays(1, &id_);
         owner_ = CurrentOwner();

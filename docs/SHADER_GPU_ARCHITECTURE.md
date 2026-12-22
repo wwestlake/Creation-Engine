@@ -167,3 +167,33 @@ Measured and changed (Debug and Release, RX 480, warehouse scene):
   module is refused with an explicit message. Other projects must reinstall the portal plugin (2.1.0).
 - **Not done:** 19-material reference comparison, normal-map and seam image checks, packaged-game artifact test,
   glow render verification in a game client, automated threshold tests beyond the plugin hash test.
+
+### Follow-up 2026-12-21 (second pass)
+
+- **GL errors at game-client open: root cause found and fixed.** The game-client viewport's GL context is closed and created
+  again on the same `ViewportComponent` and the same `juce::OpenGLContext` object several times while the client closes. GL
+  wrappers kept the old incarnation's names (the grid buffer was uploaded to a name the new context never generated,
+  meshes drew with dead VAOs), and the retirement code keyed owners by context address, so an old name could even be
+  deleted inside the new incarnation. Owners are now generation numbers (`gl::Owner`, `gl::OwnerGone`): buffers, VAOs and
+  textures notice a closed incarnation and re-create themselves, or are skipped when drawn. A mesh from a closed incarnation
+  draws nothing until it is uploaded again (the CPU data is not kept for unskinned meshes). `ShaderComposer` generations
+  now start in a range of their own, because a composer rebuilt after re-creation restarted at 1 and materials kept dead
+  program pointers (`glUseProgram: GL_INVALID_VALUE`). GL error lines now carry the context, the last finished pass and a stack.
+  After the fixes 0 `[gl] error` lines in 6+5+4 client cycles (Debug) and 5+2 (Release). The re-creation is intermittent, so
+  a clean run is evidence, not proof.
+- **Scene save.** Debug save: scene serialise 0.37 s, encode 0.38 s, write 0.03 s, **manifest commit 3.65 s** (the manifest is
+  1.2 MB, 1,125 catalog entries, read + merged + written back with a second parse of the answer). The commit now writes
+  conditionally on the revision this session last saw and only falls back to read-merge-write on a conflict: Debug save median
+  4.4 s to 2.9 s, Release 2.4 s to 1.7 s; opens Release 2.8/2.9 s to 2.0/1.9 s. A scene save or load no longer waits for the
+  asset-resolve worker (it reads a copy of the session taken when the job was queued); that wait was the 31-36 s first save.
+  Still on the message thread, and still dominated by the 1.2 MB manifest write: a delta manifest endpoint in the VFS service
+  is the remaining fix. ProjectSession is not thread-safe, so no worker was added.
+- **Release, final build, idle warehouse** (`scripts/acceptance_thresholds.py`): CPU frame median 8.1 ms, p95 13.1, p99 15.7, max 40;
+  GPU median 2.0, p95 7.4, p99 10.1, max 18. 0 stalled health polls in 20, warm start to Ready 10 s with 0 shader compiles
+  (13 binary loads), 5 of 5 client cycles stable.
+- **P4 image checks** (`game/materials/production/checks/material_texture_checks.py`, game repo): 16 texture materials, basecolor seam
+  ratio 0.8-1.8 against a limit of 2.0; normal maps unit length (1.00), blue dominant (z 0.67-0.96), centred. The height and normal
+  maps are uncorrelated so the green-channel convention cannot be established from the images (reported as undetermined). Constant
+  occlusion maps on 7 materials and a constant roughness map on dark_walnut are reported as warnings. The 3 artworks have no normal map.
+  There are no approved reference renders in the repository; `tech-research/gpu-timeout-2026-12-20/baseline-views-debug` holds 6
+  Debug views of the warehouse (brick and fieldstone checked by eye: no visible seams) as a candidate baseline awaiting approval.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -113,7 +114,11 @@ private:
     std::unordered_map<std::string, Entry> cache_;
     std::unordered_map<const juce::OpenGLShaderProgram*, Entry*> byProgram_;
     std::uint64_t frame_ = 0;
-    std::uint64_t generation_ = 1;
+    // Every composer starts in its own range. Materials remember the generation their cached program was looked up under; a
+    // composer rebuilt after its GL context was re-created must not look like the old one, or they would keep programs that died
+    // with that context (glUseProgram: GL_INVALID_VALUE).
+    static std::uint64_t FirstGeneration() noexcept { static std::atomic<std::uint64_t> instances{ 0 }; return (++instances << 32) | 1u; }
+    std::uint64_t generation_ = FirstGeneration();
     std::size_t maxMaterialPrograms_ = 512;
     juce::File binaryCacheDirectory_;
     bool TryLoadBinary(juce::OpenGLShaderProgram& program, const juce::File& file);

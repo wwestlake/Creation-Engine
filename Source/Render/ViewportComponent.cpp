@@ -513,20 +513,14 @@ bool ViewportComponent::AssetResolveBusy() const
     return assetResolveQueued_ || assetResolveRunning_;
 }
 
-void ViewportComponent::WaitForAssetResolveIdle()
-{
-    std::unique_lock<std::mutex> lock(assetResolveMutex_);
-    assetResolveCv_.wait(lock, [this] { return !assetResolveQueued_ && !assetResolveRunning_; });
-}
-
 void ViewportComponent::AssetResolveLoop()
 {
     std::unique_lock<std::mutex> lock(assetResolveMutex_);
     for (;;) {
         assetResolveCv_.wait(lock, [this] { return assetResolveStop_ || assetResolveQueued_; });
         if (assetResolveStop_) return;
-        const auto* session = assetResolveSession_;
-        const auto* settings = assetResolveSettings_;
+        const auto session = assetResolveSession_;
+        const auto settings = assetResolveSettings_;
         assetResolveQueued_ = false;
         assetResolveRunning_ = true;
         lock.unlock();
@@ -569,8 +563,8 @@ bool ViewportComponent::ScheduleProjectAssets(const creation::assets::ProjectSes
         lastSuiteSettings_ = &settings;
         {
             const std::lock_guard<std::mutex> lock(assetResolveMutex_);
-            assetResolveSession_ = &session;
-            assetResolveSettings_ = &settings;
+            assetResolveSession_ = std::make_shared<const creation::assets::ProjectSession>(session);
+            assetResolveSettings_ = std::make_shared<const creation::suite::SuiteSettings>(settings);
             assetResolveQueued_ = true;
             if (!assetResolveThread_.joinable()) assetResolveThread_ = std::thread([this] { AssetResolveLoop(); });
         }
@@ -1649,6 +1643,7 @@ void ViewportComponent::uploadVREditorCart()
 
 void ViewportComponent::newOpenGLContextCreated() {
     gl::RegisterContext(&openGLContext_);
+    juce::Logger::writeToLog("[render] GL context created: viewport " + juce::String::toHexString((juce::int64) this) + ", context " + juce::String::toHexString((juce::int64) &openGLContext_) + (glReady_.load() ? ", REUSED viewport" : "") + (gridRenderer_.IsBuilt() ? ", GRID ALREADY BUILT" : "") + ".");
     diagnostics::RenderDiagnostics::Instance().OnContextCreated();
     std::cout << "[render] newOpenGLContextCreated: GL_VERSION="
               << reinterpret_cast<const char*>(glGetString(GL_VERSION)) << std::endl;
@@ -1663,8 +1658,12 @@ void ViewportComponent::newOpenGLContextCreated() {
         glDebugMessageCallback([](GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* message, const void*) {
             static std::atomic<int> reported{0};
             if (!(type == GL_DEBUG_TYPE_ERROR || severity == GL_DEBUG_SEVERITY_HIGH) || reported.fetch_add(1) >= 200) return;
+            juce::String frames;
+            if (type == GL_DEBUG_TYPE_ERROR && reported.load() <= 40) {
+                frames = " | " + juce::SystemStats::getStackBacktrace().replaceCharacters("\r\n", "  ");
+            }
             juce::Logger::writeToLog("[gl] " + juce::String(type == GL_DEBUG_TYPE_ERROR ? "error" : "high severity") + " id=" + juce::String((int) id)
-                + " source=0x" + juce::String::toHexString((int) source) + ": " + juce::String(message, (size_t) length));
+                + " source=0x" + juce::String::toHexString((int) source) + " ctx=" + juce::String::toHexString((juce::int64) juce::OpenGLContext::getCurrentContext()) + " after=" + diagnostics::RenderDiagnostics::LastSection() + ": " + juce::String(message, (size_t) length) + frames);
         }, nullptr);
     } else {
         juce::Logger::writeToLog("[render] The driver exposes no KHR_debug callback; GL errors are not logged.");
@@ -3773,6 +3772,7 @@ void ViewportComponent::PublishGameUi(std::vector<gameui::WorldPanel> panels)
 }
 
 void ViewportComponent::openGLContextClosing() {
+    juce::Logger::writeToLog("[render] GL context closing: viewport " + juce::String::toHexString((juce::int64) this) + ".");
     gl::InstanceRing::ReleaseCurrentContext();
     gl::ForgetContext(&openGLContext_);   // while this context is still current: deletes what other threads queued for it
     releaseGameplayVRGraphics();
