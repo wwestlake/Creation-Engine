@@ -4,6 +4,7 @@
 #include "Material/MaterialAssets.h"
 #include "Gameplay/GameplayProtocol.h"
 #include "Gameplay/SpatialWorld.h"
+#include "Deployment/ReferenceScan.h"
 #include <creation/services/SuiteVfsServiceClient.h>
 #include <algorithm>
 #include <chrono>
@@ -71,11 +72,76 @@ struct Discovery {
     std::set<String> packs;
     std::map<String,std::set<String>> packAssets;
     std::map<String,creation::assets::AssetDescriptor> behaviorPods;
+    // Why each resource is packaged: the first thing that needed it. Written to metadata/export-manifest.json.
+    std::map<String,String> origins;
+    String origin{"authored game content"};
 
     bool path(const String& key,String& error)
     {
         if (!projectPaths.contains(key)) { error="Missing authored resource "+key+"."; return false; }
-        return AddRead(items,"project/"+key,[this,key](auto& data){return resources.read(key,data);},error);
+        if (!AddRead(items,"project/"+key,[this,key](auto& data){return resources.read(key,data);},error)) return false;
+        origins.try_emplace("project/"+key,origin);
+        return true;
+    }
+
+    static bool Scannable(const String& key)
+    {
+        const auto lower=key.toLowerCase();
+        for (const auto* extension : {".json",".objdef",".frgraph",".xml",".scene",".frust",".txt"})
+            if (lower.endsWith(extension)) return true;
+        return false;
+    }
+
+    // Dependency discovery for references no static schema names. Authored text (object definitions, material graphs, scenes,
+    // item and equipment catalogs, scripts) is scanned for (1) catalog references `asset:<id>[@<version>]`, which must
+    // resolve, and (2) the names of registered object definitions and materials, which is how gameplay data and object
+    // definitions address them at run time. Everything found is added with its own dependencies and scanned in turn; the
+    // asset identity set makes this safe against cycles and duplicates. The origin of each resource is recorded.
+    bool resolveReferences(String& error)
+    {
+        if (!resources.catalog) return true;
+        std::map<String,std::vector<const creation::assets::AssetDescriptor*>> byName;
+        for (const auto& descriptor : resources.catalog->assets) {
+            if (descriptor.kind!=creation::assets::AssetKind::objectDefinition && descriptor.kind!=creation::assets::AssetKind::material) continue;
+            if (PrivatePath(descriptor.logicalPath)) continue;
+            const auto stem=descriptor.logicalPath.fromLastOccurrenceOf("/",false,false).upToLastOccurrenceOf(".",false,false).toLowerCase();
+            for (const auto& name : {descriptor.displayName.toLowerCase(),stem}) {
+                if (name.length()<3) continue;
+                auto& list=byName[name];
+                if (std::find(list.begin(),list.end(),&descriptor)==list.end()) list.push_back(&descriptor);
+            }
+        }
+        std::set<String> scanned;
+        for (;;) {
+            std::vector<String> pending;
+            for (const auto& entry : items) if (!scanned.count(entry.first) && Scannable(entry.first)) pending.push_back(entry.first);
+            if (pending.empty()) return true;
+            for (const auto& key : pending) {
+                scanned.insert(key);
+                MemoryBlock data;
+                if (!items.at(key)(data) || data.getSize()>16*1024*1024) continue;
+                const std::string text(static_cast<const char*>(data.getData()),data.getSize());
+                const auto where=key.startsWith("project/") ? key.substring(8) : key;
+                std::set<std::string> references;
+                std::set<std::string> names;
+                ScanReferences(text,references,[&](const std::string& name){names.insert(name);});
+                origin="reference in "+where;
+                for (const auto& referenceText : references) {
+                    const String reference(referenceText);
+                    const auto* found=reference.containsChar('@')
+                        ? resources.find(reference.upToFirstOccurrenceOf("@",false,false),reference)
+                        : assets::FindReferencedAsset(resources.catalog.get(),reference);
+                    if (!found) { error="The required asset "+reference+" referenced by "+where+" is not in the project."; return false; }
+                    if (!asset(found,error)) return false;
+                }
+                origin="name reference in "+where;
+                for (const auto& name : names) {
+                    const auto found=byName.find(String(name));
+                    if (found!=byName.end())
+                        for (const auto* descriptor : found->second) if (!asset(descriptor,error)) return false;
+                }
+            }
+        }
     }
     bool asset(const creation::assets::AssetDescriptor* descriptor,String& error)
     {
@@ -349,6 +415,7 @@ struct Discovery {
         for (const auto& key : {gameRoot+"ui/interfaces.json",gameRoot+request.profile.startup})
             if (items.contains("project/"+key) && !inspectUi(key,error)) return false;
         for (const auto& rule : request.profile.include) {
+            origin="explicit include rule "+rule;
             if (rule.startsWith(assets::assetReferencePrefix)) {
                 if (!asset(assets::FindReferencedAsset(resources.catalog.get(),rule),error)) return false;
                 continue;
@@ -365,6 +432,7 @@ struct Discovery {
                 }
             if (!matched) { error="The explicit resource directory is empty or unavailable: "+rule; return false; }
         }
+        if (!resolveReferences(error)) return false;
         if (items.size()>maximumEntries-2) { error="Too many packaged resources."; return false; }
         return true;
     }
@@ -372,6 +440,7 @@ struct Discovery {
 
 struct RuntimeFiles {
     juce::File root;
+    juce::var shaderCache;   // where the packaged shader binaries came from and what they are keyed to (metadata/shader-cache.json)
     std::vector<std::pair<String,juce::File>> contents;
 };
 
@@ -415,10 +484,36 @@ bool FindRuntime(const juce::File& templateRoot,const Profile& p,bool client,Run
                 return false;
         // Linked programs prepared at build time (Scene.shadersPrepare) travel with the client so a first start loads them
         // instead of linking. They are keyed by driver and sources, so another GPU simply misses and compiles; absence is fine.
-        const auto cache=result.root.getChildFile("shader-cache");
-        if (cache.isDirectory())
-            for (const auto& entry : cache.findChildFiles(juce::File::findFiles,false,"*.glbin;manifest.json"))
-                if (!add("shader-cache/"+entry.getFileName(),true)) return false;
+        // The template's own cache wins; without one the programs prepared by this editor on this machine (the cache it keeps
+        // beside its executable, filled by Scene.shadersPrepare or by ordinary use) are packaged, so no manual copy is needed.
+        auto cache=result.root.getChildFile("shader-cache");
+        auto source=String("template");
+        if (cache.findChildFiles(juce::File::findFiles,false,"*.glbin").isEmpty()) {
+            cache=juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory().getChildFile("shader-cache");
+            source="editor";
+        }
+        auto info=Object();
+        int packaged=0, empty=0;
+        juce::int64 bytes=0;
+        if (cache.isDirectory()) {
+            for (const auto& entry : cache.findChildFiles(juce::File::findFiles,false,"*.glbin")) {
+                if (entry.getSize()<=0) { ++empty; continue; }   // a damaged binary is left out: the runtime compiles that program
+                const auto key="shader-cache/"+entry.getFileName();
+                result.contents.emplace_back(key,entry);
+                ++packaged; bytes+=entry.getSize();
+            }
+            const auto manifest=cache.getChildFile("manifest.json");
+            if (manifest.existsAsFile()) {
+                result.contents.emplace_back("shader-cache/manifest.json",manifest);
+                const auto parsed=juce::JSON::parse(manifest.loadFileAsString());
+                Put(info,"renderer",ReadString(parsed,"renderer")); Put(info,"glVersion",ReadString(parsed,"glVersion"));
+            }
+        }
+        // Binaries are keyed to driver and shader sources: a different GPU or driver simply misses and the runtime links from
+        // the portable sources shipped in shaders/. An empty or absent cache therefore costs start time, not function.
+        Put(info,"source",source); Put(info,"binaries",packaged); Put(info,"bytes",bytes); Put(info,"damagedSkipped",empty);
+        Put(info,"portableSources",static_cast<int>(shaders.size()));
+        result.shaderCache=info;
     }
     if (!add("THIRD-PARTY-NOTICES.txt",true)) return false;
     for (const auto& file : result.root.getChildFile("licenses").findChildFiles(juce::File::findFiles,false))
@@ -496,6 +591,25 @@ bool ExportGame(const ExportRequest& r,bool validateOnly,juce::var& result,Strin
         })) game.requiredPacks.add({id,version});
     }
     entries.emplace("metadata/game.xml",[&game](auto& data){data=project::EngineGameDocumentStore::encodeGame(game); return true;});
+    if (r.profile.client()) {
+        auto info=clientFiles.shaderCache;
+        entries.emplace("metadata/shader-cache.json",[info](auto& data){data=Bytes(juce::JSON::toString(info,false)); return true;});
+    }
+    entries.emplace("metadata/export-manifest.json",[&discovery](auto& data){
+        // Reproducible: ordered by resource key, no times, no machine paths. Says why each resource is in the package.
+        juce::Array<juce::var> rows;
+        for (const auto& [key,why] : discovery.origins) {
+            auto row=Object();
+            Put(row,"path",key); Put(row,"origin",why);
+            for (const auto& descriptor : discovery.catalog.assets)
+                if (key=="project/"+descriptor.logicalPath) { Put(row,"asset",descriptor.versionId.isEmpty() ? descriptor.id : descriptor.versionId); break; }
+            rows.add(row);
+        }
+        auto document=Object();
+        Put(document,"format",1); Put(document,"resources",rows);
+        data=Bytes(juce::JSON::toString(document,false));
+        return true;
+    });
     entries.emplace("metadata/catalog.json",[&](auto& data){data=Bytes(juce::JSON::toString(creation::assets::toVar(discovery.catalog),true)); return true;});
     const auto parent=validateOnly ? juce::File{} : r.output.getParentDirectory();
     const auto stage=validateOnly ? juce::File{} : parent.getNonexistentChildFile(".djehuti-export-"+juce::Uuid().toString(),"",false);
@@ -538,6 +652,7 @@ bool ExportGame(const ExportRequest& r,bool validateOnly,juce::var& result,Strin
     result=Object();
     const auto content=Hash(Bytes(canonical));
     Put(result,"contentId",content); Put(result,"resources",inventory); Put(result,"resourceBytes",rawBytes);
+    if (r.profile.client()) Put(result,"shaderCache",clientFiles.shaderCache);
     Put(result,"validationOnly",validateOnly);
     if (validateOnly) return true;
     progress("Writing immutable game content");

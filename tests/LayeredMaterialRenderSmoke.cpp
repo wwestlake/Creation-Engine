@@ -75,7 +75,10 @@ ce::material::MaterialCompileResult Compile(const ns::NodeTypeRegistry& registry
 }
 
 // baseColor <- a constant colour; normal <- Normal Map fed by a constant colour (a flat tangent-space map unless `encoded` says otherwise).
+float gSunDirection[3] = {0.0f, 0.0f, -1.0f};   // the direction the light travels
 bool gVaryingUv = false;   // BuildQuad gives the quad UVs that change across it (a normal map needs a UV gradient for its tangent frame)
+
+bool gFlipGreen = false;   // the Normal Map node's flipGreen option for CompileWithNormalMap
 
 ce::material::MaterialCompileResult CompileWithNormalMap(const ns::NodeTypeRegistry& registry, ns::Vec3Default encodedColour = ns::Vec3Default{0.5f, 0.5f, 1.0f})
 {
@@ -88,6 +91,7 @@ ce::material::MaterialCompileResult CompileWithNormalMap(const ns::NodeTypeRegis
     if (colour == nullptr || encoded == nullptr || normalMap == nullptr || output == nullptr) return {};
     SetDefault(*colour, "value", ns::Vec3Default{0.2f, 0.6f, 0.9f});
     SetDefault(*encoded, "value", encodedColour);
+    if (gFlipGreen) SetDefault(*normalMap, "flipGreen", true);
     if (!graph.Connect(colour->Id(), colour->Outputs().front().id, output->Id(), InputPin(*output, "baseColor")).has_value()) return {};
     if (!graph.Connect(encoded->Id(), encoded->Outputs().front().id, normalMap->Id(), InputPin(*normalMap, "value")).has_value()) return {};
     if (!graph.Connect(normalMap->Id(), normalMap->Outputs().front().id, output->Id(), InputPin(*output, "normal")).has_value()) return {};
@@ -196,7 +200,7 @@ private:
             layerSet->Bind(static_cast<unsigned>(unit));
             program->setUniform(name.c_str(), unit++);
         }
-        program->setUniform("uSunLight.direction", 0.0f, 0.0f, -1.0f);
+        program->setUniform("uSunLight.direction", gSunDirection[0], gSunDirection[1], gSunDirection[2]);
         program->setUniform("uSunLight.color", 1.0f, 1.0f, 1.0f);
         program->setUniform("uSunLight.intensity", 3.0f);
         program->setUniform("uPointLightCount", 0);
@@ -329,6 +333,27 @@ private:
             gVaryingUv = false;
             std::cout << "normal map tilted: " << tiltedPixel.g << " vs flat " << flatPixel.g << "\n";
             Expect(tiltedPixel.g + 25 < flatPixel.g, "a tilted tangent-space normal changes the lighting through the derived tangent frame");
+        }
+
+        // 4c. Green-channel convention (docs/NORMAL_MAP_CONVENTION.md): green is +Y up, toward increasing V (OpenGL). The quad's V
+        // rises with world +Y and the sun is above and in front of it, so a map tilted toward +green must light brighter than one
+        // tilted toward -green, and the DirectX option (flipGreen) must swap the two.
+        {
+            gVaryingUv = true;
+            gSunDirection[0] = 0.0f; gSunDirection[1] = -0.5f; gSunDirection[2] = -0.866f;
+            auto up = makeMaterial(CompileWithNormalMap(registry, ns::Vec3Default{0.5f, 0.95f, 0.6f}));
+            const auto brightUp = At(Render(*up, false), 64, 64);
+            auto down = makeMaterial(CompileWithNormalMap(registry, ns::Vec3Default{0.5f, 0.05f, 0.6f}));
+            const auto brightDown = At(Render(*down, false), 64, 64);
+            gFlipGreen = true;
+            auto flipped = makeMaterial(CompileWithNormalMap(registry, ns::Vec3Default{0.5f, 0.95f, 0.6f}));
+            const auto brightFlipped = At(Render(*flipped, false), 64, 64);
+            gFlipGreen = false;
+            gSunDirection[0] = 0.0f; gSunDirection[1] = 0.0f; gSunDirection[2] = -1.0f;
+            gVaryingUv = false;
+            std::cout << "green +Y " << brightUp.g << ", green -Y " << brightDown.g << ", +Y with flipGreen " << brightFlipped.g << "\n";
+            Expect(brightUp.g > brightDown.g + 20, "a map tilted toward +green (up, increasing V) lights brighter with the sun above: OpenGL convention");
+            Expect(std::abs(brightFlipped.g - brightDown.g) < 6, "flipGreen turns a +green map into the DirectX reading (same as a -green map)");
         }
 
         // 5. One fetch per Texture Sample node, however many nodes read it.

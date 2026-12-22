@@ -238,6 +238,10 @@ target_link_libraries(engine_game_data
     PUBLIC engine_core
     PRIVATE engine_sqlite_persistence engine_rocksdb_persistence juce::juce_cryptography Threads::Threads)
 
+add_executable(CreationEngineReferenceScanSmoke tests/ReferenceScanSmoke.cpp)
+target_include_directories(CreationEngineReferenceScanSmoke PRIVATE Source)
+add_test(NAME creation_engine_reference_scan_smoke COMMAND CreationEngineReferenceScanSmoke)
+
 add_executable(CreationEnginePersistenceSmoke tests/PersistenceSmoke.cpp)
 target_link_libraries(CreationEnginePersistenceSmoke PRIVATE engine_sqlite_persistence engine_rocksdb_persistence juce::juce_cryptography Threads::Threads)
 add_test(NAME creation_engine_persistence_smoke COMMAND CreationEnginePersistenceSmoke)
@@ -1392,6 +1396,7 @@ juce_generate_juce_header(CreationEngineServer)
 
 target_sources(CreationEngineServer PRIVATE
     Server/Source/Main.cpp
+    Source/Character/ServerCharacters.cpp
     Server/Source/GameplayProcess.cpp
     ${creation_engine_gameplay_sources}
     Source/Project/EngineGameDocument.h

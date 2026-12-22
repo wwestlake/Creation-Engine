@@ -52,6 +52,7 @@ bool GameplayClient::Connect(juce::String& error)
     baseline_ = tick_ = sequence_ = requestSequence_ = resultSequence_ = 0;
     requestAccepted_ = false;
     state_ = State::connecting;
+    juce::Logger::writeToLog("[net] connecting to " + settings_.address + ":" + juce::String(settings_.port) + " as " + settings_.player);
     connectDeadline_ = Clock::now() + std::chrono::seconds(7);
     return true;
 }
@@ -103,6 +104,7 @@ void GameplayClient::Event(const Transport::Event& event)
     if (event.kind == Transport::Event::Kind::connected) { connection_ = event.connection; return; }
     if (event.kind == Transport::Event::Kind::disconnected) {
         connection_ = 0;
+        juce::Logger::writeToLog("[net] connection closed" + juce::String(state_ == State::rejected ? " after rejection" : ""));
         if (state_ != State::rejected) {
             state_ = State::disconnected;
             if (reason_.isEmpty()) reason_ = "The gameplay connection closed.";
@@ -133,6 +135,7 @@ void GameplayClient::Receive(Lane lane, const Message& message)
                 Reject("The server's game content does not match this client. "+settings_.game.Mismatch(Get(message,"game")));
                 return;
             }
+            juce::Logger::writeToLog("[net] challenge received; proving identity as " + settings_.player);
             auto hello=Object({{"type","hello"},{"version",protocolVersion},{"player",settings_.player},
                 {"proof",MakeProof(settings_.secret,*challenge,settings_.world,settings_.player)}});
             if (settings_.game) Put(hello,"game",settings_.game.Encode());
@@ -151,6 +154,7 @@ void GameplayClient::Receive(Lane lane, const Message& message)
             const auto step = Number(Get(message, "step"), 1.0);
             step_ = step && *step > 0.0 ? static_cast<float>(*step) : 0.0f;
             state_ = State::synchronizing;
+            juce::Logger::writeToLog("[net] authenticated: server welcomed player " + settings_.player + " in world " + settings_.world);
             return;
         }
         if (type.startsWith("spatial_") && (state_ == State::synchronizing || state_ == State::active)) {
@@ -245,6 +249,7 @@ bool GameplayClient::Synchronize(const Message& message, std::size_t limit)
         || xml->retainCharacters("<").length() > 64000) return false;
     const auto document = juce::ValueTree::fromXml(*xml);
     if (!document.hasType("CreationEngineScene") || !ReadApplication(Get(message, "application"))) return false;
+    const auto previousScene = scene_;
     scene_ = *scene;
     entity_ = *entity;
     origin_ = origin;
@@ -255,6 +260,9 @@ bool GameplayClient::Synchronize(const Message& message, std::size_t limit)
     previous_ = observed;
     poses_ = std::move(observed);
     lastFrame_ = Clock::now();
+    if (state_ != State::active || scene_ != previousScene)
+        juce::Logger::writeToLog("[net] authoritative world state received: scene " + scene_ + ", controlled entity "
+            + (entity_.isEmpty() ? juce::String("(pending)") : entity_) + ", " + juce::String(static_cast<int>(poses_.size())) + " poses");
     state_ = State::active;
     if (*acknowledged > prediction_.acknowledged) prediction_.acknowledged = *acknowledged;
     while (!sentInputs_.empty() && sentInputs_.front().sequence < prediction_.acknowledged) sentInputs_.pop_front();
@@ -473,6 +481,7 @@ bool GameplayClient::Send(Lane lane, const Message& message)
 void GameplayClient::Reject(const juce::String& reason)
 {
     reason_ = reason;
+    juce::Logger::writeToLog("[net] rejected or protocol error: " + reason);
     state_ = State::rejected;
     if (transport_ && connection_ != 0) transport_->Disconnect(connection_);
 }

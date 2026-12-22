@@ -464,6 +464,7 @@ void WorldSession::Event(const Transport::Event& event)
 {
     if (event.kind == Transport::Event::Kind::connected) {
         auto& client = clients_[event.connection];
+        juce::Logger::writeToLog("[net] connection " + juce::String(static_cast<juce::int64>(event.connection)) + " opened");
         if (!runner_.IsPlaying()) { Deny(event.connection, client, "world_unavailable"); return; }
         client.challenge = juce::Uuid().toString();
         client.admissionDeadline = Clock::now() + admissionTimeout;
@@ -477,6 +478,8 @@ void WorldSession::Event(const Transport::Event& event)
     if (found == clients_.end()) return;
     auto& client = found->second;
     if (event.kind == Transport::Event::Kind::disconnected) {
+        juce::Logger::writeToLog("[net] connection " + juce::String(static_cast<juce::int64>(event.connection)) + " closed"
+            + (client.identity.playerId.isEmpty() ? juce::String(" (not admitted)") : " (player " + client.identity.playerId + ")"));
         Leave(client);
         clients_.erase(found);
         return;
@@ -532,7 +535,12 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
             return;
         }
         const auto identity = policy_.authenticate(std::exchange(client.challenge, {}), store_.Settings().worldId, *claim, *proof);
-        if (!identity || !Identifier(identity->playerId)) { Deny(id, client, "invalid_identity"); return; }
+        if (!identity || !Identifier(identity->playerId)) {
+            // The claimed name is a validated identifier; the proof and any secret are never logged.
+            juce::Logger::writeToLog("[net] authentication failed for claimed player '" + *claim + "'");
+            Deny(id, client, "invalid_identity");
+            return;
+        }
         const auto welcome = [&] {
             Send(id, Lane::control, Object({{"type", "welcome"}, {"version", protocolVersion},
                 {"player", client.identity.playerId}, {"world", store_.Settings().worldId},
@@ -553,6 +561,13 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
             ++rejected_;
             Flag(client, client.identity.mayMove ? "input_invalid" : "input_not_permitted", 10);
             return;
+        }
+        // Inputs already in flight when the world state was sent do not mean the client has finished restoring it; one that
+        // arrives a few seconds later does, because a client restoring state sends nothing.
+        if (client.awaitingLoad && Clock::now() - client.awaitingSince > std::chrono::seconds(4)) {
+            client.awaitingLoad = false;
+            transport_.SetSilenceLimit(id, defaultSilenceLimitMs);
+            juce::Logger::writeToLog("[net] player " + client.identity.playerId + " finished loading the scene");
         }
         if (*seq <= client.inputSequence) return;
         client.inputSequence = *seq;
@@ -659,6 +674,8 @@ void WorldSession::ProcessIntegrity()
 void WorldSession::Deny(ConnectionId id, Client& client, const char* reason)
 {
     ++rejected_;
+    juce::Logger::writeToLog("[net] connection " + juce::String(static_cast<juce::int64>(id)) + " rejected: " + reason
+        + (client.identity.playerId.isEmpty() ? juce::String() : " (player " + client.identity.playerId + ")"));
     Leave(client);
     client.closeRequested = true;
     Send(id, Lane::control, Object({{"type", "rejected"}, {"reason", reason}}));
@@ -678,11 +695,22 @@ bool WorldSession::Admit(Client& client, Identity identity, const std::function<
     const auto retained = players_.find(identity.playerId);
     if (retained == players_.end()) {
         if (players_.size() >= maximumPlayers) return false;
-        const auto slots = FindSlots(world_);
+        auto slots = FindSlots(world_);
         PlayerState player;
-        for (const auto& [slot, entity] : slots) {
-            if (std::none_of(players_.begin(), players_.end(), [&](const auto& entry) { return entry.second.slotId == slot; })) {
-                player = {entity, slot};
+        const auto pick = [&] {
+            for (const auto& [slot, entity] : slots) {
+                if (std::none_of(players_.begin(), players_.end(), [&](const auto& entry) { return entry.second.slotId == slot; })) {
+                    player = {entity, slot};
+                    return;
+                }
+            }
+        };
+        pick();
+        if (player.slotId.isEmpty() && policy_.provisionSlot) {
+            for (int n = 1; n <= maximumPlayers + 1 && player.slotId.isEmpty(); ++n) {
+                const auto slot = "player-" + juce::String(n);
+                if (slots.count(slot)) continue;
+                if (policy_.provisionSlot(slot)) { slots = FindSlots(world_); pick(); }
                 break;
             }
         }
@@ -699,6 +727,14 @@ bool WorldSession::Admit(Client& client, Identity identity, const std::function<
     UpdateSpatial();
     if (admitted) admitted();
     Dispatch("on_player_joined", client.identity.playerId, players_.at(client.identity.playerId).entityId);
+    {
+        int admittedNow = 0;
+        for (const auto& [otherId, other] : clients_) { (void)otherId; if (!other.identity.playerId.isEmpty()) ++admittedNow; }
+        const auto& state = players_.at(client.identity.playerId);
+        juce::Logger::writeToLog("[net] player " + client.identity.playerId + " admitted: entity "
+            + (state.entityId.isEmpty() ? juce::String("(none)") : state.entityId) + ", slot "
+            + (state.slotId.isEmpty() ? juce::String("(none)") : state.slotId) + ", " + juce::String(admittedNow) + " connected");
+    }
     return true;
 }
 
@@ -706,6 +742,7 @@ void WorldSession::Leave(Client& client)
 {
     if (client.identity.playerId.isEmpty()) return;
     const auto player = client.identity.playerId;
+    juce::Logger::writeToLog("[net] player " + player + " left the session");
     Dispatch("on_player_left", player, players_.at(player).entityId);
     if (client.character >= 0) {
         std::lock_guard lock(world_.RegistryMutex());
@@ -919,6 +956,33 @@ void WorldSession::ApplyInputs()
             const auto motion = physics_.CaptureBodyMotion(world_, Handle(entity));
             physics_.SetLinearVelocity(world_, Handle(entity), vx, motion.linearY, vz);
         }
+    }
+    LogPlayerMovement(now);
+}
+
+// Authoritative movement diagnostics: one line when a player has moved over a metre, at most once a second per player.
+void WorldSession::LogPlayerMovement(Clock::time_point now)
+{
+    for (auto& [id, client] : clients_) {
+        (void)id;
+        if (client.identity.playerId.isEmpty() || now - client.lastMoveLog < std::chrono::seconds(1)) continue;
+        engine::Vec3 position{};
+        {
+            std::lock_guard lock(world_.RegistryMutex());
+            auto& registry = world_.Registry();
+            const auto entity = Find(registry, players_.at(client.identity.playerId).entityId);
+            if (entity == entt::null) continue;
+            const auto* transform = registry.try_get<engine::Transform>(entity);
+            if (!transform) continue;
+            position = transform->position;
+        }
+        const auto dx = position.x - client.loggedPosition.x, dy = position.y - client.loggedPosition.y, dz = position.z - client.loggedPosition.z;
+        if (client.positionLogged && dx * dx + dy * dy + dz * dz < 1.0f) continue;
+        client.positionLogged = true;
+        client.loggedPosition = position;
+        client.lastMoveLog = now;
+        juce::Logger::writeToLog("[net] player " + client.identity.playerId + " at (" + juce::String(position.x, 2) + ", "
+            + juce::String(position.y, 2) + ", " + juce::String(position.z, 2) + ")");
     }
 }
 
@@ -1217,9 +1281,17 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         equipmentDirty_ = true;
         UpdateSpatial();
         if (policy_.spawnCharacters) policy_.spawnCharacters();
+        // Players beyond the Player Start's own slot keep their slot across the scene change.
+        if (policy_.provisionSlot)
+            for (const auto& [playerId, state] : players_)
+                if (state.slotId.isNotEmpty()) policy_.provisionSlot(state.slotId);
         BindPlayers();
         for (auto& [id, client] : clients_) {
-            (void)id;
+            if (client.identity.playerId.isNotEmpty()) {
+                client.awaitingLoad = true;
+                client.awaitingSince = Clock::now();
+                transport_.SetSilenceLimit(id, loadSilenceLimitMs);
+            }
             client.synchronize = true;
             client.held={};
             client.selected={};

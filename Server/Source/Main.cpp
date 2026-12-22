@@ -13,6 +13,7 @@
 #include "Runtime/RuntimeDeveloperInspection.h"
 #include "DeveloperApi/DeveloperApi.h"
 #include "Gameplay/WorldSession.h"
+#include "Character/ServerCharacters.h"
 #include "GameplayProcess.h"
 #include "Deployment/ClientLaunch.h"
 #include "Runtime/GameDataRuntime.h"
@@ -26,6 +27,11 @@
 #include <creation/suite/SuiteSettings.h>
 
 namespace {
+
+// Diagnostics (connection, authentication and session events) go to the server's standard output, line by line.
+class ConsoleLogger final : public juce::Logger {
+    void logMessage(const juce::String& message) override { std::cout << message << std::endl; }
+};
 
 struct ServerConfig {
     double tickRateHz = 30.0;
@@ -131,6 +137,8 @@ struct HostedStatus {
 
 int main(int argc, char* argv[]) {
     juce::ScopedJuceInitialiser_GUI juceInit; // pulls in message loop/timer plumbing engine_core relies on.
+    static auto* consoleLogger = new ConsoleLogger(); // lives to process exit so late shutdown logging stays valid
+    juce::Logger::setCurrentLogger(consoleLogger);
 
     const juce::ArgumentList args(argc, argv);
     // --log-file: a detached, hosted server has no console. Send standard output and error to the host's log.
@@ -365,6 +373,12 @@ int main(int argc, char* argv[]) {
             policy.authenticate=ce::gameplay::DevelopmentIdentities(configFile,loadError);
             if (!policy.authenticate) { std::cerr << "[server] " << loadError << std::endl; return 2; }
         }
+        policy.spawnCharacters = [&world] {
+            ce::character::SpawnServerPlayerRoots(world, [](const juce::String& m) { juce::Logger::writeToLog("[server] " + m); });
+        };
+        policy.provisionSlot = [&world](const juce::String& slot) {
+            return ce::character::AddServerPlayerSlot(world, slot, [](const juce::String& m) { juce::Logger::writeToLog("[server] " + m); });
+        };
         authority = std::make_unique<ce::gameplay::WorldSession>(world, physics, frustHost, worldRuntime, *store, std::move(policy));
         if (remote) {
             const auto listen=GameplayOption(args,"--bind");
