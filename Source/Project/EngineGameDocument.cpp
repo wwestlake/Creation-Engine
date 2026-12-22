@@ -1,3 +1,4 @@
+#include "Diagnostics/RenderDiagnostics.h"
 #include "VR/PresentationConfig.h"
 #include "Project/EngineGameDocument.h"
 
@@ -419,7 +420,13 @@ bool EngineGameDocumentStore::saveScene(creation::assets::ProjectSession& sessio
     document.setProperty("gameId", game.id, nullptr);
     document.setProperty("sceneId", scene.id, nullptr);
     document.setProperty("sceneName", scene.name, nullptr);
-    document.addChild(ce::scene::EngineSceneSerializer::serializeScene(world), -1, nullptr);
+    {
+        ce::diagnostics::RenderDiagnostics::ScopedBlock block("saveScene: serialise the world to a ValueTree", 0.0);
+        document.addChild(ce::scene::EngineSceneSerializer::serializeScene(world), -1, nullptr);
+    }
+    ce::diagnostics::RenderDiagnostics::ScopedBlock encodeBlock("saveScene: encode the document", 0.0);
+    const auto encoded = ToMemory(document);
+    encodeBlock.Detail(juce::String(static_cast<juce::int64>(encoded.getSize())) + " bytes");
 
     // Same logicalPath every save -- saveGeneratedAsset reuses the existing
     // asset id and bumps its revision, so this is real version history,
@@ -433,7 +440,8 @@ bool EngineGameDocumentStore::saveScene(creation::assets::ProjectSession& sessio
     options.sourceApp = "Djehuti Engine";
     options.description = "Djehuti Engine Scene";
     creation::assets::AssetDescriptor savedAsset;
-    if (!creation::assets::ProjectAssetService::saveGeneratedAsset(session, ToMemory(document), options, savedAsset, errorMessage)) {
+    ce::diagnostics::RenderDiagnostics::ScopedBlock writeBlock("saveScene: save generated asset (compress + VFS)", 0.0);
+    if (!creation::assets::ProjectAssetService::saveGeneratedAsset(session, encoded, options, savedAsset, errorMessage)) {
         errorMessage = "Could not save scene \"" + scene.name + "\": " + errorMessage;
         return false;
     }

@@ -1976,6 +1976,7 @@ bool MainComponent::SaveActiveScene(juce::String& error)
         return false;
     }
     juce::String commitError;
+    ce::diagnostics::RenderDiagnostics::ScopedBlock commitBlock("SaveActiveScene: manifest commit", 0.0);
     if (!projectSession_.commit(commitError)) {
         error = "Project save failed: " + commitError;
         return false;
