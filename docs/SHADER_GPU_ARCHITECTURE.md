@@ -213,3 +213,24 @@ Measured and changed (Debug and Release, RX 480, warehouse scene):
 - **Client shutdown, Debug vs Release**: 16 Debug and 7 Release start/stop cycles, all stable, 0 GL errors; the original
   `atio6axx.dll` access violation has not recurred but was never reproduced on purpose either.
 
+### Background scene save and the return-portal glow (2026-12-22)
+
+- **Background save (Ctrl+S, `scene.save {background:true}`)**: `SaveActiveSceneInBackground` captures the world into an independent
+  `ValueTree` on the message thread (0.3 s Debug), copies the `ProjectSession` (a value type) and hands both to a worker that
+  encodes, writes the scene asset and commits the manifest (delta). On the message thread `FinishBackgroundSave` joins the worker and
+  `ProjectSession::adoptCommitted` applies what the copy changed (descriptors by delta) and, when nothing else committed meanwhile,
+  takes the new revision; otherwise the next commit merges as before. A request during a running save queues exactly one more.
+  Every synchronous consumer (`scene.save` without `background`, scene open/create, game switch, run, export, project open,
+  shutdown) calls `WaitForSaveIdle` first, so nothing reads a half-saved project. Debug: the background call returns in 0.05-0.5 s
+  instead of about 2.6 s; revisions stay consistent over three queued saves with edits in between, and an edit persisted across a
+  scene reopen. Not moved: scene **open** (decode and instantiate run on the message thread, 4.8 s Debug / 2 s Release); a worker
+  could read and decode the scene XML but populating the world and GL assets is message-thread work and needs a staged open.
+  Not run: the Release build of this change.
+- **Return-portal glow**: the FX (motes, spark burst, point light) were already in the warehouse scene; what was wrong was the
+  portal kit's `tint_parts`, which read the first 50 of the scene's 1,559 entities, so the way-back ring, veil and lettering stayed
+  untinted grey. It pages now, the live warehouse scene was retinted from the reception portal and its veil set to the warm
+  "return" colour (style in `portal_styles.json`). Verified in a desktop client
+  (`baseline-views-debug/return_portal_desktop_client.png`): warm veil, drifting motes, glow on the floor. The pulsing is the
+  client's existing veil breathing and the burst on crossing, unchanged; to adjust the look edit the `return` style in
+  `game/assets/portals/portal_styles.json` and re-run `portal_kit.py`.
+

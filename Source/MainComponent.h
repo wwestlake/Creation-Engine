@@ -1,6 +1,8 @@
 #pragma once
 
 #include <map>
+#include <mutex>
+#include <thread>
 
 #include <JuceHeader.h>
 #include <creation/ui/CreationSuiteHeaderBar.h>
@@ -200,7 +202,7 @@ private:
 
     void createNewProject();
     void openProject(const juce::String& projectId);
-    void saveSessionToDisk(bool userInitiated = false);
+    void saveSessionToDisk(bool userInitiated = false, bool inBackground = false);
     void loadSessionFromDisk();
     bool openActiveGame(juce::String& errorMessage);
     // Consolidate Game/Scene Loading plan, Phase 1: the one place that
@@ -268,6 +270,20 @@ private:
     entt::entity PlaceAsset(creation::assets::AssetKind kind, const juce::String& id, const juce::String& versionId,
                             const juce::String& displayName, ce::engine::Vec3 position, juce::String& message);
     bool SaveActiveScene(juce::String& error);
+    // User and auto saves: the world is captured here (short), the encode, the scene write and the manifest commit run on a
+    // worker against a copy of the project session, and the result is adopted back when it finishes. Anything that needs
+    // the save done (a synchronous save, opening another scene, closing) calls WaitForSaveIdle first.
+    void SaveActiveSceneInBackground(bool userInitiated);
+    void WaitForSaveIdle();
+    void FinishBackgroundSave();
+    struct BackgroundSave {
+        std::thread worker;
+        std::mutex mutex;
+        bool running = false, finished = false, ok = false, again = false, userInitiated = false, againUser = false;
+        juce::String error, gameName, sceneName;
+        creation::assets::ProjectManifest before;
+        creation::assets::ProjectSession session;
+    } backgroundSave_;
     // Deletes a scene of a game, as the Content Browser's Delete does; an open scene closes to the game's entry scene.
     bool DeleteScene(const juce::String& gameId, const juce::String& sceneId, juce::String& error);
     bool CreateAndOpenScene(const juce::String& name, const juce::String& templateSceneId, ce::project::SceneDocumentInfo& scene,

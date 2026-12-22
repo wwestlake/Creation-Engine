@@ -410,11 +410,8 @@ bool EngineGameDocumentStore::createScene(creation::assets::ProjectSession& sess
     return saveGames(session, games, errorMessage);
 }
 
-bool EngineGameDocumentStore::saveScene(creation::assets::ProjectSession& session,
-                                        const GameDocumentInfo& game,
-                                        const SceneDocumentInfo& scene,
-                                        ce::engine::World& world,
-                                        juce::String& errorMessage)
+juce::ValueTree EngineGameDocumentStore::captureSceneDocument(const GameDocumentInfo& game, const SceneDocumentInfo& scene,
+                                                              ce::engine::World& world)
 {
     juce::ValueTree document("CreationEngineSceneDocument");
     document.setProperty("gameId", game.id, nullptr);
@@ -424,6 +421,22 @@ bool EngineGameDocumentStore::saveScene(creation::assets::ProjectSession& sessio
         ce::diagnostics::RenderDiagnostics::ScopedBlock block("saveScene: serialise the world to a ValueTree", 0.0);
         document.addChild(ce::scene::EngineSceneSerializer::serializeScene(world), -1, nullptr);
     }
+    return document;
+}
+
+bool EngineGameDocumentStore::saveScene(creation::assets::ProjectSession& session,
+                                        const GameDocumentInfo& game,
+                                        const SceneDocumentInfo& scene,
+                                        ce::engine::World& world,
+                                        juce::String& errorMessage)
+{
+    return persistSceneDocument(session, game, scene, captureSceneDocument(game, scene, world), errorMessage);
+}
+
+bool EngineGameDocumentStore::persistSceneDocument(creation::assets::ProjectSession& session, const GameDocumentInfo& game,
+                                                   const SceneDocumentInfo& scene, const juce::ValueTree& document,
+                                                   juce::String& errorMessage)
+{
     ce::diagnostics::RenderDiagnostics::ScopedBlock encodeBlock("saveScene: encode the document", 0.0);
     const auto encoded = ToMemory(document);
     encodeBlock.Detail(juce::String(static_cast<juce::int64>(encoded.getSize())) + " bytes");

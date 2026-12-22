@@ -150,6 +150,11 @@ public:
                             const juce::String& sceneId,
                             const juce::String& newName,
                             juce::String& errorMessage);
+    // saveScene in two halves so the second can run on a worker: capture reads the live world (message thread) into an
+    // independent ValueTree, persist encodes it and writes the scene asset into the session it is given.
+    static juce::ValueTree captureSceneDocument(const GameDocumentInfo& game, const SceneDocumentInfo& scene, ce::engine::World& world);
+    static bool persistSceneDocument(creation::assets::ProjectSession& session, const GameDocumentInfo& game,
+                                     const SceneDocumentInfo& scene, const juce::ValueTree& document, juce::String& errorMessage);
     static bool saveScene(creation::assets::ProjectSession& session,
                           const GameDocumentInfo& game,
                           const SceneDocumentInfo& scene,

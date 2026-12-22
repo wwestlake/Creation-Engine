@@ -61,7 +61,7 @@ Value SceneCommands::Parameters(SceneAction action)
         case SceneAction::open: return Fields({{"sceneId", Str()}, {"gameId", Str()}, {"detail", detailOpt()}}, {"sceneId"});
         case SceneAction::remove: return Fields({{"sceneId", Str()}, {"gameId", Str()}, {"detail", detailOpt()}}, {"sceneId"});
         case SceneAction::create: return Fields({{"name", Str(128)}, {"template", Str()}, {"detail", detailOpt()}}, {"name"});
-        case SceneAction::save: return Fields({{"detail", detailOpt()}}, {});
+        case SceneAction::save: return Fields({{"detail", detailOpt()}, {"background", Kind("boolean")}}, {});
         case SceneAction::assets: return Fields({{"kind", Pick({"render", "objectDefinition"})}, {"search", AnyStr()},
                                                  {"limit", Object({{"type", "integer"}, {"minimum", 1}, {"maximum", 500}})},
                                                  {"offset", Object({{"type", "integer"}, {"minimum", 0}, {"maximum", 100000}})}}, {});
