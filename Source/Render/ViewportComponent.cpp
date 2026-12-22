@@ -513,20 +513,14 @@ bool ViewportComponent::AssetResolveBusy() const
     return assetResolveQueued_ || assetResolveRunning_;
 }
 
-void ViewportComponent::WaitForAssetResolveIdle()
-{
-    std::unique_lock<std::mutex> lock(assetResolveMutex_);
-    assetResolveCv_.wait(lock, [this] { return !assetResolveQueued_ && !assetResolveRunning_; });
-}
-
 void ViewportComponent::AssetResolveLoop()
 {
     std::unique_lock<std::mutex> lock(assetResolveMutex_);
     for (;;) {
         assetResolveCv_.wait(lock, [this] { return assetResolveStop_ || assetResolveQueued_; });
         if (assetResolveStop_) return;
-        const auto* session = assetResolveSession_;
-        const auto* settings = assetResolveSettings_;
+        const auto session = assetResolveSession_;
+        const auto settings = assetResolveSettings_;
         assetResolveQueued_ = false;
         assetResolveRunning_ = true;
         lock.unlock();
@@ -569,8 +563,8 @@ bool ViewportComponent::ScheduleProjectAssets(const creation::assets::ProjectSes
         lastSuiteSettings_ = &settings;
         {
             const std::lock_guard<std::mutex> lock(assetResolveMutex_);
-            assetResolveSession_ = &session;
-            assetResolveSettings_ = &settings;
+            assetResolveSession_ = std::make_shared<const creation::assets::ProjectSession>(session);
+            assetResolveSettings_ = std::make_shared<const creation::suite::SuiteSettings>(settings);
             assetResolveQueued_ = true;
             if (!assetResolveThread_.joinable()) assetResolveThread_ = std::thread([this] { AssetResolveLoop(); });
         }
