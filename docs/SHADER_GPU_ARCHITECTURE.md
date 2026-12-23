@@ -234,3 +234,7 @@ Measured and changed (Debug and Release, RX 480, warehouse scene):
   client's existing veil breathing and the burst on crossing, unchanged; to adjust the look edit the `return` style in
   `game/assets/portals/portal_styles.json` and re-run `portal_kit.py`.
 
+
+## Uniform edits compile nothing (test, 2026-12-23)
+
+`MaterialUniformEditSmoke` (`tests/MaterialUniformEditSmoke.cpp`, target `CreationEngineMaterialUniformEditSmoke`) renders three compiled materials on a real GL context (a Vector Parameter, a Scalar Parameter, a Texture Sample), then applies 20 edits (five rounds of scalar value, vector value, texture swap and in-place texture pixel replacement) and checks that the picture responds each time while `ce::material::MaterialGraphCompilationCount()`, the shader composer's compiles, misses and binary writes, the program count, the program objects and every persistent `.glbin` entry (name and modification time) stay exactly as they were. A structural graph edit is the control: it compiles one graph and one program and adds one cache entry.

@@ -1266,6 +1266,32 @@ target_link_libraries(CreationEngineLayeredMaterialRenderSmoke PRIVATE
 creation_engine_stage_package_dlls(CreationEngineLayeredMaterialRenderSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
 creation_engine_stage_package_dlls(CreationEngineLayeredMaterialRenderSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
 
+juce_add_console_app(CreationEngineMaterialUniformEditSmoke PRODUCT_NAME "MaterialUniformEditSmoke")
+juce_generate_juce_header(CreationEngineMaterialUniformEditSmoke)
+target_sources(CreationEngineMaterialUniformEditSmoke PRIVATE
+    tests/MaterialUniformEditSmoke.cpp
+    Source/Render/Shaders/ShaderComposer.cpp
+    Source/Render/GL/Buffer.cpp
+    Source/Render/GL/Retirement.cpp
+    Source/Render/GL/InstanceRing.cpp
+    Source/Render/GL/VertexArray.cpp
+    Source/Render/GL/Texture2D.cpp
+    Source/Render/GL/Texture2DArray.cpp
+    Source/Render/Scene/Mesh.cpp
+    Source/Render/Scene/Material.cpp
+)
+target_include_directories(CreationEngineMaterialUniformEditSmoke PRIVATE Source third_party)
+target_compile_definitions(CreationEngineMaterialUniformEditSmoke PRIVATE
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0 JUCE_MODAL_LOOPS_PERMITTED=1
+    CE_SHADER_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Source/Render/Shaders"
+    CE_SMOKE_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+target_link_libraries(CreationEngineMaterialUniformEditSmoke PRIVATE
+    engine_material_assets creation_suite_material_system creation_suite_asset_system ZLIB::ZLIB
+    juce::juce_gui_basics juce::juce_opengl
+    juce::juce_recommended_config_flags juce::juce_recommended_warning_flags)
+creation_engine_stage_package_dlls(CreationEngineMaterialUniformEditSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+creation_engine_stage_package_dlls(CreationEngineMaterialUniformEditSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+
 # Dumps the exact GLSL generated for material graphs (no GL context needed); see docs/RENDER_DIAGNOSTICS.md.
 juce_add_console_app(CreationEngineMaterialGlslDump PRODUCT_NAME "MaterialGlslDump")
 juce_generate_juce_header(CreationEngineMaterialGlslDump)
