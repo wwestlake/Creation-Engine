@@ -11,3 +11,4 @@ regenerated with `python D:\0000-VRGame\tools\build_acceptance_review.py`.
 3. Normal-map convention: in the reference-geometry render check that the lit side faces the light for DirectX-tagged maps
    (automated check passes; this confirms it by eye).
 4. Multiplayer avatar visibility: launch the exported client and server, connect two clients, confirm each sees the other's avatar.
+   Camera positions for the six renders and the capture method are in `D:\0000-VRGame\tech-research\closeout-2026-12-22\renders-final\README.md`; the final set (Release editor, tagged normals) was captured 2026-12-22 and is in the review page.

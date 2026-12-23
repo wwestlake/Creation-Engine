@@ -28,6 +28,10 @@ So a map authored with the stated convention brightens when its bumps face the l
 
 No stored map is inverted by this change. Creation-Texture output and the warehouse materials were generated under the default OpenGL convention and already render correctly with `flipGreen=false`; a map from another tool whose lit side looks inverted is a DirectX map and should have `flipGreen` set on its node, not be re-saved.
 
+### Audit result (final regression order, 2026-12-22)
+
+Every normal map in the Strataforge project was measured against its companion height map (`game/materials/production/checks/normal_map_audit.py`, full write-up `game/materials/production/NORMAL_MAP_AUDIT.md` in the game repository): 19 normal assets, 18 OpenGL, 0 DirectX, 0 ambiguous, 1 invalid. The 18 OpenGL maps now carry `normal:opengl` (asset ids and versions unchanged); no map needed inversion, so no double inversion can arise. `T_Leather_Normal` is a single-channel image from before Creation-Texture PR 41, is unused by any Normal Map node, and must be regenerated.
+
 ## Automatic correction (CE order 2026-12-22, closeout section 6)
 
 A texture asset declares its convention with a tag: `normal:opengl` or `normal:directx`. Creation-Texture tags a texture set's normal map from its `linear-tangent-*` colour space when the set is registered as assets (`Source/TextureSetAssets.cpp`). Tags are asset metadata, so they survive import, project save, catalog publication and export (the exporter strips source paths and import settings, never tags).
@@ -48,5 +52,5 @@ Verification (2026-12-22): `MaterialSystemSmoke` (GLSL sign for every row above)
 
 ## Open items
 
-- Existing texture assets imported before this change have no tag (treated as OpenGL, as before). A DirectX map from another tool needs the tag `normal:directx` added in the asset's tag editor (or `convention` set on the node).
+- The Strataforge normal maps were audited and tagged (see above). Textures imported from other tools still need the tag set by hand if they are DirectX; `T_Leather_Normal` is invalid and awaits regeneration.
 - The six candidate warehouse renders and the 19 production materials are presented to Bill for approval; approved renders become versioned regression references. Approval is pending (`docs/MANUAL_ACCEPTANCE.md`).
