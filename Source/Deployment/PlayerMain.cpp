@@ -12,10 +12,20 @@
 #include "Runtime/GameClientWindow.h"
 #include "Runtime/GameDataRuntime.h"
 
+extern "C" unsigned char __stdcall SystemFunction036(void* buffer,unsigned long length); // RtlGenRandom, the system's cryptographic generator
+
 namespace ce::deployment
 {
 namespace
 {
+// A fresh gameplay secret: 32 bytes from the system's cryptographic generator, as 64 hex characters (the Engine asks for at least 24 bytes).
+juce::String NewGameplaySecret()
+{
+    unsigned char bytes[32]{};
+    if (SystemFunction036(bytes,static_cast<unsigned long>(sizeof(bytes)))==0) return {};
+    return juce::String::toHexString(bytes,sizeof(bytes),0);
+}
+
 ViewportComponent* FindViewport(juce::Component& parent)
 {
     if (auto* viewport=dynamic_cast<ViewportComponent*>(&parent)) return viewport;
@@ -122,7 +132,7 @@ private:
                 return response;
             }
             if (name=="audio.stop") { audio_.Stop(); Put(response,"ok",true); return response; }
-            if (name=="server.launch" || name=="server.status" || name=="server.stop") return HostServer(name,argument);
+            if (name=="server.launch" || name=="server.status" || name=="server.stop" || name=="server.accounts") return HostServer(name,argument);
             if (name.startsWith("data.")) return ApplicationData(name,argument);
             if (name=="audio.play") { Put(response,"ok",PlayAudio(ReadString(argument,"resource"))); return response; }
             const bool supported=name=="start-local" || name=="connect" || name=="menu" || name=="quit";
@@ -141,12 +151,77 @@ private:
         };
     }
 
+    juce::File HostCredentialsFile(const String& world) const
+    {
+        return launch_.data.getChildFile("hosted-servers").getChildFile(world).getChildFile("credentials.json");
+    }
+
+    juce::var HostAccounts(const String& world,const juce::var& argument)
+    {
+        auto response=Object();
+        const auto fail=[&](const String& message) { Put(response,"ok",false); Put(response,"error",message); return response; };
+        const auto file=HostCredentialsFile(world);
+        auto stored=Object();
+        if (file.existsAsFile()) {
+            const auto parsed=juce::JSON::parse(file.loadFileAsString());
+            if (!parsed.getDynamicObject()) return fail("The hosted world's credentials file is damaged.");
+            stored=parsed;
+        }
+        bool changed=false;
+        const auto wantedVar=Get(argument,"accounts");
+        if (const auto* wanted=wantedVar.getArray()) {
+            if (wanted->size()<1 || wanted->size()>16) return fail("Provide between 1 and 16 accounts.");
+            for (const auto& entry : *wanted) {
+                const auto id=ReadString(entry,"id");
+                if (id.isEmpty() || id.length()>32 || !id.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_."))
+                    return fail("An account name uses letters, digits, '-', '_' and '.', up to 32 characters.");
+                auto account=Get(stored,id.toRawUTF8());
+                if (!account.getDynamicObject()) { account=Object(); Put(account,"secret",NewGameplaySecret()); changed=true; }
+                if (ReadString(account,"secret").getNumBytesAsUTF8()<24) return fail("The system could not generate a secret.");
+                const auto move=Get(entry,"move").isVoid() ? true : static_cast<bool>(Get(entry,"move"));
+                const auto request=Get(entry,"request").isVoid() ? true : static_cast<bool>(Get(entry,"request"));
+                if (static_cast<bool>(Get(account,"move"))!=move || static_cast<bool>(Get(account,"request"))!=request || Get(account,"move").isVoid()) changed=true;
+                Put(account,"move",move); Put(account,"request",request);
+                Put(stored,id.toRawUTF8(),account);
+            }
+        }
+        if (changed) {
+            if (!file.getParentDirectory().createDirectory()) return fail("The hosted world's folder could not be created.");
+            if (!file.replaceWithText(juce::JSON::toString(stored,false))) return fail("The credentials could not be saved.");
+        }
+        // The accounts just asked for come first, in the order asked, so a form can read them by position; then any others.
+        juce::StringArray order;
+        if (const auto* wanted=wantedVar.getArray())
+            for (const auto& entry : *wanted) order.addIfNotAlreadyThere(ReadString(entry,"id"));
+        if (const auto* object=stored.getDynamicObject())
+            for (const auto& property : object->getProperties()) order.addIfNotAlreadyThere(property.name.toString());
+        juce::Array<juce::var> list;
+        for (const auto& id : order) {
+            const auto account=Get(stored,id.toRawUTF8());
+            if (!account.getDynamicObject()) continue;
+            auto item=Object();
+            Put(item,"id",id);
+            Put(item,"secret",ReadString(account,"secret"));
+            Put(item,"move",static_cast<bool>(Get(account,"move")));
+            Put(item,"request",static_cast<bool>(Get(account,"request")));
+            list.add(item);
+        }
+        Put(response,"ok",true);
+        Put(response,"accounts",list);
+        return response;
+    }
+
     // Hosting a local dedicated server (Hosting/LocalServerHost.h): the game's own UI calls app.server.launch, app.server.status
     // and app.server.stop, then app.connect to 127.0.0.1 on the reported port. The server is a separate, detached process that
     // keeps running when this client exits; a later client adopts it through the same run directory.
     //   server.launch {world, port, maxPlayers, provider, bind, trustedNetwork, credentials, arguments:[...]}
     //   server.status {world}  -> {ok, state, port, pid, tick, error}
     //   server.stop   {world, force}
+    //   server.accounts {world, accounts?:[{id, move?, request?}]} -> {ok, accounts:[{id, secret, move, request}]}
+    //     The hosted world's operator identities (the dedicated server's --credentials file, hosted-servers/<world>/credentials.json
+    //     under the data directory). Listed accounts are created with a fresh secret when new and keep their secret when they exist;
+    //     without "accounts" it only reads. server.launch uses this file when it exists and no other credentials file is named.
+    //     Secrets are returned to this local client so the host can connect and hand a guest theirs; production accounts are separate.
     // The server distribution comes from --server-package or, for a combined export, the "server" distribution beside this
     // one. Run directories live under the game's writable data directory, never in the installation.
     juce::var HostServer(const String& name,const juce::var& argument)
@@ -166,6 +241,7 @@ private:
             return respond(false,{});
         }
         hosting::LocalServerHost host(launch_.data.getChildFile("hosted-servers").getChildFile(world));
+        if (name=="server.accounts") return HostAccounts(world,argument);
         if (name=="server.status") return respond(true,host.Status());
         if (name=="server.stop") {
             const bool ok=static_cast<bool>(Get(argument,"force")) ? host.Terminate(error) : host.Stop(15000,error);
@@ -191,6 +267,8 @@ private:
         config.dataDirectory=launch_.data.getChildFile("hosted-worlds");
         if (const auto credentials=ReadString(argument,"credentials"); credentials.isNotEmpty())
             config.credentials=launch_.data.getChildFile(credentials);
+        else if (const auto provisioned=HostCredentialsFile(world); provisioned.existsAsFile())
+            config.credentials=provisioned;
         const auto extra=Get(argument,"arguments");
         if (const auto* values=extra.getArray())
             for (const auto& value : *values) config.extraArguments.add(value.toString());
