@@ -58,6 +58,21 @@ def read_diag(diag_dir, open_start_ms=None):
     return shadows, caches, meshes, last_t
 
 
+def library_load_mesh_uploads(diag_dir):
+    """Mesh uploads at the moment the last material graph of the library finished loading (the first shader-cache event that carries the
+    final graphCompiles value). The 191 baseline of 2026-12-20/22 was measured at this point; the world scene then adds more meshes."""
+    path = os.path.join(diag_dir.rstrip("/\\"), "render_diag.jsonl")
+    events = []
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            try: e = json.loads(line)
+            except ValueError: continue
+            if e.get("cat") == "shader-cache" and "graphCompiles" in e: events.append((e["graphCompiles"], e.get("meshUploads", 0)))
+    if not events: return None
+    final = max(g for g, m in events)
+    return next(m for g, m in events if g == final)
+
+
 def capture(args):
     sys.path.insert(0, HERE)
     from developer_api import Client
@@ -93,6 +108,8 @@ def capture(args):
     if args.client_diag_dir:
         _, caches, _, _ = read_diag(args.client_diag_dir)
         if caches: measured["mesh_creations"] = max(m for t, c, m in caches)
+        library = library_load_mesh_uploads(args.client_diag_dir)
+        if library is not None: measured["mesh_creations_library_load"] = library
     if args.engine_log:
         text = open(args.engine_log, encoding="utf-8", errors="replace").read()
         ready = re.findall(r"\[startup\] ready .*?(\d+(?:\.\d+)?) ?s", text)

@@ -10,7 +10,7 @@ Buffer::~Buffer() {
     Release();
 }
 
-Buffer::Buffer(Buffer&& other) noexcept : id_(other.id_), owner_(other.owner_), sizeBytes_(other.sizeBytes_) {
+Buffer::Buffer(Buffer&& other) noexcept : id_(other.id_), owner_(other.owner_), sizeBytes_(other.sizeBytes_), streaming_(other.streaming_) {
     other.id_ = 0;
     other.sizeBytes_ = 0;
 }
@@ -21,6 +21,7 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept {
         id_ = other.id_;
         owner_ = other.owner_;
         sizeBytes_ = other.sizeBytes_;
+        streaming_ = other.streaming_;
         other.id_ = 0;
         other.sizeBytes_ = 0;
     }
@@ -29,7 +30,7 @@ Buffer& Buffer::operator=(Buffer&& other) noexcept {
 
 void Buffer::Release() {
     if (id_ != 0) {
-        ce::diagnostics::RenderDiagnostics::Instance().Alloc("buffer", -static_cast<std::int64_t>(sizeBytes_));
+        ce::diagnostics::RenderDiagnostics::Instance().Alloc(streaming_ ? "buffer-stream" : "buffer", -static_cast<std::int64_t>(sizeBytes_));
         Delete(Kind::buffer, owner_, id_);
         id_ = 0;
         sizeBytes_ = 0;
@@ -44,9 +45,17 @@ void Buffer::Upload(GLenum target, const void* data, std::size_t sizeBytes, GLen
     }
     glBindBuffer(target, id_);
     glBufferData(target, static_cast<GLsizeiptr>(sizeBytes), data, usage);
-    // A re-upload replaces the old storage: count the difference, and name streaming buffers apart from static geometry.
-    ce::diagnostics::RenderDiagnostics::Instance().Alloc(usage == GL_STATIC_DRAW ? "buffer" : "buffer-stream",
-                                                         static_cast<std::int64_t>(sizeBytes) - (usage == GL_STATIC_DRAW ? static_cast<std::int64_t>(sizeBytes_) : 0));
+    // A re-upload replaces the old storage: count the difference (in the kind it was counted under), and name streaming buffers
+    // apart from static geometry. Counting the full size on every streaming re-upload made "buffer-stream" grow by one upload per
+    // frame although the driver's storage did not (free VRAM stayed flat), which read as a leak.
+    auto& diagnostics = ce::diagnostics::RenderDiagnostics::Instance();
+    const bool streaming = usage != GL_STATIC_DRAW;
+    if (streaming != streaming_ && sizeBytes_ != 0) {
+        diagnostics.Alloc(streaming_ ? "buffer-stream" : "buffer", -static_cast<std::int64_t>(sizeBytes_));
+        sizeBytes_ = 0;
+    }
+    diagnostics.Alloc(streaming ? "buffer-stream" : "buffer", static_cast<std::int64_t>(sizeBytes) - static_cast<std::int64_t>(sizeBytes_));
+    streaming_ = streaming;
     sizeBytes_ = sizeBytes;
 }
 

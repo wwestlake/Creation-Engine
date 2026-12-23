@@ -32,6 +32,7 @@ private:
     GLuint id_ = 0;
     Owner owner_ = 0;   // the context whose name id_ is (see Retirement.h)
     std::size_t sizeBytes_ = 0;   // for render diagnostics (live buffer bytes)
+    bool streaming_ = false;      // diagnostics kind: the last upload was not GL_STATIC_DRAW
 };
 
 } // namespace ce::gl
