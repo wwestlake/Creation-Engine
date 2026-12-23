@@ -98,6 +98,19 @@ int main()
     right.thumbstick={1,0,0};
     state=rig.update(frame,{0,0,0},0,.05f);
     if (!near(state.origin.yaw,still-3*v::radians)) return 18;                 // 60 deg/s for 0.05 s
+    // The turning stick scrolls a pointed-at list on its Y axis while it is not turning; the moving stick never scrolls.
+    v::GameplaySettings scrolling;
+    scrolling.pointerHand=v::Hands::both; scrolling.snap=false; scrolling.turnDeadzone=.25f;
+    rig.configure(scrolling);
+    left.thumbstick={0,0,0}; right.thumbstick={0,1,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (state.scroll[1]!=1) return 90;
+    right.thumbstick={1,1,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (state.scroll[1]!=0) return 91;
+    left.thumbstick={0,1,0}; right.thumbstick={0,0,0};
+    state=rig.update(frame,{0,0,0},0,.05f);
+    if (state.scroll[0]!=0) return 92;
     // One-stick movement on the right hand, left-hand pointer, and the system menu button.
     v::GameplaySettings handed;
     handed.moveHand=v::Hand::right; handed.moveTurns=true; handed.pointerHand=v::Hands::left;

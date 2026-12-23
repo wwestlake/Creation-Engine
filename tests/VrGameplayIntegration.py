@@ -64,8 +64,9 @@ def aimed(x, y, z, pitch=0, yaw=0):
     return [x, y, z, cy*sp, sy*cp, -sy*sp, cy*cp]
 
 
-def get_vr(control):
-    return result(control, "vr.inspect")
+def get_vr(control, ui=False):
+    # The default report is a compact summary; telemetry (eye passes, eye sizes, timing) needs detail "full", the UI tree needs include ui.
+    return result(control, "vr.inspect", {"detail": "full", **({"include": ["ui"]} if ui else {})})
 
 
 def receipt(client, action, old):
@@ -90,7 +91,7 @@ def local(executable, root):
                 return report if report.get("frames", 0) >= 2 and report.get("headTracked") else None
             report = poll(ready, duration=35)
             assert report["simulated"] and report["presentation"] == "vr", report
-            assert report["frames"]*2 == report["eyePasses"]
+            assert report["frames"]*2 == report.get("eyePasses"), report
             assert report["leftEye"]["width"] == report["rightEye"]["width"] == 512
             assert report["leftEye"]["frustum"] != report["rightEye"]["frustum"]
             target = aimed(-.65,1.65,0)
@@ -161,8 +162,9 @@ def remote(server_exe, editor, root):
         assert desktop["vr"]["presentation"] == "desktop", desktop
         assert not result(bob.api, "vr.input", {"action": "sample"})["handled"]
         assert not pose(alice.state(), "cold") and not pose(bob.state(), "cold")
-        assert pose(alice.state(), "left-region") and not pose(bob.state(), "left-region")
-        assert pose(bob.state(), "right-region") and not pose(alice.state(), "right-region")
+        # Interest is decided by each client's first keyframe, which can arrive just after ready().
+        poll(lambda: pose(alice.state(), "left-region") and pose(bob.state(), "right-region"))
+        assert not pose(bob.state(), "left-region") and not pose(alice.state(), "right-region")
         poll(lambda: get_vr(alice.api)["frames"] >= 3, duration=35)
         initial = pose(alice.state(), entity)
         ray = aimed(0, .46, 0, yaw=-90)
@@ -178,7 +180,8 @@ def remote(server_exe, editor, root):
         elapsed = round((time.monotonic()-started)*1000, 1)
         assert selected["ok"] and selected["target"] == "shared", selected
         poll(lambda: alice.state().get("gameUi",{}).get("callbacks",0) > immersive["gameUi"]["callbacks"])
-        poll(lambda: (bob.state().get("application") or {}).get("total") == 1)
+        # One select is two game requests: vr.activate (the press on the surface) and vr.select (the selection toggle).
+        poll(lambda: (bob.state().get("application") or {}).get("total") == 2)
         poll(lambda: alice.state().get("generatedMeshes", 0) > 0, duration=30)
         alice.sample(right=ray)
         time.sleep(.25)
@@ -231,13 +234,18 @@ def remote(server_exe, editor, root):
         old_bob = desktop["entity"]
         bob.stop()
         poll(lambda: len(running.diagnostics()["clients"]) == 1)
+        poll(lambda: not pose(alice.state(), old_bob))   # the disconnected player is despawned for the VR client; the entity returns on rejoin
         fallback = launch("bob", "--vr")
         assert fallback.ready()["entity"] == old_bob
         def discover():
             vr = get_vr(fallback.api)
-            return vr if vr.get("error") or vr.get("presentation") == "vr" else None
+            # A headset that is connected but not worn leaves the session ready: the runtime is found and nothing is presented yet.
+            return vr if vr.get("error") or vr.get("presentation") == "vr" or (vr.get("runtimeDiscovered") and vr.get("session") == "ready") else None
         detected = poll(discover, duration=22)
-        if detected["error"]:
+        if detected["presentation"] != "vr" and not detected["error"]:
+            assert detected["runtimeDiscovered"] and not detected["simulated"], detected
+            print("Physical OpenXR session ready, headset not presenting:", detected["runtime"], detected["referenceSpace"], flush=True)
+        elif detected["error"]:
             assert detected["presentation"] == "desktop" and not detected["simulated"], detected
             print("Physical OpenXR probe", detected["runtime"], detected["error"], flush=True)
         fallback.stop()
@@ -252,7 +260,7 @@ def remote(server_exe, editor, root):
 
         rows = []
         for _ in range(8):
-            rows.append(get_vr(alice.api))
+            rows.append(get_vr(alice.api, ui=True))
             time.sleep(.1)
         metrics = {key: round(statistics.median(row[key] for row in rows), 2)
                    for key in ("prepareUs","submitUs","gpuUs","processUs","displayPeriodMs")}

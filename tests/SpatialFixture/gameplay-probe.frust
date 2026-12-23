@@ -37,7 +37,8 @@ fn plane(id: String, kind: i64, extras: i64) -> bool = {
     engine_geometry_vertex(1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 1.0, 0.0);
     let mut i = extras;
     while i > 0 {
-        engine_geometry_vertex(0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0);
+        // Distinct positions: identical padding compresses to almost nothing on the wire and the test needs a large transfer.
+        engine_geometry_vertex((i as f64) * 0.00037 - 0.3, ((i * 7919) % 1000) as f64 * 0.0001, ((i * 104729) % 997) as f64 * 0.0001, 0.0, 1.0, 0.0, ((i * 31) % 100) as f64 * 0.01, ((i * 17) % 100) as f64 * 0.01);
         i = i - 1
     };
     engine_geometry_index(0);
@@ -185,7 +186,7 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
         pod_set_variable_string(creator, "spatial", "address", address);
         let id = engine_runtime_entity_create("generated-platform", -5.5, 0.9, 1.0, "");
         pod_set_variable_string(creator, "spatial", "entity", id);
-        plane(id, 0, 1800);
+        plane(id, 0, 6000);
         plane(id, 1, 0);
         engine_physics_set_linear_velocity(engine_entity_find_by_name("Probe"), 0.0, 6.0, 0.0);
         tick
