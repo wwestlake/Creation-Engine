@@ -69,15 +69,18 @@ bool Validate(const Profile& p,juce::String& error)
         if (path.isNotEmpty() && !PortablePath(path)) return fail("Startup UI and icon must use game-relative VFS paths.");
     if (p.entryScene.isNotEmpty() && !Token(p.entryScene)) return fail("An entry scene must use its authored scene ID.");
     if (p.include.size()>512) return fail("An export supports up to 512 explicit include rules.");
-    for (auto path : p.include) {
+    if (p.exclude.size()>512) return fail("An export supports up to 512 exclude rules.");
+    for (const auto* list : {&p.include,&p.exclude})
+    for (auto path : *list) {
+        const auto what=list==&p.include ? "explicit include" : "exclude";
         if (path.startsWith("asset:")) {
             // `asset:<id>` or `asset:<id>@<version>`, one prefix only (catalog ids that carry "asset:" are not prefixed again).
             const auto id=path.substring(6);
             const auto version=id.fromFirstOccurrenceOf("@",false,false);
             if (!Token(id.upToFirstOccurrenceOf("@",false,false),96) || (id.containsChar('@') && !(version.isNotEmpty() && version.containsOnly("0123456789"))))
-                return fail("An explicit asset rule has an invalid catalog ID.");
+                return fail((juce::String("An ")+what+" asset rule has an invalid catalog ID.").toRawUTF8());
         } else if (!PortablePath(path.endsWithChar('/') ? path.dropLastCharacters(1) : path))
-            return fail("An explicit include has an invalid VFS path.");
+            return fail((juce::String("An ")+what+" rule has an invalid VFS path.").toRawUTF8());
     }
     return true;
 }
@@ -95,6 +98,9 @@ juce::var ToJson(const Profile& p)
     juce::Array<juce::var> values;
     for (const auto& path : p.include) values.add(path);
     Put(result,"include",values);
+    juce::Array<juce::var> excluded;
+    for (const auto& path : p.exclude) excluded.add(path);
+    Put(result,"exclude",excluded);
     return result;
 }
 bool FromJson(const juce::var& v,Profile& p,juce::String& error)
@@ -124,6 +130,14 @@ bool FromJson(const juce::var& v,Profile& p,juce::String& error)
         for (const auto& rule : *rules.getArray()) {
             if (!rule.isString()) { error="Export include rules must be strings."; return false; }
             result.include.add(rule.toString());
+        }
+    }
+    const auto excludeRules=Get(v,"exclude");
+    if (!excludeRules.isVoid()) {
+        if (!excludeRules.isArray()) { error="Export exclude rules must be an array."; return false; }
+        for (const auto& rule : *excludeRules.getArray()) {
+            if (!rule.isString()) { error="Export exclude rules must be strings."; return false; }
+            result.exclude.add(rule.toString());
         }
     }
     if (!Validate(result,error)) return false;

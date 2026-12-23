@@ -5,6 +5,7 @@
 #include "Gameplay/GameplayProtocol.h"
 #include "Gameplay/SpatialWorld.h"
 #include "Deployment/ReferenceScan.h"
+#include "Deployment/ExportRules.h"
 #include <creation/services/SuiteVfsServiceClient.h>
 #include <algorithm>
 #include <chrono>
@@ -76,9 +77,43 @@ struct Discovery {
     std::map<String,String> origins;
     String origin{"authored game content"};
 
+    // Profile exclusions (docs/EXPORT_DEPENDENCY_RESOLUTION.md, "Exclusions"; precedence in ExportRules.h).
+    // `optional` is true while sweeping content nobody asked for by name (authored folders, include directories,
+    // neighbour files of a model): an excluded item is then skipped and recorded. Anywhere else the item is required, so
+    // an exclusion that matches it is a conflict that fails the export with every conflict listed.
+    std::vector<std::string> excludeRules;
+    bool optional=false;
+    std::map<String,String> excluded;    // item -> rule that excluded it (written to the export manifest)
+    std::map<String,String> conflicts;   // item -> message
+    std::map<String,const creation::assets::AssetDescriptor*> descriptorByPath;
+
+    void prepareExclusions()
+    {
+        for (const auto& rule : request.profile.exclude) excludeRules.push_back(rule.toStdString());
+        if (excludeRules.empty() || !resources.catalog) return;
+        for (const auto& descriptor : resources.catalog->assets) descriptorByPath.emplace(descriptor.logicalPath,&descriptor);
+    }
+    // The exclude rule matching a resource key (by path, or as the catalog asset stored there), or empty.
+    String excludedBy(const String& key) const
+    {
+        if (excludeRules.empty()) return {};
+        if (const auto* rule=rules::FirstPathMatch(excludeRules,key.toStdString())) return *rule;
+        if (const auto found=descriptorByPath.find(key); found!=descriptorByPath.end())
+            if (const auto* rule=rules::FirstAssetMatch(excludeRules,found->second->id.toStdString(),found->second->versionId.toStdString())) return *rule;
+        return {};
+    }
+    void conflict(const String& item,const String& rule)
+    {
+        conflicts.try_emplace(item,"\""+item+"\" is required by "+origin+" but the export profile excludes it (rule \""+rule+"\").");
+    }
+
     bool path(const String& key,String& error)
     {
         if (!projectPaths.contains(key)) { error="Missing authored resource "+key+"."; return false; }
+        if (const auto rule=excludedBy(key); rule.isNotEmpty()) {
+            if (optional) excluded.try_emplace("project/"+key,rule); else conflict(key,rule);
+            return true;
+        }
         if (!AddRead(items,"project/"+key,[this,key](auto& data){return resources.read(key,data);},error)) return false;
         origins.try_emplace("project/"+key,origin);
         return true;
@@ -146,6 +181,12 @@ struct Discovery {
     bool asset(const creation::assets::AssetDescriptor* descriptor,String& error)
     {
         if (!descriptor) { error="An authored asset reference could not be resolved."; return false; }
+        if (!excludeRules.empty())
+            if (const auto* rule=rules::FirstAssetMatch(excludeRules,descriptor->id.toStdString(),descriptor->versionId.toStdString())) {
+                if (!optional) { conflict(descriptor->logicalPath,*rule); return true; }
+                excluded.try_emplace("project/"+descriptor->logicalPath,*rule);
+                return true;
+            }
         const auto identity=descriptor->versionId.isEmpty() ? descriptor->id : descriptor->versionId;
         if (!assetsSeen.insert(identity).second) return true;
         if (!path(descriptor->logicalPath,error)) return false;
@@ -185,9 +226,12 @@ struct Discovery {
                     }
                 }
             }
+            const auto wasOptional=optional;
+            optional=true;
             for (const auto& neighbour : projectPaths)
                 if (neighbour.startsWith(folder) && neighbour!=descriptor->logicalPath && !PrivatePath(neighbour) &&
-                    !path(neighbour,error)) return false;
+                    !path(neighbour,error)) { optional=wasOptional; return false; }
+            optional=wasOptional;
         }
         return true;
     }
@@ -381,22 +425,28 @@ struct Discovery {
             !asset(resources.find(request.game.inputMappingAssetId,request.game.inputMappingAssetVersionId),error)) return false;
         for (const auto& state : sceneStates) if (!entity(state,error)) return false;
         const auto gameRoot=request.game.assetRoot(), codeRoot=request.game.codeRoot();
+        // Everything registered under the game's own folders ships by default. Nothing asked for it by name, so an exclusion may drop it.
+        optional=true;
         if (resources.catalog)
             for (const auto& descriptor : resources.catalog->assets)
                 if ((descriptor.logicalPath.startsWith(gameRoot) || descriptor.logicalPath.startsWith(codeRoot)) &&
                     !PrivatePath(descriptor.logicalPath) && !asset(&descriptor,error)) return false;
+        optional=false;
         // Registered audio assets are exported wherever their publisher stored them (Djehuti Station renders outside the game
         // roots). Scripts name them at run time by asset:<id>, which no static scan can see, so every registered audio asset
         // of the project travels with the game.
+        optional=true;
         if (resources.catalog)
             for (const auto& descriptor : resources.catalog->query({creation::assets::AssetKind::audio}))
                 if (!PrivatePath(descriptor.logicalPath) && !asset(&descriptor,error)) return false;
+        optional=false;
         // Material graphs are exported with every texture they reference. A graph whose reference does not resolve would ship a
         // material that cannot render, so it stops the export and says which material and which reference.
         {
             const auto materials=material::LoadMaterialLibrary(resources);
             for (const auto& loaded : materials.materials) {
                 if (!loaded.asset.logicalPath.startsWith(gameRoot)) continue;
+                if (excluded.count("project/"+loaded.asset.logicalPath)) continue;   // an excluded material needs none of its textures
                 if (!loaded.problems.empty()) {
                     error="The material \""+loaded.name+"\" cannot be exported: "+juce::String(loaded.problems.front())+
                           (loaded.problems.size()>1 ? " (and "+juce::String(static_cast<int>(loaded.problems.size())-1)+" more)." : juce::String());
@@ -406,10 +456,12 @@ struct Discovery {
                     if (!asset(reference.asset ? resources.find(reference.asset->id,reference.asset->versionId) : nullptr,error)) return false;
             }
         }
+        optional=true;
         for (const auto& key : projectPaths) {
             if ((!key.startsWith(gameRoot) && !key.startsWith(codeRoot)) || PrivatePath(key)) continue;
             if (!path(key,error)) return false;
         }
+        optional=false;
         for (const auto& p : {request.profile.startup, request.profile.icon})
             if (!p.isEmpty() && !path(gameRoot+p,error)) return false;
         for (const auto& key : {gameRoot+"ui/interfaces.json",gameRoot+request.profile.startup})
@@ -425,14 +477,25 @@ struct Discovery {
                 continue;
             }
             bool matched=false;
+            optional=true;
             for (const auto& key : projectPaths)
                 if (key.startsWith(rule) && !PrivatePath(key)) {
                     if (!path(key,error)) return false;
                     matched=true;
                 }
+            optional=false;
             if (!matched) { error="The explicit resource directory is empty or unavailable: "+rule; return false; }
         }
         if (!resolveReferences(error)) return false;
+        if (!conflicts.empty()) {
+            error="The export profile excludes content the game requires ("+String(static_cast<int>(conflicts.size()))+"). Remove the exclusion or stop referencing the asset:";
+            int shown=0;
+            for (const auto& [item,message] : conflicts) {
+                if (++shown>20) { error+="\n  ...and "+String(static_cast<int>(conflicts.size())-20)+" more"; break; }
+                error+="\n  "+message;
+            }
+            return false;
+        }
         if (items.size()>maximumEntries-2) { error="Too many packaged resources."; return false; }
         return true;
     }
@@ -580,6 +643,7 @@ bool ExportGame(const ExportRequest& r,bool validateOnly,juce::var& result,Strin
 
     progress("Validating assets and dependency references");
     Discovery discovery{r};
+    discovery.prepareExclusions();
     if (!discovery.scan(error)) return false;
     auto& entries=discovery.items;
     auto game=r.game;
@@ -605,8 +669,14 @@ bool ExportGame(const ExportRequest& r,bool validateOnly,juce::var& result,Strin
                 if (key=="project/"+descriptor.logicalPath) { Put(row,"asset",descriptor.versionId.isEmpty() ? descriptor.id : descriptor.versionId); break; }
             rows.add(row);
         }
+        juce::Array<juce::var> skipped;
+        for (const auto& [key,rule] : discovery.excluded) {
+            auto row=Object();
+            Put(row,"path",key); Put(row,"rule",rule);
+            skipped.add(row);
+        }
         auto document=Object();
-        Put(document,"format",1); Put(document,"resources",rows);
+        Put(document,"format",1); Put(document,"resources",rows); Put(document,"excluded",skipped);
         data=Bytes(juce::JSON::toString(document,false));
         return true;
     });

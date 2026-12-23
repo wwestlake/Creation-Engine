@@ -193,6 +193,33 @@ ResolvedReference ResolveTextureReference(const assets::GameResources& resources
     return Resolve(resources.catalog.get(), ExistsIn(resources), reference);
 }
 
+MaterialCompileOptions CompileOptionsFor(const creation::assets::AssetCatalog* catalog)
+{
+    MaterialCompileOptions options;
+    if (catalog == nullptr) return options;
+    options.normalMapConvention = [catalog](const std::string& reference) -> std::string {
+        const auto* found = assets::FindReferencedAsset(catalog, juce::String(reference));
+        if (found == nullptr) return {};
+        std::vector<std::string> tags;
+        for (const auto& tag : found->tags) tags.push_back(tag.toStdString());
+        return NormalConventionFromTags(tags);
+    };
+    return options;
+}
+
+std::string NormalConventionSignature(const creation::assets::AssetCatalog* catalog)
+{
+    std::string signature;
+    if (catalog == nullptr) return signature;
+    for (const auto& descriptor : catalog->assets) {
+        std::vector<std::string> tags;
+        for (const auto& tag : descriptor.tags) tags.push_back(tag.toStdString());
+        const auto convention = NormalConventionFromTags(tags);
+        if (!convention.empty()) signature += descriptor.id.toStdString() + "=" + convention + ";";
+    }
+    return signature;
+}
+
 std::vector<std::string> TextureReferencesOf(const MaterialCompileResult& compiled)
 {
     std::vector<std::string> references;
@@ -210,7 +237,8 @@ bool SaveMaterialAsset(creation::assets::ProjectSession& session, const juce::St
         return false;
     }
     if (!session.isValid()) { error = "There is no open project to save the material into."; return false; }
-    const auto compiled = CompileMaterialGraph(graph, registry);
+    const auto compileOptions = CompileOptionsFor(&session.getManifest().assetCatalog);
+    const auto compiled = CompileMaterialGraph(graph, registry, &compileOptions);
     if (!compiled.ok) {
         error = "The graph does not compile, so it was not saved:";
         for (const auto& message : compiled.errors) error += "\n" + juce::String(message);
@@ -299,13 +327,15 @@ MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources, Mate
     node_system::NodeTypeRegistry registry;
     RegisterMaterialNodes(registry);
     const auto exists = ExistsIn(resources);
+    const auto compileOptions = CompileOptionsFor(resources.catalog.get());
+    const auto conventionSignature = NormalConventionSignature(resources.catalog.get());
     std::set<juce::String> seenPaths;
     for (const auto& descriptor : resources.catalog->query({creation::assets::AssetKind::material})) {
         if (!IsMaterialGraphAsset(descriptor) || !seenPaths.insert(descriptor.logicalPath).second) continue;
         LoadedMaterial material;
         material.asset = descriptor;
         material.name = descriptor.displayName;
-        const std::string revisionKey = (descriptor.id + "|" + descriptor.versionId + "|" + juce::String(descriptor.revision) + "|" + descriptor.logicalPath).toStdString();
+        const std::string revisionKey = (descriptor.id + "|" + descriptor.versionId + "|" + juce::String(descriptor.revision) + "|" + descriptor.logicalPath).toStdString() + "|" + conventionSignature;
         std::shared_ptr<const MaterialLoadCache::Decoded> decoded;
         if (cache != nullptr) {
             if (const auto it = cache->byRevision.find(revisionKey); it != cache->byRevision.end()) { decoded = it->second; ++cache->revisionHits; }
@@ -317,7 +347,7 @@ MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources, Mate
                 library.materials.push_back(std::move(material));
                 continue;
             }
-            const auto contentKey = juce::String(descriptor.mediaType) + "|" + ContentHash(bytes);
+            const auto contentKey = juce::String(descriptor.mediaType) + "|" + ContentHash(bytes) + "|" + conventionSignature;
             if (cache != nullptr) {
                 if (const auto it = cache->byContent.find(contentKey.toStdString()); it != cache->byContent.end()) { decoded = it->second; ++cache->contentHits; }
             }
@@ -328,7 +358,7 @@ MaterialLibrary LoadMaterialLibrary(const assets::GameResources& resources, Mate
                 if (!DecodeMaterialAsset(descriptor, bytes, fresh->storedName, fresh->graphText, graph, error)) fresh->decodeProblem = error;
                 else {
                     fresh->graph = std::move(graph);
-                    fresh->compiled = CompileMaterialGraph(*fresh->graph, registry);
+                    fresh->compiled = CompileMaterialGraph(*fresh->graph, registry, &compileOptions);
                     ++gGraphCompiles;
                     if (cache != nullptr) ++cache->compiles;
                 }

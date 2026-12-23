@@ -12,6 +12,7 @@ struct Profile {
     juce::String provider{"sqlite"}, regionSize, streamRadius{"1"}, neighborhood{"cube"};
     juce::String world{"world"}, port{"27640"}, logging{"info"};
     juce::StringArray include;
+    juce::StringArray exclude;   // same rule forms as include; see ExportRules.h for the precedence
     bool archive{}, diagnostics{};
     bool client() const { return target!="server"; }
     bool server() const { return target=="server" || target=="combined"; }

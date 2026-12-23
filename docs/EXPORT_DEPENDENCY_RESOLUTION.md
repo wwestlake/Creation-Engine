@@ -13,6 +13,20 @@ After the existing roots are collected (scenes, game document, game folders, aud
 
 The scanning rules are in `Source/Deployment/ReferenceScan.h` and tested in isolation by `CreationEngineReferenceScanSmoke` (reference forms, near-misses, name extraction, linear time on megabyte documents).
 
+## Exclusions (CE order 2026-12-22, closeout section 5)
+
+A profile may carry `"exclude": [...]` with the same rule forms as `include`: `asset:<id>[@<version>]`, one VFS path, or a directory ending in `/`. Rules are validated with the profile (same limits and path checks) and edited in the export dialog.
+
+Precedence, identical on every export of the same project and profile (`Source/Deployment/ExportRules.h`):
+
+1. **Required content always ships.** Anything a packaged scene, the game document, UI, pack, asset dependency, `asset:` reference or name reference needs is required. An exclusion that matches required content is a **conflict** and fails the export. The error lists every conflict: the item, what required it ("required by name reference in <document>") and the rule.
+2. Otherwise `exclude` wins over `include` directory rules, the authored-folder sweep, and the neighbour files swept in beside a model. Each skipped item is recorded in `metadata/export-manifest.json` under `excluded` (path and rule).
+3. An exact `include` (an `asset:` rule or a single path) that an `exclude` rule also matches is a conflict, never a silent loss.
+
+Because the verdict depends only on whether anything required the item, not on the order things were discovered, the manifest stays reproducible (resources and `excluded` are both ordered by key; no times or machine paths).
+
+Verified on the Strataforge project (`--export-game --validate`, 2026-12-22 Debug editor): see `docs/CLOSEOUT_2026_12_22.md`.
+
 ## The export manifest
 
 Every package contains `metadata/export-manifest.json`: for each packaged resource its path, the asset identity (id and version) when it is a catalog asset, and its origin, the first thing that needed it ("authored game content", "reference in <document>", "name reference in <document>", "explicit include rule <rule>"). It is ordered by resource key and holds no times or machine paths, so the same project and profile produce the same file. `metadata/shader-cache.json` records where the packaged shader binaries came from.
@@ -30,4 +44,4 @@ The automatic package omits 25 object definitions the interim profile listed (`s
 
 - A reference assembled by code at run time (`"SF_" + kind`) cannot be seen. Declare it with an include rule or list the assets in a game data document that the game ships.
 - Names are matched against object definitions and materials only. Other kinds are reached by catalog reference.
-- An exclusion mechanism for resolved assets is not implemented: nothing needed one. The explicit path (`PrivatePath`) exclusions for secrets, credentials and binaries remain in force.
+- Exclusions never remove required content (next section). The built-in `PrivatePath` exclusions for secrets, credentials and binaries remain in force.

@@ -79,6 +79,7 @@ float gSunDirection[3] = {0.0f, 0.0f, -1.0f};   // the direction the light trave
 bool gVaryingUv = false;   // BuildQuad gives the quad UVs that change across it (a normal map needs a UV gradient for its tangent frame)
 
 bool gFlipGreen = false;   // the Normal Map node's flipGreen option for CompileWithNormalMap
+std::string gConvention;    // the Normal Map node's convention option ("", auto, directx, opengl)
 
 ce::material::MaterialCompileResult CompileWithNormalMap(const ns::NodeTypeRegistry& registry, ns::Vec3Default encodedColour = ns::Vec3Default{0.5f, 0.5f, 1.0f})
 {
@@ -92,6 +93,7 @@ ce::material::MaterialCompileResult CompileWithNormalMap(const ns::NodeTypeRegis
     SetDefault(*colour, "value", ns::Vec3Default{0.2f, 0.6f, 0.9f});
     SetDefault(*encoded, "value", encodedColour);
     if (gFlipGreen) SetDefault(*normalMap, "flipGreen", true);
+    if (!gConvention.empty()) SetDefault(*normalMap, "convention", std::string(gConvention));
     if (!graph.Connect(colour->Id(), colour->Outputs().front().id, output->Id(), InputPin(*output, "baseColor")).has_value()) return {};
     if (!graph.Connect(encoded->Id(), encoded->Outputs().front().id, normalMap->Id(), InputPin(*normalMap, "value")).has_value()) return {};
     if (!graph.Connect(normalMap->Id(), normalMap->Outputs().front().id, output->Id(), InputPin(*output, "normal")).has_value()) return {};
@@ -349,8 +351,25 @@ private:
             auto flipped = makeMaterial(CompileWithNormalMap(registry, ns::Vec3Default{0.5f, 0.95f, 0.6f}));
             const auto brightFlipped = At(Render(*flipped, false), 64, 64);
             gFlipGreen = false;
+            // Convention automation: the same -green map declared DirectX (the pin an auto-tagged texture resolves to) reads as +Y,
+            // an explicit flipGreen on top of it inverts once not twice, and convention=opengl leaves the map alone.
+            gConvention = "directx";
+            auto declaredDirectX = makeMaterial(CompileWithNormalMap(registry, ns::Vec3Default{0.5f, 0.05f, 0.6f}));
+            const auto brightDeclared = At(Render(*declaredDirectX, false), 64, 64);
+            gFlipGreen = true;
+            auto declaredAndFlipped = makeMaterial(CompileWithNormalMap(registry, ns::Vec3Default{0.5f, 0.05f, 0.6f}));
+            const auto brightDouble = At(Render(*declaredAndFlipped, false), 64, 64);
+            gFlipGreen = false;
+            gConvention = "opengl";
+            auto overridden = makeMaterial(CompileWithNormalMap(registry, ns::Vec3Default{0.5f, 0.05f, 0.6f}));
+            const auto brightOverridden = At(Render(*overridden, false), 64, 64);
+            gConvention.clear();
             gSunDirection[0] = 0.0f; gSunDirection[1] = 0.0f; gSunDirection[2] = -1.0f;
             gVaryingUv = false;
+            std::cout << "DirectX -Y map corrected " << brightDeclared.g << ", with flipGreen too " << brightDouble.g << ", opengl override " << brightOverridden.g << "\n";
+            Expect(std::abs(brightDeclared.g - brightUp.g) < 6, "a DirectX-convention map is corrected to the same lighting as the OpenGL +Y map");
+            Expect(std::abs(brightDouble.g - brightDeclared.g) < 6, "DirectX convention plus flipGreen inverts once, never twice");
+            Expect(std::abs(brightOverridden.g - brightDown.g) < 6, "convention=opengl leaves the map uncorrected");
             std::cout << "green +Y " << brightUp.g << ", green -Y " << brightDown.g << ", +Y with flipGreen " << brightFlipped.g << "\n";
             Expect(brightUp.g > brightDown.g + 20, "a map tilted toward +green (up, increasing V) lights brighter with the sun above: OpenGL convention");
             Expect(std::abs(brightFlipped.g - brightDown.g) < 6, "flipGreen turns a +green map into the DirectX reading (same as a -green map)");
