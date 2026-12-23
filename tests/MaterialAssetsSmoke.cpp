@@ -231,6 +231,34 @@ int main()
         expect(third.materials.size() == 3 && MaterialGraphCompileCount() - before == 3, "adding one material compiles only that material");
     }
 
+    // Normal-map convention: the texture asset's tag decides the correction, it survives the shared loader, and a retag recompiles
+    // the material even though the graph document did not change.
+    {
+        Project p;
+        auto& normal = p.AddAsset("nrm", AssetKind::texture, "Games/lab/nrm.png", Bytes("png"));
+        normal.tags.add("normal:directx");
+        ns::NodeTypeRegistry registry;
+        RegisterMaterialNodes(registry);
+        ns::Graph graph("Material", ns::GraphTarget::Material);
+        auto* sample = ns::AddRegisteredNode(graph, registry, "material.texture.sample2d");
+        auto* mapNode = ns::AddRegisteredNode(graph, registry, "material.normalmap");
+        auto* surface = ns::AddRegisteredNode(graph, registry, "material.surface.output");
+        for (const auto& pin : sample->Inputs()) if (pin.name == "texture") sample->FindPin(pin.id)->defaultValue = std::string("asset:nrm");
+        for (const auto& pin : mapNode->Inputs()) if (pin.name == "value") graph.Connect(sample->Id(), sample->Outputs().front().id, mapNode->Id(), pin.id);
+        for (const auto& pin : surface->Inputs()) if (pin.name == "normal") graph.Connect(mapNode->Id(), mapNode->Outputs().front().id, surface->Id(), pin.id);
+        p.AddMaterialDocument("M_Normal", EncodeMaterialDocument("M_Normal", graph));
+        MaterialLoadCache cache;
+        const auto directx = LoadMaterialLibrary(p.View(), &cache);
+        expect(directx.materials.size() == 1 && directx.materials[0].usable()
+                   && Contains(directx.materials[0].compiled.source.evaluateFunction + directx.materials[0].compiled.source.declarations, "vUV, 1.0f, -1.0f)"),
+               "a normal:directx texture is corrected automatically by the shared loader");
+        p.catalog->assets.getReference(0).tags.clear();
+        p.catalog->assets.getReference(0).tags.add("normal:opengl");
+        const auto opengl = LoadMaterialLibrary(p.View(), &cache);
+        expect(opengl.materials.size() == 1 && Contains(opengl.materials[0].compiled.source.evaluateFunction + opengl.materials[0].compiled.source.declarations, "vUV, 1.0f, 1.0f)"),
+               "retagging the texture recompiles the material without editing its document");
+    }
+
     // An empty project and an absent view are fine.
     expect(LoadMaterialLibrary({}).materials.empty() && LoadMaterialLibrary(Project{}.View()).materials.empty(), "no materials is not an error");
 

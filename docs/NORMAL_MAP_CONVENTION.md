@@ -28,7 +28,25 @@ So a map authored with the stated convention brightens when its bumps face the l
 
 No stored map is inverted by this change. Creation-Texture output and the warehouse materials were generated under the default OpenGL convention and already render correctly with `flipGreen=false`; a map from another tool whose lit side looks inverted is a DirectX map and should have `flipGreen` set on its node, not be re-saved.
 
+## Automatic correction (CE order 2026-12-22, closeout section 6)
+
+A texture asset declares its convention with a tag: `normal:opengl` or `normal:directx`. Creation-Texture tags a texture set's normal map from its `linear-tangent-*` colour space when the set is registered as assets (`Source/TextureSetAssets.cpp`). Tags are asset metadata, so they survive import, project save, catalog publication and export (the exporter strips source paths and import settings, never tags).
+
+The `material.normalmap` node has a second pin, `convention` (`auto` default, `opengl`, `directx`), next to `flipGreen`. One function decides the correction for every compiler (`EffectiveNormalMapFlip`, shared/MaterialSystem):
+
+| `flipGreen` | `convention` | declared by the sampled texture | result |
+| --- | --- | --- | --- |
+| true | any | any | inverted (explicit, always honoured) |
+| false | `directx` | any | inverted |
+| false | `opengl` | any | not inverted (explicit override of the tag) |
+| false | `auto` / absent | `directx` | inverted |
+| false | `auto` / absent | `opengl` / undeclared | not inverted |
+
+The answer is one boolean, so a DirectX-tagged map that also has `flipGreen` set is inverted once, never twice. An older graph that lacks the `convention` pin behaves as `auto`. The declared convention comes from `MaterialCompileOptions::normalMapConvention`; the Engine's shared loader (`LoadMaterialLibrary`, used by editor, Player and Server) supplies it from the catalog tags (`CompileOptionsFor`), and its compile caches include `NormalConventionSignature`, so retagging a texture recompiles the materials that read it without touching their documents. The compiler follows the Normal Map node's colour input upstream to its Texture Sample (up to 8 hops).
+
+Verification (2026-12-22): `MaterialSystemSmoke` (GLSL sign for every row above), `MaterialAssetsSmoke` (tag read through the shared loader; retag recompiles) and the directional-light render in `LayeredMaterialRenderSmoke`: a -green map under the convention pin `directx` renders 143 (same as the +green OpenGL map), with `flipGreen` also set 143 (single inversion), `opengl` override 41.
+
 ## Open items
 
-- Importing a texture whose set tag says `-directx` should set `flipGreen` on the generated material automatically; today the user sets the pin. (Not implemented, not required for the existing content.)
-- The six candidate warehouse renders and the 19 production materials are presented to Bill for approval; approved renders become versioned regression references. Approval is pending.
+- Existing texture assets imported before this change have no tag (treated as OpenGL, as before). A DirectX map from another tool needs the tag `normal:directx` added in the asset's tag editor (or `convention` set on the node).
+- The six candidate warehouse renders and the 19 production materials are presented to Bill for approval; approved renders become versioned regression references. Approval is pending (`docs/MANUAL_ACCEPTANCE.md`).

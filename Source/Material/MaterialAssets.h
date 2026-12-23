@@ -87,6 +87,14 @@ struct ResolvedReference
 // problem that says which and what to do.
 [[nodiscard]] ResolvedReference ResolveTextureReference(const assets::GameResources& resources, const std::string& reference);
 
+// Compile options that give a material graph the project's declared normal-map conventions: a Normal Map node whose Texture Sample
+// reads an asset tagged `normal:directx` is corrected automatically (docs/NORMAL_MAP_CONVENTION.md). The tags travel with the asset
+// through import, project save and export, so the editor, Player and Server compile the same way.
+[[nodiscard]] MaterialCompileOptions CompileOptionsFor(const creation::assets::AssetCatalog* catalog);
+
+// A string that changes whenever any texture's normal-map convention tag does, for cache keys that must not outlive a retag.
+[[nodiscard]] std::string NormalConventionSignature(const creation::assets::AssetCatalog* catalog);
+
 // Every texture reference of a compiled graph, in the order the compiler listed them: Texture Sample slots, then layer sets.
 [[nodiscard]] std::vector<std::string> TextureReferencesOf(const MaterialCompileResult& compiled);
 

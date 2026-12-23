@@ -130,6 +130,8 @@ private:
         }
         include_=profiles_[static_cast<size_t>(index)].include.joinIntoString("\n");
         fields.add(new juce::TextPropertyComponent(include_,"Explicit VFS includes (one per line)",16000,true));
+        exclude_=profiles_[static_cast<size_t>(index)].exclude.joinIntoString("\n");
+        fields.add(new juce::TextPropertyComponent(exclude_,"Exclusions (asset:<id>, path, or dir/; required content is never dropped)",16000,true));
         properties_.addSection("Runtime and resources",fields);
     }
 
@@ -143,6 +145,12 @@ private:
         lines.removeEmptyStrings();
         for (const auto& line : lines) rules.add(line);
         Put(row,"include",rules);
+        juce::Array<juce::var> excluded;
+        auto excludeLines=juce::StringArray::fromLines(exclude_.toString());
+        excludeLines.trim();
+        excludeLines.removeEmptyStrings();
+        for (const auto& line : excludeLines) excluded.add(line);
+        Put(row,"exclude",excluded);
         String error;
         if (FromJson(row,result,error)) return true;
         report(error);
@@ -231,7 +239,7 @@ private:
     project::GameDocumentInfo game_;
     std::vector<Profile> profiles_;
     std::map<String,juce::Value> values_;
-    juce::Value include_;
+    juce::Value include_, exclude_;
     juce::ComboBox select_;
     juce::PropertyPanel properties_;
     juce::TextEditor path_,log_;

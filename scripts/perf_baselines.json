@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "description": "Acceptance baselines of the 2026-12-22 production acceptance (Engine PR 240) and the tolerances scripts/perf_regression.py applies. A metric fails when measured > baseline * factor + slack (lower-is-better metrics) after the config and hardware scale. Count metrics use exact or percentage limits. Measurement boundaries are fixed: see 'boundary'.",
+  "metrics": {
+    "world_ready_s":        {"baseline": 11.4, "factor": 1.25, "slack": 0.0,  "scale": "startup", "boundary": "exported client: process start to the 'World ready in N ms' log line (PlayerMain), Release template"},
+    "warm_startup_s":       {"baseline": 10.0, "factor": 1.25, "slack": 0.0,  "scale": "startup", "boundary": "editor: process start to the [startup] ready phase with a warm shader and script cache"},
+    "reception_open_s":     {"baseline": 0.72, "factor": 1.5,  "slack": 0.05, "scale": "sceneOpen", "boundary": "wall time of the scene.open Developer API job for the Reception scene, scene already cached on disk"},
+    "warehouse_open_s":     {"baseline": 1.00, "factor": 1.5,  "slack": 0.05, "scale": "sceneOpen", "boundary": "wall time of the scene.open Developer API job for the Warehouse scene"},
+    "scene_save_call_s":    {"baseline": 0.05, "factor": 2.0,  "slack": 0.03, "scale": "save", "boundary": "wall time for scene.save {background:true} to return (the call, not the worker)"},
+    "mesh_creations":       {"baseline": 191,  "factor": 1.05, "slack": 0,    "scale": "none", "boundary": "'mesh-upload' events in render_diag.jsonl between warehouse scene.open start and idle (count of mesh creations)"},
+    "shadow_pass_max_gpu_ms": {"baseline": 0.99, "factor": 2.0, "slack": 0.0, "scale": "gpu", "boundary": "max GPU ms of the 'shadows' gpu event after the idle point"},
+    "warm_shader_compiles": {"baseline": 0,    "factor": 1.0,  "slack": 0,    "scale": "none", "boundary": "shader-link events after startup with a warm cache (must stay exactly 0)"},
+    "scene_save_shader_compiles": {"baseline": 0, "factor": 1.0, "slack": 0,  "scale": "none", "boundary": "shader-link events between scene.save and the next idle frame (must stay exactly 0)"}
+  },
+  "scales": {
+    "Release": {"startup": 1.0, "sceneOpen": 1.0, "save": 1.0, "gpu": 1.0, "none": 1.0},
+    "Debug":   {"startup": 1.6, "sceneOpen": 8.0, "save": 2.0, "gpu": 3.0, "none": 1.0}
+  },
+  "hardware": "Developer machine baselines (Release, single discrete GPU). Slower hardware: pass --hardware-scale <n> (multiplies every time metric, never the count metrics)."
+}
