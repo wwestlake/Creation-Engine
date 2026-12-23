@@ -45,7 +45,7 @@ def check(measured, config, hardware=1.0, require_all=False):
 
 def read_diag(diag_dir, open_start_ms=None):
     path = os.path.join(diag_dir.rstrip("/\\"), "render_diag.jsonl")
-    shadows, links, meshes, last_t = [], [], 0, 0
+    shadows, caches, meshes, last_t = [], [], 0, 0
     with open(path, encoding="utf-8", errors="replace") as handle:
         for line in handle:
             try: e = json.loads(line)
@@ -53,9 +53,9 @@ def read_diag(diag_dir, open_start_ms=None):
             cat, t = e.get("cat"), e.get("t", 0)
             last_t = max(last_t, t)
             if cat == "gpu" and e.get("name") == "shadows": shadows.append((t, e["gpuMs"]))
-            elif cat == "shader-link": links.append(t)
+            elif cat == "shader-cache": caches.append((t, e.get("compiles", 0), e.get("meshUploads", 0)))
             elif cat == "mesh-upload" and (open_start_ms is None or t >= open_start_ms): meshes += 1
-    return shadows, links, meshes, last_t
+    return shadows, caches, meshes, last_t
 
 
 def capture(args):
@@ -74,18 +74,37 @@ def capture(args):
         if scene:
             timed("scene.open", {"sceneId": scene})  # first open warms the OS cache and is not the measurement
             measured[key] = timed("scene.open", {"sceneId": scene})
+    save_t = 0.0
+    if args.diag_dir:
+        save_t = read_diag(args.diag_dir)[3]  # diag time of the last event before the save
     measured["scene_save_call_s"] = timed("scene.save", {"background": True}, wait=10.0)
     time.sleep(args.settle)
     if args.diag_dir:
-        shadows, links, meshes, last_t = read_diag(args.diag_dir)
+        shadows, caches, meshes, last_t = read_diag(args.diag_dir)
         idle_from = last_t - args.settle * 1000
         measured["shadow_pass_max_gpu_ms"] = max([g for t, g in shadows if t >= idle_from] or [0.0])
-        measured["warm_shader_compiles"] = len([t for t in links if t >= idle_from - 60000])
-        measured["mesh_creations"] = meshes
+        # A shader-link event is also written for a binary-cache load, so compilations come from the composer's own counter.
+        if caches:
+            measured["warm_shader_compiles"] = caches[-1][1]
+            before = [c for t, c, m in caches if t <= save_t]
+            after = [c for t, c, m in caches if t > save_t]
+            if before and after: measured["scene_save_shader_compiles"] = max(after) - before[-1]
+        measured["editor_mesh_uploads"] = meshes
+    if args.client_diag_dir:
+        _, caches, _, _ = read_diag(args.client_diag_dir)
+        if caches: measured["mesh_creations"] = max(m for t, c, m in caches)
     if args.engine_log:
         text = open(args.engine_log, encoding="utf-8", errors="replace").read()
         ready = re.findall(r"\[startup\] ready .*?(\d+(?:\.\d+)?) ?s", text)
         if ready: measured["warm_startup_s"] = float(ready[-1])
+        elif args.engine_start:
+            # The log carries wall-clock stamps: process start (--engine-start HH:MM:SS.mmm) to the "100% ... is ready" line.
+            stamp = re.findall(r"(\d\d):(\d\d):(\d\d)[.,](\d+)[^\n]*\[startup\] 100% [^\n]*is ready", text)
+            if stamp:
+                h, m, sec, ms = stamp[-1]
+                end = int(h) * 3600 + int(m) * 60 + int(sec) + int(ms) / (10.0 ** len(ms))
+                h, m, rest = args.engine_start.split(":"); start = int(h) * 3600 + int(m) * 60 + float(rest)
+                measured["warm_startup_s"] = end - start
     if args.client_log:
         text = open(args.client_log, encoding="utf-8", errors="replace").read()
         ready = re.findall(r"World ready in ([0-9.]+) ms", text)
@@ -97,14 +116,15 @@ def capture(args):
 
 def main():
     ap = argparse.ArgumentParser()
-    sub = ap.add_subparsers(dest="action", required=True)
+    sub = ap.add_subparsers(dest="action")
     c = sub.add_parser("capture")
     c.add_argument("--out", required=True); c.add_argument("--config", choices=("Debug", "Release"), required=True)
-    c.add_argument("--reception"); c.add_argument("--warehouse"); c.add_argument("--diag-dir"); c.add_argument("--engine-log"); c.add_argument("--client-log")
+    c.add_argument("--reception"); c.add_argument("--warehouse"); c.add_argument("--diag-dir"); c.add_argument("--engine-log"); c.add_argument("--client-log"); c.add_argument("--client-diag-dir"); c.add_argument("--engine-start")
     c.add_argument("--settle", type=float, default=5.0)
     k = sub.add_parser("check")
     k.add_argument("measurements"); k.add_argument("--hardware-scale", type=float, default=1.0); k.add_argument("--require-all", action="store_true")
     args = ap.parse_args()
+    if not args.action: ap.error("an action (capture or check) is required")
     if args.action == "capture": return capture(args)
     data = json.load(open(args.measurements, encoding="utf-8"))
     rows, breaches = check(data["metrics"], data["config"], args.hardware_scale, args.require_all)

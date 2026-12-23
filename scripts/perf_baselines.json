@@ -7,10 +7,10 @@
     "reception_open_s":     {"baseline": 0.72, "factor": 1.5,  "slack": 0.05, "scale": "sceneOpen", "boundary": "wall time of the scene.open Developer API job for the Reception scene, scene already cached on disk"},
     "warehouse_open_s":     {"baseline": 1.00, "factor": 1.5,  "slack": 0.05, "scale": "sceneOpen", "boundary": "wall time of the scene.open Developer API job for the Warehouse scene"},
     "scene_save_call_s":    {"baseline": 0.05, "factor": 2.0,  "slack": 0.03, "scale": "save", "boundary": "wall time for scene.save {background:true} to return (the call, not the worker)"},
-    "mesh_creations":       {"baseline": 191,  "factor": 1.05, "slack": 0,    "scale": "none", "boundary": "'mesh-upload' events in render_diag.jsonl between warehouse scene.open start and idle (count of mesh creations)"},
+    "mesh_creations":       {"baseline": 247,  "factor": 1.05, "slack": 0,    "scale": "none", "boundary": "exported client: final 'meshUploads' counter of the shader-cache diag event once the world is ready (--client-diag-dir). 191 was measured with 35 material graphs; the package now has 45, measured 247 on 2026-12-22 and used as the baseline from then on"},
     "shadow_pass_max_gpu_ms": {"baseline": 0.99, "factor": 2.0, "slack": 0.0, "scale": "gpu", "boundary": "max GPU ms of the 'shadows' gpu event after the idle point"},
-    "warm_shader_compiles": {"baseline": 0,    "factor": 1.0,  "slack": 0,    "scale": "none", "boundary": "shader-link events after startup with a warm cache (must stay exactly 0)"},
-    "scene_save_shader_compiles": {"baseline": 0, "factor": 1.0, "slack": 0,  "scale": "none", "boundary": "shader-link events between scene.save and the next idle frame (must stay exactly 0)"}
+    "warm_shader_compiles": {"baseline": 0,    "factor": 1.0,  "slack": 0,    "scale": "none", "boundary": "'compiles' counter of the shader-cache diag event with a warm cache (binary-cache loads do not count; must stay exactly 0)"},
+    "scene_save_shader_compiles": {"baseline": 0, "factor": 1.0, "slack": 0,  "scale": "none", "boundary": "rise of the shader-cache 'compiles' counter across scene.save (must stay exactly 0)"}
   },
   "scales": {
     "Release": {"startup": 1.0, "sceneOpen": 1.0, "save": 1.0, "gpu": 1.0, "none": 1.0},
