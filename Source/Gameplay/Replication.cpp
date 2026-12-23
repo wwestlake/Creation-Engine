@@ -265,6 +265,13 @@ void WorldSession::Publish(bool initialOnly)
     const auto wireTick = Message(static_cast<juce::int64>(tick));
     const auto sharedApplication=PublishedApplication();
 
+    // A player who is not connected keeps their character entity and state in the world, but the entity is not shown to others.
+    std::set<juce::String> absent;
+    for (const auto& [playerId, state] : players_) {
+        if (state.entityId.isEmpty()) continue;
+        const bool connected = std::any_of(clients_.begin(), clients_.end(), [&](const auto& entry) { return entry.second.identity.playerId == playerId; });
+        if (!connected) absent.insert(state.entityId);
+    }
     for (auto& [id, client] : clients_) {
         if (id == 0 || client.identity.playerId.isEmpty() || !client.spatialOutput.empty()
             || (initialOnly && !client.synchronize)) continue;
@@ -289,6 +296,7 @@ void WorldSession::Publish(bool initialOnly)
         for (const auto& [entity, pose] : all) {
             const auto where = membership.find(entity);
             if (where != membership.end() && !wanted.contains(where->second) && player.entityId != entity) continue;
+            if (absent.contains(entity)) continue;
             if (!policy_.relevant || player.entityId == entity || policy_.relevant(client.identity.playerId, entity)) {
                 auto relative = pose;
                 if (const auto exact = absolutes.find(entity); exact != absolutes.end()) {

@@ -753,7 +753,7 @@ if (CREATION_ENGINE_HAS_OPENXR)
         EngineCore/include
         ${CREATION_OPENXR_INCLUDE_DIR}
     )
-    target_link_libraries(CreationEngineOpenXRRuntimeSmoke PRIVATE ${CREATION_OPENXR_LOADER_LIBRARY} juce::juce_core juce::juce_graphics juce::juce_opengl)
+    target_link_libraries(CreationEngineOpenXRRuntimeSmoke PRIVATE ${CREATION_OPENXR_LOADER_LIBRARY} ZLIB::ZLIB juce::juce_core juce::juce_graphics juce::juce_opengl)
     target_compile_definitions(CreationEngineOpenXRRuntimeSmoke PRIVATE CE_HAS_OPENXR=1)
     if (WIN32)
         creation_engine_stage_package_dlls(CreationEngineOpenXRRuntimeSmoke
