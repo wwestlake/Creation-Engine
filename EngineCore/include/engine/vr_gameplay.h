@@ -290,8 +290,9 @@ public:
             result.grabPressed[i]=points && tracking_ && next[1] && !previous_[i][1];
             result.grabReleased[i]=tracking_ && !next[1] && previous_[i][1];
             result.teleportPressed[i]=points && tracking_ && next[2] && !previous_[i][2] && settings_.teleportEnabled;
-            // A stick that moves or turns the player does not also scroll lists.
-            const auto locomotion=i==moveIndex || i==turnIndex;
+            // The stick that moves the player never scrolls lists. A stick that only turns scrolls on its Y axis while its X axis
+            // rests inside the turn deadzone, so turning the player does not also scroll a list.
+            const auto locomotion=i==moveIndex || (i==turnIndex && std::abs(hand.thumbstick.x)>settings_.turnDeadzone);
             result.scroll[i]=!locomotion && points && hand.connected && std::abs(hand.thumbstick.y)>0.23f
                 ? hand.thumbstick.y : 0.0f;
             if (i==0) result.menuPressed=tracking_ && next[3] && !previous_[i][3];

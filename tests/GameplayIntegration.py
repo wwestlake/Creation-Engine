@@ -277,9 +277,14 @@ def verify_remote(executable, root, provider, wire_checks):
             assert total(bob.state()) == 1
 
             previous = poll(lambda: bob.state().get("tick"))
+            # The resync just above holds a client in the long load allowance for 4 s; a client killed inside it is dropped only after
+            # the 90 s load silence limit, so let the load finish first.
+            time.sleep(6)
             alice.stop(hard=True)
             poll(lambda: bob.state()["tick"] > previous + 2)
             poll(lambda: not any(client["player"] == "alice" for client in active.diagnostics()["clients"]), duration=20)
+            # A disconnected player is despawned for everyone else (the character entity and its state stay in the world).
+            poll(lambda: not pose(bob.state(), initial_a["entity"]), duration=20)
             returning = new_player(stack, active, root, passwords, "alice", "rejoin")
             rejoined = returning.active()
             assert rejoined["entity"] == initial_a["entity"] and total(rejoined) == 1

@@ -141,6 +141,7 @@ def remote(server_exe, editor, root):
         click(bob.controller, 150, 219)
         denied = poll(lambda: (state if (state := load(bob.output)).get("resultSeq", 0) > 0 else None))
         assert not denied["resultOk"] and score(alice) and score(bob), denied
+        time.sleep(6)   # let the load allowance after the join end; a client dropped inside it lingers for 90 s
         before = load(bob.output)["tick"]
         alice.stop()
         poll(lambda: not any(player.get("player") == "alice" for player in running.diagnostics()["clients"]), duration=20)

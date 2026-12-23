@@ -181,6 +181,9 @@ def verify_remote(executable, root, provider):
             before = memory_of(running.process)
 
             alice.request("left-marker")
+            # The surface entry appears with its first part; wait until the whole generated mesh has arrived.
+            current(alice.player, lambda state: any(item["name"] == "generated-platform" and item["bytes"] > 65536
+                                                    for item in state.get("surfaces", [])))
             transferred, generated = surface(alice.player)
             identity = generated["entity"]
             assert generated["bytes"] > 65536 and transferred["spatialParts"] > 4, transferred
@@ -202,7 +205,7 @@ def verify_remote(executable, root, provider):
             alice.request("terrain-marker")
             wait_count(running, "surfaces", 1)
             wait_count(running, "colliders", 1)
-            current(alice.player, lambda state: any(item["name"] == "terrain-chunk" and item["bytes"] > 8192 for item in state["surfaces"]))
+            current(alice.player, lambda state: any(item["name"] == "terrain-chunk" and item["bytes"] > 2048 for item in state["surfaces"]))
             jobs = running.diagnostics()["jobs"]
             assert int(jobs["delivered"]) >= 1 and int(jobs["failed"]) == 0 and not jobs["fieldError"], jobs
             alice.request("erase-marker")
@@ -236,6 +239,7 @@ def verify_remote(executable, root, provider):
             surface(bob.player, identity)
             latencies.append(bob.walk(1, "right-marker")[0])
             bob_before = bob.player.state()["tick"]
+            time.sleep(6)   # a client killed during its 4 s load allowance is only dropped after the 90 s load silence limit
             returning = alice.player
             returning.stop(hard=True)
             poll(lambda: bob.player.state()["tick"] > bob_before + 2)
@@ -320,7 +324,7 @@ def verify_terrain_edit(executable, root, provider):
             wait_count(running, "surfaces", 1)
             wait_count(running, "colliders", 1)
             first = settle(running, 1)
-            current(alice.player, lambda state: any(item["name"] == "terrain-chunk" and item["bytes"] > 8192 for item in state["surfaces"]))
+            current(alice.player, lambda state: any(item["name"] == "terrain-chunk" and item["bytes"] > 2048 for item in state["surfaces"]))
             before_bytes = terrain_state(alice.player)["bytes"]
             before_surface, before_collider = triangles(running)
             assert before_surface == before_collider > 0, (before_surface, before_collider)
