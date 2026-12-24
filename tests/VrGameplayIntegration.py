@@ -194,7 +194,7 @@ def remote(server_exe, editor, root):
         alice.sample(right=aimed(0, .98, 0, yaw=-90), rightGrab=True)
         poll(lambda: pose(bob.state(), "shared")[1] > position[1]+.15, duration=8)
         physics_latency = round((time.monotonic()-started)*1000, 1)
-        alice.sample(right=ray)
+        alice.sample(right=aimed(0, .98, 0, yaw=-90))        # release without moving the hand: no throw
         released = receipt(alice, "release", grabbed["seq"])
         assert released["ok"], released
 
