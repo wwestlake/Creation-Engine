@@ -278,7 +278,7 @@ int main()
     }
     // Two-handed manipulation: the swing between two hand-to-hand vectors rotates one onto the other.
     {
-        const v::Vec3 a{1,0,0}, b{0,0,-1}, c{-1,0,0};
+        const ce::engine::Vec3 a{1,0,0}, b{0,0,-1}, c{-1,0,0};
         const auto q=v::FromTo(a,b);
         const auto r=v::Rotate(q,a);
         if (!near(r.x,b.x) || !near(r.y,b.y) || !near(r.z,b.z)) return 80;
