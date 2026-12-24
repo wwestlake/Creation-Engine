@@ -247,6 +247,17 @@ int main(int argc, char** argv)
         Expect(u.logged && !u.owns && u.st == "ready", "unowned test entitlement: signed in without the game");
         const auto n = probe("unavailable");
         Expect(!n.logged && !n.owns && n.st == "unavailable", "unavailable test entitlement: Steam not available");
+        {
+            // The client plugin's bridge starts the session; the server plugins in the same process read it through their own bridge.
+            Settings settings; settings.enabled = true; settings.appId = 480; settings.test.state = "owned";
+            Runtime::Instance().Configure(settings);
+            auto client = MakeSteamBridge();
+            auto server = MakeSteamBridge();
+            client->Shutdown();
+            Expect(!server->LoggedOn(), "a test session is not signed in before the client starts it");
+            client->Init();
+            Expect(server->LoggedOn() && server->OwnsApp(480), "a second bridge in the process sees the client's test session");
+        }
     }
     std::printf("Steam integration smoke passed.\n");
     return 0;
