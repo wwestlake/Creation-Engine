@@ -333,6 +333,7 @@ private:
                 [this](const auto& tracking){client_.SubmitTracking(tracking);},
                 [this](auto command,int hand,const auto& pose){return client_.RequestVr(command,hand,pose);},
                 [this]{return client_.VrResult();},
+                [this](const juce::String& name,int hand,const auto& pose){return client_.RequestVr(engine::vr::Command::action,hand,pose,name);},
                 [this,ownEntity](engine::Vec3 origin,engine::Vec3 direction,float reach) -> std::optional<vr::GameplayVr::SurfaceHit> {
                     if (!vrQueryPhysics_) return {};
                     const auto owner=ownEntity==entt::null ? -1 : static_cast<std::int64_t>(entt::to_integral(ownEntity));

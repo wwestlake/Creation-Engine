@@ -51,7 +51,7 @@ bool WorldSession::ReadVrInput(ConnectionId connection,Client& client,Lane lane,
     const auto kind=ParseVrCommand(Get(message,"action").toString());
     const auto hand=Integer(Get(message,"hand"),0,1);
     v::Tracking tracking;
-    if (lane!=Lane::control || !ExactFields(message,{"type","action","seq","hand","tracking"}) || !sequence || !hand ||
+    if (lane!=Lane::control || !ExactFields(message,{"type","action","seq","hand","name","tracking"}) || !sequence || !hand ||
         !kind || !DecodeTracking(Get(message,"tracking"),tracking)) {
         ++rejected_;
         Flag(client,"vr_request_invalid",10);
@@ -63,7 +63,7 @@ bool WorldSession::ReadVrInput(ConnectionId connection,Client& client,Lane lane,
         ++rejected_;
         Flag(client,"vr_request_flood",5);
         Send(connection,Lane::control,Object({{"type","vr_result"},{"seq",static_cast<juce::int64>(*sequence)},{"ok",false},{"target",""}}));
-    } else client.vrRequests.push_back({*kind,static_cast<int>(*hand),*sequence,tracking,Clock::now()});
+    } else client.vrRequests.push_back({*kind,static_cast<int>(*hand),Get(message,"name").toString().substring(0,32),*sequence,tracking,Clock::now()});
     return true;
 }
 
@@ -79,12 +79,12 @@ bool WorldSession::SubmitLocalTracking(const v::Tracking& tracking)
     return true;
 }
 
-bool WorldSession::SubmitLocalVrRequest(v::Command command,int hand)
+bool WorldSession::SubmitLocalVrRequest(v::Command command,int hand,const juce::String& name)
 {
     const auto local=clients_.find(0);
     if (local==clients_.end() || hand<0 || hand>1 || local->second.vrRequests.size()>=maximumRequestsPerTick) return false;
     auto& client=local->second;
-    client.vrRequests.push_back({command,hand,++client.vrSequence,client.tracking,Clock::now()});
+    client.vrRequests.push_back({command,hand,name,++client.vrSequence,client.tracking,Clock::now()});
     return true;
 }
 
@@ -141,6 +141,17 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
     const auto now=Clock::now();
     if (!request.tracking.headValid || now-request.received>=staleInteraction
         || now-client.lastVrAction<interactionInterval) return false;
+    if (request.command==v::Command::action) {
+        // Only an action the game declared reaches its script; the script decides what it means. Rate-limited with the
+        // other VR requests above.
+        const auto declared=std::any_of(vr_.actions.begin(),vr_.actions.end(),[&](const auto& binding){return request.name==juce::String(binding.name);});
+        if (!declared) return false;
+        client.lastVrAction=now;
+        target=held.isNotEmpty() ? held : selected;
+        const Arguments args{Argument::Number(request.hand)};
+        Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.action."+request.name,target,&args);
+        return true;
+    }
     const auto& aim=request.tracking.aim[static_cast<std::size_t>(request.hand)];
     const auto anchor=PlayerAnchor(player.entityId);
     if (!aim || !anchor || (request.command==v::Command::teleport && (!client.identity.mayMove || !vr_.teleportEnabled)))

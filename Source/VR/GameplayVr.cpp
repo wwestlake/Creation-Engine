@@ -266,6 +266,13 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         else if (controls_.grabPressed[i] && !claimed_[i]) hooks.request(v::Command::grab,hand,relative);
         else if (controls_.selectPressed[i]) hooks.request(v::Command::select,hand,relative);
     }
+    // Game-declared semantic actions (GameplayPresentation `actions`): each press reaches the game's script as vr.action.<name>.
+    if (hooks.action && !ui_.surface().blocksGameplay()) {
+        const auto& declared=rig_.settings().actions;
+        for (const auto& event : controls_.actionEvents)
+            if (event.pressed && event.action<declared.size())
+                hooks.action(juce::String(declared[event.action].name),static_cast<int>(event.hand),relative);
+    }
     ui_.surface().setVrCue(std::move(cue));
     viewport_.PublishGameplayVR(controls_.origin,pointers_,controls_.comfort);
     if (hooks.receipt) {

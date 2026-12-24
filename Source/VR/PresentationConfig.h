@@ -37,6 +37,48 @@ inline void ReadLocomotion(const juce::ValueTree& node,engine::vr::GameplaySetti
 }
 
 // Which controller moves the player, how its stick moves (turn or strafe), and which controller(s) point and select.
+// "name=button[:left|right];..." -> bindings. Unknown buttons and bad names are dropped, so a typo cannot bind the wrong button.
+inline std::vector<engine::vr::ActionBinding> ParseActions(const juce::String& text)
+{
+    using namespace engine::vr;
+    std::vector<ActionBinding> bindings;
+    for (const auto& entry : juce::StringArray::fromTokens(text,";",{})) {
+        const auto parts=juce::StringArray::fromTokens(entry.trim(),"=",{});
+        if (parts.size()!=2) continue;
+        const auto name=parts[0].trim();
+        const auto where=juce::StringArray::fromTokens(parts[1].trim(),":",{});
+        const auto buttonName=where[0].trim();
+        if (name.isEmpty() || name.length()>32 || !name.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")) continue;
+        ActionBinding binding;
+        binding.name=name.toStdString();
+        if (buttonName=="trigger") binding.button=Button::trigger;
+        else if (buttonName=="grip") binding.button=Button::grip;
+        else if (buttonName=="primary") binding.button=Button::primary;
+        else if (buttonName=="secondary") binding.button=Button::secondary;
+        else if (buttonName=="menu") binding.button=Button::menu;
+        else continue;
+        if (where.size()>1) {
+            const auto hand=where[1].trim();
+            if (hand=="left") binding.hand=0;
+            else if (hand=="right") binding.hand=1;
+            else if (hand!="any" && hand.isNotEmpty()) continue;
+        }
+        if (std::any_of(bindings.begin(),bindings.end(),[&](const auto& other){return other.name==binding.name;})) continue;
+        if (bindings.size()<16) bindings.push_back(std::move(binding));
+    }
+    return bindings;
+}
+inline juce::String WriteActions(const std::vector<engine::vr::ActionBinding>& bindings)
+{
+    using namespace engine::vr;
+    juce::StringArray entries;
+    for (const auto& binding : bindings) {
+        const char* button=binding.button==Button::trigger ? "trigger" : binding.button==Button::grip ? "grip"
+            : binding.button==Button::primary ? "primary" : binding.button==Button::secondary ? "secondary" : "menu";
+        entries.add(juce::String(binding.name)+"="+button+(binding.hand==0 ? ":left" : binding.hand==1 ? ":right" : ""));
+    }
+    return entries.joinIntoString(";");
+}
 inline void ReadControls(const juce::ValueTree& node,engine::vr::GameplaySettings& output)
 {
     using namespace engine::vr;
@@ -104,6 +146,7 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
     output.teleport=button("teleportButton",output.teleport);
     output.systemMenu=button("systemMenu",output.systemMenu);
     ReadControls(node,output);
+    output.actions=ParseActions(node.getProperty("actions").toString());
     return output;
 }
 inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
@@ -132,6 +175,7 @@ inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
     write("reach",s.reach); write("nearReach",s.nearReach); write("travel",s.travel); write("interactionOffset",s.interactionOffset);
     write("select",button(s.select)); write("grab",button(s.grab)); write("teleportButton",button(s.teleport));
     write("systemMenu",button(s.systemMenu));
+    write("actions",WriteActions(s.actions));
     write("moveHand",s.moveHand==Hand::right ? "right" : "left");
     write("moveStyle",s.moveTurns ? "turn" : "strafe");
     write("pointerHand",s.pointerHand==Hands::left ? "left" : s.pointerHand==Hands::right ? "right" : "both");

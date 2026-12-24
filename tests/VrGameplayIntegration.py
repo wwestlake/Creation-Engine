@@ -209,15 +209,18 @@ def remote(server_exe, editor, root):
         alice.sample(right=away, rightGrip=near_hand)
         released = receipt(alice, "release", close_grab["seq"])
         time.sleep(.15)
+        # Teleport is aim-and-release: holding the button shows the arc (valid or not), releasing over a valid landing goes.
         invalid = aimed(0, 1.2, 0, pitch=35)
         alice.sample(right=invalid, rightPrimary=True)
-        rejected = receipt(alice, "teleport", released["seq"])
-        assert not rejected["ok"], rejected
-        alice.sample(right=invalid)
+        aiming = poll(lambda: next((a for a in get_vr(alice.api)["actions"][1:] if a["teleportAiming"]), None), duration=5)
+        assert not aiming["teleportValid"], aiming            # the arc does not reach the floor: no landing
+        alice.sample(right=invalid)                           # released over an invalid landing: nothing is requested
         time.sleep(.25)
         landing = aimed(0, 1.2, 0, pitch=-55)
         alice.sample(right=landing, rightPrimary=True)
-        teleported = receipt(alice, "teleport", rejected["seq"])
+        aiming = poll(lambda: next((a for a in get_vr(alice.api)["actions"][1:] if a["teleportAiming"] and a["teleportValid"]), None), duration=5)
+        alice.sample(right=landing)                           # release over the valid landing
+        teleported = receipt(alice, "teleport", released["seq"])
         assert teleported["ok"], teleported
         poll(lambda: abs(pose(bob.state(), entity)[2]-initial[2]) > .35, duration=10)
 
@@ -254,6 +257,7 @@ def remote(server_exe, editor, root):
         assert blocked.ready()["entity"] == old_bob
         poll(lambda: get_vr(blocked.api)["headTracked"], duration=15)
         blocked.sample(right=aimed(0,1.2,0,pitch=-55), rightPrimary=True)
+        blocked.sample(right=aimed(0,1.2,0,pitch=-55))
         denied = receipt(blocked, "teleport", 0)
         assert not denied["ok"], denied
         assert alice.state()["state"] == "active"

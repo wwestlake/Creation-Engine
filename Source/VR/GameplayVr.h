@@ -17,6 +17,8 @@ public:
         std::function<void(const engine::vr::Tracking&)> tracking;
         std::function<bool(engine::vr::Command,int,const engine::vr::Tracking&)> request;
         std::function<juce::var()> receipt;
+        // A game-declared action went down (vr.action.<name>): name, hand and the tracking sample. Optional.
+        std::function<bool(const juce::String&,int,const engine::vr::Tracking&)> action;
         std::function<std::optional<SurfaceHit>(engine::Vec3,engine::Vec3,float)> surface;
     };
 

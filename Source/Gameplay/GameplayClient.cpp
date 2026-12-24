@@ -453,11 +453,11 @@ bool GameplayClient::SubmitTracking(const engine::vr::Tracking& tracking)
     trackingSent_=tracking.headValid;
     return Send(Lane::state,Object({{"type","vr_pose"},{"seq",Wire(++trackingSequence_)},{"tracking",EncodeTracking(tracking)}}));
 }
-bool GameplayClient::RequestVr(engine::vr::Command command,int hand,const engine::vr::Tracking& pose)
+bool GameplayClient::RequestVr(engine::vr::Command command,int hand,const engine::vr::Tracking& pose,const juce::String& name)
 {
     return state_==State::active && hand>=0 && hand<=1
         && Send(Lane::control,Object({{"type","vr_request"},{"seq",Wire(++vrSequence_)},
-            {"action",CommandName(command)},{"hand",hand},{"tracking",EncodeTracking(pose)}}));
+            {"action",CommandName(command)},{"hand",hand},{"name",name},{"tracking",EncodeTracking(pose)}}));
 }
 bool GameplayClient::RequestItem(const items::ItemRequest& request)
 {

@@ -253,5 +253,28 @@ int main()
         for (int i=0;i<10;++i) c=off.update(f,{0,0,0},0,.02f);
         if (c.comfort!=0) return 63;
     }
+    // Game-declared semantic actions: edges of their bound button on the bound hand, in declaration order.
+    {
+        v::GameplaySettings declared;
+        declared.actions={{"recall",v::Button::secondary,1},{"inspect",v::Button::primary,-1}};
+        v::Rig mapper;
+        mapper.configure(declared);
+        v::FrameState f;
+        f.headTracked=true;
+        f.head={{0,1.6f,0},{}};
+        f.leftController.connected=f.rightController.connected=true;
+        auto c=mapper.update(f,{0,0,0},0,.02f);
+        if (!c.actionEvents.empty()) return 70;
+        f.leftController.secondaryPressed=true;                                   // wrong hand for "recall"
+        f.leftController.primaryPressed=true;                                     // "inspect" takes either hand
+        c=mapper.update(f,{0,0,0},0,.02f);
+        if (c.actionEvents.size()!=1 || c.actionEvents[0].action!=1 || c.actionEvents[0].hand!=0 || !c.actionEvents[0].pressed) return 71;
+        f.rightController.secondaryPressed=true;
+        c=mapper.update(f,{0,0,0},0,.02f);
+        if (c.actionEvents.size()!=1 || c.actionEvents[0].action!=0 || c.actionEvents[0].hand!=1) return 72;
+        f.leftController.primaryPressed=false;
+        c=mapper.update(f,{0,0,0},0,.02f);
+        if (c.actionEvents.size()!=1 || c.actionEvents[0].action!=1 || c.actionEvents[0].pressed) return 73;
+    }
     std::cout << "VR tracking, action mapping, snap pivot, region continuity, recovery, stick tuning and room-scale body follow passed\n";
 }

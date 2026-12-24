@@ -117,7 +117,7 @@ public:
     // Transient events addressed to the in-process (local) player since the last call, oldest first.
     std::vector<TransientEvent> TakeLocalEvents();
     bool SubmitLocalTracking(const engine::vr::Tracking&);
-    bool SubmitLocalVrRequest(engine::vr::Command,int hand);
+    bool SubmitLocalVrRequest(engine::vr::Command,int hand,const juce::String& name={});
     Message LocalVrResult() const;
     // The fresh tracking of every connected player but the local one: their entity and their tracking, relative to their
     // feet (what other peers receive as vr_players). Empty unless the game replicates tracking.

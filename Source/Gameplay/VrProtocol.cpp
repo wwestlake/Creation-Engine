@@ -93,13 +93,14 @@ const char* CommandName(engine::vr::Command command)
         case Command::grab:return "grab";
         case Command::release:return "release";
         case Command::teleport:return "teleport";
+        case Command::action:return "action";
     }
     return "";
 }
 std::optional<engine::vr::Command> ParseVrCommand(const juce::String& name)
 {
     using engine::vr::Command;
-    for (const auto command : {Command::select,Command::grab,Command::release,Command::teleport})
+    for (const auto command : {Command::select,Command::grab,Command::release,Command::teleport,Command::action})
         if (name==CommandName(command)) return command;
     return {};
 }

@@ -5,7 +5,9 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace ce::engine::vr
 {
@@ -13,9 +15,18 @@ enum class Presentation { desktop, immersive, both };
 enum class Heading { headset, controller, world };
 enum class Button { trigger, grip, primary, secondary, menu };
 enum class Mirror { off, left, right };
-enum class Command { select, grab, release, teleport };
+// action: a game-declared semantic action (GameplaySettings::actions); the request carries its name.
+enum class Command { select, grab, release, teleport, action };
 enum class Hand { left, right };
 enum class Hands { left, right, both };
+// A game-declared semantic action: a name the game's script receives as `vr.action.<name>` when its button goes down, bound to
+// a physical button on one hand (hand -1 is either). The game declares them in GameplayPresentation's `actions` attribute as
+// `name=button[:left|right]` separated by semicolons, e.g. `recall=secondary:right;inspect=primary`.
+struct ActionBinding {
+    std::string name;
+    Button button{Button::primary};
+    int hand{-1};
+};
 struct GameplaySettings {
     Presentation presentation = Presentation::desktop;
     Heading heading = Heading::headset;
@@ -30,6 +41,7 @@ struct GameplaySettings {
     Hands pointerHand = Hands::both;
     // Teleport: hold the button to aim an arc and see where you will land, release to go. Off teleports on the button press.
     bool teleportPreview = true;
+    std::vector<ActionBinding> actions;
     bool seated = false, continuous = true, roomScale = true, snap = true, teleportEnabled = true, haptics = true;
     float height = 1.7f;
     // Stick locomotion. A game overrides any of these in its GameplayPresentation; defaults are comfort-first.
@@ -175,6 +187,9 @@ struct Controls {
     std::array<float,2> scroll{};
     std::array<bool,2> pointing{};   // the hand shows a pointer and may select, grab and teleport
     bool menuPressed{};              // the left controller's system menu button went down this frame
+    // Semantic action edges this frame, in declaration order of GameplaySettings::actions.
+    struct ActionEvent { std::size_t action{}; std::size_t hand{}; bool pressed{}; };
+    std::vector<ActionEvent> actionEvents;
     float comfort{};                 // comfort vignette strength this frame, 0..1 (see GameplaySettings::comfortMove)
 };
 inline std::size_t Index(Hand hand) { return hand==Hand::left ? 0 : 1; }
@@ -213,6 +228,7 @@ public:
         settings_.pressThreshold=settings.pressThreshold;
         settings_.releaseThreshold=settings.releaseThreshold;
         settings_.hapticStrength=settings.hapticStrength;
+        settings_.actions=settings.actions;
         settings_.comfortMove=settings.comfortMove;
         settings_.comfortTurn=settings.comfortTurn;
         settings_.comfortTeleport=settings.comfortTeleport;
@@ -352,6 +368,14 @@ public:
             result.scroll[i]=!locomotion && points && hand.connected && std::abs(hand.thumbstick.y)>0.23f
                 ? hand.thumbstick.y : 0.0f;
             if (i==0) result.menuPressed=tracking_ && next[3] && !previous_[i][3];
+            // Game-declared actions: edges of their bound buttons (a lost hand releases).
+            previousActions_.resize(settings_.actions.size());
+            for (std::size_t a=0;a<settings_.actions.size();++a) {
+                const auto& binding=settings_.actions[a];
+                const bool down=(binding.hand<0 || static_cast<std::size_t>(binding.hand)==i) && Pressed(hand,binding.button);
+                if (tracking_ && down!=previousActions_[a][i]) result.actionEvents.push_back({a,i,down});
+                previousActions_[a][i]=down;
+            }
             previous_[i]=next;
         }
         tracking_=true;
@@ -400,6 +424,7 @@ private:
     GameplaySettings settings_;
     float eyeAhead_{};
     std::array<std::array<bool,4>,2> previous_{};
+    std::vector<std::array<bool,2>> previousActions_;
     // Pose history for estimating a hand's velocity when the runtime does not supply one.
     std::array<std::optional<Pose>,2> lastGrip_{};
     float controllerYaw_{};
