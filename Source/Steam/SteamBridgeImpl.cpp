@@ -1,6 +1,7 @@
 #include "SteamBridgeImpl.h"
 
 #include "SteamRuntime.h"
+#include <atomic>
 
 namespace ce::steam
 {
@@ -40,7 +41,9 @@ public:
 class TestBridge final : public frust::SteamBridge
 {
     Settings settings_;
-    bool initialised_ = false;
+    // One test session per process, like the real Runtime: a host's client plugin starts it and the server plugins in the same
+    // process read it through their own bridge object.
+    static std::atomic<bool>& Initialised() { static std::atomic<bool> value{false}; return value; }
     [[nodiscard]] bool Reachable() const { return settings_.test.state != "unavailable"; }
 
 public:
@@ -51,16 +54,16 @@ public:
     {
         return std::string("{\"mode\":\"") + settings_.mode + "\",\"state\":\"" + State() + "\",\"testEntitlement\":\"" + settings_.test.state + "\"}";
     }
-    bool Init() override { initialised_ = Reachable(); return initialised_; }
+    bool Init() override { Initialised() = Reachable(); return Initialised(); }
     void Pump() override {}
-    void Shutdown() override { initialised_ = false; }
-    std::string State() override { return !Reachable() ? "unavailable" : (initialised_ ? "ready" : "uninitialized"); }
+    void Shutdown() override { Initialised() = false; }
+    std::string State() override { return !Reachable() ? "unavailable" : (Initialised() ? "ready" : "uninitialized"); }
     std::string Error() override { return Reachable() ? std::string() : "Steam is not available (test configuration)."; }
-    std::int64_t AppId() override { return initialised_ ? static_cast<std::int64_t>(settings_.appId) : 0; }
-    std::string UserId() override { return initialised_ ? settings_.test.steamId : std::string(); }
-    std::string UserName() override { return initialised_ ? settings_.test.displayName : std::string(); }
-    bool LoggedOn() override { return initialised_; }
-    bool OwnsApp(std::int64_t appId) override { return initialised_ && settings_.test.state == "owned" && appId == static_cast<std::int64_t>(settings_.appId); }
+    std::int64_t AppId() override { return Initialised() ? static_cast<std::int64_t>(settings_.appId) : 0; }
+    std::string UserId() override { return Initialised() ? settings_.test.steamId : std::string(); }
+    std::string UserName() override { return Initialised() ? settings_.test.displayName : std::string(); }
+    bool LoggedOn() override { return Initialised(); }
+    bool OwnsApp(std::int64_t appId) override { return Initialised() && settings_.test.state == "owned" && appId == static_cast<std::int64_t>(settings_.appId); }
     std::string TicketCreate() override { return {}; }
     void TicketCancel() override {}
     std::string Events() override { return "[]"; }
