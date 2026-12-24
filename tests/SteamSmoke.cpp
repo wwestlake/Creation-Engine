@@ -232,10 +232,11 @@ int main(int argc, char** argv)
         Expect(RuntimeJson(forced).getProperty("testEntitlement", {}).isVoid(), "a production configuration never packages a test entitlement");
 
         const auto probe = [](const char* state) {
+            // A host installs its bridge before the runtime is configured; the choice must follow the later configuration.
+            auto bridge = MakeSteamBridge();
             Settings settings; settings.enabled = true; settings.appId = 480;
             settings.test.state = state;
             Runtime::Instance().Configure(settings);
-            auto bridge = MakeSteamBridge();
             bridge->Init();
             struct R { bool logged, owns; std::string st; } r{bridge->LoggedOn(), bridge->OwnsApp(480), bridge->State()};
             return r;
