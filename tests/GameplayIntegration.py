@@ -18,6 +18,11 @@ FIXTURE = Path(__file__).resolve().parent / "GameplayFixture"
 FLAGS = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
 
+def ledger_conserved(state):
+    application = state.get("application") or {}
+    return application.get("ledger_bank") is not None and application["ledger_bank"] + application["ledger_purse"] == 100
+
+
 def poll(check, duration=35, process=None):
     deadline = time.monotonic() + duration
     while time.monotonic() < deadline:
@@ -313,6 +318,9 @@ def verify_remote(executable, root, provider, wire_checks):
             # Items persisted with the checkpoint: the chest kept its water stack and the request added one more.
             assert active.record("keyed", "engine.items.entity_3aprobe-chest")
             poll(lambda: alice.state().get("application", {}).get("items", 0) >= 2)
+            # The ledger persisted in shard rows and a meta row; the grant was minted once and conserved across the restart.
+            assert active.record("keyed", "engine.ledger.meta")
+            poll(lambda: ledger_conserved(alice.state()) and alice.state()["application"]["ledger_purse"] >= 2)
             assert active.diagnostics()["revision"] == committed
             active.stop(crash=True)
 
@@ -328,6 +336,8 @@ def verify_remote(executable, root, provider, wire_checks):
                 # After a crash the array is the last checkpointed one, not the unsaved write.
                 poll(lambda: (alice.state().get("application") or {}).get("wave") == [3.0, 2.5, 3.5])
                 assert alice.state()["application"]["stored"] == 3
+                # After a crash the ledger is the last checkpoint's, whole: the grant is never minted twice.
+                poll(lambda: ledger_conserved(alice.state()))
             assert active.stop() == 0
 
     print(f"{provider}: gameplay and configured recovery passed. Movement observation median "

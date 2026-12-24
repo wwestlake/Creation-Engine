@@ -3613,6 +3613,8 @@ const economy::Currency* FindCurrency(EngineFrustHost* host, const char* name)
 }
 } // namespace
 
+static const char* ReturnText(const juce::String& text);
+
 #define CE_LEDGER(fail) \
     auto* const ledger = Ledger(callbackHost()); \
     if (ledger == nullptr) { lastLedgerError = "no ledger here"; return fail; }

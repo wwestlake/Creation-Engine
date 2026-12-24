@@ -20,6 +20,10 @@ extern fn engine_gameplay_event_text(value: String) -> bool;
 extern fn engine_gameplay_event_floats(values: Vector<f32>) -> bool;
 extern fn engine_gameplay_event_send(audience: String) -> bool;
 extern fn engine_gameplay_event_send_near(x: f64, y: f64, z: f64, radius: f64) -> bool;
+extern fn engine_ledger_open(account: String, owner: String) -> i64;
+extern fn engine_ledger_mint(account: String, amount: i64, transaction: String, reason: String) -> i64;
+extern fn engine_ledger_transfer(from: String, to: String, amount: i64, transaction: String, reason: String) -> i64;
+extern fn engine_ledger_balance(account: String) -> i64;
 extern fn engine_item_define(json: String) -> bool;
 extern fn engine_item_container_attach(entity: String, spec: String) -> bool;
 extern fn engine_item_create(definition: String, quantity: i64, container: String, slot: String) -> i64;
@@ -61,6 +65,14 @@ pub fn on_gameplay_request(tick: i64) -> i64 = {
     engine_item_container_attach("probe-chest", "{\"rules\":{\"maxEntries\":4}}");
     engine_item_create("water", 1, "entity:probe-chest", "");
     engine_gameplay_publish_int("items", engine_item_count("entity:probe-chest", "water", false));
+    // Token ledger (docs/TOKEN_LEDGER.md): the grant is minted once (its transaction id replays on later requests and after a
+    // restart), then one token moves from the bank to the purse per request; bank + purse is always 100.
+    engine_ledger_open("probe-bank", "");
+    engine_ledger_open("probe-purse", "");
+    engine_ledger_mint("probe-bank", 100, "probe-grant", "fixture");
+    engine_ledger_transfer("probe-bank", "probe-purse", 1, "", "fixture");
+    engine_gameplay_publish_int("ledger_bank", engine_ledger_balance("probe-bank"));
+    engine_gameplay_publish_int("ledger_purse", engine_ledger_balance("probe-purse"));
     // Transient events: one to every player, one to the players within reach of the shared body.
     engine_gameplay_event_begin("pushed");
     engine_gameplay_event_int(personal);
