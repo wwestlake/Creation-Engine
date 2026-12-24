@@ -70,12 +70,48 @@ public:
     void ServerEnd(const std::string&) override {}
     void ServerShutdown() override {}
 };
+
+// A host installs its bridge before the client plugins configure the runtime, so the choice between the real Steam layer and a
+// configured test entitlement is made on every call, from the runtime's current settings.
+class SelectingBridge final : public frust::SteamBridge
+{
+    RuntimeBridge real_;
+    std::unique_ptr<TestBridge> test_;
+    std::string testKey_;
+
+    frust::SteamBridge& Pick()
+    {
+        const auto settings = Runtime::Instance().Configured();
+        if (!settings.test.Active() || settings.mode == "production") { test_.reset(); testKey_.clear(); return real_; }
+        const auto key = settings.test.state + "|" + settings.test.steamId + "|" + settings.test.displayName + "|" + std::to_string(settings.appId);
+        if (!test_ || key != testKey_) { test_ = std::make_unique<TestBridge>(settings); testKey_ = key; }
+        return *test_;
+    }
+
+public:
+    std::string Mode() override { return Pick().Mode(); }
+    std::int64_t ConfiguredAppId() override { return Pick().ConfiguredAppId(); }
+    std::string Status() override { return Pick().Status(); }
+    bool Init() override { return Pick().Init(); }
+    void Pump() override { Pick().Pump(); }
+    void Shutdown() override { Pick().Shutdown(); }
+    std::string State() override { return Pick().State(); }
+    std::string Error() override { return Pick().Error(); }
+    std::int64_t AppId() override { return Pick().AppId(); }
+    std::string UserId() override { return Pick().UserId(); }
+    std::string UserName() override { return Pick().UserName(); }
+    bool LoggedOn() override { return Pick().LoggedOn(); }
+    bool OwnsApp(std::int64_t appId) override { return Pick().OwnsApp(appId); }
+    std::string TicketCreate() override { return Pick().TicketCreate(); }
+    void TicketCancel() override { Pick().TicketCancel(); }
+    std::string Events() override { return Pick().Events(); }
+    bool ServerInit() override { return Pick().ServerInit(); }
+    bool ServerReady() override { return Pick().ServerReady(); }
+    std::int64_t ServerValidate(const std::string& steamId, const std::string& ticket) override { return Pick().ServerValidate(steamId, ticket); }
+    void ServerEnd(const std::string& steamId) override { Pick().ServerEnd(steamId); }
+    void ServerShutdown() override { Pick().ServerShutdown(); }
+};
 } // namespace
 
-std::shared_ptr<frust::SteamBridge> MakeSteamBridge()
-{
-    if (const auto settings = Runtime::Instance().Configured(); settings.test.Active() && settings.mode != "production")
-        return std::make_shared<TestBridge>(settings);
-    return std::make_shared<RuntimeBridge>();
-}
+std::shared_ptr<frust::SteamBridge> MakeSteamBridge() { return std::make_shared<SelectingBridge>(); }
 } // namespace ce::steam
