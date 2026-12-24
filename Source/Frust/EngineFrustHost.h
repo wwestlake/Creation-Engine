@@ -23,6 +23,7 @@
 #include "Diagnostics/Profiler.h"
 #include "Navigation/NavigationMesh.h"
 #include "Frust/SteamBridge.h"
+#include "Economy/TokenLedger.h"
 
 namespace ce { struct Vertex; }
 namespace ce::items { class ItemWorld; }
@@ -351,6 +352,16 @@ public:
     };
     void setItemBindings(ItemBindings bindings) { items_ = std::move(bindings); }
     [[nodiscard]] items::ItemWorld* ItemWorldBinding() const noexcept { return items_.world; }
+    // engine_ledger_* / engine_currency_*: the integer token ledger (docs/TOKEN_LEDGER.md). Server-only: the world session
+    // binds its ledger; without a binding every function reports failure (-1, false or "").
+    struct LedgerBindings {
+        economy::TokenLedger* ledger = nullptr;
+        economy::CurrencyBook* currencies = nullptr;
+        // Lets a player see (open) or stop seeing an account that is not their own.
+        std::function<bool(const std::string& player, const std::string& account, bool open)> access;
+    };
+    void setLedgerBindings(LedgerBindings bindings) { ledgerBindings_ = std::move(bindings); }
+    [[nodiscard]] const LedgerBindings& LedgerBinding() const noexcept { return ledgerBindings_; }
     // Text returned to a script stays valid until the outermost callback returns ("" outside a callback).
     static const char* ReturnCallbackText(std::string text);
     // Transient server-to-client events (engine_gameplay_event_*): a server plugin names an event, adds typed values to it (the
@@ -438,6 +449,33 @@ private:
     // engine_item_*: generic items and inventories (docs/ITEMS_AND_INVENTORY.md). The server's world session binds its item
     // world and container access; without a binding every function reports failure (0, -1, false or "").
     void registerItemFunctions();
+    void registerLedgerFunctions();
+    static std::int64_t ledgerOpen(const char* account, const char* owner);
+    static std::int64_t ledgerClose(const char* account);
+    static std::int64_t ledgerFreeze(const char* account, bool frozen);
+    static bool ledgerExists(const char* account);
+    static std::int64_t ledgerBalance(const char* account);
+    static const char* ledgerOwner(const char* account);
+    static const char* ledgerAccountsOf(const char* owner);
+    static std::int64_t ledgerTransfer(const char* from, const char* to, std::int64_t amount, const char* transaction, const char* reason);
+    static std::int64_t ledgerTransferJson(const char* legsJson, const char* transaction, const char* reason);
+    static std::int64_t ledgerMint(const char* to, std::int64_t amount, const char* transaction, const char* reason);
+    static std::int64_t ledgerBurn(const char* from, std::int64_t amount, const char* transaction, const char* reason);
+    static bool ledgerReplayed();
+    static std::int64_t ledgerMinted();
+    static std::int64_t ledgerBurned();
+    static std::int64_t ledgerSupply();
+    static bool ledgerAudit();
+    static bool ledgerConsistent();
+    static const char* ledgerJournal(std::int64_t count);
+    static bool ledgerAccess(const char* player, const char* account, bool open);
+    static const char* ledgerLastError();
+    static bool currencyDefine(const char* json);
+    static const char* currencyFormat(const char* currency, std::int64_t tokens);
+    static const char* currencyFormatDecimal(const char* currency, std::int64_t tokens);
+    static std::int64_t currencyParse(const char* currency, const char* text);
+    static std::int64_t currencyParseDecimal(const char* currency, const char* text);
+    static const char* currencyBreak(const char* currency, std::int64_t tokens);
     static bool itemDefine(const char* json);
     static bool itemSocketDefine(const char* json);
     static const char* itemHandSlot(const char* container, std::int64_t hand);
@@ -612,6 +650,7 @@ private:
     GameplayBindings gameplay_;
     KeyedBindings keyed_;
     ItemBindings items_;
+    LedgerBindings ledgerBindings_;
     std::shared_ptr<DataBridge> data_;
     std::shared_ptr<SteamBridge> steam_;
     ArgumentBindings arguments_;

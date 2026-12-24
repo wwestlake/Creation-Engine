@@ -489,6 +489,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Frust/EngineFrustHost.h
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
+    Source/Economy/TokenLedger.cpp
     Source/Items/Equipment.cpp
     Source/Scene/ParticleControl.cpp
     Source/Input/InputBindingTypes.h
@@ -801,6 +802,7 @@ add_executable(CreationEngineFrustPluginSmoke
     tests/EngineFrustPluginSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
+    Source/Economy/TokenLedger.cpp
     Source/Items/Equipment.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp
@@ -840,6 +842,7 @@ add_executable(CreationEngineSteamEntitlementSmoke
     tests/SteamEntitlementSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
+    Source/Economy/TokenLedger.cpp
     Source/Items/Equipment.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp
@@ -885,6 +888,7 @@ add_executable(CreationEngineObjectBehaviorSmoke
     tests/EngineObjectBehaviorSmoke.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
+    Source/Economy/TokenLedger.cpp
     Source/Items/Equipment.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp
@@ -1002,6 +1006,7 @@ add_test(NAME creation_engine_body_arms_smoke COMMAND CreationEngineBodyArmsSmok
 add_executable(CreationEngineItemSystemSmoke
     tests/ItemSystemSmoke.cpp
     Source/Items/ItemSystem.cpp
+    Source/Economy/TokenLedger.cpp
     Source/Items/Equipment.cpp
 )
 target_include_directories(CreationEngineItemSystemSmoke PRIVATE Source)
@@ -1028,10 +1033,23 @@ if(WIN32)
     creation_engine_stage_package_dlls(CreationEngineVegetationSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
 endif()
 add_test(NAME creation_engine_vegetation_smoke COMMAND CreationEngineVegetationSmoke)
+add_executable(CreationEngineTokenLedgerSmoke
+    tests/TokenLedgerSmoke.cpp
+    Source/Economy/TokenLedger.cpp
+)
+target_include_directories(CreationEngineTokenLedgerSmoke PRIVATE Source)
+target_compile_definitions(CreationEngineTokenLedgerSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineTokenLedgerSmoke PRIVATE ZLIB::ZLIB juce::juce_core juce::juce_recommended_config_flags)
+if(WIN32)
+    creation_engine_stage_package_dlls(CreationEngineTokenLedgerSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+    creation_engine_stage_package_dlls(CreationEngineTokenLedgerSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+endif()
+add_test(NAME creation_engine_token_ledger_smoke COMMAND CreationEngineTokenLedgerSmoke)
 
 add_executable(CreationEngineEquipmentSmoke
     tests/EquipmentSmoke.cpp
     Source/Items/ItemSystem.cpp
+    Source/Economy/TokenLedger.cpp
     Source/Items/Equipment.cpp
     Source/Character/Garments.cpp
 )
@@ -1431,6 +1449,7 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/VegetationWorld.cpp
     Source/Gameplay/VegetationBindings.cpp
     Source/Items/ItemSystem.cpp
+    Source/Economy/TokenLedger.cpp
     Source/Items/Equipment.cpp
     Source/Gameplay/Integrity.cpp
     Source/Water/WaterScene.cpp
@@ -1494,6 +1513,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Scene/FieldGeometry.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
+    Source/Economy/TokenLedger.cpp
     Source/Items/Equipment.cpp
     Source/Diagnostics/Profiler.cpp
     Source/Navigation/NavigationMesh.cpp

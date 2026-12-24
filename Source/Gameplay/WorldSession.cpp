@@ -16,6 +16,10 @@ namespace ce::gameplay
 {
 namespace
 {
+// Ledger rows beside the keyed arrays (docs/TOKEN_LEDGER.md): one meta row and a fixed number of shard rows.
+const juce::String ledgerRowPrefix = "engine.ledger.";
+const juce::String ledgerMetaKey = "engine.ledger.meta";
+const juce::String ledgerShardPrefix = "engine.ledger.s.";
 constexpr auto admissionTimeout = std::chrono::seconds(4);
 constexpr auto idleInputTimeout = std::chrono::milliseconds(350);
 constexpr std::int64_t maximumSequence = std::numeric_limits<std::int32_t>::max();
@@ -205,6 +209,9 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
     frust_.setItemBindings({&items_, [this](const std::string& player, const std::string& container, bool open) {
         return SetContainerAccess(juce::String::fromUTF8(player.c_str()), juce::String::fromUTF8(container.c_str()), open);
     }});
+    frust_.setLedgerBindings({&ledger_, &currencies_, [this](const std::string& player, const std::string& account, bool open) {
+        return SetLedgerAccess(juce::String::fromUTF8(player.c_str()), juce::String::fromUTF8(account.c_str()), open);
+    }});
     frust_.setKeyedBindings({
         [this](const auto& key, auto kind, auto&& bytes, auto publish) { return WriteKeyed(juce::String(key), kind, std::move(bytes), publish); },
         [this](const auto& key, auto kind, auto* out, auto capacity) { return ReadKeyed(juce::String(key), kind, out, capacity); },
@@ -259,6 +266,7 @@ WorldSession::~WorldSession()
     frust_.setGameplayBindings({});
     frust_.setKeyedBindings({});
     frust_.setItemBindings({});
+    frust_.setLedgerBindings({});
     frust_.setArgumentBindings({});
     frust_.setObjectBindings({});
     frust_.setSpatialBindings({});
@@ -319,6 +327,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     for (const auto& [key, array] : keyed_) keyedBytes_ += array.bytes.size();
     RestoreItems();
     RestoreVegetation();
+    RestoreLedger();
     auto readAuthored = std::move(source.readScene);
     source.readScene = [this, readAuthored](const auto& target, auto& document, auto& error) {
         if (!store_.ReadScene(target.id, document, error)) return false;
@@ -430,6 +439,7 @@ bool WorldSession::CheckpointNow()
     error_.clear();
     StoreItems();
     StoreVegetation();
+    StoreLedger();
     TakeKeyedForCheckpoint(checkpoint);
     const auto regionsBegan = Clock::now();
     if (spatial_ && !spatial_->PrepareCheckpoint(checkpoint.state, checkpoint.regions, error_)) return false;
@@ -1247,11 +1257,23 @@ bool WorldSession::EraseKeyed(const juce::String& key)
 void WorldSession::TakeKeyedForCheckpoint(Checkpoint& checkpoint)
 {
     std::size_t bytes = 0;
+    // The ledger's rows are one unit: a transfer touches two shard rows and the meta row, and a checkpoint holding only
+    // some of them would restore value created or lost. They are bounded (at most shardCount + 1 rows and a few MB), so
+    // they always go first and whole; the other rows share what is left.
+    for (const auto& key : erasedKeyed_)
+        if (key.startsWith(ledgerRowPrefix)) checkpoint.erased.insert(key);
+    for (const auto& key : dirtyKeyed_) {
+        if (!key.startsWith(ledgerRowPrefix)) continue;
+        const auto& array = keyed_.at(key);
+        bytes += array.bytes.size();
+        checkpoint.keyed.emplace(key, array);
+    }
     for (const auto& key : erasedKeyed_) {
-        if (checkpoint.erased.size() >= keyedRowsPerCheckpoint) break;
-        checkpoint.erased.insert(key);
+        if (checkpoint.keyed.size() + checkpoint.erased.size() >= keyedRowsPerCheckpoint) break;
+        if (!key.startsWith(ledgerRowPrefix)) checkpoint.erased.insert(key);
     }
     for (const auto& key : dirtyKeyed_) {
+        if (key.startsWith(ledgerRowPrefix)) continue;
         const auto& array = keyed_.at(key);
         if (checkpoint.keyed.size() + checkpoint.erased.size() >= keyedRowsPerCheckpoint) break;
         if (!checkpoint.keyed.empty() && bytes + array.bytes.size() > keyedBytesPerCheckpoint) break;
@@ -1336,6 +1358,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
     DeclareVegetation();
     UpdateVegetationCollision();
     PublishVegetation();
+    PublishLedger();
     transport_.Flush();
     TimePhase(phasePublish, phase);
     const auto micros = static_cast<std::uint64_t>(
@@ -1611,6 +1634,99 @@ void WorldSession::PublishItems()
         if (containers.isEmpty() && removed.isEmpty() && !socketsChanged) continue;
         Send(id, Lane::control, Object({{"type", "items"}, {"containers", containers}, {"removed", removed}, {"definitions", definitions},
                                         {"sockets", sockets}}));
+    }
+}
+
+// ---- Token ledger (docs/TOKEN_LEDGER.md) -----------------------------------------------------------------------------
+
+void WorldSession::RestoreLedger()
+{
+    ledger_.Clear();
+    openAccounts_.clear();
+    juce::String error;
+    const auto text = [&](const StoredArray& array) {
+        return juce::JSON::parse(juce::String::fromUTF8(reinterpret_cast<const char*>(array.bytes.data()), static_cast<int>(array.bytes.size())));
+    };
+    bool ok = true;
+    for (auto it = keyed_.lower_bound(ledgerRowPrefix); it != keyed_.end() && it->first.startsWith(ledgerRowPrefix); ++it) {
+        if (it->second.kind != StoredArray::text) continue;
+        if (it->first == ledgerMetaKey) ok = ledger_.LoadMetaDocument(text(it->second), error) && ok;
+        else if (it->first.startsWith(ledgerShardPrefix))
+            ok = ledger_.LoadShardDocument(it->first.substring(ledgerShardPrefix.length()).getIntValue(), text(it->second), error) && ok;
+        if (!ok) { DBG("Ledger: " + error); break; }
+    }
+    ledger_.FinishLoad();
+    // A ledger that fails its audit is kept (never silently repaired) and reported: engine_ledger_consistent() is false.
+    if (!ok || !ledger_.Consistent()) juce::Logger::writeToLog("[ledger] restored ledger failed its audit: " + error);
+}
+
+void WorldSession::StoreLedger()
+{
+    // Changed shards and the meta row become keyed rows committed by the checkpoint, like the item rows.
+    const auto shards = ledger_.TakeDirtyShards();
+    const bool meta = ledger_.TakeMetaDirty() || !shards.empty();
+    const auto store = [&](const juce::String& key, const juce::var& document) {
+        const auto found = keyed_.find(key);
+        if (document.isVoid()) {
+            if (found == keyed_.end()) return;
+            keyedBytes_ -= found->second.bytes.size();
+            keyed_.erase(found);
+            dirtyKeyed_.erase(key);
+            erasedKeyed_.insert(key);
+            return;
+        }
+        const auto text = juce::JSON::toString(document, true).toStdString();
+        StoredArray array{StoredArray::text, std::vector<std::uint8_t>(text.begin(), text.end())};
+        keyedBytes_ = keyedBytes_ - (found == keyed_.end() ? 0 : found->second.bytes.size()) + array.bytes.size();
+        keyed_[key] = std::move(array);
+        dirtyKeyed_.insert(key);
+        erasedKeyed_.erase(key);
+    };
+    for (const int shard : shards) store(ledgerShardPrefix + juce::String(shard).paddedLeft('0', 3), ledger_.ShardDocument(shard));
+    if (meta) store(ledgerMetaKey, ledger_.MetaDocument());
+}
+
+bool WorldSession::SetLedgerAccess(const juce::String& player, const juce::String& account, bool open)
+{
+    if (!players_.contains(player)) return false;
+    const auto id = account.toStdString();
+    if (!open) { openAccounts_[player].erase(id); return true; }
+    if (!ledger_.Exists(id)) return false;
+    auto& opened = openAccounts_[player];
+    if (opened.size() >= 32) return false;
+    opened.insert(id);
+    return true;
+}
+
+void WorldSession::PublishLedger()
+{
+    // Reliable and only on change: each client is sent the accounts it may see (its own and those opened for it) whose
+    // revision differs from what it was last sent, and the accounts it may no longer see.
+    for (auto& [id, client] : clients_) {
+        if (id == 0 || client.identity.playerId.isEmpty()) continue;
+        std::set<std::string> visible;
+        for (auto& account : ledger_.AccountsOf(client.identity.playerId.toStdString())) visible.insert(std::move(account));
+        if (const auto opened = openAccounts_.find(client.identity.playerId); opened != openAccounts_.end())
+            for (const auto& account : opened->second)
+                if (ledger_.Exists(account)) visible.insert(account);
+        juce::Array<juce::var> accounts, removed;
+        for (const auto& account : visible) {
+            const auto revision = ledger_.Revision(account);
+            const auto sent = client.sentAccounts.find(account);
+            if (sent != client.sentAccounts.end() && sent->second == revision) continue;
+            client.sentAccounts[account] = revision;
+            auto* entry = new juce::DynamicObject();
+            entry->setProperty("id", juce::String(account));
+            entry->setProperty("doc", ledger_.AccountDocument(account));
+            accounts.add(juce::var(entry));
+        }
+        for (auto it = client.sentAccounts.begin(); it != client.sentAccounts.end();) {
+            if (visible.count(it->first)) { ++it; continue; }
+            removed.add(juce::String(it->first));
+            it = client.sentAccounts.erase(it);
+        }
+        if (accounts.isEmpty() && removed.isEmpty()) continue;
+        Send(id, Lane::control, Object({{"type", "ledger"}, {"accounts", accounts}, {"removed", removed}}));
     }
 }
 } // namespace ce::gameplay
