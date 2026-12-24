@@ -86,6 +86,7 @@ Settings Config::RuntimeSettings() const
     settings.gamePort = gamePort;
     settings.queryPort = queryPort;
     settings.serverVersion = serverVersion;
+    if (!Production()) settings.test = test;
     return settings;
 }
 
@@ -100,6 +101,7 @@ std::vector<Issue> Validate(const Config& c, const std::string& action)
     } else {
         add("mode", "info", "Development mode uses Valve's test application 480 (Spacewar); no AppID or publisher key is needed.");
     }
+    if (c.Production() && c.test.Active()) add("testEntitlement", "error", "A test entitlement is for development only and is refused in production mode.");
     if (c.gamePort == 0 || c.queryPort == 0 || c.gamePort == c.queryPort) add("gamePort", "error", "Server game and query ports must be non-zero and different.");
     if (c.sdkPath.empty()) add("sdkPath", "warning", "Steamworks SDK location is not set; the game looks for steam_api64.dll beside its executable.");
     if (HasQuote(c.sdkPath) || HasQuote(c.steamCmdPath) || HasQuote(c.buildOutput) || HasQuote(c.buildDescription))
@@ -134,6 +136,13 @@ juce::var RuntimeJson(const Config& c)
     Set(json, "gamePort", static_cast<int>(c.gamePort));
     Set(json, "queryPort", static_cast<int>(c.queryPort));
     Set(json, "serverVersion", juce::String(c.serverVersion));
+    if (!c.Production() && c.test.Active()) {
+        auto test = Obj();
+        Set(test, "state", juce::String(c.test.state));
+        Set(test, "steamId", juce::String(c.test.steamId));
+        Set(test, "displayName", juce::String(c.test.displayName));
+        Set(json, "testEntitlement", test);
+    }
     return json;
 }
 
@@ -192,6 +201,21 @@ bool FromJson(const juce::var& json, Config& c, juce::String& error)
     };
     if (!id("appId", c.appId) || !id("serverAppId", c.serverAppId) || !port("gamePort", c.gamePort) || !port("queryPort", c.queryPort)) return false;
     c.serverVersion = Text(Get(json, "serverVersion"), c.serverVersion);
+    if (const auto t = Get(json, "testEntitlement"); !t.isVoid()) {
+        if (!t.isObject()) { error = "testEntitlement must be an object."; return false; }
+        const auto state = Text(Get(t, "state"), "");
+        if (!state.empty() && state != "owned" && state != "unowned" && state != "unavailable") {
+            error = "testEntitlement.state must be owned, unowned or unavailable.";
+            return false;
+        }
+        if (!state.empty() && c.Production()) {
+            error = "testEntitlement is refused in production mode.";
+            return false;
+        }
+        c.test.state = state;
+        c.test.steamId = Text(Get(t, "steamId"), c.test.steamId);
+        c.test.displayName = Text(Get(t, "displayName"), c.test.displayName);
+    }
     c.sdkPath = Text(Get(json, "sdkPath"), c.sdkPath);
     c.steamCmdPath = Text(Get(json, "steamCmdPath"), c.steamCmdPath);
     c.steamUser = Text(Get(json, "steamUser"), c.steamUser);

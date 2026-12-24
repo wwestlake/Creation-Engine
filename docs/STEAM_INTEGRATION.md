@@ -154,3 +154,19 @@ output folder.
   plugins run only in remote clients.
 * Interactive upload shows SteamCMD in its own window; its result is the process exit code and SteamCMD's logs.
 * Packaging uses the existing exporter and its runtime templates; Release templates must be built for a production package.
+
+## Test entitlement (development only)
+
+Automated and unattended tests of a game's ownership paths need a Steam identity without the Steam client or a login. In
+`plugins/steam.config.json` a **development-mode** configuration may carry:
+
+```json
+"testEntitlement": {"state": "owned", "steamId": "76561198000000001", "displayName": "Test Player"}
+```
+
+`state` is `owned` (signed in, owns the game), `unowned` (signed in, does not own it) or `unavailable` (Steam not reachable).
+With it present the host's `engine_steam_*` functions answer from this configuration and the Steam client is never started.
+It is configuration only (there is no environment variable), and production mode refuses it three ways: the configuration does
+not load, `Validate` reports an error for every action, and `RuntimeJson` never packages it. A production build therefore
+cannot carry one, and a development export that does is not an upload candidate (uploads require production mode).
+Covered by `CreationEngineSteamSmoke`.

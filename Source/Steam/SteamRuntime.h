@@ -14,8 +14,21 @@
 // One process has one Steam identity, so there is one Runtime (Instance()). It is thread-safe: calls are serialized.
 namespace ce::steam
 {
+// A development-only stand-in for the player's Steam identity and ownership, so automated and unattended tests can drive the
+// ownership paths of a game without the Steam client or a login. It is configuration (plugins/steam.config.json,
+// "testEntitlement"), never an environment variable, and is refused in production mode: a production configuration that names one
+// does not load, does not validate and is never packaged.
+struct TestEntitlement
+{
+    std::string state;                   // "" (off), "owned", "unowned" (signed in, game not owned) or "unavailable"
+    std::string steamId = "76561198000000001";
+    std::string displayName = "Test Player";
+    [[nodiscard]] bool Active() const { return !state.empty(); }
+};
+
 struct Settings
 {
+    TestEntitlement test;               // only ever set from a development-mode configuration
     bool enabled = false;               // set by a host that found the plugin enabled; Init refuses otherwise
     std::string mode = "development";   // "development" (AppID 480, Spacewar) or "production" (the game's own AppID)
     std::uint32_t appId = 480;
