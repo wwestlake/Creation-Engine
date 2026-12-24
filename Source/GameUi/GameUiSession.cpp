@@ -22,6 +22,33 @@ struct ScriptScope {
 constexpr auto scriptSlot="game-ui";
 constexpr auto documentEntry="ui/interfaces.json";
 
+// An application call (app.connect, app.server.launch, ...) may name form fields: a text value "$state.<key>" is replaced by that
+// UI state value (a text input bound to it, or a number), the way a request's arguments are. Objects and arrays are walked.
+// A named field that is missing or empty makes the whole call fail rather than send a blank. Scripts cannot join text themselves.
+var resolveStateTokens(const Runtime& runtime,const var& value,bool& ok,int depth)
+{
+    if (depth>6) { ok=false; return {}; }
+    if (value.isString()) {
+        const auto token=value.toString();
+        if (!token.startsWith("$state.")) return value;
+        const auto found=runtime.value(token.substring(7));
+        if (found.isVoid() || (found.isString() && found.toString().isEmpty())) { ok=false; return {}; }
+        return found;
+    }
+    if (const auto* list=value.getArray()) {
+        juce::Array<var> resolved;
+        for (const auto& item : *list) resolved.add(resolveStateTokens(runtime,item,ok,depth+1));
+        return var(resolved);
+    }
+    if (const auto* object=value.getDynamicObject()) {
+        auto* copy=new juce::DynamicObject();
+        for (const auto& property : object->getProperties())
+            copy->setProperty(property.name,resolveStateTokens(runtime,property.value,ok,depth+1));
+        return var(copy);
+    }
+    return value;
+}
+
 Vec3 cast(juce::Vector3D<float> v) { return {v.x,v.y,v.z}; }
 Plane transform(const juce::Matrix3D<float>& m,const Plane& p)
 {
@@ -321,10 +348,31 @@ const char* Session::hostEvent()
         }
     return returnString(juce::JSON::toString(result,true));
 }
+// What an application call answered, as UI state a form can show or pass on ("$state.app.server.accounts.accounts.0.secret"):
+// every text, number and Boolean field under app.<operation>.<field>, arrays as <field>.<index>.<field> with <field>.length.
+void Session::publishApplicationResult(const String& prefix,const var& value,int depth)
+{
+    if (depth>4) return;
+    if (const auto* list=value.getArray()) {
+        runtime_.putValue(prefix+".length",var(list->size()));
+        for (int i=0;i<list->size() && i<32;++i) publishApplicationResult(prefix+"."+String(i),list->getReference(i),depth+1);
+    } else if (const auto* object=value.getDynamicObject()) {
+        for (const auto& property : object->getProperties()) publishApplicationResult(prefix+"."+property.name.toString(),property.value,depth+1);
+    } else if (value.isString() || value.isInt() || value.isInt64() || value.isDouble() || value.isBool()) {
+        runtime_.putValue(prefix,value);
+    }
+}
 var Session::command(const String& operation,const var& a)
 {
     const auto name=text(a,"instance"), id=text(a,"component"), key=text(a,"property");
-    if (operation.startsWith("app.") && applicationBridge_) return applicationBridge_(operation.substring(4),a);
+    if (operation.startsWith("app.") && applicationBridge_) {
+        bool complete=true;
+        const auto resolved=resolveStateTokens(runtime_,a,complete,0);
+        if (!complete) return failure("A form field this call needs is empty.");
+        const auto result=applicationBridge_(operation.substring(4),resolved);
+        publishApplicationResult("app."+operation.substring(4),result,0);
+        return result;
+    }
     if (operation=="instantiate") return answer(runtime_.instantiate(text(a,"definition"),name));
     if (operation=="dispose") return answer(runtime_.destroy(name));
     // Localization (docs/LOCALIZATION.md): a language menu calls language.set; text looks a key up in the current language.

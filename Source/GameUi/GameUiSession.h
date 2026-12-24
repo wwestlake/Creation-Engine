@@ -71,6 +71,7 @@ private:
     bool compile(const String& name,const String& source,String& error);
     void call(const String& handler);
     var command(const String& operation,const var& arguments);
+    void publishApplicationResult(const String& prefix,const var& value,int depth);
     static const char* hostCall(const char* operation,const char* json);
     static const char* hostEvent();
     static const char* hostVr(const char* operation,const char* json);
