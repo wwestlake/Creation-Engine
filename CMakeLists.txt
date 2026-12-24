@@ -836,6 +836,39 @@ target_compile_definitions(CreationEngineFrustPluginSmoke PRIVATE
 )
 add_test(NAME creation_engine_frust_plugin_smoke COMMAND CreationEngineFrustPluginSmoke)
 
+add_executable(CreationEngineSteamEntitlementSmoke
+    tests/SteamEntitlementSmoke.cpp
+    Source/Frust/EngineFrustHost.cpp
+    Source/Items/ItemSystem.cpp
+    Source/Items/Equipment.cpp
+    Source/Diagnostics/Profiler.cpp
+    Source/Navigation/NavigationMesh.cpp
+    Source/Scene/ParticleControl.cpp
+    Source/Input/InputActionSystem.cpp
+    Source/Input/InputBindingDocumentStore.cpp
+    Source/Assets/AssetPackStore.cpp
+    Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
+    Source/Animation/ProceduralLocomotion.cpp
+    Source/Scene/AnimationSampler.cpp
+    Source/Animation/AnimationRig.cpp
+    Source/Scene/AnimatorControl.cpp
+)
+
+target_include_directories(CreationEngineSteamEntitlementSmoke PRIVATE Source)
+target_link_libraries(CreationEngineSteamEntitlementSmoke PRIVATE
+    Jolt::Jolt
+    engine_core
+    node_system
+    creation_suite_asset_system
+    creation_suite_frust_plugin_runtime
+    node_library_loader
+    juce::juce_core
+    ZLIB::ZLIB
+    juce::juce_gui_basics
+)
+add_test(NAME creation_engine_steam_entitlement_smoke COMMAND CreationEngineSteamEntitlementSmoke "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/steam_entitlement_plugin.frust")
+
 add_executable(CreationEngineMultiPluginRuntimeSmoke
     tests/MultiPluginRuntimeSmoke.cpp
 )
@@ -1849,7 +1882,7 @@ endforeach()
 
 # Every program that compiles Source/Navigation/NavigationMesh.cpp links Recast and Detour.
 foreach(navigation_target CreationEngineEditor CreationEngineServer CreationEnginePlayer CreationEngineFrustPluginSmoke
-        CreationEngineObjectBehaviorSmoke)
+        CreationEngineSteamEntitlementSmoke CreationEngineObjectBehaviorSmoke)
     if(TARGET ${navigation_target})
         target_link_libraries(${navigation_target} PRIVATE RecastNavigation::Recast RecastNavigation::Detour)
     endif()

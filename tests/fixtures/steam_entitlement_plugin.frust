@@ -1,0 +1,16 @@
+// Test fixture: the entitlement decision a game plugin makes from engine_steam_* reads (1 owned, 2 signed in without the application, 3 Steam unavailable).
+extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
+extern fn engine_steam_logged_on() -> bool;
+extern fn engine_steam_owns_app(app_id: i64) -> bool;
+extern fn engine_steam_configured_app_id() -> i64;
+
+fn entitlement_code() -> i64 = {
+    if (engine_steam_logged_on()) {
+        if (engine_steam_owns_app(engine_steam_configured_app_id())) { 1 } else { 2 }
+    } else { 3 }
+}
+
+pub fn on_tick(tick: i64) -> i64 = {
+    if (tick % 60 == 0) { engine_gameplay_publish_int("sf_ent_code", entitlement_code()); };
+    0
+}
