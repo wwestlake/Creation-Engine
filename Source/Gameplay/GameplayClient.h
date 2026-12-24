@@ -80,6 +80,8 @@ public:
     // This player's view of items and inventories: their own containers and those opened for them, kept current by the server
     // (docs/ITEMS_AND_INVENTORY.md). ItemsRevision changes whenever any of it does.
     [[nodiscard]] const items::ItemWorld& Items() const noexcept { return items_; }
+    // The server's state of the vegetation copies (felled, harvested...); the viewport skips copies named here.
+    [[nodiscard]] const VegetationWorld& Vegetation() const noexcept { return vegetation_; }
     [[nodiscard]] std::uint64_t ItemsRevision() const noexcept { return itemsRevision_; }
     // Transient events received since the last call, oldest first (at most maximumPendingTransientEvents are held).
     std::vector<TransientEvent> TakeEvents() { std::vector<TransientEvent> out(events_.begin(), events_.end()); events_.clear(); return out; }
@@ -104,7 +106,9 @@ private:
     void Correct();
 
     bool ReceiveItems(const Message& message);
+    bool ReceiveVegetation(const Message& message);
     items::ItemWorld items_;
+    VegetationWorld vegetation_;
     std::uint64_t itemsRevision_ = 0;
     ClientSettings settings_;
     std::unique_ptr<Transport> transport_;

@@ -1013,6 +1013,22 @@ if(WIN32)
 endif()
 add_test(NAME creation_engine_item_system_smoke COMMAND CreationEngineItemSystemSmoke)
 
+add_executable(CreationEngineVegetationSmoke
+    tests/VegetationSmoke.cpp
+    Source/Gameplay/VegetationWorld.cpp
+    Source/Render/Vegetation.cpp
+    Source/Physics/PhysicsWorld.cpp
+    Source/Water/Water.cpp
+)
+target_include_directories(CreationEngineVegetationSmoke PRIVATE Source)
+target_compile_definitions(CreationEngineVegetationSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineVegetationSmoke PRIVATE Jolt::Jolt engine_core ZLIB::ZLIB juce::juce_core juce::juce_recommended_config_flags)
+if(WIN32)
+    creation_engine_stage_package_dlls(CreationEngineVegetationSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+    creation_engine_stage_package_dlls(CreationEngineVegetationSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+endif()
+add_test(NAME creation_engine_vegetation_smoke COMMAND CreationEngineVegetationSmoke)
+
 add_executable(CreationEngineEquipmentSmoke
     tests/EquipmentSmoke.cpp
     Source/Items/ItemSystem.cpp
@@ -1412,6 +1428,8 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayStore.cpp
     Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
+    Source/Gameplay/VegetationWorld.cpp
+    Source/Gameplay/VegetationBindings.cpp
     Source/Items/ItemSystem.cpp
     Source/Items/Equipment.cpp
     Source/Gameplay/Integrity.cpp
@@ -1458,6 +1476,7 @@ add_custom_command(TARGET CreationEngineServer POST_BUILD
 juce_generate_juce_header(CreationEngineServer)
 
 target_sources(CreationEngineServer PRIVATE
+    Source/Render/Vegetation.cpp
     Server/Source/Main.cpp
     Source/Character/ServerCharacters.cpp
     Server/Source/GameplayProcess.cpp

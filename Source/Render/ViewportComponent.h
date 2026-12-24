@@ -160,6 +160,9 @@ public:
     // still need to reach the viewport). Message-thread only.
     void PublishFrameSnapshot();
     void SnapshotVegetation(render::FrameSnapshot& snapshot);   // registry locked by the caller
+    // The server's state of each vegetation entity's copies (felled, harvested ...), by instance id; replaces the previous set.
+    // Safe from any thread. Copies named here are not drawn.
+    void SetVegetationStates(std::map<juce::String, std::shared_ptr<const render::VegetationStates>> states);
     void SnapshotWater(render::FrameSnapshot& snapshot);        // registry locked by the caller
     void PublishGameUi(std::vector<gameui::WorldPanel> panels);
     bool GameUiRay(juce::Point<float> position,juce::Vector3D<float>& origin,juce::Vector3D<float>& direction) const
@@ -692,6 +695,8 @@ private:
     // Each vegetation entity's scattered copies, kept until its scatter settings change (render thread only).
     struct VegetationScatter { std::uint64_t key = 0; std::vector<render::VegetationInstance> instances; };
     std::unordered_map<std::uint64_t, VegetationScatter> vegetationScatter_;
+    std::mutex vegetationStatesMutex_;
+    std::map<juce::String, std::shared_ptr<const render::VegetationStates>> vegetationStates_;
     std::atomic<int> particleCount_{0}, particleEmitters_{0}, particleColliders_{0};   // lights used by the last frame, and the scene light entities it had   // blended objects drawn in the last sorted pass
     FrameTiming frameTiming_;
     diagnostics::Profiler renderProfiler_{ "frame" };

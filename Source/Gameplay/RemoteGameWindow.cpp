@@ -409,6 +409,11 @@ private:
             equipmentSocketsRevision_ = revision;
             viewport_.SetEquipmentSockets(client_.Items().GameSockets());
         }
+        // Vegetation the server has felled or harvested is not drawn (docs/VEGETATION.md).
+        if (const auto token = client_.Vegetation().ChangeToken(); token != vegetationToken_) {
+            vegetationToken_ = token;
+            viewport_.SetVegetationStates(client_.Vegetation().Snapshot());
+        }
         if (own != poses.end() && gameplayVr_.isDisplayed() && viewport_.GameplayVRFrame().state == engine::vr::SessionState::running) {
             std::vector<items::ItemRequest> requests;
             {
@@ -517,6 +522,7 @@ private:
     character::InventoryView inventory_;
     bool inventoryKeyDown_ = false;
     std::uint64_t equipmentSocketsRevision_ = 0;
+    std::uint64_t vegetationToken_ = ~std::uint64_t{0};
     deployment::ClientLaunch deployment_;
     bool demo_ = false, uiReady_ = false;
     bool connectPending_ = false;

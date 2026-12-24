@@ -312,6 +312,18 @@ public:
     static constexpr double terrainNoHeight = -1.0e30;
     void setTerrainBindings(TerrainBindings bindings) { terrain_ = std::move(bindings); }
 
+    // Vegetation copies (docs/VEGETATION.md): an authoritative host (Server, local authority) answers; any other leaves these
+    // unset and the functions report -1 / refuse. `entity` is the Vegetation entity's instance id and `index` the copy's number.
+    struct VegetationBindings {
+        std::function<std::int64_t(const std::string& entity)> count;   // copies in the scatter, or -1 when unknown
+        std::function<std::int64_t(const std::string& entity, double x, double y, double z, double radius)> nearest;   // nearest intact copy within radius of the point (simulation frame), or -1
+        std::function<double(const std::string& entity, std::int64_t index, std::int64_t what)> position;   // what: 0 x, 1 y, 2 z (simulation frame), 3 yaw (radians), 4 scale; NaN when unknown
+        std::function<std::int64_t(const std::string& entity, std::int64_t index)> state;   // 0 intact, 1..255 the game's state, -1 unknown copy
+        std::function<std::int64_t(const std::string& entity, std::int64_t index, std::int64_t state)> setState;   // 1 changed, 0 already so, -1 refused
+        std::function<std::int64_t(const std::string& entity)> modified;   // copies not intact, or -1
+    };
+    void setVegetationBindings(VegetationBindings bindings) { vegetation_ = std::move(bindings); }
+
     struct GameplayBindings {
         std::function<std::string()> world, player, request, target;
         std::function<std::int64_t(const std::string&)> read;
@@ -542,6 +554,12 @@ private:
     static double terrainRaycast(double ox, double oy, double oz, double dx, double dy, double dz, double maxDistance);
     static double terrainHeight(double x, double z);
     static bool terrainLoad(const char* name, const char* material);
+    static std::int64_t vegetationCount(const char* entity);
+    static std::int64_t vegetationNearest(const char* entity, double x, double y, double z, double radius);
+    static double vegetationPosition(const char* entity, std::int64_t index, std::int64_t what);
+    static std::int64_t vegetationState(const char* entity, std::int64_t index);
+    static std::int64_t vegetationSetState(const char* entity, std::int64_t index, std::int64_t state);
+    static std::int64_t vegetationModified(const char* entity);
     static std::int64_t lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current);
     // A chunk's packed seams (engine::LodSeams::Pack) from its level and a Vector<i64> of 18 neighbour levels: the six face
     // neighbours (-x +x -y +y -z +z), then the twelve edge neighbours in engine::LodEdgeNeighbours order. -1 on bad input.
@@ -589,6 +607,7 @@ private:
     PlayerBindings players_;
     ZoneBindings zones_;
     TerrainBindings terrain_;
+    VegetationBindings vegetation_;
 
     GameplayBindings gameplay_;
     KeyedBindings keyed_;

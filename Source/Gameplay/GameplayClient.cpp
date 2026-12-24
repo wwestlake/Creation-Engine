@@ -197,6 +197,10 @@ void GameplayClient::Receive(Lane lane, const Message& message)
                 itemResult_ = message;
             return;
         }
+        if (type == "vegetation" && (state_ == State::synchronizing || state_ == State::active)) {
+            if (!ReceiveVegetation(message)) Reject("Malformed vegetation message.");
+            return;
+        }
         if (type == "items" && (state_ == State::synchronizing || state_ == State::active)) {
             if (!ReceiveItems(message)) Reject("Malformed items message.");
             return;
@@ -521,6 +525,13 @@ Message GameplayClient::Inspect() const
             {"maxFrameStep", prediction_.maxFrameStep}, {"acknowledged", Wire(prediction_.acknowledged)},
             {"unacknowledged", static_cast<int>(prediction_.unacknowledged)}, {"sentInputs", static_cast<int>(sentInputs_.size())}})}});
 }
+bool GameplayClient::ReceiveVegetation(const Message& message)
+{
+    if (!ExactFields(message, {"type", "entity", "fingerprint", "count", "revision", "full", "changes"})) return false;
+    const auto delta = VegetationWorld::FromWire(message);
+    return delta && vegetation_.Apply(*delta);
+}
+
 bool GameplayClient::ReceiveItems(const Message& message)
 {
     if (!ExactFields(message, {"type", "containers", "removed", "definitions", "sockets"})) return false;
