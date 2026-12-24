@@ -216,7 +216,16 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
             auto candidate=physics_.CastRay(arc[i].x,arc[i].y,arc[i].z,direction.x,direction.y,direction.z,length,&world_,playerHandle);
             if (candidate.hit) { hit=candidate; from=arc[i]; dir=direction; break; }
         }
-    } else hit=physics_.CastRay(from.x,from.y,from.z,dir.x,dir.y,dir.z,distance,&world_,playerHandle);
+    } else {
+        // A grab prefers what is within hand's reach of the palm (a direct grab) over what the ray happens to hit past it.
+        if (request.command==v::Command::grab) {
+            if (const auto& palm=request.tracking.grip[hand]) {
+                const auto direct=physics_.FindInInteractionSphere(world_,v::Add(*anchor,palm->position),vr_.nearReach,playerHandle,true);
+                if (direct>=0) { hit.hit=true; hit.hitEntity=direct; hit.distance=vr_.nearReach; }
+            }
+        }
+        if (!hit.hit) hit=physics_.CastRay(from.x,from.y,from.z,dir.x,dir.y,dir.z,distance,&world_,playerHandle);
+    }
     const bool rayHit=hit.hit;
     if (request.command!=v::Command::teleport && !hit.hit) {
         if (const auto& grip=request.tracking.grip[hand]) {
