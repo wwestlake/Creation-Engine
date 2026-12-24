@@ -51,7 +51,7 @@ private:
     std::array<float, 8> fov_{};
     std::array<bool, 2> imageAcquired_{};
     void* actionSet_ = nullptr;
-    std::array<void*, 11> actions_{};
+    std::array<void*, 17> actions_{};
     std::array<void*, 2> aimSpaces_{};
     std::int64_t displayTime_ = 0;
     bool frameBegun_ = false;

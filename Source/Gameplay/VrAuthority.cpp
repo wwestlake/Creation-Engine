@@ -10,6 +10,7 @@ namespace
 {
 constexpr auto staleTracking=std::chrono::milliseconds(450);
 constexpr auto staleInteraction=std::chrono::milliseconds(225);
+constexpr float kMaxThrowSpeed=12.0f, kMaxThrowSpin=20.0f;
 constexpr auto interactionInterval=std::chrono::milliseconds(120);
 std::int64_t Handle(entt::entity entity)
 {
@@ -86,6 +87,42 @@ bool WorldSession::SubmitLocalVrRequest(v::Command command,int hand)
     return true;
 }
 
+// A released body leaves the hand with the hand's own motion: v = v_hand + omega x r, where r runs from the hand to the body.
+// Both are bounded (a tracking glitch must not launch an object), and stale tracking throws nothing.
+void WorldSession::ThrowReleased(Client& client,std::size_t hand,const juce::String& target,const engine::vr::Tracking& request)
+{
+    const auto& tracking=request.headValid ? request : client.tracking;
+    const auto motion=tracking.motion[hand];
+    const auto grip=tracking.grip[hand] ? tracking.grip[hand] : tracking.aim[hand];
+    const auto player=players_.find(client.identity.playerId);
+    if (!motion || !grip || player==players_.end() || Clock::now()-client.trackingAt>=staleTracking) return;
+    const auto anchor=PlayerAnchor(player->second.entityId);
+    if (!anchor) return;
+    std::int64_t handle=-1;
+    engine::Vec3 object;
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        const auto& registry=world_.Registry();
+        const auto found=Find(registry,target);
+        if (found==entt::null) return;
+        const auto* body=registry.try_get<physics::RigidBodyComponent>(found);
+        const auto* transform=registry.try_get<engine::Transform>(found);
+        if (!body || !transform || body->motionType!=physics::MotionType::Dynamic) return;
+        handle=Handle(found);
+        object=transform->position;
+    }
+    const auto handPosition=v::Add(*anchor,grip->position);
+    const auto offset=v::Subtract(object,handPosition);
+    const auto clamped=[](engine::Vec3 value,float limit) {
+        const auto length=v::Length(value);
+        return std::isfinite(length) ? (length>limit ? v::Scale(value,limit/length) : value) : engine::Vec3{};
+    };
+    const auto linear=clamped(v::Add(motion->linear,v::Cross(motion->angular,offset)),kMaxThrowSpeed);
+    const auto angular=clamped(motion->angular,kMaxThrowSpin);
+    physics_.SetLinearVelocity(world_,handle,linear.x,linear.y,linear.z);
+    physics_.SetAngularVelocity(world_,handle,angular.x,angular.y,angular.z);
+}
+
 bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::String& target)
 {
     if (vr_.presentation==v::Presentation::desktop || !client.identity.mayRequest) return false;
@@ -96,6 +133,7 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
     if (request.command==v::Command::release) {
         target=std::exchange(held,{});
         if (target.isEmpty()) return false;
+        ThrowReleased(client,hand,target,request.tracking);
         Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.release",target);
         return true;
     }

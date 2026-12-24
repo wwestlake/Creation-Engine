@@ -271,6 +271,7 @@ private:
     bool ReadVrInput(ConnectionId,Client&,Lane,const Message&);
     void ApplyVrRequests();
     bool ApplyVrRequest(Client&,const VrRequest&,juce::String& target);
+    void ThrowReleased(Client&,std::size_t hand,const juce::String& target,const engine::vr::Tracking& request);
     void PublishTracking(ConnectionId,const Poses&);
     void CreateController(Client& client);
     // False with `reason` set when the request is refused (out of reach, out of interest, unknown target, not permitted).

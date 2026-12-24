@@ -7,6 +7,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <string_view>
 
 #include <vector>
 
@@ -44,7 +45,8 @@ namespace ce::vr {
 
 namespace {
 
-enum InputAction : std::size_t { gripPoseAction, aimPoseAction, thumbstickAction, triggerAction, squeezeAction, primaryAction, menuAction, hapticAction, selectClickAction, gripClickAction, secondaryAction };
+enum InputAction : std::size_t { gripPoseAction, aimPoseAction, thumbstickAction, triggerAction, squeezeAction, primaryAction, menuAction, hapticAction, selectClickAction, gripClickAction, secondaryAction,
+    thumbstickClickAction, triggerTouchAction, thumbstickTouchAction, thumbrestTouchAction, primaryTouchAction, secondaryTouchAction };
 
 void LogVR(const std::string& message)
 {
@@ -344,7 +346,13 @@ bool OpenXRProvider::initializeInput()
         !createAction(hapticAction, "haptic", "Haptic Feedback", XR_ACTION_TYPE_VIBRATION_OUTPUT) ||
         !createAction(selectClickAction, "select_button", "Select Button", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
         !createAction(gripClickAction, "grip_button", "Grip Button", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
-        !createAction(secondaryAction, "secondary", "Secondary Button", XR_ACTION_TYPE_BOOLEAN_INPUT)) return false;
+        !createAction(secondaryAction, "secondary", "Secondary Button", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
+        !createAction(thumbstickClickAction, "thumbstick_click", "Thumbstick Click", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
+        !createAction(triggerTouchAction, "trigger_touch", "Trigger Touch", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
+        !createAction(thumbstickTouchAction, "thumbstick_touch", "Thumbstick Touch", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
+        !createAction(thumbrestTouchAction, "thumbrest_touch", "Thumbrest Touch", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
+        !createAction(primaryTouchAction, "primary_touch", "Primary Button Touch", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
+        !createAction(secondaryTouchAction, "secondary_touch", "Secondary Button Touch", XR_ACTION_TYPE_BOOLEAN_INPUT)) return false;
 
     const auto path = [&](const char* value) { XrPath result = XR_NULL_PATH; xrStringToPath(instance, value, &result); return result; };
     using Binding=std::pair<InputAction,const char*>;
@@ -377,14 +385,25 @@ bool OpenXRProvider::initializeInput()
         {squeezeAction,"/user/hand/left/input/squeeze/value"},{squeezeAction,"/user/hand/right/input/squeeze/value"},
         {primaryAction,"/user/hand/left/input/x/click"},{primaryAction,"/user/hand/right/input/a/click"},
         {secondaryAction,"/user/hand/left/input/y/click"},{secondaryAction,"/user/hand/right/input/b/click"},
-        {menuAction,"/user/hand/left/input/menu/click"}});
+        {menuAction,"/user/hand/left/input/menu/click"},
+        {thumbstickClickAction,"/user/hand/left/input/thumbstick/click"},{thumbstickClickAction,"/user/hand/right/input/thumbstick/click"},
+        {triggerTouchAction,"/user/hand/left/input/trigger/touch"},{triggerTouchAction,"/user/hand/right/input/trigger/touch"},
+        {thumbstickTouchAction,"/user/hand/left/input/thumbstick/touch"},{thumbstickTouchAction,"/user/hand/right/input/thumbstick/touch"},
+        {thumbrestTouchAction,"/user/hand/left/input/thumbrest/touch"},{thumbrestTouchAction,"/user/hand/right/input/thumbrest/touch"},
+        {primaryTouchAction,"/user/hand/left/input/x/touch"},{primaryTouchAction,"/user/hand/right/input/a/touch"},
+        {secondaryTouchAction,"/user/hand/left/input/y/touch"},{secondaryTouchAction,"/user/hand/right/input/b/touch"}});
     recognized|=suggest("/interaction_profiles/valve/index_controller",{
         {thumbstickAction,"/user/hand/left/input/thumbstick"},{thumbstickAction,"/user/hand/right/input/thumbstick"},
         {triggerAction,"/user/hand/left/input/trigger/value"},{triggerAction,"/user/hand/right/input/trigger/value"},
         {squeezeAction,"/user/hand/left/input/squeeze/value"},{squeezeAction,"/user/hand/right/input/squeeze/value"},
         {primaryAction,"/user/hand/left/input/a/click"},{primaryAction,"/user/hand/right/input/a/click"},
         {secondaryAction,"/user/hand/left/input/b/click"},{secondaryAction,"/user/hand/right/input/b/click"},
-        {menuAction,"/user/hand/left/input/b/click"}});
+        {menuAction,"/user/hand/left/input/b/click"},
+        {thumbstickClickAction,"/user/hand/left/input/thumbstick/click"},{thumbstickClickAction,"/user/hand/right/input/thumbstick/click"},
+        {triggerTouchAction,"/user/hand/left/input/trigger/touch"},{triggerTouchAction,"/user/hand/right/input/trigger/touch"},
+        {thumbstickTouchAction,"/user/hand/left/input/thumbstick/touch"},{thumbstickTouchAction,"/user/hand/right/input/thumbstick/touch"},
+        {primaryTouchAction,"/user/hand/left/input/a/touch"},{primaryTouchAction,"/user/hand/right/input/a/touch"},
+        {secondaryTouchAction,"/user/hand/left/input/b/touch"},{secondaryTouchAction,"/user/hand/right/input/b/touch"}});
     recognized|=suggest("/interaction_profiles/htc/vive_controller",{
         {thumbstickAction,"/user/hand/left/input/trackpad"},{thumbstickAction,"/user/hand/right/input/trackpad"},
         {triggerAction,"/user/hand/left/input/trigger/value"},{triggerAction,"/user/hand/right/input/trigger/value"},
@@ -444,6 +463,20 @@ void OpenXRProvider::sampleInput(engine::vr::FrameState& frame)
         active = state.isActive == XR_TRUE;
         return active && state.currentState == XR_TRUE;
     };
+    const auto currentProfile=[&](XrPath hand) {
+        using Profile=engine::vr::ControllerState::Profile;
+        XrInteractionProfileState state{XR_TYPE_INTERACTION_PROFILE_STATE};
+        if (XR_FAILED(xrGetCurrentInteractionProfile(session,hand,&state)) || state.interactionProfile==XR_NULL_PATH) return Profile::unknown;
+        char buffer[XR_MAX_PATH_LENGTH]{};
+        std::uint32_t length=0;
+        if (XR_FAILED(xrPathToString(instance,state.interactionProfile,sizeof buffer,&length,buffer))) return Profile::unknown;
+        const std::string_view name(buffer);
+        if (name=="/interaction_profiles/oculus/touch_controller") return Profile::touch;
+        if (name=="/interaction_profiles/valve/index_controller") return Profile::index;
+        if (name=="/interaction_profiles/htc/vive_controller") return Profile::vive;
+        if (name=="/interaction_profiles/khr/simple_controller") return Profile::simple;
+        return Profile::unknown;
+    };
     for (std::size_t hand = 0; hand < hands.size(); ++hand) {
         auto& controller = hand == 0 ? frame.leftController : frame.rightController;
         auto& memory = inputMemory_[hand];
@@ -458,6 +491,15 @@ void OpenXRProvider::sampleInput(engine::vr::FrameState& frame)
         const bool primary=getBoolean(primaryAction,hands[hand],primaryActive);
         const bool secondary=getBoolean(secondaryAction,hands[hand],secondaryActive);
         const bool menu=getBoolean(menuAction,hands[hand],menuActive);
+        // Click and touch inputs only matter while active; an inactive one reads false (it is not a gameplay release).
+        bool unused=false;
+        controller.thumbstickPressed=getBoolean(thumbstickClickAction,hands[hand],unused);
+        controller.triggerTouched=getBoolean(triggerTouchAction,hands[hand],unused);
+        controller.thumbstickTouched=getBoolean(thumbstickTouchAction,hands[hand],unused);
+        controller.thumbrestTouched=getBoolean(thumbrestTouchAction,hands[hand],unused);
+        controller.primaryTouched=getBoolean(primaryTouchAction,hands[hand],unused);
+        controller.secondaryTouched=getBoolean(secondaryTouchAction,hands[hand],unused);
+        controller.profile=currentProfile(hands[hand]);
         const bool anySelect=triggerActive||selectActive, anyGrip=squeezeActive||gripActive;
         // Press at pressThreshold_, release only below releaseThreshold_: a partial pull near one threshold must not chatter
         // and drop a held object.
@@ -486,6 +528,19 @@ void OpenXRProvider::sampleInput(engine::vr::FrameState& frame)
             return true;
         };
         controller.connected=locate(aimSpaces_[hand],controller.pose);
+        // The grip's velocity comes from the runtime's own pose derivative (XrSpaceVelocity) when it is valid.
+        XrSpaceVelocity velocity{XR_TYPE_SPACE_VELOCITY};
+        XrSpaceLocation gripLocation{XR_TYPE_SPACE_LOCATION, &velocity};
+        if (gripSpaces_[hand] && XR_SUCCEEDED(xrLocateSpace(reinterpret_cast<XrSpace>(gripSpaces_[hand]),reinterpret_cast<XrSpace>(space_),
+                displayTime_,&gripLocation))) {
+            constexpr auto valid=XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+            constexpr auto both=XR_SPACE_VELOCITY_LINEAR_VALID_BIT | XR_SPACE_VELOCITY_ANGULAR_VALID_BIT;
+            if ((gripLocation.locationFlags & valid)==valid && (velocity.velocityFlags & both)==both) {
+                controller.gripLinearVelocity={velocity.linearVelocity.x,velocity.linearVelocity.y,velocity.linearVelocity.z};
+                controller.gripAngularVelocity={velocity.angularVelocity.x,velocity.angularVelocity.y,velocity.angularVelocity.z};
+                controller.gripVelocityValid=true;
+            }
+        }
         controller.gripTracked=locate(gripSpaces_[hand],controller.gripPose);
         if (!controller.connected && controller.gripTracked) {
             controller.connected=true;

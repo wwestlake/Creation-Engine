@@ -126,10 +126,13 @@ inline bool ValidPose(const Pose& p, float reach=3.0f)
     return std::isfinite(norm) && norm>=0.90f && norm<=1.10f && Length(p.position)<=reach;
 }
 
+// A hand's linear and angular velocity in the world, metres and radians per second.
+struct Motion { Vec3 linear{}, angular{}; };
 struct Tracking {
     bool headValid{};
     Pose head;
     std::array<std::optional<Pose>,2> aim, grip;
+    std::array<std::optional<Motion>,2> motion;   // grip velocity, for throwing
 };
 struct Origin { Vec3 position{}; float yaw{}; };
 
@@ -206,7 +209,7 @@ public:
         const auto dt=std::clamp(seconds,0.0f,0.1f);
         snapWait_=std::max(0.0f,snapWait_-dt);
         if (!frame.headTracked) {
-            previous_={}; snapHeld_=false; velocity_={};
+            previous_={}; snapHeld_=false; velocity_={}; lastGrip_={};
             tracking_=false;
             return result;
         }
@@ -290,7 +293,24 @@ public:
             if (hand.connected) {
                 result.tracking.aim[i]=ToWorld(result.origin,hand.pose);
                 result.tracking.grip[i]=ToWorld(result.origin,hand.gripTracked ? hand.gripPose : hand.pose);
-            }
+                const auto turn=Yaw(result.origin.yaw);
+                if (hand.gripVelocityValid) {
+                    result.tracking.motion[i]=Motion{Rotate(turn,hand.gripLinearVelocity),Rotate(turn,hand.gripAngularVelocity)};
+                } else if (lastGrip_[i] && dt>0.001f) {
+                    // Estimate from the previous frame's pose (in the tracking space, so turning does not add motion).
+                    const auto& now=hand.gripTracked ? hand.gripPose : hand.pose;
+                    const auto& before=*lastGrip_[i];
+                    const auto linear=Scale(Subtract(now.position,before.position),1.0f/dt);
+                    // Angular: the rotation taking the old orientation to the new one, as axis * angle / dt.
+                    auto delta=Multiply(now.orientation,Quaternion{-before.orientation.x,-before.orientation.y,-before.orientation.z,before.orientation.w});
+                    if (delta.w<0) delta={-delta.x,-delta.y,-delta.z,-delta.w};
+                    const auto sine=std::sqrt(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z);
+                    Vec3 angular{};
+                    if (sine>1.0e-5f) angular=Scale(Vec3{delta.x,delta.y,delta.z},2.0f*std::atan2(sine,delta.w)/sine/dt);
+                    result.tracking.motion[i]=Motion{Rotate(turn,linear),Rotate(turn,angular)};
+                }
+                lastGrip_[i]=hand.gripTracked ? hand.gripPose : hand.pose;
+            } else lastGrip_[i].reset();
             const std::array next{Pressed(hand,settings_.select),Pressed(hand,settings_.grab),
                 Pressed(hand,settings_.teleport),i==0 && Pressed(hand,settings_.systemMenu)};
             const auto points=Points(settings_.pointerHand,i);
@@ -346,6 +366,8 @@ private:
     GameplaySettings settings_;
     float eyeAhead_{};
     std::array<std::array<bool,4>,2> previous_{};
+    // Pose history for estimating a hand's velocity when the runtime does not supply one.
+    std::array<std::optional<Pose>,2> lastGrip_{};
     float controllerYaw_{};
     bool haveControllerYaw_{};
     // Room scale tuning: the body follows the head beyond kFollowDeadzone at kFollowRate (per second) up to kFollowSpeed;
