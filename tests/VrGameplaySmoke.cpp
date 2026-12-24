@@ -276,5 +276,16 @@ int main()
         c=mapper.update(f,{0,0,0},0,.02f);
         if (c.actionEvents.size()!=1 || c.actionEvents[0].action!=1 || c.actionEvents[0].pressed) return 73;
     }
+    // Two-handed manipulation: the swing between two hand-to-hand vectors rotates one onto the other.
+    {
+        const v::Vec3 a{1,0,0}, b{0,0,-1}, c{-1,0,0};
+        const auto q=v::FromTo(a,b);
+        const auto r=v::Rotate(q,a);
+        if (!near(r.x,b.x) || !near(r.y,b.y) || !near(r.z,b.z)) return 80;
+        const auto flip=v::Rotate(v::FromTo(a,c),a);
+        if (!near(flip.x,c.x) || !near(flip.y,c.y) || !near(flip.z,c.z)) return 81;                // opposite vectors still resolve
+        const auto none=v::FromTo({0,0,0},b);
+        if (none.w!=1 || none.x!=0) return 82;                                                     // a degenerate vector is no rotation
+    }
     std::cout << "VR tracking, action mapping, snap pivot, region continuity, recovery, stick tuning and room-scale body follow passed\n";
 }

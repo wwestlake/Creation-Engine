@@ -88,6 +88,36 @@ bool WorldSession::SubmitLocalVrRequest(v::Command command,int hand,const juce::
     return true;
 }
 
+// A hold that changes from two hands to one: the remaining hand's grip offset is taken from where the object is now.
+void WorldSession::RebaseHold(Client& client,std::size_t hand,const juce::String& target)
+{
+    const auto grip=client.tracking.grip[hand] ? client.tracking.grip[hand] : client.tracking.aim[hand];
+    const auto player=players_.find(client.identity.playerId);
+    if (!grip || player==players_.end()) return;
+    const auto anchor=PlayerAnchor(player->second.entityId);
+    if (!anchor) return;
+    engine::Vec3 object;
+    std::int64_t handle=-1;
+    {
+        std::lock_guard lock(world_.RegistryMutex());
+        const auto& registry=world_.Registry();
+        const auto found=Find(registry,target);
+        if (found==entt::null) return;
+        const auto* transform=registry.try_get<engine::Transform>(found);
+        if (!transform) return;
+        handle=Handle(found);
+        object=transform->position;
+    }
+    const auto q=grip->orientation;
+    const v::Quaternion inverse{-q.x,-q.y,-q.z,q.w};
+    client.gripOffset[hand]=v::Rotate(inverse,v::Subtract(object,v::Add(*anchor,grip->position)));
+    float bodyRotation[4]{0,0,0,1};
+    if (physics_.GetBodyRotation(world_,handle,bodyRotation)) {
+        const auto relative=v::Multiply(inverse,{bodyRotation[0],bodyRotation[1],bodyRotation[2],bodyRotation[3]});
+        client.gripRotation[hand]={relative.x,relative.y,relative.z,relative.w};
+    }
+}
+
 // A released body leaves the hand with the hand's own motion: v = v_hand + omega x r, where r runs from the hand to the body.
 // Both are bounded (a tracking glitch must not launch an object), and stale tracking throws nothing.
 void WorldSession::ThrowReleased(Client& client,std::size_t hand,const juce::String& target,const engine::vr::Tracking& request)
@@ -134,6 +164,13 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
     if (request.command==v::Command::release) {
         target=std::exchange(held,{});
         if (target.isEmpty()) return false;
+        if (client.held[1-hand]==target) {
+            // One hand lets go of a two-handed hold: the other keeps the object, now carrying it alone.
+            client.twoHanded=false;
+            RebaseHold(client,1-hand,target);
+            return true;
+        }
+        client.twoHanded=false;
         ThrowReleased(client,hand,target,request.tracking);
         Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.release",target);
         return true;
@@ -245,6 +282,7 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
             })) return false;
             for (const auto& [id,other] : clients_) {
                 (void)id;
+                if (&other==&client) continue;   // the player's own other hand may join the hold (two-handed)
                 if (other.held[0]==target || other.held[1]==target) return false;
             }
             held=target;
@@ -257,6 +295,24 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
                     const auto relative=v::Multiply({-q.x,-q.y,-q.z,q.w},{bodyRotation[0],bodyRotation[1],bodyRotation[2],bodyRotation[3]});
                     client.gripRotation[hand]={relative.x,relative.y,relative.z,relative.w};
                 } else client.gripRotation[hand]={0,0,0,1};
+            }
+            if (client.held[1-hand]==target) {
+                // The other hand already carries it: the new grip makes the hold two-handed (primary hand is the first).
+                const auto primary=1-hand;
+                const auto& first=client.tracking.grip[primary] ? client.tracking.grip[primary] : client.tracking.aim[primary];
+                if (first && request.tracking.grip[hand]) {
+                    const auto vector=v::Subtract(grip.position,first->position);
+                    if (v::Length(vector)>=0.15f) {
+                        float bodyRotation[4]{0,0,0,1};
+                        if (physics_.GetBodyRotation(world_,hit.hitEntity,bodyRotation)) {
+                            client.twoHanded=true;
+                            client.primaryHand=primary;
+                            client.twoHandVector=vector;
+                            client.twoHandOffset=v::Subtract(objectPosition,v::Add(*anchor,first->position));
+                            client.twoHandRotation={bodyRotation[0],bodyRotation[1],bodyRotation[2],bodyRotation[3]};
+                        }
+                    }
+                }
             }
             Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.grab",target);
             return true;
@@ -302,7 +358,40 @@ void WorldSession::ApplyVrRequests()
         for (std::size_t hand=0;hand<2;++hand) {
             auto& target=client.held[hand];
             const auto grip=client.tracking.grip[hand] ? client.tracking.grip[hand] : client.tracking.aim[hand];
-            if (target.isEmpty() || !grip) { target.clear(); continue; }
+            if (target.isEmpty() || !grip) { target.clear(); if (client.held[0]!=client.held[1] || client.held[0].isEmpty()) client.twoHanded=false; continue; }
+            // Two hands on one body: the first hand carries it, the vector between the hands turns it. Driven once, from the
+            // primary hand's iteration; the secondary hand adds nothing of its own.
+            if (client.twoHanded && client.held[0]==client.held[1]) {
+                if (hand!=client.primaryHand) continue;
+                const auto second=client.tracking.grip[1-hand] ? client.tracking.grip[1-hand] : client.tracking.aim[1-hand];
+                const auto vector=second ? v::Subtract(second->position,grip->position) : engine::Vec3{};
+                if (second && v::Length(vector)>=0.1f) {
+                    std::int64_t twoHandle=-1;
+                    {
+                        std::lock_guard lock(world_.RegistryMutex());
+                        const auto& registry=world_.Registry();
+                        const auto found=Find(registry,target);
+                        if (found!=entt::null) {
+                            const auto* body=registry.try_get<physics::RigidBodyComponent>(found);
+                            const auto* transform=registry.try_get<engine::Transform>(found);
+                            if (body && body->motionType==physics::MotionType::Dynamic && transform) {
+                                twoHandle=Handle(found);
+                                if (v::Length(v::Subtract(transform->position,*anchor))>vr_.reach+2.0f) twoHandle=-1;
+                            }
+                        }
+                    }
+                    if (twoHandle<0 || (policy_.relevant && !policy_.relevant(client.identity.playerId,target))) {
+                        client.held={}; client.twoHanded=false; break;
+                    }
+                    const auto swing=v::FromTo(client.twoHandVector,vector);
+                    const auto desired=v::Add(v::Add(*anchor,grip->position),v::Rotate(swing,client.twoHandOffset));
+                    const auto rotation=v::Multiply(swing,{client.twoHandRotation[0],client.twoHandRotation[1],client.twoHandRotation[2],client.twoHandRotation[3]});
+                    const float wanted[4]{rotation.x,rotation.y,rotation.z,rotation.w};
+                    physics_.DriveBodyToPose(world_,twoHandle,desired,wanted);
+                    continue;
+                }
+                // Hands too close together to give a direction: carry it from the primary hand alone.
+            } else if (client.twoHanded) client.twoHanded=false;
             std::int64_t handle=-1;
             engine::Vec3 object;
             {

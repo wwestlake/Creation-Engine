@@ -138,6 +138,24 @@ inline float PlanarYaw(Quaternion rotation)
     return std::atan2(-forward.x,-forward.z);
 }
 // True when the pose's forward axis is within `degrees` of straight up or down, where its planar yaw is unstable.
+// The shortest rotation taking direction a to direction b (identity when either is degenerate).
+inline Quaternion FromTo(Vec3 a, Vec3 b)
+{
+    const auto from=Unit(a), to=Unit(b);
+    if (Length(from)<0.5f || Length(to)<0.5f) return {};
+    const auto d=Dot(from,to);
+    if (d<-0.99999f) {
+        // Opposite: any perpendicular axis.
+        auto axis=Cross(Vec3{1,0,0},from);
+        if (Length(axis)<0.01f) axis=Cross(Vec3{0,1,0},from);
+        axis=Unit(axis);
+        return {axis.x,axis.y,axis.z,0};
+    }
+    const auto c=Cross(from,to);
+    const Quaternion q{c.x,c.y,c.z,1.0f+d};
+    const auto n=std::sqrt(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w);
+    return {q.x/n,q.y/n,q.z/n,q.w/n};
+}
 inline bool NearVertical(Quaternion rotation, float degrees=25.0f)
 {
     return std::abs(Rotate(rotation,{0,0,-1}).y)>std::cos(degrees*radians);
