@@ -330,9 +330,8 @@ void PodEditorPanel::CompileAndLoad() {
     // itself -- loaded through the same PluginRuntime::load() JIT path
     // loadBundled() already uses for EngineLifecycle.frust. This is not
     // yet the AOT-compiled native binary docs/BEHAVIOR_COMPONENT_MODEL.md
-    // section 4 describes as the eventual ship artifact; that needs a
-    // verified frust_compiler.exe CLI contract this pass didn't invest in
-    // guessing at. What matters today -- the running behavior never
+    // section 4 describes as the eventual ship artifact; that is not
+    // part of the embedded-only design (there is no standalone compiler). What matters today -- the running behavior never
     // recompiles on every tick -- already holds: compiling happens once,
     // here, not during EngineFrustHost::tick().
     const auto executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
