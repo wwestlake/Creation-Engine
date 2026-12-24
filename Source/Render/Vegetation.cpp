@@ -83,6 +83,7 @@ std::vector<VegetationInstance> ScatterVegetation(const VegetationSettings& s)
         v.scale = lowScale + (highScale - lowScale) * Unit(state);
         v.keep = Unit(state);
         v.phase = Unit(state) * 2.0f * pi;
+        v.index = static_cast<std::uint32_t>(i);
         result.push_back(v);
     }
     return result;
@@ -90,7 +91,7 @@ std::vector<VegetationInstance> ScatterVegetation(const VegetationSettings& s)
 
 void BuildVegetationFrame(const VegetationSettings& s, const std::vector<VegetationInstance>& instances, const Matrix& world,
                           const VegetationModel& near, const VegetationModel& far, const std::array<float, 3>& camera, double seconds,
-                          bool castShadows, std::vector<VegetationDraw>& out, VegetationFrameStats& stats)
+                          bool castShadows, std::vector<VegetationDraw>& out, VegetationFrameStats& stats, const VegetationStates* states)
 {
     if (near.parts.empty()) return;
     const auto& farModel = far.parts.empty() ? near : far;
@@ -104,6 +105,7 @@ void BuildVegetationFrame(const VegetationSettings& s, const std::vector<Vegetat
     const float windX = std::cos(direction), windZ = std::sin(direction);
     const double time = seconds * s.windSpeed;
     for (const auto& v : instances) {
+        if (states != nullptr && !states->empty() && states->count(v.index) != 0) { ++stats.removed; continue; }
         // Where the copy stands, in the world.
         const float wx = world[0] * v.x + world[8] * v.z + world[12];
         const float wy = world[1] * v.x + world[9] * v.z + world[13];

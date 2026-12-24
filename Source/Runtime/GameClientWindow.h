@@ -129,6 +129,7 @@ private:
     character::InventoryView inventory_;
     bool inventoryKeyDown_ = false;
     std::uint64_t equipmentSocketsRevision_ = 0;
+    std::uint64_t vegetationToken_ = ~std::uint64_t{0};
     bool requestVr_{};
     bool headsetFallbackShown_{};
     deployment::ClientLaunch deployment_;

@@ -4,6 +4,8 @@
 #include "Integrity.h"
 #include "GameplayTransport.h"
 #include "VrProtocol.h"
+#include "VegetationWorld.h"
+#include "Physics/PhysicsWorld.h"
 #include "Runtime/RuntimeWorldRunner.h"
 #include "Items/Equipment.h"
 #include "Scene/ObjectDefinitions.h"
@@ -63,7 +65,16 @@ struct SessionPolicy {
     double geometryHoldRadius = 32.0;
     // Implausible-behaviour hook (docs/AUTHORITATIVE_GAMEPLAY.md, "Implausible behaviour"): the suspicion score limit and decay.
     IntegrityPolicy integrity;
+    // Vegetation collision (docs/VEGETATION.md): at most this many copies have a body at once (the nearest to any player, within
+    // `vegetationRange` metres); the pool is bounded however large the forest is. 0 disables collision.
+    std::size_t vegetationBodies = 1024;
+    double vegetationRange = 40.0;
 };
+
+// Store row keys: a prefix plus a name with every byte outside [A-Za-z0-9.-] written "_xx" (store identifiers allow at most
+// 160 characters, so a longer result is the caller's to refuse). StoreRowName is the inverse.
+[[nodiscard]] juce::String StoreRowKey(const juce::String& prefix, const juce::String& name);
+[[nodiscard]] juce::String StoreRowName(const juce::String& prefix, const juce::String& key);
 
 struct Input {
     int x = 0;
@@ -123,6 +134,10 @@ public:
     [[nodiscard]] Message InspectLocal() const;
     // The authoritative items and inventories of this world (docs/ITEMS_AND_INVENTORY.md). Persisted with each checkpoint;
     // each player is sent the containers they own (their character's, and everything inside it) and those opened for them.
+    // Vegetation copies' identity and authoritative state (docs/VEGETATION.md). Persisted with each checkpoint, replicated to clients.
+    [[nodiscard]] VegetationWorld& Vegetation() noexcept { return vegetation_; }
+    [[nodiscard]] const VegetationWorld& Vegetation() const noexcept { return vegetation_; }
+    [[nodiscard]] Message VegetationDiagnostics() const;
     [[nodiscard]] items::ItemWorld& Items() noexcept { return items_; }
     [[nodiscard]] const items::ItemWorld& Items() const noexcept { return items_; }
     bool SetContainerAccess(const juce::String& player, const juce::String& container, bool open);
@@ -180,6 +195,7 @@ private:
         bool frameSet = false;
         // Items replication: the revision of each container last sent, the definitions sent, and containers opened for this player.
         std::map<juce::String, std::uint64_t> sentContainers;
+        std::map<juce::String, std::uint64_t> sentVegetation;   // vegetation entity -> the revision last sent
         std::set<juce::String> sentDefinitions;
         std::uint64_t sentSockets = 0;
         // Item requests (move, equip, hold, drop) waiting for the next tick, and the result of the last one.
@@ -187,6 +203,34 @@ private:
         std::int64_t itemSequence = 0;
         Message itemResult;
     };
+    // Vegetation: identity, state (rows "engine.vegetation.<entity>"), replication and the bounded collision pool.
+    struct VegetationSource {
+        juce::String id;
+        entt::entity entity = entt::null;
+        render::VegetationSettings settings;
+        render::Matrix world{};
+        float radius = 0.0f, height = 0.0f;
+        std::uint32_t zone = 0;
+    };
+    struct VegetationScatterCache { std::uint64_t fingerprint = 0, used = 0; std::vector<render::VegetationInstance> instances; };
+    void BindVegetation();
+    void RestoreVegetation();
+    void StoreVegetation();
+    void PublishVegetation();
+    void ReleaseVegetationBodies();
+    [[nodiscard]] std::vector<VegetationSource> CollectVegetation() const;
+    // Declares the scene's scatters to vegetation_ (state under a changed scatter is dropped) every so often.
+    void DeclareVegetation(bool force = false);
+    const std::vector<render::VegetationInstance>* VegetationInstances(const VegetationSource& source);
+    void UpdateVegetationCollision();
+    VegetationWorld vegetation_;
+    std::map<juce::String, VegetationScatterCache> vegetationScatter_;
+    std::uint64_t vegetationUse_ = 0, vegetationDeclaredTick_ = 0, vegetationCollisionTick_ = 0;
+    std::map<std::pair<juce::String, std::uint32_t>, physics::PhysicsWorld::StaticCylinderHandle> vegetationBodies_;
+    std::uint64_t vegetationBodiesAdded_ = 0, vegetationBodiesRemoved_ = 0, vegetationBodiesRefused_ = 0, vegetationBodiesPeak_ = 0;
+    bool vegetationRebuild_ = false;
+    static constexpr std::size_t maximumVegetationScatters = 32;
+
     // Item persistence (rows "engine.items.<container>" beside the keyed arrays) and replication.
     bool LoadItemContent(const runtime::RuntimeGameSource& source);
     void RestoreItems();

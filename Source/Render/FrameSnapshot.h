@@ -106,6 +106,8 @@ struct DecalSnapshot {
 // A vegetation entity (scene::Vegetation) with its template models resolved at snapshot time.
 struct VegetationSnapshot {
     std::uint64_t id = 0;
+    std::string entity;   // the entity's instance id (empty when it has none): names its copies' state
+    std::shared_ptr<const VegetationStates> states;   // copies changed by the server; null = all intact
     Matrix world{};
     VegetationSettings settings;
     bool castShadows = true;

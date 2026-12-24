@@ -270,6 +270,12 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_terrain_raycast", reinterpret_cast<void*>(&EngineFrustHost::terrainRaycast));
     runtime.registerHostFunction("engine_terrain_height", reinterpret_cast<void*>(&EngineFrustHost::terrainHeight));
     runtime.registerHostFunction("engine_terrain_load", reinterpret_cast<void*>(&EngineFrustHost::terrainLoad));
+    runtime.registerHostFunction("engine_vegetation_count", reinterpret_cast<void*>(&EngineFrustHost::vegetationCount));
+    runtime.registerHostFunction("engine_vegetation_nearest", reinterpret_cast<void*>(&EngineFrustHost::vegetationNearest));
+    runtime.registerHostFunction("engine_vegetation_position", reinterpret_cast<void*>(&EngineFrustHost::vegetationPosition));
+    runtime.registerHostFunction("engine_vegetation_state", reinterpret_cast<void*>(&EngineFrustHost::vegetationState));
+    runtime.registerHostFunction("engine_vegetation_set_state", Traced<&EngineFrustHost::vegetationSetState>::Register("engine_vegetation_set_state"));
+    runtime.registerHostFunction("engine_vegetation_modified", reinterpret_cast<void*>(&EngineFrustHost::vegetationModified));
     runtime.registerHostFunction("engine_lod_level", reinterpret_cast<void*>(&EngineFrustHost::lodLevel));
     runtime.registerHostFunction("engine_lod_seams", reinterpret_cast<void*>(&EngineFrustHost::lodSeams));
     runtime.registerHostFunction("engine_current_tick", reinterpret_cast<void*>(&EngineFrustHost::currentTick));
@@ -2346,6 +2352,36 @@ bool EngineFrustHost::terrainLoad(const char* name, const char* material)
 {
     auto* host = callbackHost();
     return host && name != nullptr && material != nullptr && host->terrain_.load && host->terrain_.load(name, material);
+}
+std::int64_t EngineFrustHost::vegetationCount(const char* entity)
+{
+    auto* host = callbackHost();
+    return host && entity != nullptr && host->vegetation_.count ? host->vegetation_.count(entity) : -1;
+}
+std::int64_t EngineFrustHost::vegetationNearest(const char* entity, double x, double y, double z, double radius)
+{
+    auto* host = callbackHost();
+    return host && entity != nullptr && host->vegetation_.nearest ? host->vegetation_.nearest(entity, x, y, z, radius) : -1;
+}
+double EngineFrustHost::vegetationPosition(const char* entity, std::int64_t index, std::int64_t what)
+{
+    auto* host = callbackHost();
+    return host && entity != nullptr && host->vegetation_.position ? host->vegetation_.position(entity, index, what) : std::nan("");
+}
+std::int64_t EngineFrustHost::vegetationState(const char* entity, std::int64_t index)
+{
+    auto* host = callbackHost();
+    return host && entity != nullptr && host->vegetation_.state ? host->vegetation_.state(entity, index) : -1;
+}
+std::int64_t EngineFrustHost::vegetationSetState(const char* entity, std::int64_t index, std::int64_t state)
+{
+    auto* host = callbackHost();
+    return host && entity != nullptr && host->vegetation_.setState ? host->vegetation_.setState(entity, index, state) : -1;
+}
+std::int64_t EngineFrustHost::vegetationModified(const char* entity)
+{
+    auto* host = callbackHost();
+    return host && entity != nullptr && host->vegetation_.modified ? host->vegetation_.modified(entity) : -1;
 }
 std::int64_t EngineFrustHost::lodLevel(double distance, double baseDistance, std::int64_t levels, double hysteresis, std::int64_t current)
 {

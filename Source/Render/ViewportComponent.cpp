@@ -1777,6 +1777,13 @@ void ViewportComponent::SnapshotWater(render::FrameSnapshot& snapshot)
 
 // Each vegetation entity with its template models: the template entity and every mesh below it, placed relative to the
 // template, with the height the wind sways over.
+void ViewportComponent::SetVegetationStates(std::map<juce::String, std::shared_ptr<const render::VegetationStates>> states)
+{
+    const std::lock_guard<std::mutex> lock(vegetationStatesMutex_);
+    vegetationStates_ = std::move(states);
+    frameSnapshotDirty_ = true;
+}
+
 void ViewportComponent::SnapshotVegetation(render::FrameSnapshot& snapshot)
 {
     auto& registry = world_.Registry();
@@ -1821,9 +1828,12 @@ void ViewportComponent::SnapshotVegetation(render::FrameSnapshot& snapshot)
     for (const auto [entity, source] : registry.view<const scene::Vegetation>().each()) {
         if (const auto* flags = registry.try_get<const scene::SceneFlags>(entity); flags && !flags->visible) continue;
         render::VegetationSnapshot item;
-        if (const auto* instance = registry.try_get<const scene::InstanceId>(entity); instance && instance->value.isNotEmpty())
+        if (const auto* instance = registry.try_get<const scene::InstanceId>(entity); instance && instance->value.isNotEmpty()) {
             item.id = static_cast<std::uint64_t>(instance->value.hashCode64());
-        else
+            item.entity = instance->value.toStdString();
+            const std::lock_guard<std::mutex> lock(vegetationStatesMutex_);
+            if (const auto found = vegetationStates_.find(instance->value); found != vegetationStates_.end()) item.states = found->second;
+        } else
             item.id = static_cast<std::uint64_t>(entity);
         item.world = toMatrix(scene::WorldModelMatrix(registry, entity));
         item.settings = { source.size.x, source.size.z, source.count, source.seed, source.minScale, source.maxScale, source.randomYaw,
@@ -3008,7 +3018,7 @@ void ViewportComponent::renderOpenGL() {
                 auto& scatter = vegetationScatter_[item.id];
                 if (scatter.key != key || scatter.instances.empty()) { scatter.key = key; scatter.instances = render::ScatterVegetation(s); }
                 render::BuildVegetationFrame(s, scatter.instances, item.world, item.near, item.far, { eye.x, eye.y, eye.z },
-                                             lastFrameTimeSeconds_, item.castShadows, draws, stats);
+                                             lastFrameTimeSeconds_, item.castShadows, draws, stats, item.states.get());
             }
         }
         std::stable_partition(draws.begin(), draws.end(), [](const render::VegetationDraw& d) { return d.castShadows; });

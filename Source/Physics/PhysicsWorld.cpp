@@ -30,6 +30,7 @@
 #include <Jolt/Physics/Collision/Shape/MeshShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
+#include <Jolt/Physics/Collision/Shape/CylinderShape.h>
 #include <Jolt/Physics/Collision/Shape/RotatedTranslatedShape.h>
 #include <Jolt/Physics/Character/CharacterVirtual.h>
 #include <Jolt/Physics/Collision/CollisionDispatch.h>
@@ -185,7 +186,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
         , tempAllocator(10 * 1024 * 1024)
     {
         physicsSystem.Init(
-            /* inMaxBodies */ 4096,
+            /* inMaxBodies */ static_cast<JPH::uint>(maximumBodies),
             /* inNumBodyMutexes */ 0,
             /* inMaxBodyPairs */ 4096,
             /* inMaxContactConstraints */ 4096,
@@ -482,6 +483,9 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
     JPH::PhysicsSystem physicsSystem;
 
     float accumulatorSeconds = 0.0f;
+    static constexpr std::size_t maximumBodies = 4096;
+    std::unordered_map<std::uint64_t, JPH::BodyID> staticCylinders;   // vegetation trunks: bodies with no entity
+    std::uint64_t nextStaticCylinder = 1;
     std::unordered_map<JPH::BodyID, entt::entity> bodyToEntity;
     std::mutex eventMutex;
     std::vector<CollisionEvent> pendingEvents;
@@ -1673,5 +1677,41 @@ bool PhysicsWorld::JointLive(std::int64_t a, int id) const
 {
     return impl_->joints.contains({static_cast<entt::entity>(a), id});
 }
+
+PhysicsWorld::StaticCylinderHandle PhysicsWorld::AddStaticCylinder(ce::engine::Vec3 base, float radius, float height, std::uint32_t zone)
+{
+    if (!std::isfinite(base.x) || !std::isfinite(base.y) || !std::isfinite(base.z) || !(radius >= 0.06f) || !(height >= 0.2f)
+        || radius > 100.0f || height > 1000.0f || zone >= Layers::maximumZones)
+        return 0;
+    const float half = height * 0.5f;
+    // Jolt's cylinder rejects a radius larger than its half height (a stump wider than it is tall): widen it to be valid.
+    const JPH::CylinderShapeSettings shapeSettings(half, std::min(radius, half));
+    const auto shape = shapeSettings.Create();
+    if (shape.HasError()) return 0;
+    auto& bodies = impl_->physicsSystem.GetBodyInterface();
+    JPH::BodyCreationSettings settings(shape.Get(), JPH::RVec3(base.x, base.y + half, base.z), JPH::Quat::sIdentity(),
+                                       JPH::EMotionType::Static, Layers::For(zone, false));
+    settings.mUserData = ~static_cast<JPH::uint64>(0);   // no entity
+    const auto id = bodies.CreateAndAddBody(settings, JPH::EActivation::DontActivate);
+    if (id.IsInvalid()) return 0;
+    const auto handle = impl_->nextStaticCylinder++;
+    impl_->staticCylinders.emplace(handle, id);
+    return handle;
+}
+
+bool PhysicsWorld::RemoveStaticCylinder(StaticCylinderHandle handle)
+{
+    const auto found = impl_->staticCylinders.find(handle);
+    if (found == impl_->staticCylinders.end()) return false;
+    auto& bodies = impl_->physicsSystem.GetBodyInterface();
+    bodies.RemoveBody(found->second);
+    bodies.DestroyBody(found->second);
+    impl_->staticCylinders.erase(found);
+    return true;
+}
+
+std::size_t PhysicsWorld::StaticCylinderCount() const { return impl_->staticCylinders.size(); }
+
+std::size_t PhysicsWorld::MaximumBodies() noexcept { return Impl::maximumBodies; }
 
 } // namespace ce::physics

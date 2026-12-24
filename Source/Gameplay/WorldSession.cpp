@@ -107,7 +107,7 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         auto limits = zones_.Limits();
         limits.rebaseZoneZero = true; // every player's zone, including the first, follows them
         zones_.SetLimits(limits);
-        zones_.SetShiftHook([this](engine::World& w, std::uint32_t zone, const engine::FrameShift& shift) { physics_.ApplyZoneShift(w, zone, shift); });
+        zones_.SetShiftHook([this](engine::World& w, std::uint32_t zone, const engine::FrameShift& shift) { physics_.ApplyZoneShift(w, zone, shift); vegetationRebuild_ = true; });
         zones_.SetCreatedHook([this](std::uint32_t zone, const engine::SpatialBody* body) {
             physics_.SetZoneGravity(world_, zone, body != nullptr ? static_cast<float>(body->surfaceGravity) : 9.81f);
         });
@@ -249,6 +249,7 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         spatial_ = std::make_unique<SpatialWorld>(world_, physics_, zones_, store_, policy_.spatial);
     BindSpatial();
     BindTerrain();
+    BindVegetation();
     BindEvents();
 }
 
@@ -262,6 +263,7 @@ WorldSession::~WorldSession()
     frust_.setObjectBindings({});
     frust_.setSpatialBindings({});
     frust_.setTerrainBindings({});
+    frust_.setVegetationBindings({});
     frust_.setEventBindings({});
 }
 
@@ -316,6 +318,7 @@ bool WorldSession::Start(runtime::RuntimeGameSource source, project::SceneDocume
     keyedBytes_ = 0;
     for (const auto& [key, array] : keyed_) keyedBytes_ += array.bytes.size();
     RestoreItems();
+    RestoreVegetation();
     auto readAuthored = std::move(source.readScene);
     source.readScene = [this, readAuthored](const auto& target, auto& document, auto& error) {
         if (!store_.ReadScene(target.id, document, error)) return false;
@@ -399,6 +402,7 @@ bool WorldSession::Stop()
     }
     transport_.Flush();
     clients_.clear();
+    ReleaseVegetationBodies();
     frust_.cancelGameJobs();
     fieldJobs_.clear();
     geometryRequested_.clear();
@@ -425,6 +429,7 @@ bool WorldSession::CheckpointNow()
     timing.snapshot = since(began);
     error_.clear();
     StoreItems();
+    StoreVegetation();
     TakeKeyedForCheckpoint(checkpoint);
     const auto regionsBegan = Clock::now();
     if (spatial_ && !spatial_->PrepareCheckpoint(checkpoint.state, checkpoint.regions, error_)) return false;
@@ -1328,6 +1333,9 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
     TimePhase(phaseCheckpoint, phase);
     Publish();
     PublishItems();
+    DeclareVegetation();
+    UpdateVegetationCollision();
+    PublishVegetation();
     transport_.Flush();
     TimePhase(phasePublish, phase);
     const auto micros = static_cast<std::uint64_t>(
@@ -1441,6 +1449,7 @@ Message WorldSession::Diagnostics() const
         Put(diagnostics, "tickPhasesMicros", phases);
     }
     Put(diagnostics, "integrity", integrity_.Report(Seconds()));
+    Put(diagnostics, "vegetation", VegetationDiagnostics());
     const auto game = frust_.jobStats();
     Put(diagnostics, "gameJobs", Object({{"submitted", count(game.submitted)}, {"delivered", count(game.delivered)},
         {"refused", count(game.refused)}, {"faulted", count(game.faulted)}, {"cancelled", count(game.cancelled)},
@@ -1449,23 +1458,19 @@ Message WorldSession::Diagnostics() const
 }
 // ---- Items and inventories (docs/ITEMS_AND_INVENTORY.md) ----------------------------------------------------------
 
-namespace
+juce::String StoreRowKey(const juce::String& prefix, const juce::String& name)
 {
-const juce::String itemRowPrefix = "engine.items.";
-// Row keys are store identifiers ([A-Za-z0-9.-_], at most 160): any other byte of the container name, and '_', is "_xx".
-juce::String ItemRowKey(const juce::String& container)
-{
-    juce::String key = itemRowPrefix;
-    const auto utf8 = container.toStdString();
+    juce::String key = prefix;
+    const auto utf8 = name.toStdString();
     for (const unsigned char c : utf8) {
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '-') key += juce::String::charToString(c);
         else key += "_" + juce::String::toHexString(static_cast<int>(c)).paddedLeft('0', 2);
     }
     return key;
 }
-juce::String ItemRowContainer(const juce::String& key)
+juce::String StoreRowName(const juce::String& prefix, const juce::String& key)
 {
-    const auto encoded = key.substring(itemRowPrefix.length()).toStdString();
+    const auto encoded = key.substring(prefix.length()).toStdString();
     std::string out;
     for (std::size_t i = 0; i < encoded.size(); ++i) {
         if (encoded[i] == '_' && i + 2 < encoded.size()) {
@@ -1475,6 +1480,12 @@ juce::String ItemRowContainer(const juce::String& key)
     }
     return juce::String::fromUTF8(out.c_str());
 }
+namespace
+{
+// Row keys are store identifiers ([A-Za-z0-9.-_], at most 160): any other byte of the container name, and '_', is "_xx".
+const juce::String itemRowPrefix = "engine.items.";
+juce::String ItemRowKey(const juce::String& container) { return StoreRowKey(itemRowPrefix, container); }
+juce::String ItemRowContainer(const juce::String& key) { return StoreRowName(itemRowPrefix, key); }
 } // namespace
 
 // The game's authored item content (docs/ITEMS_AND_INVENTORY.md, "Item content"): every content/items/*.sockets.json, then

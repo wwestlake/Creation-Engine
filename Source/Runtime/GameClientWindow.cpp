@@ -956,6 +956,11 @@ void GameClientContent::updatePlayerCamera()
                 equipmentSocketsRevision_ = revision;
                 viewport_.SetEquipmentSockets(authority_->Items().GameSockets());
             }
+            // Vegetation the server has felled or harvested is not drawn (docs/VEGETATION.md).
+            if (const auto token = authority_->Vegetation().ChangeToken(); token != vegetationToken_) {
+                vegetationToken_ = token;
+                viewport_.SetVegetationStates(authority_->Vegetation().Snapshot());
+            }
             if (vrRunning) {
                 for (const auto& request : equipment_.UpdateVr(registry, entity, authority_->LocalEntity(), authority_->Items(),
                                                                gameplayVr_.tracking(), gameplayVr_.handCurls()))

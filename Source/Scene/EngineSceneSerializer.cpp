@@ -246,6 +246,8 @@ void VisitVegetationFields(Vegetation& v, Visitor&& visit)
     visit.number("windSpeed", v.windSpeed);
     visit.number("windDirection", v.windDirection);
     visit.flag("castShadows", v.castShadows);
+    visit.number("collisionRadius", v.collisionRadius);
+    visit.number("collisionHeight", v.collisionHeight);
 }
 
 struct ParticleFieldWriter {

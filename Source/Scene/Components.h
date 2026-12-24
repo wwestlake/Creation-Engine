@@ -325,7 +325,9 @@ struct AudioZone {
 // Vegetation and scatter: many copies of a template object (an entity, usually hidden, with its child meshes: trunk and
 // leaves, a tuft of grass, a rock) spread over the area around this entity, drawn instanced, swaying in the wind, thinned and
 // swapped for a simpler far model with distance. The copies stand on this entity's own plane (y = 0 of its space).
-// Presentation only: no collision, nothing on the server; every client scatters the same copies from the seed.
+// Each copy has a stable identity (this entity's instance id and its index in the scatter) and the server holds its state
+// (felled, harvested...), which persists and replicates; collision is optional (collisionRadius). Every client scatters the same
+// copies from the seed and skips those the server has changed. See docs/VEGETATION.md.
 struct Vegetation {
     juce::String model;               // template entity, by name or instance id
     juce::String farModel;            // drawn beyond lodDistance instead of model; empty = model all the way
@@ -340,6 +342,10 @@ struct Vegetation {
     float windSpeed = 1.5f;           // radians per second
     float windDirection = 0.0f;       // degrees about up, 0 = +x
     bool castShadows = true;
+    // Collision (server): each intact copy blocks players as an upright cylinder of this radius and height (metres, before the
+    // copy's own scale). 0 = no collision. Only copies near a player have a body (a bounded pool); see docs/VEGETATION.md.
+    float collisionRadius = 0.0f;
+    float collisionHeight = 2.0f;
 };
 
 // A body of water (docs/WATER.md): an ocean (a level surface at the entity's height, everywhere) or a still lake (a box basin

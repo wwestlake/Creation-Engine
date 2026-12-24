@@ -248,6 +248,16 @@ public:
     bool IsCharacterGrounded(std::int64_t entity) const;
     [[nodiscard]] CharacterMotionState GetCharacterMotionState(std::int64_t entity) const;
 
+    // Static upright cylinders that are not entities: the trunks of vegetation copies (docs/VEGETATION.md). A handle names one
+    // (0 = refused: not finite, or the world has no room); the caller keeps its pool bounded. They block characters and rays
+    // and appear in no entity query or event. `base` is the centre of the bottom face.
+    using StaticCylinderHandle = std::uint64_t;
+    StaticCylinderHandle AddStaticCylinder(ce::engine::Vec3 base, float radius, float height, std::uint32_t zone = 0);
+    bool RemoveStaticCylinder(StaticCylinderHandle handle);
+    [[nodiscard]] std::size_t StaticCylinderCount() const;
+    // Bodies the simulation can hold at all (entities, characters and these cylinders together).
+    [[nodiscard]] static std::size_t MaximumBodies() noexcept;
+
 private:
     void ReconcileRigidBodies(entt::registry& registry);
     struct Impl;
