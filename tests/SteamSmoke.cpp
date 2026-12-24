@@ -257,6 +257,12 @@ int main(int argc, char** argv)
             Expect(!server->LoggedOn(), "a test session is not signed in before the client starts it");
             client->Init();
             Expect(server->LoggedOn() && server->OwnsApp(480), "a second bridge in the process sees the client's test session");
+            // A server plugin starting and then ending its own use (a world stopping, a scene changing) must not end the client's.
+            server->Init();
+            server->Shutdown();
+            Expect(client->LoggedOn() && server->LoggedOn(), "one bridge ending its use leaves the session to the other");
+            client->Shutdown();
+            Expect(!server->LoggedOn(), "the session ends when the last bridge ends its use");
         }
     }
     std::printf("Steam integration smoke passed.\n");

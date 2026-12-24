@@ -43,7 +43,11 @@ class TestBridge final : public frust::SteamBridge
     Settings settings_;
     // One test session per process, like the real Runtime: a host's client plugin starts it and the server plugins in the same
     // process read it through their own bridge object.
-    static std::atomic<bool>& Initialised() { static std::atomic<bool> value{false}; return value; }
+    // Each bridge that initialised the session counts once, so a server plugin ending its own use of Steam (a world stopping, a
+    // scene changing) does not take the session away from the client plugin that is still using it.
+    static std::atomic<int>& Sessions() { static std::atomic<int> value{0}; return value; }
+    static bool Initialised() { return Sessions().load() > 0; }
+    bool holding_ = false;
     [[nodiscard]] bool Reachable() const { return settings_.test.state != "unavailable"; }
 
 public:
@@ -54,9 +58,17 @@ public:
     {
         return std::string("{\"mode\":\"") + settings_.mode + "\",\"state\":\"" + State() + "\",\"testEntitlement\":\"" + settings_.test.state + "\"}";
     }
-    bool Init() override { Initialised() = Reachable(); return Initialised(); }
+    bool Init() override
+    {
+        if (Reachable() && !holding_) { holding_ = true; ++Sessions(); }
+        return Initialised();
+    }
+    ~TestBridge() override { Shutdown(); }
     void Pump() override {}
-    void Shutdown() override { Initialised() = false; }
+    void Shutdown() override
+    {
+        if (holding_) { holding_ = false; --Sessions(); }
+    }
     std::string State() override { return !Reachable() ? "unavailable" : (Initialised() ? "ready" : "uninitialized"); }
     std::string Error() override { return Reachable() ? std::string() : "Steam is not available (test configuration)."; }
     std::int64_t AppId() override { return Initialised() ? static_cast<std::int64_t>(settings_.appId) : 0; }
