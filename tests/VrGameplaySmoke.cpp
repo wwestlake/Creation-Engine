@@ -164,5 +164,39 @@ int main()
         for (int i=0;i<10;++i) s=room.update(stage,body,0,.02f);
         if (std::abs(v::Length(v::Subtract({s.tracking.head.position.x,0,s.tracking.head.position.z},body))-.45f)>.001f) return 30;
     }
+    // The second face button (Touch Y / right B) is its own button; it can be bound to any command.
+    {
+        v::ControllerState pad;
+        pad.connected=true;
+        pad.secondaryPressed=true;
+        if (!v::Pressed(pad,v::Button::secondary) || v::Pressed(pad,v::Button::primary) || v::Pressed(pad,v::Button::menu)) return 40;
+    }
+    // Controller-relative heading: a controller pointing straight down has no stable yaw, so the heading falls back to the
+    // grip, then holds the last good controller heading, instead of swinging.
+    {
+        v::GameplaySettings aimed;
+        aimed.heading=v::Heading::controller; aimed.accelerationTime=0; aimed.decelerationTime=0; aimed.moveCurve=1; aimed.moveDeadzone=0;
+        aimed.roomScale=false;
+        v::Rig walker;
+        walker.configure(aimed);
+        v::FrameState walking;
+        walking.headTracked=true;
+        walking.head={{0,1.6f,0},{}};
+        auto& hand=walking.leftController;
+        hand.connected=hand.gripTracked=true;
+        hand.thumbstick={0,1,0};
+        hand.pose={{0,1,-.2f},v::Yaw(90*v::radians)};
+        hand.gripPose=hand.pose;
+        auto s=walker.update(walking,{0,0,0},0,.02f);
+        if (!near(s.movement.x,-aimed.moveSpeed) || !near(s.movement.z,0)) return 41;      // walks the way the hand points
+        const v::Quaternion down{-0.70710678f,0,0,0.70710678f};
+        hand.pose.orientation=down; hand.gripPose.orientation=down;
+        if (!v::NearVertical(down) || v::NearVertical(v::Yaw(90*v::radians))) return 42;
+        s=walker.update(walking,{0,0,0},0,.02f);
+        if (!near(s.movement.x,-aimed.moveSpeed) || !near(s.movement.z,0)) return 43;      // hand lowered: heading is held
+        hand.gripPose.orientation=v::Yaw(-90*v::radians);
+        s=walker.update(walking,{0,0,0},0,.02f);
+        if (!near(s.movement.x,aimed.moveSpeed) || !near(s.movement.z,0)) return 44;       // grip is still usable: it steers
+    }
     std::cout << "VR tracking, action mapping, snap pivot, region continuity, recovery, stick tuning and room-scale body follow passed\n";
 }

@@ -2511,6 +2511,7 @@ void ViewportComponent::renderOpenGL() {
         openGLContext_.setSwapInterval(compositorPacing ? 0 : 1);
         vrCompositorPacing_=compositorPacing;
     }
+    if (openXRProvider_ && gameplay) openXRProvider_->setAnalogThresholds(settings.pressThreshold,settings.releaseThreshold);
     const bool vrBegun=openXRProvider_ && realVr && openXRProvider_->beginFrame(vrFrame_);
     const auto begun=Clock::now();
     auto state=openXRProvider_ ? openXRProvider_->sessionState() : engine::vr::SessionState::unavailable;

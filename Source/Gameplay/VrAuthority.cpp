@@ -188,6 +188,13 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
             const auto grip=request.tracking.grip[hand].value_or(*aim);
             const auto q=grip.orientation;
             client.gripOffset[hand]=v::Rotate({-q.x,-q.y,-q.z,q.w},v::Subtract(objectPosition,v::Add(*anchor,grip.position)));
+            {
+                float bodyRotation[4]{0,0,0,1};
+                if (physics_.GetBodyRotation(world_,hit.hitEntity,bodyRotation)) {
+                    const auto relative=v::Multiply({-q.x,-q.y,-q.z,q.w},{bodyRotation[0],bodyRotation[1],bodyRotation[2],bodyRotation[3]});
+                    client.gripRotation[hand]={relative.x,relative.y,relative.z,relative.w};
+                } else client.gripRotation[hand]={0,0,0,1};
+            }
             Dispatch("on_gameplay_request",client.identity.playerId,target,"vr.grab",target);
             return true;
         }
@@ -255,8 +262,12 @@ void WorldSession::ApplyVrRequests()
             }
             const auto desired=v::Add(v::Add(*anchor,grip->position),v::Rotate(grip->orientation,client.gripOffset[hand]));
             const auto delta=v::Subtract(desired,object);
-            const auto velocity=v::Scale(v::Unit(delta),std::min(3.0f,v::Length(delta)*7.0f));
-            physics_.SetLinearVelocity(world_,handle,velocity.x,velocity.y,velocity.z);
+            (void)delta;
+            // The body follows the hand's position and orientation. Speed limits scale with its mass (PhysicsWorld).
+            const auto& offset=client.gripRotation[hand];
+            const auto wanted=v::Multiply(grip->orientation,{offset[0],offset[1],offset[2],offset[3]});
+            const float wantedXyzw[4]{wanted.x,wanted.y,wanted.z,wanted.w};
+            physics_.DriveBodyToPose(world_,handle,desired,wantedXyzw);
         }
     }
 }

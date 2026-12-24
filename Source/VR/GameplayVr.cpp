@@ -374,7 +374,7 @@ bool GameplayVr::inject(const var& command)
         next.head=*pose;
     }
     const auto map=[&](const char* name,const char* gripName,const char* x,const char* y,const char* select,
-                       const char* grip,const char* primary,const char* menu,v::ControllerState& hand) {
+                       const char* grip,const char* primary,const char* secondary,const char* menu,v::ControllerState& hand) {
         hand={};
         const auto value=get(command,name);
         if (value.isVoid()) return true;
@@ -388,14 +388,15 @@ bool GameplayVr::inject(const var& command)
         hand.gripPose=*gripPose; hand.gripTracked=hand.connected;
         hand.selectPressed=flag(command,select); hand.gripPressed=flag(command,grip);
         hand.primaryPressed=flag(command,primary); hand.menuPressed=flag(command,menu);
+        hand.secondaryPressed=flag(command,secondary);
         hand.trigger=hand.selectPressed ? 1.0f : 0.0f;
         hand.squeeze=hand.gripPressed ? 1.0f : 0.0f;
         hand.thumbstick={static_cast<float>(std::clamp(number(command,x),-1.0,1.0)),
             static_cast<float>(std::clamp(number(command,y),-1.0,1.0)),0};
         return true;
     };
-    if (!map("left","leftGrip","leftX","leftY","leftSelect","leftGrab","leftPrimary","leftMenu",next.leftController) ||
-        !map("right","rightGrip","rightX","rightY","rightSelect","rightGrab","rightPrimary","rightMenu",next.rightController))
+    if (!map("left","leftGrip","leftX","leftY","leftSelect","leftGrab","leftPrimary","leftSecondary","leftMenu",next.leftController) ||
+        !map("right","rightGrip","rightX","rightY","rightSelect","rightGrab","rightPrimary","rightSecondary","rightMenu",next.rightController))
         return false;
     next.leftEye.pose=next.rightEye.pose=next.head;
     const auto offset=v::Rotate(next.head.orientation,{.032f,0,0});

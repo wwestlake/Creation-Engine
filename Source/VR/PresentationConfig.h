@@ -18,6 +18,8 @@ inline constexpr LocomotionField kLocomotionFields[]{
     {"turnRate",&engine::vr::GameplaySettings::turnRate,15.0f,180.0f},
     {"turnDeadzone",&engine::vr::GameplaySettings::turnDeadzone,0.0f,0.6f},
     {"turnCurve",&engine::vr::GameplaySettings::turnCurve,1.0f,3.0f},
+    {"pressThreshold",&engine::vr::GameplaySettings::pressThreshold,0.3f,0.95f},
+    {"releaseThreshold",&engine::vr::GameplaySettings::releaseThreshold,0.05f,0.9f},
 };
 inline void ReadLocomotion(const juce::ValueTree& node,engine::vr::GameplaySettings& output)
 {
@@ -57,6 +59,7 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
         if (value=="trigger") return Button::trigger;
         if (value=="grip") return Button::grip;
         if (value=="primary") return Button::primary;
+        if (value=="secondary") return Button::secondary;
         if (value=="menu") return Button::menu;
         return fallback;
     };
@@ -105,6 +108,7 @@ inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
             case Button::trigger: return "trigger";
             case Button::grip: return "grip";
             case Button::primary: return "primary";
+            case Button::secondary: return "secondary";
             case Button::menu: return "menu";
         }
         return "trigger";

@@ -51,11 +51,27 @@ private:
     std::array<float, 8> fov_{};
     std::array<bool, 2> imageAcquired_{};
     void* actionSet_ = nullptr;
-    std::array<void*, 10> actions_{};
+    std::array<void*, 11> actions_{};
     std::array<void*, 2> aimSpaces_{};
     std::int64_t displayTime_ = 0;
     bool frameBegun_ = false;
 
+    // Per-hand digital state carried between frames: hysteresis for analog triggers and the hold-through-inactivity rule.
+    struct InputMemory {
+        bool select{}, grip{}, primary{}, secondary{}, menu{};
+        std::int64_t selectSince{}, gripSince{}, primarySince{}, secondarySince{}, menuSince{};
+    };
+    std::array<InputMemory, 2> inputMemory_{};
+    float pressThreshold_ = 0.65f, releaseThreshold_ = 0.45f;
+    static constexpr std::int64_t kInactiveHoldNs = 500'000'000;
+public:
+    // Analog press/release thresholds (0..1): a pull presses above press and releases below release.
+    void setAnalogThresholds(float press, float release) noexcept
+    {
+        pressThreshold_ = press < 0.05f ? 0.05f : (press > 0.95f ? 0.95f : press);
+        releaseThreshold_ = release < 0.0f ? 0.0f : (release > pressThreshold_ ? pressThreshold_ : release);
+    }
+private:
     bool pollEvents();
     bool endFrameWithoutLayers();
     bool initializeInput();

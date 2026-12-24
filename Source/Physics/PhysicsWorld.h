@@ -180,6 +180,13 @@ public:
     void ApplyImpulse(ce::engine::World& world, std::int64_t entity, float x, float y, float z);
     void SetLinearVelocity(ce::engine::World& world, std::int64_t entity, float x, float y, float z);
     void GetLinearVelocity(ce::engine::World& world, std::int64_t entity, float& outX, float& outY, float& outZ) const;
+    void SetAngularVelocity(ce::engine::World& world, std::int64_t entity, float x, float y, float z);
+    // The body's orientation as x, y, z, w; false when the entity has no live body.
+    bool GetBodyRotation(ce::engine::World& world, std::int64_t entity, float outXyzw[4]) const;
+    // Steers a dynamic body toward a world pose by setting its linear and angular velocity (a held object following a hand).
+    // The speed limits scale down with the body's mass (a heavy object follows slower), and the body stays a normal dynamic
+    // body, so geometry still stops it. Returns false when the entity has no live body.
+    bool DriveBodyToPose(ce::engine::World& world, std::int64_t entity, ce::engine::Vec3 position, const float targetXyzw[4]);
 
     RestoredBodyMotion CaptureBodyMotion(ce::engine::World& world, std::int64_t entity) const;
 

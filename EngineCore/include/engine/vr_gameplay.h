@@ -11,7 +11,7 @@ namespace ce::engine::vr
 {
 enum class Presentation { desktop, immersive, both };
 enum class Heading { headset, controller, world };
-enum class Button { trigger, grip, primary, menu };
+enum class Button { trigger, grip, primary, secondary, menu };
 enum class Mirror { off, left, right };
 enum class Command { select, grab, release, teleport };
 enum class Hand { left, right };
@@ -41,6 +41,9 @@ struct GameplaySettings {
     // second at full deflection, with turnDeadzone and turnCurve shaping the stick like the movement stick.
     float turnDegrees = 30.0f, snapThreshold = 0.75f, snapCooldown = 0.3f;
     float turnRate = 60.0f, turnDeadzone = 0.25f, turnCurve = 1.5f;
+    // Analog trigger and grip: a pull presses above pressThreshold and releases only below releaseThreshold (hysteresis, so a
+    // partial pull near one threshold cannot chatter and drop a held object).
+    float pressThreshold = 0.65f, releaseThreshold = 0.45f;
     float reach = 5.0f, nearReach = 0.5f, travel = 8.0f, interactionOffset = 0.0f;
     bool replicateTracking = false, pointerVisible = true;
     // Desktop play. desktopFirstPerson: the camera is the player's eyes (otherwise a follow camera behind them).
@@ -111,6 +114,11 @@ inline float PlanarYaw(Quaternion rotation)
     const auto forward=Rotate(rotation,{0,0,-1});
     return std::atan2(-forward.x,-forward.z);
 }
+// True when the pose's forward axis is within `degrees` of straight up or down, where its planar yaw is unstable.
+inline bool NearVertical(Quaternion rotation, float degrees=25.0f)
+{
+    return std::abs(Rotate(rotation,{0,0,-1}).y)>std::cos(degrees*radians);
+}
 inline bool ValidPose(const Pose& p, float reach=3.0f)
 {
     const auto norm=p.orientation.x*p.orientation.x+p.orientation.y*p.orientation.y+
@@ -138,6 +146,7 @@ inline bool Pressed(const ControllerState& hand, Button button)
         case Button::trigger: return hand.selectPressed;
         case Button::grip: return hand.gripPressed;
         case Button::primary: return hand.primaryPressed;
+        case Button::secondary: return hand.secondaryPressed;
         case Button::menu: return hand.menuPressed;
     }
     return false;
@@ -186,6 +195,8 @@ public:
         settings_.moveHand=settings.moveHand;
         settings_.moveTurns=settings.moveTurns;
         settings_.pointerHand=settings.pointerHand;
+        settings_.pressThreshold=settings.pressThreshold;
+        settings_.releaseThreshold=settings.releaseThreshold;
     }
     [[nodiscard]] const GameplaySettings& settings() const { return settings_; }
     Controls update(const FrameState& frame, Vec3 anchor, float anchorYaw, float seconds)
@@ -306,8 +317,15 @@ public:
             const auto amount=StickResponse(Length(stick),settings_.moveDeadzone,settings_.moveCurve);
             if (amount>0.0f) {
                 auto basis=settings_.heading==Heading::world ? 0.0f : PlanarYaw(result.tracking.head.orientation);
-                if (settings_.heading==Heading::controller && result.tracking.aim[moveIndex])
-                    basis=PlanarYaw(result.tracking.aim[moveIndex]->orientation);
+                if (settings_.heading==Heading::controller) {
+                    // A controller pointing near-vertical has no stable planar yaw: use the grip yaw, then the last
+                    // good controller heading, then the head's.
+                    const auto& aim=result.tracking.aim[moveIndex];
+                    const auto& grip=result.tracking.grip[moveIndex];
+                    if (aim && !NearVertical(aim->orientation)) { basis=PlanarYaw(aim->orientation); controllerYaw_=basis; haveControllerYaw_=true; }
+                    else if (grip && !NearVertical(grip->orientation)) { basis=PlanarYaw(grip->orientation); controllerYaw_=basis; haveControllerYaw_=true; }
+                    else if (haveControllerYaw_) basis=controllerYaw_;
+                }
                 target=Rotate(Yaw(basis),Scale(Unit(stick),amount*settings_.moveSpeed));
             }
         }
@@ -328,6 +346,8 @@ private:
     GameplaySettings settings_;
     float eyeAhead_{};
     std::array<std::array<bool,4>,2> previous_{};
+    float controllerYaw_{};
+    bool haveControllerYaw_{};
     // Room scale tuning: the body follows the head beyond kFollowDeadzone at kFollowRate (per second) up to kFollowSpeed;
     // the view is held within kHeadReach of the body; an anchor jump over kPlacementJump in one frame re-places the view.
     static constexpr float kFollowDeadzone=0.03f, kFollowRate=4.0f, kFollowSpeed=2.5f, kHeadReach=0.45f, kPlacementJump=1.5f;

@@ -179,6 +179,8 @@ private:
         std::vector<VrRequest> vrRequests;
         std::array<juce::String,2> held,selected;
         std::array<engine::Vec3,2> gripOffset{};
+        // The held body's orientation relative to the gripping hand, taken at grab time (x, y, z, w), so it turns with the hand.
+        std::array<std::array<float,4>,2> gripRotation{{{0,0,0,1},{0,0,0,1}}};
         bool sentTracking{};
         std::uint64_t eventTick = 0;   // the tick eventsThisTick counts
         int eventsThisTick = 0;

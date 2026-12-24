@@ -44,7 +44,7 @@ namespace ce::vr {
 
 namespace {
 
-enum InputAction : std::size_t { gripPoseAction, aimPoseAction, thumbstickAction, triggerAction, squeezeAction, primaryAction, menuAction, hapticAction, selectClickAction, gripClickAction };
+enum InputAction : std::size_t { gripPoseAction, aimPoseAction, thumbstickAction, triggerAction, squeezeAction, primaryAction, menuAction, hapticAction, selectClickAction, gripClickAction, secondaryAction };
 
 void LogVR(const std::string& message)
 {
@@ -343,7 +343,8 @@ bool OpenXRProvider::initializeInput()
         !createAction(menuAction, "menu", "Menu Button", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
         !createAction(hapticAction, "haptic", "Haptic Feedback", XR_ACTION_TYPE_VIBRATION_OUTPUT) ||
         !createAction(selectClickAction, "select_button", "Select Button", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
-        !createAction(gripClickAction, "grip_button", "Grip Button", XR_ACTION_TYPE_BOOLEAN_INPUT)) return false;
+        !createAction(gripClickAction, "grip_button", "Grip Button", XR_ACTION_TYPE_BOOLEAN_INPUT) ||
+        !createAction(secondaryAction, "secondary", "Secondary Button", XR_ACTION_TYPE_BOOLEAN_INPUT)) return false;
 
     const auto path = [&](const char* value) { XrPath result = XR_NULL_PATH; xrStringToPath(instance, value, &result); return result; };
     using Binding=std::pair<InputAction,const char*>;
@@ -375,13 +376,15 @@ bool OpenXRProvider::initializeInput()
         {triggerAction,"/user/hand/left/input/trigger/value"},{triggerAction,"/user/hand/right/input/trigger/value"},
         {squeezeAction,"/user/hand/left/input/squeeze/value"},{squeezeAction,"/user/hand/right/input/squeeze/value"},
         {primaryAction,"/user/hand/left/input/x/click"},{primaryAction,"/user/hand/right/input/a/click"},
-        {menuAction,"/user/hand/left/input/menu/click"},{menuAction,"/user/hand/right/input/b/click"}});
+        {secondaryAction,"/user/hand/left/input/y/click"},{secondaryAction,"/user/hand/right/input/b/click"},
+        {menuAction,"/user/hand/left/input/menu/click"}});
     recognized|=suggest("/interaction_profiles/valve/index_controller",{
         {thumbstickAction,"/user/hand/left/input/thumbstick"},{thumbstickAction,"/user/hand/right/input/thumbstick"},
         {triggerAction,"/user/hand/left/input/trigger/value"},{triggerAction,"/user/hand/right/input/trigger/value"},
         {squeezeAction,"/user/hand/left/input/squeeze/value"},{squeezeAction,"/user/hand/right/input/squeeze/value"},
         {primaryAction,"/user/hand/left/input/a/click"},{primaryAction,"/user/hand/right/input/a/click"},
-        {menuAction,"/user/hand/left/input/b/click"},{menuAction,"/user/hand/right/input/b/click"}});
+        {secondaryAction,"/user/hand/left/input/b/click"},{secondaryAction,"/user/hand/right/input/b/click"},
+        {menuAction,"/user/hand/left/input/b/click"}});
     recognized|=suggest("/interaction_profiles/htc/vive_controller",{
         {thumbstickAction,"/user/hand/left/input/trackpad"},{thumbstickAction,"/user/hand/right/input/trackpad"},
         {triggerAction,"/user/hand/left/input/trigger/value"},{triggerAction,"/user/hand/right/input/trigger/value"},
@@ -427,27 +430,52 @@ void OpenXRProvider::sampleInput(engine::vr::FrameState& frame)
     syncInfo.countActiveActionSets = 1;
     syncInfo.activeActionSets = &activeSet;
     if (xrSyncActions(session, &syncInfo) != XR_SUCCESS) return;
-    const auto getFloat = [&](InputAction action, XrPath hand) {
+    // An action that is inactive (focus lost, profile switch) is not a release: report whether it was active so the caller can
+    // hold the previous value instead.
+    const auto getFloat = [&](InputAction action, XrPath hand, bool& active) {
         XrActionStateGetInfo info{ XR_TYPE_ACTION_STATE_GET_INFO }; info.action = reinterpret_cast<XrAction>(actions_[action]); info.subactionPath = hand;
         XrActionStateFloat state{ XR_TYPE_ACTION_STATE_FLOAT }; xrGetActionStateFloat(session, &info, &state);
-        return state.isActive == XR_TRUE ? state.currentState : 0.0f;
+        active = state.isActive == XR_TRUE;
+        return active ? state.currentState : 0.0f;
     };
-    const auto getBoolean = [&](InputAction action, XrPath hand) {
+    const auto getBoolean = [&](InputAction action, XrPath hand, bool& active) {
         XrActionStateGetInfo info{ XR_TYPE_ACTION_STATE_GET_INFO }; info.action = reinterpret_cast<XrAction>(actions_[action]); info.subactionPath = hand;
         XrActionStateBoolean state{ XR_TYPE_ACTION_STATE_BOOLEAN }; xrGetActionStateBoolean(session, &info, &state);
-        return state.isActive == XR_TRUE && state.currentState == XR_TRUE;
+        active = state.isActive == XR_TRUE;
+        return active && state.currentState == XR_TRUE;
     };
     for (std::size_t hand = 0; hand < hands.size(); ++hand) {
         auto& controller = hand == 0 ? frame.leftController : frame.rightController;
+        auto& memory = inputMemory_[hand];
         XrActionStateGetInfo stickInfo{ XR_TYPE_ACTION_STATE_GET_INFO }; stickInfo.action = reinterpret_cast<XrAction>(actions_[thumbstickAction]); stickInfo.subactionPath = hands[hand];
         XrActionStateVector2f stick{ XR_TYPE_ACTION_STATE_VECTOR2F }; xrGetActionStateVector2f(session, &stickInfo, &stick);
         if (stick.isActive) controller.thumbstick = {stick.currentState.x, stick.currentState.y, 0};
-        controller.trigger=getFloat(triggerAction,hands[hand]);
-        controller.squeeze=getFloat(squeezeAction,hands[hand]);
-        controller.selectPressed=controller.trigger>0.65f || getBoolean(selectClickAction,hands[hand]);
-        controller.gripPressed=controller.squeeze>0.65f || getBoolean(gripClickAction,hands[hand]);
-        controller.primaryPressed=getBoolean(primaryAction,hands[hand]);
-        controller.menuPressed=getBoolean(menuAction,hands[hand]);
+        bool triggerActive=false, squeezeActive=false, selectActive=false, gripActive=false, primaryActive=false, secondaryActive=false, menuActive=false;
+        controller.trigger=getFloat(triggerAction,hands[hand],triggerActive);
+        controller.squeeze=getFloat(squeezeAction,hands[hand],squeezeActive);
+        const bool selectClick=getBoolean(selectClickAction,hands[hand],selectActive);
+        const bool gripClick=getBoolean(gripClickAction,hands[hand],gripActive);
+        const bool primary=getBoolean(primaryAction,hands[hand],primaryActive);
+        const bool secondary=getBoolean(secondaryAction,hands[hand],secondaryActive);
+        const bool menu=getBoolean(menuAction,hands[hand],menuActive);
+        const bool anySelect=triggerActive||selectActive, anyGrip=squeezeActive||gripActive;
+        // Press at pressThreshold_, release only below releaseThreshold_: a partial pull near one threshold must not chatter
+        // and drop a held object.
+        const auto analog=[&](float value,bool wasDown) { return value>(wasDown ? releaseThreshold_ : pressThreshold_); };
+        // While an input is inactive the last state stands (momentary focus loss is not a genuine release); after
+        // kInactiveHold of inactivity the input is released.
+        const auto held=[&](bool active,bool now,bool before,std::int64_t& since) {
+            if (active) { since=0; return now; }
+            if (since==0) since=displayTime_ ? displayTime_ : 1;
+            return (displayTime_-since)<kInactiveHoldNs ? before : false;
+        };
+        controller.selectPressed=held(anySelect,analog(controller.trigger,memory.select)||selectClick,memory.select,memory.selectSince);
+        controller.gripPressed=held(anyGrip,analog(controller.squeeze,memory.grip)||gripClick,memory.grip,memory.gripSince);
+        controller.primaryPressed=held(primaryActive,primary,memory.primary,memory.primarySince);
+        controller.secondaryPressed=held(secondaryActive,secondary,memory.secondary,memory.secondarySince);
+        controller.menuPressed=held(menuActive,menu,memory.menu,memory.menuSince);
+        memory.select=controller.selectPressed; memory.grip=controller.gripPressed; memory.primary=controller.primaryPressed;
+        memory.secondary=controller.secondaryPressed; memory.menu=controller.menuPressed;
         const auto locate=[&](void* source,engine::vr::Pose& pose) {
             XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
             constexpr auto valid=XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;

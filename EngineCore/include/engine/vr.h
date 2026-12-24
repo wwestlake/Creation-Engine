@@ -50,6 +50,8 @@ struct ControllerState {
     bool gripPressed = false;
     bool menuPressed = false;
     bool primaryPressed = false;
+    // The second face button (Touch Y / right B, Index B). The first is primaryPressed (Touch X / A, Index A).
+    bool secondaryPressed = false;
     Vec3 thumbstick{};
     Pose gripPose{};
     bool gripTracked=false;
