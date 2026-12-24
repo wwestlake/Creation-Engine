@@ -49,6 +49,11 @@ struct GameplaySettings {
     // Haptics. hapticStrength scales every pulse (the player's intensity setting, 0 is off). interactionHaptics: the Engine
     // pulses on acquiring a target, pressing UI, grabbing, releasing and teleporting; a game turns it off to script its own.
     float hapticStrength = 1.0f;
+    // Comfort vignette: the view darkens toward its edges while the player is moved artificially. comfortMove scales with stick
+    // speed, comfortTurn with turning (a snap turn gives a brief pulse), comfortTeleport is a short blink as a teleport
+    // lands. 0 disables each (the default); 1 is the strongest. comfortOnset / comfortRecovery are the seconds to close in and
+    // to open back out. It needs post-processing enabled in the scene.
+    float comfortMove = 0.0f, comfortTurn = 0.0f, comfortTeleport = 0.0f, comfortOnset = 0.15f, comfortRecovery = 0.45f;
     bool interactionHaptics = true;
     float reach = 5.0f, nearReach = 0.5f, travel = 8.0f, interactionOffset = 0.0f;
     bool replicateTracking = false, pointerVisible = true;
@@ -170,6 +175,7 @@ struct Controls {
     std::array<float,2> scroll{};
     std::array<bool,2> pointing{};   // the hand shows a pointer and may select, grab and teleport
     bool menuPressed{};              // the left controller's system menu button went down this frame
+    float comfort{};                 // comfort vignette strength this frame, 0..1 (see GameplaySettings::comfortMove)
 };
 inline std::size_t Index(Hand hand) { return hand==Hand::left ? 0 : 1; }
 inline bool Points(Hands hands, std::size_t index)
@@ -207,6 +213,11 @@ public:
         settings_.pressThreshold=settings.pressThreshold;
         settings_.releaseThreshold=settings.releaseThreshold;
         settings_.hapticStrength=settings.hapticStrength;
+        settings_.comfortMove=settings.comfortMove;
+        settings_.comfortTurn=settings.comfortTurn;
+        settings_.comfortTeleport=settings.comfortTeleport;
+        settings_.comfortOnset=settings.comfortOnset;
+        settings_.comfortRecovery=settings.comfortRecovery;
     }
     [[nodiscard]] const GameplaySettings& settings() const { return settings_; }
     Controls update(const FrameState& frame, Vec3 anchor, float anchorYaw, float seconds)
@@ -241,17 +252,22 @@ public:
         const auto turnIndex=settings_.moveTurns ? moveIndex : 1-moveIndex;
         const auto turnAxis=hands[turnIndex].connected ? hands[turnIndex].thumbstick.x : 0;
         const auto oldYaw=baseYaw_+centerYaw_+turn_;
+        float turnActivity=0.0f;
         if (settings_.snap) {
             if (std::abs(turnAxis)>settings_.snapThreshold && !snapHeld_ && snapWait_<=0.0f) {
                 turn_-=std::copysign(settings_.turnDegrees*radians,turnAxis);
                 snapHeld_=true;
                 snapWait_=settings_.snapCooldown;
+                snapPulse_=1.0f;
             }
             if (std::abs(turnAxis)<settings_.snapThreshold*0.5f) snapHeld_=false;
         } else {
             const auto amount=StickResponse(std::abs(turnAxis),settings_.turnDeadzone,settings_.turnCurve);
             turn_-=std::copysign(amount,turnAxis)*settings_.turnRate*radians*dt;
+            turnActivity=amount;
         }
+        snapPulse_=std::max(0.0f,snapPulse_-dt/0.25f);
+        turnActivity=std::max(turnActivity,snapPulse_);
         turn_=std::remainder(turn_,2.0f*std::numbers::pi_v<float>);
         result.origin.yaw=baseYaw_+centerYaw_+turn_;
         // The view is the player's eyes: the headset must stay over the player's body. Without room scale the head's
@@ -367,6 +383,15 @@ public:
         const auto limit=time>0.0f ? std::max(settings_.moveSpeed,0.01f)/time*dt : distance;
         velocity_=distance<=limit ? target : Add(velocity_,Scale(change,limit/distance));
         result.movement=velocity_;
+        // Comfort vignette: close in fast while moving artificially, open out slowly when it stops.
+        const auto speedFraction=std::min(1.0f,Length(velocity_)/std::max(settings_.moveSpeed,0.1f));
+        float wanted=std::max(settings_.comfortMove*speedFraction,settings_.comfortTurn*turnActivity);
+        for (const auto released : result.teleportReleased) if (released) blink_=1.0f;
+        blink_=std::max(0.0f,blink_-dt/0.3f);
+        wanted=std::max(wanted,settings_.comfortTeleport*blink_);
+        const auto fadeTime=wanted>comfort_ ? settings_.comfortOnset : settings_.comfortRecovery;
+        comfort_=wanted>comfort_ ? std::min(wanted,comfort_+dt/std::max(fadeTime,0.02f)) : std::max(wanted,comfort_-dt/std::max(fadeTime,0.02f));
+        result.comfort=std::clamp(comfort_,0.0f,1.0f);
         // The play space travels with the stick, as the body does; the follow then corrects what the body really did.
         if (settings_.roomScale) stage_=Add(stage_,Scale(velocity_,dt));
         return result;
@@ -383,7 +408,7 @@ private:
     // the view is held within kHeadReach of the body; an anchor jump over kPlacementJump in one frame re-places the view.
     static constexpr float kFollowDeadzone=0.03f, kFollowRate=4.0f, kFollowSpeed=2.5f, kHeadReach=0.45f, kPlacementJump=1.5f;
     Vec3 pivot_{}, stage_{}, lastAnchor_{}, velocity_{};
-    float seatHeight_{}, centerYaw_{}, turn_{}, snapWait_{}, baseYaw_{};
+    float seatHeight_{}, centerYaw_{}, turn_{}, snapWait_{}, baseYaw_{}, snapPulse_{}, blink_{}, comfort_{};
     std::uint64_t spaceGeneration_{};
     bool tracking_{}, calibrated_{}, snapHeld_{}, recenter_{}, placed_{};
 };

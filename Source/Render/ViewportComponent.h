@@ -234,7 +234,7 @@ public:
     void ConfigureGameplayVR(bool requested,bool simulated,const engine::vr::GameplaySettings&);
     // Updates the live settings (player haptic strength, thresholds) without restarting the session.
     void UpdateGameplayVRSettings(const engine::vr::GameplaySettings&);
-    void PublishGameplayVR(engine::vr::Origin,const std::array<vr::PointerHint,2>&);
+    void PublishGameplayVR(engine::vr::Origin,const std::array<vr::PointerHint,2>&,float comfort=0.0f);
     void InjectGameplayVR(engine::vr::FrameState);
     vr::GameplayFrame GameplayVRFrame() const;
     // How long the headset may take to answer the OpenXR probe before the game reports "no headset" and carries on on the
@@ -499,6 +499,7 @@ private:
         engine::vr::GameplaySettings settings;
         engine::vr::Origin origin;
         std::array<vr::PointerHint,2> pointers{};
+        float comfort{};   // comfort vignette strength, 0..1
         struct Haptic { int hand{}; float amplitude{},seconds{}; };
         std::vector<Haptic> haptics;
         engine::vr::FrameState simulatedFrame;

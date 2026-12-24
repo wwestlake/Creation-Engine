@@ -227,5 +227,31 @@ int main()
     }
     // Trigger hysteresis settings exist with the documented defaults.
     { v::GameplaySettings d; if (!near(d.pressThreshold,.65f) || !near(d.releaseThreshold,.45f) || !d.interactionHaptics) return 55; }
+    // Comfort vignette: closes in while moved artificially, opens out after, and stays off when not enabled.
+    {
+        v::GameplaySettings cozy;
+        cozy.comfortMove=1.0f; cozy.comfortOnset=.1f; cozy.comfortRecovery=.4f; cozy.accelerationTime=0; cozy.decelerationTime=0;
+        cozy.moveCurve=1; cozy.moveDeadzone=0; cozy.roomScale=false;
+        v::Rig comfortable;
+        comfortable.configure(cozy);
+        v::FrameState f;
+        f.headTracked=true;
+        f.head={{0,1.6f,0},{}};
+        f.leftController.connected=true;
+        f.leftController.thumbstick={0,1,0};
+        v::Controls c;
+        for (int i=0;i<10;++i) c=comfortable.update(f,{0,0,0},0,.02f);
+        if (!(c.comfort>.99f)) return 60;                       // 0.2 s at a 0.1 s onset: fully closed
+        f.leftController.thumbstick={0,0,0};
+        c=comfortable.update(f,{0,0,0},0,.1f);
+        if (!(c.comfort>.6f && c.comfort<.9f)) return 61;       // a quarter of the way back out
+        for (int i=0;i<30;++i) c=comfortable.update(f,{0,0,0},0,.05f);
+        if (c.comfort!=0) return 62;
+        v::Rig off;
+        off.configure(v::GameplaySettings{});
+        f.leftController.thumbstick={0,1,0};
+        for (int i=0;i<10;++i) c=off.update(f,{0,0,0},0,.02f);
+        if (c.comfort!=0) return 63;
+    }
     std::cout << "VR tracking, action mapping, snap pivot, region continuity, recovery, stick tuning and room-scale body follow passed\n";
 }

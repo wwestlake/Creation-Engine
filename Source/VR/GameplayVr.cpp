@@ -267,7 +267,7 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         else if (controls_.selectPressed[i]) hooks.request(v::Command::select,hand,relative);
     }
     ui_.surface().setVrCue(std::move(cue));
-    viewport_.PublishGameplayVR(controls_.origin,pointers_);
+    viewport_.PublishGameplayVR(controls_.origin,pointers_,controls_.comfort);
     if (hooks.receipt) {
         auto result=hooks.receipt();
         if (result.isObject() && result!=receipt_) {

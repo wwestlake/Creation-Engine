@@ -2356,9 +2356,10 @@ void ViewportComponent::ConfigureGameplayVR(bool requested,bool simulated,const 
     vrGameplay_.haptics.clear();
     vrGameplay_.pointers={};
 }
-void ViewportComponent::PublishGameplayVR(engine::vr::Origin origin,const std::array<vr::PointerHint,2>& pointers)
+void ViewportComponent::PublishGameplayVR(engine::vr::Origin origin,const std::array<vr::PointerHint,2>& pointers,float comfort)
 {
     std::lock_guard lock(vrGameplayMutex_);
+    vrGameplay_.comfort=comfort;
     vrGameplay_.origin=origin;
     vrGameplay_.pointers=pointers;
 }
@@ -2515,6 +2516,7 @@ void ViewportComponent::renderOpenGL() {
     engine::vr::GameplaySettings settings;
     engine::vr::Origin rig;
     std::array<vr::PointerHint,2> pointers;
+    float comfort=0.0f;
     std::vector<VRGameplayExchange::Haptic> haptics;
     {
         std::lock_guard lock(vrGameplayMutex_);
@@ -2523,6 +2525,7 @@ void ViewportComponent::renderOpenGL() {
         settings=vrGameplay_.settings;
         rig=vrGameplay_.origin;
         pointers=vrGameplay_.pointers;
+        comfort=vrGameplay_.comfort;
         haptics=std::exchange(vrGameplay_.haptics,{});
         if (simulated) vrFrame_=vrGameplay_.simulatedFrame;
     }
@@ -2716,6 +2719,12 @@ void ViewportComponent::renderOpenGL() {
     {
         const juce::ScopedLock lock(stateLock_);
         postSettings = postSettings_;
+    }
+    // Comfort vignette while the player is moved artificially: darken the edges of each eye through the post stack, which
+    // is switched on (set to change nothing else) when the scene has it off.
+    if (gameplay && comfort>0.005f) {
+        if (!postSettings.enabled) postSettings = PostProcessor::Neutral();
+        postSettings.vignette = std::max(postSettings.vignette, std::clamp(comfort * 0.9f, 0.0f, 0.9f));
     }
     // Decals read the scene's depth, which only the post-processing target keeps: with post-processing off, a frame with
     // decals still goes through the stack, set to change nothing.

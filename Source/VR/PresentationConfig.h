@@ -19,6 +19,11 @@ inline constexpr LocomotionField kLocomotionFields[]{
     {"turnDeadzone",&engine::vr::GameplaySettings::turnDeadzone,0.0f,0.6f},
     {"turnCurve",&engine::vr::GameplaySettings::turnCurve,1.0f,3.0f},
     {"pressThreshold",&engine::vr::GameplaySettings::pressThreshold,0.3f,0.95f},
+    {"comfortMove",&engine::vr::GameplaySettings::comfortMove,0.0f,1.0f},
+    {"comfortTurn",&engine::vr::GameplaySettings::comfortTurn,0.0f,1.0f},
+    {"comfortTeleport",&engine::vr::GameplaySettings::comfortTeleport,0.0f,1.0f},
+    {"comfortOnset",&engine::vr::GameplaySettings::comfortOnset,0.02f,1.0f},
+    {"comfortRecovery",&engine::vr::GameplaySettings::comfortRecovery,0.05f,2.0f},
     {"hapticStrength",&engine::vr::GameplaySettings::hapticStrength,0.0f,1.0f},
     {"releaseThreshold",&engine::vr::GameplaySettings::releaseThreshold,0.05f,0.9f},
 };
