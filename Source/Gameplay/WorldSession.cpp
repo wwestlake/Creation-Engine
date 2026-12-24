@@ -1006,10 +1006,15 @@ void WorldSession::ApplyRequests()
     }
 }
 
-bool WorldSession::ApplyRequest(const Client& client, const Request& request, const char*& reason)
+bool WorldSession::ApplyRequest(const Client& client, const Request& requested, const char*& reason)
 {
     reason = "request_not_permitted";
     if (!client.identity.mayRequest) return false;
+    // A target of "self" names the requester's own character, so a control that is not attached to one place (a wrist panel, a
+    // key) can still send a request that always has a valid, in-reach target.
+    Request resolved = requested;
+    if (resolved.target == "self" && players_.contains(client.identity.playerId)) resolved.target = players_.at(client.identity.playerId).entityId;
+    const Request& request = resolved;
     reason = "request_not_relevant";
     if (policy_.relevant && !policy_.relevant(client.identity.playerId, request.target)) return false;
     const auto& player = players_.at(client.identity.playerId);
