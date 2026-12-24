@@ -16,6 +16,7 @@
 #include "Character/OtherBodies.h"
 #include "Scene/EngineSceneSerializer.h"
 #include "Steam/SteamBridgeImpl.h"
+#include "Steam/SteamRuntime.h"
 #include "Scene/Components.h"
 #include "Render/Scene/Mesh.h"
 #include "Character/BodySockets.h"
@@ -1037,6 +1038,25 @@ bool GameClientContent::InjectDesktop(const juce::var& command)
             automationCamera_.reset();
             viewport_.ClearDirectedCameraPose();
         }
+    }
+    // Development automation: submit a gameplay request as the local player, the same path a game panel's button takes
+    // ({"request": {"action": name, "target": entity id, "arguments": [...]}}). Refused when the game's Steam mode is production,
+    // so a shipped configuration never accepts scripted requests.
+    if (command.hasProperty("request")) {
+        if (steam::Runtime::Instance().Configured().mode == "production") return false;
+        const auto request = command.getProperty("request", {});
+        const auto action = request.getProperty("action", {}).toString();
+        const auto target = request.getProperty("target", {}).toString();
+        if (action.isEmpty() || !authority_ || fixture_ || phase_ != developer::Phase::running) return false;
+        gameplay::Arguments decoded;
+        // `arguments` is a JSON array as text, e.g. "[\"Test World\", 2]".
+        const auto arguments = juce::JSON::parse(request.getProperty("arguments", {}).toString());
+        if (!arguments.isVoid()) {
+            auto parsed = gameplay::DecodeArguments(arguments, {});
+            if (!parsed) return false;
+            decoded = std::move(*parsed);
+        }
+        return authority_->SubmitLocalRequest(action, target, std::move(decoded));
     }
     return phase_ == developer::Phase::running;
 }
