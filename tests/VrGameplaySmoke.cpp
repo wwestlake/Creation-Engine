@@ -1,4 +1,5 @@
 #include "engine/vr_gameplay.h"
+#include "engine/vr_teleport.h"
 #include <cmath>
 #include <iostream>
 
@@ -198,5 +199,33 @@ int main()
         s=walker.update(walking,{0,0,0},0,.02f);
         if (!near(s.movement.x,aimed.moveSpeed) || !near(s.movement.z,0)) return 44;       // grip is still usable: it steers
     }
+    // Teleport aiming: held while the button is down, released on the edge; the arc is ballistic and falls.
+    {
+        v::GameplaySettings aiming;
+        aiming.teleport=v::Button::primary;
+        aiming.pointerHand=v::Hands::both;
+        v::Rig rig2;
+        rig2.configure(aiming);
+        v::FrameState f;
+        f.headTracked=true;
+        f.head={{0,1.6f,0},{}};
+        f.leftController.connected=true;
+        f.leftController.pose={{0,1,-.2f},{}};
+        auto s2=rig2.update(f,{0,0,0},0,.02f);
+        if (s2.teleportHeld[0] || s2.teleportReleased[0]) return 50;
+        f.leftController.primaryPressed=true;
+        s2=rig2.update(f,{0,0,0},0,.02f);
+        if (!s2.teleportPressed[0] || !s2.teleportHeld[0] || s2.teleportReleased[0]) return 51;
+        f.leftController.primaryPressed=false;
+        s2=rig2.update(f,{0,0,0},0,.02f);
+        if (s2.teleportHeld[0] || !s2.teleportReleased[0]) return 52;
+        const auto arc=v::TeleportArc({0,1.2f,0},{0,0,-1});
+        if (!near(arc[0].y,1.2f) || !(arc.back().z<-6.0f) || !(arc.back().y<arc[1].y)) return 53;   // forward and falling
+        if (!v::TeleportLandingAllowed(1.0f,false,{0,0,-5},{0,0,0},8) || v::TeleportLandingAllowed(0.5f,false,{0,0,-5},{0,0,0},8)
+            || v::TeleportLandingAllowed(1.0f,true,{0,0,-5},{0,0,0},8) || v::TeleportLandingAllowed(1.0f,false,{0,0,-9},{0,0,0},8)
+            || v::TeleportLandingAllowed(1.0f,false,{0,3,-5},{0,0,0},8)) return 54;
+    }
+    // Trigger hysteresis settings exist with the documented defaults.
+    { v::GameplaySettings d; if (!near(d.pressThreshold,.65f) || !near(d.releaseThreshold,.45f) || !d.interactionHaptics) return 55; }
     std::cout << "VR tracking, action mapping, snap pivot, region continuity, recovery, stick tuning and room-scale body follow passed\n";
 }

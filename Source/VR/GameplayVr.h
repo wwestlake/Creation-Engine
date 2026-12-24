@@ -12,7 +12,7 @@ bool SimulationEnabled();
 
 class GameplayVr final {
 public:
-    struct SurfaceHit { float distance{}; bool actionable{}, grabbable{}; };
+    struct SurfaceHit { float distance{}; bool actionable{}, grabbable{}; float normalY{1.0f}; bool movable{}; };
     struct Hooks {
         std::function<void(const engine::vr::Tracking&)> tracking;
         std::function<bool(engine::vr::Command,int,const engine::vr::Tracking&)> request;
@@ -71,6 +71,6 @@ private:
     std::chrono::steady_clock::time_point lastUpdate_;
     std::int64_t processingUs_{};
     bool requested_{}, simulated_{}, display_{}, desktopFallback_{};
-    std::array<bool,2> claimed_{};
+    std::array<bool,2> claimed_{}, hovering_{}, teleportValid_{};
 };
 }

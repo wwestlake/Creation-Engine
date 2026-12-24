@@ -345,7 +345,8 @@ private:
                     const auto* body=registry.try_get<physics::RigidBodyComponent>(entity);
                     const auto* collider=registry.try_get<physics::ColliderComponent>(entity);
                     const bool action=body && (!collider || !collider->vrOccluder);
-                    return vr::GameplayVr::SurfaceHit{hit.distance,action,action && body->motionType==physics::MotionType::Dynamic};
+                    return vr::GameplayVr::SurfaceHit{hit.distance,action,action && body->motionType==physics::MotionType::Dynamic,
+                        hit.normalY,body && body->motionType==physics::MotionType::Dynamic};
                 }
             });
         if (own != poses.end()) {

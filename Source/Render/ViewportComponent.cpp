@@ -1449,6 +1449,29 @@ void ViewportComponent::uploadVRWands(const std::array<vr::PointerHint,2>* gamep
         }
     }
     vrHandRanges_={};
+    vrTeleportRanges_={};
+    if (gameplay) for (std::size_t hand=0;hand<gameplay->size();++hand) {
+        // The teleport arc (line segments) and a ring on the landing point.
+        const auto& aiming=(*gameplay)[hand].teleport;
+        if (!aiming.active || aiming.count<2) continue;
+        const auto first=static_cast<GLint>(vertices.size());
+        for (int k=0;k+1<aiming.count;++k) {
+            const auto& a=aiming.arc[static_cast<std::size_t>(k)];
+            const auto& b=aiming.arc[static_cast<std::size_t>(k+1)];
+            vertices.push_back({{a.x,a.y,a.z}});
+            vertices.push_back({{b.x,b.y,b.z}});
+        }
+        constexpr int ringSegments=24;
+        constexpr float ringRadius=0.28f;
+        const auto& centre=aiming.landing;
+        for (int k=0;k<ringSegments;++k) {
+            const float t0=2.0f*std::numbers::pi_v<float>*static_cast<float>(k)/ringSegments;
+            const float t1=2.0f*std::numbers::pi_v<float>*static_cast<float>(k+1)/ringSegments;
+            vertices.push_back({{centre.x+ringRadius*std::cos(t0),centre.y+0.02f,centre.z+ringRadius*std::sin(t0)}});
+            vertices.push_back({{centre.x+ringRadius*std::cos(t1),centre.y+0.02f,centre.z+ringRadius*std::sin(t1)}});
+        }
+        vrTeleportRanges_[hand]={first,static_cast<GLsizei>(vertices.size()-first),aiming.valid};
+    }
     if (gameplay) for (std::size_t hand=0;hand<gameplay->size();++hand) {
         const auto& state=(*gameplay)[hand];
         if (!state.hand || bodyHands_) continue;
@@ -2408,12 +2431,19 @@ int ViewportComponent::ImpactMarkCount() const
     return static_cast<int>(impactMarks_.size());
 }
 
+void ViewportComponent::UpdateGameplayVRSettings(const engine::vr::GameplaySettings& settings)
+{
+    std::lock_guard lock(vrGameplayMutex_);
+    vrGameplay_.settings=settings;
+}
+
 bool ViewportComponent::QueueGameplayHaptic(int hand,float amplitude,float seconds)
 {
     // hand -1 is both hands (an impact on something the player holds, when which hand is not known).
     std::lock_guard lock(vrGameplayMutex_);
-    if (!vrGameplay_.requested || !vrGameplay_.settings.haptics || hand<-1 || hand>1 ||
+    if (!vrGameplay_.requested || !vrGameplay_.settings.haptics || vrGameplay_.settings.hapticStrength<=0.0f || hand<-1 || hand>1 ||
         vrGameplay_.latest.state!=engine::vr::SessionState::running || vrGameplay_.haptics.size()+(hand<0?2u:1u)>8) return false;
+    amplitude=std::clamp(amplitude*vrGameplay_.settings.hapticStrength,0.0f,1.0f);   // the player's intensity setting
     if (hand<0) { vrGameplay_.haptics.push_back({0,amplitude,seconds}); vrGameplay_.haptics.push_back({1,amplitude,seconds}); }
     else vrGameplay_.haptics.push_back({hand,amplitude,seconds});
     return true;
@@ -2759,6 +2789,16 @@ void ViewportComponent::renderOpenGL() {
             for (const auto [first,count] : vrHandRanges_)
                 if (count>0) glDrawArrays(GL_TRIANGLES,first,count);
             if (culled) glEnable(GL_CULL_FACE);
+        }
+        if (gameplay) {
+            // Teleport aiming: a green arc and ring where the landing is allowed, red where it is not.
+            glLineWidth(5.0f);
+            for (const auto& range : vrTeleportRanges_) {
+                if (range.count<=0) continue;
+                if (range.valid) gridProgram_->setUniform("uColor",0.25f,0.95f,0.45f);
+                else gridProgram_->setUniform("uColor",0.95f,0.28f,0.25f);
+                glDrawArrays(GL_LINES,range.first,range.count);
+            }
         }
         for (std::size_t index = 0; index < vrWands_.size(); ++index) {
             const auto& wand = vrWands_[index];

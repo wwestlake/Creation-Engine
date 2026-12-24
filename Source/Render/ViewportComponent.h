@@ -232,6 +232,8 @@ public:
     void SetVREditorEnabled(bool enabled) noexcept { vrEditorEnabled_.store(enabled, std::memory_order_release); }
     [[nodiscard]] bool IsVREditorEnabled() const noexcept { return vrEditorEnabled_.load(std::memory_order_acquire); }
     void ConfigureGameplayVR(bool requested,bool simulated,const engine::vr::GameplaySettings&);
+    // Updates the live settings (player haptic strength, thresholds) without restarting the session.
+    void UpdateGameplayVRSettings(const engine::vr::GameplaySettings&);
     void PublishGameplayVR(engine::vr::Origin,const std::array<vr::PointerHint,2>&);
     void InjectGameplayVR(engine::vr::FrameState);
     vr::GameplayFrame GameplayVRFrame() const;
@@ -544,6 +546,9 @@ private:
     };
     std::array<VRWandRay, 2> vrWands_{};
     std::array<std::pair<GLint,GLsizei>,2> vrHandRanges_{};
+    // The teleport arc and landing ring per hand (line vertices): first vertex, count, and whether the landing is allowed.
+    struct TeleportRange { GLint first{}; GLsizei count{}; bool valid{}; };
+    std::array<TeleportRange,2> vrTeleportRanges_{};
     std::array<TranslationHandle, 2> vrHoveredHandles_{};
     VRTransformGizmo vrTransformGizmo_{};
     juce::Vector3D<float> vrHoverCenter_{};

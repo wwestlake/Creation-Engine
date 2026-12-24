@@ -19,6 +19,7 @@ inline constexpr LocomotionField kLocomotionFields[]{
     {"turnDeadzone",&engine::vr::GameplaySettings::turnDeadzone,0.0f,0.6f},
     {"turnCurve",&engine::vr::GameplaySettings::turnCurve,1.0f,3.0f},
     {"pressThreshold",&engine::vr::GameplaySettings::pressThreshold,0.3f,0.95f},
+    {"hapticStrength",&engine::vr::GameplaySettings::hapticStrength,0.0f,1.0f},
     {"releaseThreshold",&engine::vr::GameplaySettings::releaseThreshold,0.05f,0.9f},
 };
 inline void ReadLocomotion(const juce::ValueTree& node,engine::vr::GameplaySettings& output)
@@ -74,7 +75,9 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
     output.roomScale=boolean("roomScale",output.roomScale);
     output.snap=boolean("snap",output.snap);
     output.teleportEnabled=boolean("teleport",output.teleportEnabled);
+    output.teleportPreview=boolean("teleportPreview",output.teleportPreview);
     output.haptics=boolean("haptics",output.haptics);
+    output.interactionHaptics=boolean("interactionHaptics",output.interactionHaptics);
     output.replicateTracking=boolean("replicateTracking",output.replicateTracking);
     output.pointerVisible=boolean("pointerVisible",output.pointerVisible);
     output.height=number("height",output.height,0.75f,2.3f);
@@ -117,7 +120,7 @@ inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
     write("heading",s.heading==Heading::world ? "world" : s.heading==Heading::controller ? "controller" : "headset");
     write("mirror",s.mirror==Mirror::off ? "off" : s.mirror==Mirror::right ? "right" : "left");
     write("seated",s.seated); write("continuous",s.continuous); write("roomScale",s.roomScale);
-    write("snap",s.snap); write("teleport",s.teleportEnabled); write("haptics",s.haptics);
+    write("snap",s.snap); write("teleport",s.teleportEnabled); write("teleportPreview",s.teleportPreview); write("haptics",s.haptics); write("interactionHaptics",s.interactionHaptics);
     write("replicateTracking",s.replicateTracking); write("pointerVisible",s.pointerVisible);
     write("height",s.height);
     for (const auto& field : kLocomotionFields) write(field.name,s.*field.member);

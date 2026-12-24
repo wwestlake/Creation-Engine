@@ -28,6 +28,8 @@ struct GameplaySettings {
     Hand moveHand = Hand::left;
     bool moveTurns = false;
     Hands pointerHand = Hands::both;
+    // Teleport: hold the button to aim an arc and see where you will land, release to go. Off teleports on the button press.
+    bool teleportPreview = true;
     bool seated = false, continuous = true, roomScale = true, snap = true, teleportEnabled = true, haptics = true;
     float height = 1.7f;
     // Stick locomotion. A game overrides any of these in its GameplayPresentation; defaults are comfort-first.
@@ -44,6 +46,10 @@ struct GameplaySettings {
     // Analog trigger and grip: a pull presses above pressThreshold and releases only below releaseThreshold (hysteresis, so a
     // partial pull near one threshold cannot chatter and drop a held object).
     float pressThreshold = 0.65f, releaseThreshold = 0.45f;
+    // Haptics. hapticStrength scales every pulse (the player's intensity setting, 0 is off). interactionHaptics: the Engine
+    // pulses on acquiring a target, pressing UI, grabbing, releasing and teleporting; a game turns it off to script its own.
+    float hapticStrength = 1.0f;
+    bool interactionHaptics = true;
     float reach = 5.0f, nearReach = 0.5f, travel = 8.0f, interactionOffset = 0.0f;
     bool replicateTracking = false, pointerVisible = true;
     // Desktop play. desktopFirstPerson: the camera is the player's eyes (otherwise a follow camera behind them).
@@ -160,7 +166,7 @@ struct Controls {
     Origin origin;
     Vec3 movement;  // requested horizontal stick velocity, metres per second
     Vec3 follow;    // room scale: horizontal velocity that brings the body under the headset, metres per second
-    std::array<bool,2> select{}, selectPressed{}, selectReleased{}, grabPressed{}, grabReleased{}, teleportPressed{};
+    std::array<bool,2> select{}, selectPressed{}, selectReleased{}, grabPressed{}, grabReleased{}, teleportPressed{}, teleportHeld{}, teleportReleased{};
     std::array<float,2> scroll{};
     std::array<bool,2> pointing{};   // the hand shows a pointer and may select, grab and teleport
     bool menuPressed{};              // the left controller's system menu button went down this frame
@@ -200,6 +206,7 @@ public:
         settings_.pointerHand=settings.pointerHand;
         settings_.pressThreshold=settings.pressThreshold;
         settings_.releaseThreshold=settings.releaseThreshold;
+        settings_.hapticStrength=settings.hapticStrength;
     }
     [[nodiscard]] const GameplaySettings& settings() const { return settings_; }
     Controls update(const FrameState& frame, Vec3 anchor, float anchorYaw, float seconds)
@@ -321,6 +328,8 @@ public:
             result.grabPressed[i]=points && tracking_ && next[1] && !previous_[i][1];
             result.grabReleased[i]=tracking_ && !next[1] && previous_[i][1];
             result.teleportPressed[i]=points && tracking_ && next[2] && !previous_[i][2] && settings_.teleportEnabled;
+            result.teleportHeld[i]=points && hand.connected && next[2] && settings_.teleportEnabled;
+            result.teleportReleased[i]=points && tracking_ && !next[2] && previous_[i][2] && settings_.teleportEnabled;
             // The stick that moves the player never scrolls lists. A stick that only turns scrolls on its Y axis while its X axis
             // rests inside the turn deadzone, so turning the player does not also scroll a list.
             const auto locomotion=i==moveIndex || (i==turnIndex && std::abs(hand.thumbstick.x)>settings_.turnDeadzone);

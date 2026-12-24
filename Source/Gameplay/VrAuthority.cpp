@@ -2,6 +2,7 @@
 
 #include "Physics/PhysicsWorld.h"
 #include "Scene/Components.h"
+#include "engine/vr_teleport.h"
 
 namespace ce::gameplay
 {
@@ -151,10 +152,23 @@ bool WorldSession::ApplyVrRequest(Client& client,const VrRequest& request,juce::
         playerHandle=Handle(Find(world_.Registry(),player.entityId));
     }
     if (playerHandle<0) return false;
-    const auto from=v::Add(*anchor,aim->position);
-    const auto dir=v::Unit(v::Rotate(aim->orientation,{0,0,-1}));
+    auto from=v::Add(*anchor,aim->position);
+    auto dir=v::Unit(v::Rotate(aim->orientation,{0,0,-1}));
     const auto distance=request.command==v::Command::teleport ? vr_.travel : std::min(vr_.reach,policy_.requestDistance);
-    auto hit=physics_.CastRay(from.x,from.y,from.z,dir.x,dir.y,dir.z,distance,&world_,playerHandle);
+    physics::RaycastHit hit;
+    if (request.command==v::Command::teleport) {
+        // The teleport path is the ballistic arc the client previewed (engine/vr_teleport.h); the first segment that hits
+        // something is the landing. `from` and `dir` become that segment so the landing is from+dir*distance as before.
+        const auto arc=v::TeleportArc(from,dir);
+        for (std::size_t i=0;i+1<arc.size();++i) {
+            const auto segment=v::Subtract(arc[i+1],arc[i]);
+            const auto length=v::Length(segment);
+            if (length<=0.0001f) continue;
+            const auto direction=v::Scale(segment,1.0f/length);
+            auto candidate=physics_.CastRay(arc[i].x,arc[i].y,arc[i].z,direction.x,direction.y,direction.z,length,&world_,playerHandle);
+            if (candidate.hit) { hit=candidate; from=arc[i]; dir=direction; break; }
+        }
+    } else hit=physics_.CastRay(from.x,from.y,from.z,dir.x,dir.y,dir.z,distance,&world_,playerHandle);
     const bool rayHit=hit.hit;
     if (request.command!=v::Command::teleport && !hit.hit) {
         if (const auto& grip=request.tracking.grip[hand]) {
