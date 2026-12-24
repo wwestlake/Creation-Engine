@@ -5,6 +5,7 @@
 #include "Steam/SteamProject.h"
 #include "Steam/SteamRuntime.h"
 #include "Steam/SteamSecrets.h"
+#include "Steam/SteamBridgeImpl.h"
 #include "Steam/SteamConfig.h"
 
 #include <cstdio>
@@ -26,6 +27,7 @@ bool HasIssue(const std::vector<Issue>& issues, const char* field, const char* s
     for (const auto& issue : issues) if (issue.field == field && issue.severity == severity) return true;
     return false;
 }
+bool RuntimeSettings_HasTest(const Config& c) { return c.RuntimeSettings().test.Active(); }
 } // namespace
 
 int main(int argc, char** argv)
@@ -210,6 +212,40 @@ int main(int argc, char** argv)
                     !runtime.PersonaName().empty(), runtime.OwnsApp(480), runtime.LastError().c_str());
         Expect(ready && runtime.AppId() == 480 && runtime.LoggedOn() && !runtime.SteamId().empty(), "live Steamworks initializes as AppID 480 with the signed-in user");
         runtime.Shutdown();
+    }
+    // Test entitlement: configuration only, development only, refused in production.
+    {
+        const auto load = [](const std::string& json, Config& out, std::string& error) {
+            return LoadRuntimeConfig([&json](const std::string&, std::string& text) { text = json; return true; }, "", out, error);
+        };
+        Config owned; std::string error;
+        Expect(load(R"({"enabled":true,"mode":"development","testEntitlement":{"state":"owned","displayName":"Tester"}})", owned, error), "a development test entitlement loads");
+        Expect(owned.test.state == "owned" && owned.RuntimeSettings().test.displayName == "Tester", "the test entitlement reaches the runtime settings");
+        Expect(RuntimeJson(owned).getProperty("testEntitlement", {}).isObject(), "a development configuration packages its test entitlement");
+        Config bad; error.clear();
+        Expect(!load(R"({"enabled":true,"mode":"production","appId":1234,"testEntitlement":{"state":"owned"}})", bad, error) && !error.empty(), "production mode refuses a test entitlement");
+        Config invalid; error.clear();
+        Expect(!load(R"({"enabled":true,"testEntitlement":{"state":"maybe"}})", invalid, error), "an unknown test entitlement state is refused");
+        Config forced = owned; forced.mode = "production"; forced.appId = 1234;
+        Expect(HasIssue(Validate(forced, "launch"), "testEntitlement", "error"), "validation flags a test entitlement in production mode");
+        Expect(!RuntimeSettings_HasTest(forced), "production settings never carry a test entitlement");
+        Expect(RuntimeJson(forced).getProperty("testEntitlement", {}).isVoid(), "a production configuration never packages a test entitlement");
+
+        const auto probe = [](const char* state) {
+            Settings settings; settings.enabled = true; settings.appId = 480;
+            settings.test.state = state;
+            Runtime::Instance().Configure(settings);
+            auto bridge = MakeSteamBridge();
+            bridge->Init();
+            struct R { bool logged, owns; std::string st; } r{bridge->LoggedOn(), bridge->OwnsApp(480), bridge->State()};
+            return r;
+        };
+        const auto o = probe("owned");
+        Expect(o.logged && o.owns && o.st == "ready", "owned test entitlement: signed in and owns the game");
+        const auto u = probe("unowned");
+        Expect(u.logged && !u.owns && u.st == "ready", "unowned test entitlement: signed in without the game");
+        const auto n = probe("unavailable");
+        Expect(!n.logged && !n.owns && n.st == "unavailable", "unavailable test entitlement: Steam not available");
     }
     std::printf("Steam integration smoke passed.\n");
     return 0;

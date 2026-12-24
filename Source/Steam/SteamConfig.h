@@ -42,6 +42,7 @@ struct Config
     std::string buildDescription;
     std::vector<Depot> depots;
     std::string exportProfile;            // the deployment profile whose package is uploaded ("" = the game's default)
+    TestEntitlement test;                 // development mode only; see SteamRuntime.h
 
     [[nodiscard]] bool Production() const { return mode == "production"; }
     // The AppID the running game identifies as: 480 in development, the configured one in production.
