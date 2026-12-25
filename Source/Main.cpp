@@ -4,6 +4,7 @@
 
 #include "Diagnostics/JuceLoggerBridge.h"
 #include "Diagnostics/StartupStatus.h"
+#include "Diagnostics/Unattended.h"
 #include "Diagnostics/UiWatchdog.h"
 #include "MainComponent.h"
 #include "Gameplay/RemoteGameWindow.h"
@@ -40,6 +41,7 @@ public:
         juce::Logger::writeToLog("Djehuti Engine " + getApplicationVersion() + " starting: " +
             juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName() + " " + parameters);
         const juce::ArgumentList arguments("Djehuti Engine", parameters);
+        if (arguments.containsOption("--unattended")) ce::diagnostics::SetUnattended(true);
         // Compiled game scripts persist across sessions by default (content-keyed by the FRust host), beside the
         // shader cache next to the executable, and compile in a separate process rather than on the message thread.
         // FRUST_JIT_CACHE=0 turns it off; FRUST_JIT_CACHE_DIR picks another folder. Set before the host reads it.
@@ -107,6 +109,11 @@ public:
         if (const auto service = creation::services::SuiteVfsServiceClient::checkService(); !service.ready) {
             splashWindow_.reset();
             ce::diagnostics::StartupStatus::instance().setFailed(service.problem.toStdString());
+            if (ce::diagnostics::IsUnattended()) {
+                setApplicationReturnValue(ce::diagnostics::ReportFatal(getApplicationName() + " cannot start", service.problem));
+                quit();
+                return;
+            }
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, getApplicationName() + " cannot start",
                 service.problem, "Close", nullptr, juce::ModalCallbackFunction::create([this](int) { quit(); }));
             return;

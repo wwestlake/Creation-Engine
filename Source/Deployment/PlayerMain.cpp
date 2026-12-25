@@ -4,6 +4,7 @@
 #include <memory>
 #include "ClientLaunch.h"
 #include "Audio/AudioPreviewPlayer.h"
+#include "Diagnostics/Unattended.h"
 #include "DeveloperApi/DeveloperApi.h"
 #include "Gameplay/RemoteGameWindow.h"
 #include "GameUi/GameUiSession.h"
@@ -597,6 +598,7 @@ public:
     void initialise(const juce::String& command) override
     {
         const juce::ArgumentList args(getApplicationName(),command);
+        if (args.containsOption("--unattended")) diagnostics::SetUnattended(true);
         juce::String error;
         const auto file=juce::File::getSpecialLocation(juce::File::currentExecutableFile);
         auto package=Package::Open(file.getParentDirectory(),error);
@@ -643,7 +645,11 @@ private:
     {
         Result(args,2,error);
         setApplicationReturnValue(2);
-        if (!args.containsOption("--validate-package")) {
+        if (diagnostics::IsUnattended()) {
+            diagnostics::ReportFatal("Could not start game",error,
+                juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("game-unattended.log"));
+            quit();
+        } else if (!args.containsOption("--validate-package")) {
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Could not start game",error,"Close",nullptr,
                 juce::ModalCallbackFunction::create([this](int){quit();}));
         } else quit();
