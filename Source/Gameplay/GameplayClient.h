@@ -50,7 +50,7 @@ public:
     // client (out-of-range input, floods, unknown messages) against the server's checks.
     bool SendUnchecked(Lane lane, const Message& message) { return state_ == State::active && Send(lane, message); }
     bool SubmitTracking(const engine::vr::Tracking&);
-    bool RequestVr(engine::vr::Command,int hand,const engine::vr::Tracking&);
+    bool RequestVr(engine::vr::Command,int hand,const engine::vr::Tracking&,const juce::String& name={});
     const Message& VrResult() const { return vrResult_; }
     // Moves, equips, holds or drops an item (docs/EQUIPMENT.md); the server answers with ItemResult.
     bool RequestItem(const items::ItemRequest& request);

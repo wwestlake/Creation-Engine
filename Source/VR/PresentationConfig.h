@@ -18,6 +18,14 @@ inline constexpr LocomotionField kLocomotionFields[]{
     {"turnRate",&engine::vr::GameplaySettings::turnRate,15.0f,180.0f},
     {"turnDeadzone",&engine::vr::GameplaySettings::turnDeadzone,0.0f,0.6f},
     {"turnCurve",&engine::vr::GameplaySettings::turnCurve,1.0f,3.0f},
+    {"pressThreshold",&engine::vr::GameplaySettings::pressThreshold,0.3f,0.95f},
+    {"comfortMove",&engine::vr::GameplaySettings::comfortMove,0.0f,1.0f},
+    {"comfortTurn",&engine::vr::GameplaySettings::comfortTurn,0.0f,1.0f},
+    {"comfortTeleport",&engine::vr::GameplaySettings::comfortTeleport,0.0f,1.0f},
+    {"comfortOnset",&engine::vr::GameplaySettings::comfortOnset,0.02f,1.0f},
+    {"comfortRecovery",&engine::vr::GameplaySettings::comfortRecovery,0.05f,2.0f},
+    {"hapticStrength",&engine::vr::GameplaySettings::hapticStrength,0.0f,1.0f},
+    {"releaseThreshold",&engine::vr::GameplaySettings::releaseThreshold,0.05f,0.9f},
 };
 inline void ReadLocomotion(const juce::ValueTree& node,engine::vr::GameplaySettings& output)
 {
@@ -29,6 +37,48 @@ inline void ReadLocomotion(const juce::ValueTree& node,engine::vr::GameplaySetti
 }
 
 // Which controller moves the player, how its stick moves (turn or strafe), and which controller(s) point and select.
+// "name=button[:left|right];..." -> bindings. Unknown buttons and bad names are dropped, so a typo cannot bind the wrong button.
+inline std::vector<engine::vr::ActionBinding> ParseActions(const juce::String& text)
+{
+    using namespace engine::vr;
+    std::vector<ActionBinding> bindings;
+    for (const auto& entry : juce::StringArray::fromTokens(text,";",{})) {
+        const auto parts=juce::StringArray::fromTokens(entry.trim(),"=",{});
+        if (parts.size()!=2) continue;
+        const auto name=parts[0].trim();
+        const auto where=juce::StringArray::fromTokens(parts[1].trim(),":",{});
+        const auto buttonName=where[0].trim();
+        if (name.isEmpty() || name.length()>32 || !name.containsOnly("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")) continue;
+        ActionBinding binding;
+        binding.name=name.toStdString();
+        if (buttonName=="trigger") binding.button=Button::trigger;
+        else if (buttonName=="grip") binding.button=Button::grip;
+        else if (buttonName=="primary") binding.button=Button::primary;
+        else if (buttonName=="secondary") binding.button=Button::secondary;
+        else if (buttonName=="menu") binding.button=Button::menu;
+        else continue;
+        if (where.size()>1) {
+            const auto hand=where[1].trim();
+            if (hand=="left") binding.hand=0;
+            else if (hand=="right") binding.hand=1;
+            else if (hand!="any" && hand.isNotEmpty()) continue;
+        }
+        if (std::any_of(bindings.begin(),bindings.end(),[&](const auto& other){return other.name==binding.name;})) continue;
+        if (bindings.size()<16) bindings.push_back(std::move(binding));
+    }
+    return bindings;
+}
+inline juce::String WriteActions(const std::vector<engine::vr::ActionBinding>& bindings)
+{
+    using namespace engine::vr;
+    juce::StringArray entries;
+    for (const auto& binding : bindings) {
+        const char* button=binding.button==Button::trigger ? "trigger" : binding.button==Button::grip ? "grip"
+            : binding.button==Button::primary ? "primary" : binding.button==Button::secondary ? "secondary" : "menu";
+        entries.add(juce::String(binding.name)+"="+button+(binding.hand==0 ? ":left" : binding.hand==1 ? ":right" : ""));
+    }
+    return entries.joinIntoString(";");
+}
 inline void ReadControls(const juce::ValueTree& node,engine::vr::GameplaySettings& output)
 {
     using namespace engine::vr;
@@ -57,6 +107,7 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
         if (value=="trigger") return Button::trigger;
         if (value=="grip") return Button::grip;
         if (value=="primary") return Button::primary;
+        if (value=="secondary") return Button::secondary;
         if (value=="menu") return Button::menu;
         return fallback;
     };
@@ -71,7 +122,9 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
     output.roomScale=boolean("roomScale",output.roomScale);
     output.snap=boolean("snap",output.snap);
     output.teleportEnabled=boolean("teleport",output.teleportEnabled);
+    output.teleportPreview=boolean("teleportPreview",output.teleportPreview);
     output.haptics=boolean("haptics",output.haptics);
+    output.interactionHaptics=boolean("interactionHaptics",output.interactionHaptics);
     output.replicateTracking=boolean("replicateTracking",output.replicateTracking);
     output.pointerVisible=boolean("pointerVisible",output.pointerVisible);
     output.height=number("height",output.height,0.75f,2.3f);
@@ -93,6 +146,7 @@ inline engine::vr::GameplaySettings ReadSettings(const juce::ValueTree& node)
     output.teleport=button("teleportButton",output.teleport);
     output.systemMenu=button("systemMenu",output.systemMenu);
     ReadControls(node,output);
+    output.actions=ParseActions(node.getProperty("actions").toString());
     return output;
 }
 inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
@@ -105,6 +159,7 @@ inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
             case Button::trigger: return "trigger";
             case Button::grip: return "grip";
             case Button::primary: return "primary";
+            case Button::secondary: return "secondary";
             case Button::menu: return "menu";
         }
         return "trigger";
@@ -113,13 +168,14 @@ inline juce::ValueTree WriteSettings(const engine::vr::GameplaySettings& s)
     write("heading",s.heading==Heading::world ? "world" : s.heading==Heading::controller ? "controller" : "headset");
     write("mirror",s.mirror==Mirror::off ? "off" : s.mirror==Mirror::right ? "right" : "left");
     write("seated",s.seated); write("continuous",s.continuous); write("roomScale",s.roomScale);
-    write("snap",s.snap); write("teleport",s.teleportEnabled); write("haptics",s.haptics);
+    write("snap",s.snap); write("teleport",s.teleportEnabled); write("teleportPreview",s.teleportPreview); write("haptics",s.haptics); write("interactionHaptics",s.interactionHaptics);
     write("replicateTracking",s.replicateTracking); write("pointerVisible",s.pointerVisible);
     write("height",s.height);
     for (const auto& field : kLocomotionFields) write(field.name,s.*field.member);
     write("reach",s.reach); write("nearReach",s.nearReach); write("travel",s.travel); write("interactionOffset",s.interactionOffset);
     write("select",button(s.select)); write("grab",button(s.grab)); write("teleportButton",button(s.teleport));
     write("systemMenu",button(s.systemMenu));
+    write("actions",WriteActions(s.actions));
     write("moveHand",s.moveHand==Hand::right ? "right" : "left");
     write("moveStyle",s.moveTurns ? "turn" : "strafe");
     write("pointerHand",s.pointerHand==Hands::left ? "left" : s.pointerHand==Hands::right ? "right" : "both");

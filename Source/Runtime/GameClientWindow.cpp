@@ -786,6 +786,7 @@ void GameClientContent::Tick()
         [this](const auto& tracking){authority_->SubmitLocalTracking(tracking);},
         [this](auto command,int hand,const auto&){return authority_->SubmitLocalVrRequest(command,hand);},
         [this]{return authority_->LocalVrResult();},
+        [this](const juce::String& name,int hand,const auto&){return authority_->SubmitLocalVrRequest(engine::vr::Command::action,hand,name);},
         [this,handle](engine::Vec3 origin,engine::Vec3 direction,float reach) -> std::optional<vr::GameplayVr::SurfaceHit> {
             const auto hit=physicsWorld_.CastRay(origin.x,origin.y,origin.z,direction.x,direction.y,direction.z,
                                                  reach,&world_,handle);
@@ -796,7 +797,8 @@ void GameClientContent::Tick()
             const auto* body=registry.try_get<physics::RigidBodyComponent>(entity);
             const auto* collider=registry.try_get<physics::ColliderComponent>(entity);
             const bool action=body && (!collider || !collider->vrOccluder);
-            return vr::GameplayVr::SurfaceHit{hit.distance,action,action && body->motionType==physics::MotionType::Dynamic};
+            return vr::GameplayVr::SurfaceHit{hit.distance,action,action && body->motionType==physics::MotionType::Dynamic,
+                hit.normalY,body && body->motionType==physics::MotionType::Dynamic};
         }
     });
     const gameplay::Input desktop{juce::jlimit(-1000, 1000, juce::roundToInt(sideways * std::cos(yaw) + forwards * std::sin(yaw))),

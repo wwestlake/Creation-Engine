@@ -114,11 +114,13 @@ void GameplayVr::systemEvent(const String& handler,const gameui::Event& event)
         case SystemMenu::Action::restore:
             settings=defaults_;
             rig_.setLocomotion(settings);
+            viewport_.UpdateGameplayVRSettings(rig_.settings());
             if (preferences_.save) preferences_.save({});
             menu_.refresh(ui_.runtime(),rig_.settings());
             break;
         case SystemMenu::Action::changed:
             rig_.setLocomotion(settings);
+            viewport_.UpdateGameplayVRSettings(rig_.settings());
             savePreferences();
             menu_.refresh(ui_.runtime(),rig_.settings());
             break;
@@ -191,6 +193,7 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         pointer.trigger=std::clamp(controller.trigger,0.0f,1.0f);
         pointer.grip=std::clamp(controller.squeeze,0.0f,1.0f);
         if (!controls_.tracking.aim[i] || !controls_.pointing[i]) {
+            hovering_[i]=false; teleportValid_[i]=false;
             ui_.surface().ray(hand,Pointer::cancel,{});
             if (hooks.request && controls_.grabReleased[i]) hooks.request(v::Command::release,hand,relative);
             continue;
@@ -211,29 +214,80 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         pointer.hit=surface.has_value() || interfaceHit;
         pointer.target=interfaceHit || (surface && surface->actionable);
         pointer.pressed=controls_.select[i];
+        // A light pulse the moment a target comes under the pointer (not every frame it stays there).
+        const bool acquired=pointer.target && !hovering_[i];
+        hovering_[i]=pointer.target;
+        if (acquired && rig_.settings().interactionHaptics) viewport_.QueueGameplayHaptic(hand,.16f,.02f);
+        // Teleport aiming: while the button is held an arc is drawn from the controller; releasing teleports if it lands
+        // somewhere the authority would accept (the authority re-checks everything, including clearance and permissions).
+        auto& preview=pointer.teleport;
+        const bool previewing=rig_.settings().teleportPreview && rig_.settings().teleportEnabled && controls_.teleportHeld[i]
+            && hooks.surface && !interfaceHit && !ui_.surface().blocksGameplay();
+        if (previewing) {
+            const auto arc=v::TeleportArc(start,direction);
+            preview.active=true;
+            preview.count=static_cast<int>(arc.size());
+            preview.arc=arc;
+            preview.valid=false;
+            for (std::size_t k=0;k+1<arc.size();++k) {
+                const auto segment=v::Subtract(arc[k+1],arc[k]);
+                const auto length=v::Length(segment);
+                if (length<=0.0001f) continue;
+                const auto segmentDirection=v::Scale(segment,1.0f/length);
+                if (const auto landing=hooks.surface(arc[k],segmentDirection,length)) {
+                    const auto point=v::Add(arc[k],v::Scale(segmentDirection,landing->distance));
+                    preview.landing=point;
+                    preview.count=static_cast<int>(k+2);
+                    preview.arc[k+1]=point;
+                    preview.valid=v::TeleportLandingAllowed(landing->normalY,landing->movable,point,anchor,rig_.settings().travel);
+                    break;
+                }
+            }
+        }
+        const bool wasValid=teleportValid_[i];
+        teleportValid_[i]=previewing && preview.valid;
         if (interfaceHit) cue="Trigger   Select";
         else if (cue.isEmpty() && surface && surface->actionable)
             cue=surface->grabbable ? "Trigger   Interact     |     Grip   Grab" : "Trigger   Interact";
         const bool userInterface=controls_.selectPressed[i] && ui_.surface().ray(hand,Pointer::down,ray,0,distance);
-        if (userInterface && interfaceHit) viewport_.QueueGameplayHaptic(hand,.36f,.035f);
+        if (userInterface && interfaceHit && rig_.settings().interactionHaptics) viewport_.QueueGameplayHaptic(hand,.36f,.035f);
         if (controls_.selectReleased[i]) ui_.surface().ray(hand,Pointer::up,ray,0,distance);
         if (controls_.scroll[i]!=0)
             ui_.surface().ray(hand,Pointer::wheel,ray,controls_.scroll[i]*0.22,distance);
         if (!hooks.request) continue;
         if (controls_.grabReleased[i]) hooks.request(v::Command::release,hand,relative);
         if (userInterface || interfaceHit || ui_.surface().blocksGameplay()) continue;
-        if (controls_.teleportPressed[i]) hooks.request(v::Command::teleport,hand,relative);
+        const bool aimMode=rig_.settings().teleportPreview && rig_.settings().teleportEnabled;
+        // Aiming: release over a valid landing teleports; while the button is held nothing else fires from this hand.
+        if (aimMode && controls_.teleportReleased[i] && wasValid) { hooks.request(v::Command::teleport,hand,relative); continue; }
+        if (aimMode && controls_.teleportHeld[i]) continue;
+        if (!aimMode && controls_.teleportPressed[i]) hooks.request(v::Command::teleport,hand,relative);
         else if (surface && !surface->actionable) continue;
         else if (controls_.grabPressed[i] && !claimed_[i]) hooks.request(v::Command::grab,hand,relative);
         else if (controls_.selectPressed[i]) hooks.request(v::Command::select,hand,relative);
     }
+    // Game-declared semantic actions (GameplayPresentation `actions`): each press reaches the game's script as vr.action.<name>.
+    if (hooks.action && !ui_.surface().blocksGameplay()) {
+        const auto& declared=rig_.settings().actions;
+        for (const auto& event : controls_.actionEvents)
+            if (event.pressed && event.action<declared.size())
+                hooks.action(juce::String(declared[event.action].name),static_cast<int>(event.hand),relative);
+    }
     ui_.surface().setVrCue(std::move(cue));
-    viewport_.PublishGameplayVR(controls_.origin,pointers_);
+    viewport_.PublishGameplayVR(controls_.origin,pointers_,controls_.comfort);
     if (hooks.receipt) {
         auto result=hooks.receipt();
         if (result.isObject() && result!=receipt_) {
             receipt_=std::move(result);
-            if (flag(receipt_,"ok")) viewport_.QueueGameplayHaptic(static_cast<int>(number(receipt_,"hand")),.42f,.065f);
+            if (flag(receipt_,"ok") && rig_.settings().interactionHaptics) {
+                // Grab is the strongest, a release or select lighter, a teleport a soft long pulse.
+                const auto action=text(receipt_,"action");
+                const auto hand=static_cast<int>(number(receipt_,"hand"));
+                if (action=="grab") viewport_.QueueGameplayHaptic(hand,.55f,.07f);
+                else if (action=="release") viewport_.QueueGameplayHaptic(hand,.25f,.04f);
+                else if (action=="teleport") viewport_.QueueGameplayHaptic(hand,.3f,.12f);
+                else viewport_.QueueGameplayHaptic(hand,.42f,.05f);
+            }
             ui_.notifyVr("on_vr_interaction");
         }
     }
@@ -285,7 +339,8 @@ var GameplayVr::inspect(bool includeUi) const
         auto a=object();
         put(a,"select",controls_.select[j]); put(a,"selectPressed",controls_.selectPressed[j]);
         put(a,"grabPressed",controls_.grabPressed[j]); put(a,"grabReleased",controls_.grabReleased[j]);
-        put(a,"teleportPressed",controls_.teleportPressed[j]); put(a,"trigger",hand.trigger);
+        put(a,"teleportPressed",controls_.teleportPressed[j]); put(a,"teleportHeld",controls_.teleportHeld[j]);
+        put(a,"teleportAiming",pointers_[j].teleport.active); put(a,"teleportValid",pointers_[j].teleport.valid); put(a,"trigger",hand.trigger);
         put(a,"grip",hand.squeeze); put(a,"stick",Vector(hand.thumbstick));
         if (pointers_[j].visible) {
             put(a,"rayStart",Vector(pointers_[j].from)); put(a,"rayEnd",Vector(pointers_[j].to));
@@ -374,7 +429,7 @@ bool GameplayVr::inject(const var& command)
         next.head=*pose;
     }
     const auto map=[&](const char* name,const char* gripName,const char* x,const char* y,const char* select,
-                       const char* grip,const char* primary,const char* menu,v::ControllerState& hand) {
+                       const char* grip,const char* primary,const char* secondary,const char* menu,v::ControllerState& hand) {
         hand={};
         const auto value=get(command,name);
         if (value.isVoid()) return true;
@@ -388,14 +443,15 @@ bool GameplayVr::inject(const var& command)
         hand.gripPose=*gripPose; hand.gripTracked=hand.connected;
         hand.selectPressed=flag(command,select); hand.gripPressed=flag(command,grip);
         hand.primaryPressed=flag(command,primary); hand.menuPressed=flag(command,menu);
+        hand.secondaryPressed=flag(command,secondary);
         hand.trigger=hand.selectPressed ? 1.0f : 0.0f;
         hand.squeeze=hand.gripPressed ? 1.0f : 0.0f;
         hand.thumbstick={static_cast<float>(std::clamp(number(command,x),-1.0,1.0)),
             static_cast<float>(std::clamp(number(command,y),-1.0,1.0)),0};
         return true;
     };
-    if (!map("left","leftGrip","leftX","leftY","leftSelect","leftGrab","leftPrimary","leftMenu",next.leftController) ||
-        !map("right","rightGrip","rightX","rightY","rightSelect","rightGrab","rightPrimary","rightMenu",next.rightController))
+    if (!map("left","leftGrip","leftX","leftY","leftSelect","leftGrab","leftPrimary","leftSecondary","leftMenu",next.leftController) ||
+        !map("right","rightGrip","rightX","rightY","rightSelect","rightGrab","rightPrimary","rightSecondary","rightMenu",next.rightController))
         return false;
     next.leftEye.pose=next.rightEye.pose=next.head;
     const auto offset=v::Rotate(next.head.orientation,{.032f,0,0});

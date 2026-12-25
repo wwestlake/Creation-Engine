@@ -261,8 +261,8 @@ Value Parameters(const Command& command, const Settings& settings)
         return Struct({{"action",Choice({"sample","recenter"})},{"head",pose},{"left",pose},{"right",pose},
             {"leftGrip",pose},{"rightGrip",pose},{"lost",boolean},{"floor",boolean},{"resetSpace",boolean},
             {"leftX",number},{"leftY",number},{"rightX",number},{"rightY",number},
-            {"leftSelect",boolean},{"leftGrab",boolean},{"leftPrimary",boolean},{"leftMenu",boolean},
-            {"rightSelect",boolean},{"rightGrab",boolean},{"rightPrimary",boolean},{"rightMenu",boolean}},{"action"});
+            {"leftSelect",boolean},{"leftGrab",boolean},{"leftPrimary",boolean},{"leftSecondary",boolean},{"leftMenu",boolean},
+            {"rightSelect",boolean},{"rightGrab",boolean},{"rightPrimary",boolean},{"rightSecondary",boolean},{"rightMenu",boolean}},{"action"});
     }
     if (command.action == Action{RuntimeAction::clientOpen})
         return Struct({{"vr", Type("boolean")}}, {});

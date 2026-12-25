@@ -1079,6 +1079,62 @@ void PhysicsWorld::GetLinearVelocity(ce::engine::World& world, std::int64_t enti
     outZ = velocity.GetZ();
 }
 
+void PhysicsWorld::SetAngularVelocity(ce::engine::World& world, std::int64_t entity, float x, float y, float z)
+{
+    std::lock_guard<std::mutex> lock(world.RegistryMutex());
+    const auto bodyId = FindBodyId(world, entity);
+    if (bodyId.IsInvalid())
+        return;
+    impl_->physicsSystem.GetBodyInterface().SetAngularVelocity(bodyId, JPH::Vec3(x, y, z));
+}
+
+bool PhysicsWorld::GetBodyRotation(ce::engine::World& world, std::int64_t entity, float outXyzw[4]) const
+{
+    std::lock_guard<std::mutex> lock(world.RegistryMutex());
+    const auto bodyId = FindBodyId(world, entity);
+    if (bodyId.IsInvalid())
+        return false;
+    const auto rotation = impl_->physicsSystem.GetBodyInterface().GetRotation(bodyId);
+    outXyzw[0] = rotation.GetX(); outXyzw[1] = rotation.GetY(); outXyzw[2] = rotation.GetZ(); outXyzw[3] = rotation.GetW();
+    return true;
+}
+
+bool PhysicsWorld::DriveBodyToPose(ce::engine::World& world, std::int64_t entity, ce::engine::Vec3 position, const float targetXyzw[4])
+{
+    std::lock_guard<std::mutex> lock(world.RegistryMutex());
+    const auto bodyId = FindBodyId(world, entity);
+    if (bodyId.IsInvalid())
+        return false;
+    auto& bodies = impl_->physicsSystem.GetBodyInterface();
+    // Mass-aware limits: a light object keeps up with a fast hand, a heavy one lags (and is stopped by geometry as usual).
+    float mass = 10.0f;
+    {
+        JPH::BodyLockRead lockBody(impl_->physicsSystem.GetBodyLockInterface(), bodyId);
+        if (lockBody.Succeeded() && lockBody.GetBody().GetMotionProperties() != nullptr) {
+            const float inverse = lockBody.GetBody().GetMotionProperties()->GetInverseMass();
+            if (inverse > 1.0e-4f) mass = 1.0f / inverse;
+        }
+    }
+    const float massScale = std::sqrt(10.0f / std::max(mass, 0.1f));
+    const float maxLinear = std::clamp(12.0f * massScale, 2.0f, 15.0f);
+    const float maxAngular = std::clamp(14.0f * massScale, 3.0f, 18.0f);
+    const JPH::Vec3 delta = JPH::Vec3(position.x, position.y, position.z) - bodies.GetPosition(bodyId);
+    const float distance = delta.Length();
+    const float linearSpeed = std::min(maxLinear, distance * 14.0f);
+    bodies.SetLinearVelocity(bodyId, distance > 1.0e-5f ? delta * (linearSpeed / distance) : JPH::Vec3::sZero());
+    JPH::Quat target(targetXyzw[0], targetXyzw[1], targetXyzw[2], targetXyzw[3]);
+    if (target.LengthSq() < 1.0e-6f) return true;
+    target = target.Normalized();
+    JPH::Quat difference = target * bodies.GetRotation(bodyId).Conjugated();
+    if (difference.GetW() < 0.0f) difference = -difference;   // the short way round
+    JPH::Vec3 axis;
+    float angle;
+    difference.GetAxisAngle(axis, angle);
+    const float angularSpeed = std::min(maxAngular, angle * 14.0f);
+    bodies.SetAngularVelocity(bodyId, angle > 1.0e-4f ? axis * angularSpeed : JPH::Vec3::sZero());
+    return true;
+}
+
 RestoredBodyMotion PhysicsWorld::CaptureBodyMotion(ce::engine::World& world, std::int64_t entity) const
 {
     std::lock_guard lock(world.RegistryMutex());

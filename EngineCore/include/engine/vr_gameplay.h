@@ -5,17 +5,28 @@
 #include <cmath>
 #include <numbers>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace ce::engine::vr
 {
 enum class Presentation { desktop, immersive, both };
 enum class Heading { headset, controller, world };
-enum class Button { trigger, grip, primary, menu };
+enum class Button { trigger, grip, primary, secondary, menu };
 enum class Mirror { off, left, right };
-enum class Command { select, grab, release, teleport };
+// action: a game-declared semantic action (GameplaySettings::actions); the request carries its name.
+enum class Command { select, grab, release, teleport, action };
 enum class Hand { left, right };
 enum class Hands { left, right, both };
+// A game-declared semantic action: a name the game's script receives as `vr.action.<name>` when its button goes down, bound to
+// a physical button on one hand (hand -1 is either). The game declares them in GameplayPresentation's `actions` attribute as
+// `name=button[:left|right]` separated by semicolons, e.g. `recall=secondary:right;inspect=primary`.
+struct ActionBinding {
+    std::string name;
+    Button button{Button::primary};
+    int hand{-1};
+};
 struct GameplaySettings {
     Presentation presentation = Presentation::desktop;
     Heading heading = Heading::headset;
@@ -28,6 +39,9 @@ struct GameplaySettings {
     Hand moveHand = Hand::left;
     bool moveTurns = false;
     Hands pointerHand = Hands::both;
+    // Teleport: hold the button to aim an arc and see where you will land, release to go. Off teleports on the button press.
+    bool teleportPreview = true;
+    std::vector<ActionBinding> actions;
     bool seated = false, continuous = true, roomScale = true, snap = true, teleportEnabled = true, haptics = true;
     float height = 1.7f;
     // Stick locomotion. A game overrides any of these in its GameplayPresentation; defaults are comfort-first.
@@ -41,6 +55,18 @@ struct GameplaySettings {
     // second at full deflection, with turnDeadzone and turnCurve shaping the stick like the movement stick.
     float turnDegrees = 30.0f, snapThreshold = 0.75f, snapCooldown = 0.3f;
     float turnRate = 60.0f, turnDeadzone = 0.25f, turnCurve = 1.5f;
+    // Analog trigger and grip: a pull presses above pressThreshold and releases only below releaseThreshold (hysteresis, so a
+    // partial pull near one threshold cannot chatter and drop a held object).
+    float pressThreshold = 0.65f, releaseThreshold = 0.45f;
+    // Haptics. hapticStrength scales every pulse (the player's intensity setting, 0 is off). interactionHaptics: the Engine
+    // pulses on acquiring a target, pressing UI, grabbing, releasing and teleporting; a game turns it off to script its own.
+    float hapticStrength = 1.0f;
+    // Comfort vignette: the view darkens toward its edges while the player is moved artificially. comfortMove scales with stick
+    // speed, comfortTurn with turning (a snap turn gives a brief pulse), comfortTeleport is a short blink as a teleport
+    // lands. 0 disables each (the default); 1 is the strongest. comfortOnset / comfortRecovery are the seconds to close in and
+    // to open back out. It needs post-processing enabled in the scene.
+    float comfortMove = 0.0f, comfortTurn = 0.0f, comfortTeleport = 0.0f, comfortOnset = 0.15f, comfortRecovery = 0.45f;
+    bool interactionHaptics = true;
     float reach = 5.0f, nearReach = 0.5f, travel = 8.0f, interactionOffset = 0.0f;
     bool replicateTracking = false, pointerVisible = true;
     // Desktop play. desktopFirstPerson: the camera is the player's eyes (otherwise a follow camera behind them).
@@ -111,6 +137,29 @@ inline float PlanarYaw(Quaternion rotation)
     const auto forward=Rotate(rotation,{0,0,-1});
     return std::atan2(-forward.x,-forward.z);
 }
+// True when the pose's forward axis is within `degrees` of straight up or down, where its planar yaw is unstable.
+// The shortest rotation taking direction a to direction b (identity when either is degenerate).
+inline Quaternion FromTo(Vec3 a, Vec3 b)
+{
+    const auto from=Unit(a), to=Unit(b);
+    if (Length(from)<0.5f || Length(to)<0.5f) return {};
+    const auto d=Dot(from,to);
+    if (d<-0.99999f) {
+        // Opposite: any perpendicular axis.
+        auto axis=Cross(Vec3{1,0,0},from);
+        if (Length(axis)<0.01f) axis=Cross(Vec3{0,1,0},from);
+        axis=Unit(axis);
+        return {axis.x,axis.y,axis.z,0};
+    }
+    const auto c=Cross(from,to);
+    const Quaternion q{c.x,c.y,c.z,1.0f+d};
+    const auto n=std::sqrt(q.x*q.x+q.y*q.y+q.z*q.z+q.w*q.w);
+    return {q.x/n,q.y/n,q.z/n,q.w/n};
+}
+inline bool NearVertical(Quaternion rotation, float degrees=25.0f)
+{
+    return std::abs(Rotate(rotation,{0,0,-1}).y)>std::cos(degrees*radians);
+}
 inline bool ValidPose(const Pose& p, float reach=3.0f)
 {
     const auto norm=p.orientation.x*p.orientation.x+p.orientation.y*p.orientation.y+
@@ -118,10 +167,13 @@ inline bool ValidPose(const Pose& p, float reach=3.0f)
     return std::isfinite(norm) && norm>=0.90f && norm<=1.10f && Length(p.position)<=reach;
 }
 
+// A hand's linear and angular velocity in the world, metres and radians per second.
+struct Motion { Vec3 linear{}, angular{}; };
 struct Tracking {
     bool headValid{};
     Pose head;
     std::array<std::optional<Pose>,2> aim, grip;
+    std::array<std::optional<Motion>,2> motion;   // grip velocity, for throwing
 };
 struct Origin { Vec3 position{}; float yaw{}; };
 
@@ -138,6 +190,7 @@ inline bool Pressed(const ControllerState& hand, Button button)
         case Button::trigger: return hand.selectPressed;
         case Button::grip: return hand.gripPressed;
         case Button::primary: return hand.primaryPressed;
+        case Button::secondary: return hand.secondaryPressed;
         case Button::menu: return hand.menuPressed;
     }
     return false;
@@ -148,10 +201,14 @@ struct Controls {
     Origin origin;
     Vec3 movement;  // requested horizontal stick velocity, metres per second
     Vec3 follow;    // room scale: horizontal velocity that brings the body under the headset, metres per second
-    std::array<bool,2> select{}, selectPressed{}, selectReleased{}, grabPressed{}, grabReleased{}, teleportPressed{};
+    std::array<bool,2> select{}, selectPressed{}, selectReleased{}, grabPressed{}, grabReleased{}, teleportPressed{}, teleportHeld{}, teleportReleased{};
     std::array<float,2> scroll{};
     std::array<bool,2> pointing{};   // the hand shows a pointer and may select, grab and teleport
     bool menuPressed{};              // the left controller's system menu button went down this frame
+    // Semantic action edges this frame, in declaration order of GameplaySettings::actions.
+    struct ActionEvent { std::size_t action{}; std::size_t hand{}; bool pressed{}; };
+    std::vector<ActionEvent> actionEvents;
+    float comfort{};                 // comfort vignette strength this frame, 0..1 (see GameplaySettings::comfortMove)
 };
 inline std::size_t Index(Hand hand) { return hand==Hand::left ? 0 : 1; }
 inline bool Points(Hands hands, std::size_t index)
@@ -186,6 +243,15 @@ public:
         settings_.moveHand=settings.moveHand;
         settings_.moveTurns=settings.moveTurns;
         settings_.pointerHand=settings.pointerHand;
+        settings_.pressThreshold=settings.pressThreshold;
+        settings_.releaseThreshold=settings.releaseThreshold;
+        settings_.hapticStrength=settings.hapticStrength;
+        settings_.actions=settings.actions;
+        settings_.comfortMove=settings.comfortMove;
+        settings_.comfortTurn=settings.comfortTurn;
+        settings_.comfortTeleport=settings.comfortTeleport;
+        settings_.comfortOnset=settings.comfortOnset;
+        settings_.comfortRecovery=settings.comfortRecovery;
     }
     [[nodiscard]] const GameplaySettings& settings() const { return settings_; }
     Controls update(const FrameState& frame, Vec3 anchor, float anchorYaw, float seconds)
@@ -195,7 +261,7 @@ public:
         const auto dt=std::clamp(seconds,0.0f,0.1f);
         snapWait_=std::max(0.0f,snapWait_-dt);
         if (!frame.headTracked) {
-            previous_={}; snapHeld_=false; velocity_={};
+            previous_={}; snapHeld_=false; velocity_={}; lastGrip_={};
             tracking_=false;
             return result;
         }
@@ -220,17 +286,22 @@ public:
         const auto turnIndex=settings_.moveTurns ? moveIndex : 1-moveIndex;
         const auto turnAxis=hands[turnIndex].connected ? hands[turnIndex].thumbstick.x : 0;
         const auto oldYaw=baseYaw_+centerYaw_+turn_;
+        float turnActivity=0.0f;
         if (settings_.snap) {
             if (std::abs(turnAxis)>settings_.snapThreshold && !snapHeld_ && snapWait_<=0.0f) {
                 turn_-=std::copysign(settings_.turnDegrees*radians,turnAxis);
                 snapHeld_=true;
                 snapWait_=settings_.snapCooldown;
+                snapPulse_=1.0f;
             }
             if (std::abs(turnAxis)<settings_.snapThreshold*0.5f) snapHeld_=false;
         } else {
             const auto amount=StickResponse(std::abs(turnAxis),settings_.turnDeadzone,settings_.turnCurve);
             turn_-=std::copysign(amount,turnAxis)*settings_.turnRate*radians*dt;
+            turnActivity=amount;
         }
+        snapPulse_=std::max(0.0f,snapPulse_-dt/0.25f);
+        turnActivity=std::max(turnActivity,snapPulse_);
         turn_=std::remainder(turn_,2.0f*std::numbers::pi_v<float>);
         result.origin.yaw=baseYaw_+centerYaw_+turn_;
         // The view is the player's eyes: the headset must stay over the player's body. Without room scale the head's
@@ -279,7 +350,24 @@ public:
             if (hand.connected) {
                 result.tracking.aim[i]=ToWorld(result.origin,hand.pose);
                 result.tracking.grip[i]=ToWorld(result.origin,hand.gripTracked ? hand.gripPose : hand.pose);
-            }
+                const auto turn=Yaw(result.origin.yaw);
+                if (hand.gripVelocityValid) {
+                    result.tracking.motion[i]=Motion{Rotate(turn,hand.gripLinearVelocity),Rotate(turn,hand.gripAngularVelocity)};
+                } else if (lastGrip_[i] && dt>0.001f) {
+                    // Estimate from the previous frame's pose (in the tracking space, so turning does not add motion).
+                    const auto& now=hand.gripTracked ? hand.gripPose : hand.pose;
+                    const auto& before=*lastGrip_[i];
+                    const auto linear=Scale(Subtract(now.position,before.position),1.0f/dt);
+                    // Angular: the rotation taking the old orientation to the new one, as axis * angle / dt.
+                    auto delta=Multiply(now.orientation,Quaternion{-before.orientation.x,-before.orientation.y,-before.orientation.z,before.orientation.w});
+                    if (delta.w<0) delta={-delta.x,-delta.y,-delta.z,-delta.w};
+                    const auto sine=std::sqrt(delta.x*delta.x+delta.y*delta.y+delta.z*delta.z);
+                    Vec3 angular{};
+                    if (sine>1.0e-5f) angular=Scale(Vec3{delta.x,delta.y,delta.z},2.0f*std::atan2(sine,delta.w)/sine/dt);
+                    result.tracking.motion[i]=Motion{Rotate(turn,linear),Rotate(turn,angular)};
+                }
+                lastGrip_[i]=hand.gripTracked ? hand.gripPose : hand.pose;
+            } else lastGrip_[i].reset();
             const std::array next{Pressed(hand,settings_.select),Pressed(hand,settings_.grab),
                 Pressed(hand,settings_.teleport),i==0 && Pressed(hand,settings_.systemMenu)};
             const auto points=Points(settings_.pointerHand,i);
@@ -290,12 +378,22 @@ public:
             result.grabPressed[i]=points && tracking_ && next[1] && !previous_[i][1];
             result.grabReleased[i]=tracking_ && !next[1] && previous_[i][1];
             result.teleportPressed[i]=points && tracking_ && next[2] && !previous_[i][2] && settings_.teleportEnabled;
+            result.teleportHeld[i]=points && hand.connected && next[2] && settings_.teleportEnabled;
+            result.teleportReleased[i]=points && tracking_ && !next[2] && previous_[i][2] && settings_.teleportEnabled;
             // The stick that moves the player never scrolls lists. A stick that only turns scrolls on its Y axis while its X axis
             // rests inside the turn deadzone, so turning the player does not also scroll a list.
             const auto locomotion=i==moveIndex || (i==turnIndex && std::abs(hand.thumbstick.x)>settings_.turnDeadzone);
             result.scroll[i]=!locomotion && points && hand.connected && std::abs(hand.thumbstick.y)>0.23f
                 ? hand.thumbstick.y : 0.0f;
             if (i==0) result.menuPressed=tracking_ && next[3] && !previous_[i][3];
+            // Game-declared actions: edges of their bound buttons (a lost hand releases).
+            previousActions_.resize(settings_.actions.size());
+            for (std::size_t a=0;a<settings_.actions.size();++a) {
+                const auto& binding=settings_.actions[a];
+                const bool down=(binding.hand<0 || static_cast<std::size_t>(binding.hand)==i) && Pressed(hand,binding.button);
+                if (tracking_ && down!=previousActions_[a][i]) result.actionEvents.push_back({a,i,down});
+                previousActions_[a][i]=down;
+            }
             previous_[i]=next;
         }
         tracking_=true;
@@ -306,8 +404,15 @@ public:
             const auto amount=StickResponse(Length(stick),settings_.moveDeadzone,settings_.moveCurve);
             if (amount>0.0f) {
                 auto basis=settings_.heading==Heading::world ? 0.0f : PlanarYaw(result.tracking.head.orientation);
-                if (settings_.heading==Heading::controller && result.tracking.aim[moveIndex])
-                    basis=PlanarYaw(result.tracking.aim[moveIndex]->orientation);
+                if (settings_.heading==Heading::controller) {
+                    // A controller pointing near-vertical has no stable planar yaw: use the grip yaw, then the last
+                    // good controller heading, then the head's.
+                    const auto& aim=result.tracking.aim[moveIndex];
+                    const auto& grip=result.tracking.grip[moveIndex];
+                    if (aim && !NearVertical(aim->orientation)) { basis=PlanarYaw(aim->orientation); controllerYaw_=basis; haveControllerYaw_=true; }
+                    else if (grip && !NearVertical(grip->orientation)) { basis=PlanarYaw(grip->orientation); controllerYaw_=basis; haveControllerYaw_=true; }
+                    else if (haveControllerYaw_) basis=controllerYaw_;
+                }
                 target=Rotate(Yaw(basis),Scale(Unit(stick),amount*settings_.moveSpeed));
             }
         }
@@ -320,6 +425,15 @@ public:
         const auto limit=time>0.0f ? std::max(settings_.moveSpeed,0.01f)/time*dt : distance;
         velocity_=distance<=limit ? target : Add(velocity_,Scale(change,limit/distance));
         result.movement=velocity_;
+        // Comfort vignette: close in fast while moving artificially, open out slowly when it stops.
+        const auto speedFraction=std::min(1.0f,Length(velocity_)/std::max(settings_.moveSpeed,0.1f));
+        float wanted=std::max(settings_.comfortMove*speedFraction,settings_.comfortTurn*turnActivity);
+        for (const auto released : result.teleportReleased) if (released) blink_=1.0f;
+        blink_=std::max(0.0f,blink_-dt/0.3f);
+        wanted=std::max(wanted,settings_.comfortTeleport*blink_);
+        const auto fadeTime=wanted>comfort_ ? settings_.comfortOnset : settings_.comfortRecovery;
+        comfort_=wanted>comfort_ ? std::min(wanted,comfort_+dt/std::max(fadeTime,0.02f)) : std::max(wanted,comfort_-dt/std::max(fadeTime,0.02f));
+        result.comfort=std::clamp(comfort_,0.0f,1.0f);
         // The play space travels with the stick, as the body does; the follow then corrects what the body really did.
         if (settings_.roomScale) stage_=Add(stage_,Scale(velocity_,dt));
         return result;
@@ -328,11 +442,16 @@ private:
     GameplaySettings settings_;
     float eyeAhead_{};
     std::array<std::array<bool,4>,2> previous_{};
+    std::vector<std::array<bool,2>> previousActions_;
+    // Pose history for estimating a hand's velocity when the runtime does not supply one.
+    std::array<std::optional<Pose>,2> lastGrip_{};
+    float controllerYaw_{};
+    bool haveControllerYaw_{};
     // Room scale tuning: the body follows the head beyond kFollowDeadzone at kFollowRate (per second) up to kFollowSpeed;
     // the view is held within kHeadReach of the body; an anchor jump over kPlacementJump in one frame re-places the view.
     static constexpr float kFollowDeadzone=0.03f, kFollowRate=4.0f, kFollowSpeed=2.5f, kHeadReach=0.45f, kPlacementJump=1.5f;
     Vec3 pivot_{}, stage_{}, lastAnchor_{}, velocity_{};
-    float seatHeight_{}, centerYaw_{}, turn_{}, snapWait_{}, baseYaw_{};
+    float seatHeight_{}, centerYaw_{}, turn_{}, snapWait_{}, baseYaw_{}, snapPulse_{}, blink_{}, comfort_{};
     std::uint64_t spaceGeneration_{};
     bool tracking_{}, calibrated_{}, snapHeld_{}, recenter_{}, placed_{};
 };

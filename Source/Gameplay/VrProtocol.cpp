@@ -33,21 +33,47 @@ bool Unpack(const Message& value,std::optional<engine::vr::Pose>& output)
     output=pose;
     return true;
 }
+Message PackMotion(const std::optional<engine::vr::Motion>& motion)
+{
+    juce::Array<Message> values;
+    if (motion)
+        for (auto v : {motion->linear.x,motion->linear.y,motion->linear.z,motion->angular.x,motion->angular.y,motion->angular.z})
+            values.add(static_cast<double>(v));
+    return Message(values);
+}
+// Hand velocity is bounded: a few tens of metres per second and a few hundred radians per second are already implausible.
+bool UnpackMotion(const Message& value,std::optional<engine::vr::Motion>& output)
+{
+    const auto* fields=value.getArray();
+    if (!fields) return false;
+    if (fields->isEmpty()) { output.reset(); return true; }
+    if (fields->size()!=6) return false;
+    std::array<float,6> scalars{};
+    for (int i=0;i<6;++i) {
+        const auto decoded=Number((*fields)[i],i<3 ? 40.0 : 300.0);
+        if (!decoded) return false;
+        scalars[static_cast<std::size_t>(i)]=static_cast<float>(*decoded);
+    }
+    output=engine::vr::Motion{{scalars[0],scalars[1],scalars[2]},{scalars[3],scalars[4],scalars[5]}};
+    return true;
+}
 }
 Message EncodeTracking(const engine::vr::Tracking& source)
 {
     return Object({{"head",Pack(source.headValid ? std::optional(source.head) : std::nullopt)},
         {"leftAim",Pack(source.aim[0])},{"rightAim",Pack(source.aim[1])},
-        {"leftGrip",Pack(source.grip[0])},{"rightGrip",Pack(source.grip[1])}});
+        {"leftGrip",Pack(source.grip[0])},{"rightGrip",Pack(source.grip[1])},
+        {"leftMotion",PackMotion(source.motion[0])},{"rightMotion",PackMotion(source.motion[1])}});
 }
 bool DecodeTracking(const Message& message,engine::vr::Tracking& target)
 {
-    if (!ExactFields(message,{"head","leftAim","rightAim","leftGrip","rightGrip"})) return false;
+    if (!ExactFields(message,{"head","leftAim","rightAim","leftGrip","rightGrip","leftMotion","rightMotion"})) return false;
     engine::vr::Tracking output;
     std::optional<engine::vr::Pose> head;
     if (!Unpack(Get(message,"head"),head) || !Unpack(Get(message,"leftAim"),output.aim[0])
         || !Unpack(Get(message,"rightAim"),output.aim[1]) || !Unpack(Get(message,"leftGrip"),output.grip[0])
-        || !Unpack(Get(message,"rightGrip"),output.grip[1])) return false;
+        || !Unpack(Get(message,"rightGrip"),output.grip[1]) || !UnpackMotion(Get(message,"leftMotion"),output.motion[0])
+        || !UnpackMotion(Get(message,"rightMotion"),output.motion[1])) return false;
     if (head) {
         output.headValid=true;
         output.head=*head;
@@ -67,13 +93,14 @@ const char* CommandName(engine::vr::Command command)
         case Command::grab:return "grab";
         case Command::release:return "release";
         case Command::teleport:return "teleport";
+        case Command::action:return "action";
     }
     return "";
 }
 std::optional<engine::vr::Command> ParseVrCommand(const juce::String& name)
 {
     using engine::vr::Command;
-    for (const auto command : {Command::select,Command::grab,Command::release,Command::teleport})
+    for (const auto command : {Command::select,Command::grab,Command::release,Command::teleport,Command::action})
         if (name==CommandName(command)) return command;
     return {};
 }

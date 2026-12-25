@@ -8,6 +8,7 @@ namespace ce::gameplay
 struct VrRequest {
     engine::vr::Command command{};
     int hand{};
+    juce::String name;   // the declared action's name (Command::action), otherwise empty
     std::int64_t sequence{};
     engine::vr::Tracking tracking;
     std::chrono::steady_clock::time_point received;

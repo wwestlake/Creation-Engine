@@ -194,30 +194,44 @@ def remote(server_exe, editor, root):
         alice.sample(right=aimed(0, .98, 0, yaw=-90), rightGrab=True)
         poll(lambda: pose(bob.state(), "shared")[1] > position[1]+.15, duration=8)
         physics_latency = round((time.monotonic()-started)*1000, 1)
-        alice.sample(right=ray)
+        alice.sample(right=aimed(0, .98, 0, yaw=-90))        # release without moving the hand: no throw
         released = receipt(alice, "release", grabbed["seq"])
         assert released["ok"], released
 
         time.sleep(.25)
         body = pose(alice.state(), "shared")
+        for _ in range(40):                                   # let the released body come to rest before reaching for it
+            time.sleep(.1)
+            settled = pose(alice.state(), "shared")
+            if max(abs(settled[i]-body[i]) for i in range(3)) < .002:
+                break
+            body = settled
         anchor = pose(alice.state(), entity)
         near_hand = aimed(*(body[i]-anchor[i] for i in range(3)))
         away = aimed(0, .9, 0, yaw=90)
         alice.sample(right=away, rightGrip=near_hand, rightGrab=True)
-        close_grab = receipt(alice, "grab", released["seq"])
+        try:
+            close_grab = receipt(alice, "grab", released["seq"])
+        except AssertionError:
+            print("DEBUG body", body, "anchor", anchor, "vrResult", alice.state().get("vrResult"), "released", released)
+            print("DEBUG inspect", json.dumps(get_vr(alice.api)["actions"][1:])[:1500])
+            raise
         assert close_grab["ok"] and close_grab["target"] == "shared", close_grab
         alice.sample(right=away, rightGrip=near_hand)
         released = receipt(alice, "release", close_grab["seq"])
         time.sleep(.15)
+        # Teleport is aim-and-release: holding the button shows the arc (valid or not), releasing over a valid landing goes.
         invalid = aimed(0, 1.2, 0, pitch=35)
         alice.sample(right=invalid, rightPrimary=True)
-        rejected = receipt(alice, "teleport", released["seq"])
-        assert not rejected["ok"], rejected
-        alice.sample(right=invalid)
+        aiming = poll(lambda: next((a for a in get_vr(alice.api)["actions"][1:] if a["teleportAiming"]), None), duration=5)
+        assert not aiming["teleportValid"], aiming            # the arc does not reach the floor: no landing
+        alice.sample(right=invalid)                           # released over an invalid landing: nothing is requested
         time.sleep(.25)
         landing = aimed(0, 1.2, 0, pitch=-55)
         alice.sample(right=landing, rightPrimary=True)
-        teleported = receipt(alice, "teleport", rejected["seq"])
+        aiming = poll(lambda: next((a for a in get_vr(alice.api)["actions"][1:] if a["teleportAiming"] and a["teleportValid"]), None), duration=5)
+        alice.sample(right=landing)                           # release over the valid landing
+        teleported = receipt(alice, "teleport", released["seq"])
         assert teleported["ok"], teleported
         poll(lambda: abs(pose(bob.state(), entity)[2]-initial[2]) > .35, duration=10)
 
@@ -254,6 +268,7 @@ def remote(server_exe, editor, root):
         assert blocked.ready()["entity"] == old_bob
         poll(lambda: get_vr(blocked.api)["headTracked"], duration=15)
         blocked.sample(right=aimed(0,1.2,0,pitch=-55), rightPrimary=True)
+        blocked.sample(right=aimed(0,1.2,0,pitch=-55))
         denied = receipt(blocked, "teleport", 0)
         assert not denied["ok"], denied
         assert alice.state()["state"] == "active"

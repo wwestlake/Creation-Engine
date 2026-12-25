@@ -117,7 +117,7 @@ public:
     // Transient events addressed to the in-process (local) player since the last call, oldest first.
     std::vector<TransientEvent> TakeLocalEvents();
     bool SubmitLocalTracking(const engine::vr::Tracking&);
-    bool SubmitLocalVrRequest(engine::vr::Command,int hand);
+    bool SubmitLocalVrRequest(engine::vr::Command,int hand,const juce::String& name={});
     Message LocalVrResult() const;
     // The fresh tracking of every connected player but the local one: their entity and their tracking, relative to their
     // feet (what other peers receive as vr_players). Empty unless the game replicates tracking.
@@ -179,6 +179,14 @@ private:
         std::vector<VrRequest> vrRequests;
         std::array<juce::String,2> held,selected;
         std::array<engine::Vec3,2> gripOffset{};
+        // The held body's orientation relative to the gripping hand, taken at grab time (x, y, z, w), so it turns with the hand.
+        std::array<std::array<float,4>,2> gripRotation{{{0,0,0,1},{0,0,0,1}}};
+        // Two-handed hold: both hands grip the same body. The primary (first) hand carries it; the hand-to-hand vector turns
+        // it. At the moment the second hand grips we keep the object's pose and the vector between the hands.
+        bool twoHanded{};
+        std::size_t primaryHand{};
+        engine::Vec3 twoHandVector{}, twoHandOffset{};   // hand-to-hand vector, and object minus primary hand, both world-frame
+        std::array<float,4> twoHandRotation{0,0,0,1};   // the object's world orientation when the second hand gripped
         bool sentTracking{};
         std::uint64_t eventTick = 0;   // the tick eventsThisTick counts
         int eventsThisTick = 0;
@@ -269,6 +277,8 @@ private:
     bool ReadVrInput(ConnectionId,Client&,Lane,const Message&);
     void ApplyVrRequests();
     bool ApplyVrRequest(Client&,const VrRequest&,juce::String& target);
+    void RebaseHold(Client&,std::size_t hand,const juce::String& target);
+    void ThrowReleased(Client&,std::size_t hand,const juce::String& target,const engine::vr::Tracking& request);
     void PublishTracking(ConnectionId,const Poses&);
     void CreateController(Client& client);
     // False with `reason` set when the request is refused (out of reach, out of interest, unknown target, not permitted).

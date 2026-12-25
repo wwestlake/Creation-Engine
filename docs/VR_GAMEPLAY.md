@@ -52,6 +52,24 @@ The Engine owns these settings and their defaults. A game sets its own values as
 | `turnRate` | 60 | 15 to 180 | Smooth turn degrees per second at full deflection. |
 | `turnDeadzone` | 0.25 | 0 to 0.6 | Turn-stick travel ignored for smooth turning. |
 | `turnCurve` | 1.5 | 1 to 3 | Smooth turn response exponent. |
+| `pressThreshold` | 0.65 | 0.3 to 0.95 | Analog trigger or grip value that presses. |
+| `releaseThreshold` | 0.45 | 0.05 to 0.9 | Value it must fall below to release (hysteresis: a pull near one threshold cannot chatter and drop a held object). |
+| `hapticStrength` | 1 | 0 to 1 | Player vibration intensity scale for every pulse; 0 is off. A slider in the system menu. |
+| `comfortMove` | 0 | 0 to 1 | Comfort vignette strength while moving with the stick, scaled by speed. 0 is off. |
+| `comfortTurn` | 0 | 0 to 1 | Vignette while smooth turning (a snap turn gives a brief pulse). |
+| `comfortTeleport` | 0 | 0 to 1 | A short vignette blink as a teleport lands. |
+| `comfortOnset` | 0.15 | 0.02 to 1 | Seconds for the vignette to close in. |
+| `comfortRecovery` | 0.45 | 0.05 to 2 | Seconds for it to open back out. The vignette uses the scene's post-processing stack, which it switches on if the scene has it off. |
+
+Other `GameplayPresentation` attributes added with the interaction work:
+
+| Attribute | Default | Meaning |
+| --- | --- | --- |
+| `teleportPreview` | true | Teleport is aim-and-release: hold the teleport button to draw a ballistic arc and a landing ring (green when the landing passes slope, step and travel checks, red when not), release over a valid landing to go. False teleports on the button press. The authority resolves the same arc from the aim pose, then applies its own checks. |
+| `interactionHaptics` | true | The Engine pulses on acquiring a target, pressing UI, grab, release and teleport. A game scripting its own haptics sets this false. |
+| `actions` | empty | Game-declared semantic actions: `name=button[:left\|right]` separated by `;`, buttons `trigger`, `grip`, `primary` (X/A), `secondary` (Y/B), `menu`. A press reaches the game's FRust `on_gameplay_request` as `vr.action.<name>` with the hand as its first argument. Up to 16, names are letters, digits and underscores. |
+
+Input notes. `secondary` is the second face button (Touch Y and right B, Index B); the left menu button stays the system menu. Capacitive touch (trigger, thumbstick, thumbrest, face buttons), thumbstick click, the hand's grip-pose velocity (`XrSpaceVelocity`, with a pose-difference fallback) and the active controller profile are sampled every frame. An input that is inactive for less than half a second (focus loss, profile switch) holds its last state instead of releasing. A released held object leaves with `v = v_hand + omega x r`, clamped to 12 m/s and 20 rad/s, and held objects follow the hand's orientation as well as its position, with speed limits that scale down with the object's mass.
 
 ### Desktop play
 

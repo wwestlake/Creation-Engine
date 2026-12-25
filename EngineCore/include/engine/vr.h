@@ -50,10 +50,23 @@ struct ControllerState {
     bool gripPressed = false;
     bool menuPressed = false;
     bool primaryPressed = false;
+    // The second face button (Touch Y / right B, Index B). The first is primaryPressed (Touch X / A, Index A).
+    bool secondaryPressed = false;
     Vec3 thumbstick{};
     Pose gripPose{};
     bool gripTracked=false;
     float trigger{}, squeeze{};
+    // Thumbstick press and capacitive touch (finger resting on the control without pressing), for point and thumbs-up
+    // inference and for sprint-style bindings.
+    bool thumbstickPressed = false;
+    bool triggerTouched = false, thumbstickTouched = false, thumbrestTouched = false, primaryTouched = false, secondaryTouched = false;
+    // The grip pose's velocity in the tracking space, metres and radians per second. Valid when the runtime supplied it;
+    // otherwise the gameplay rig estimates it from successive poses.
+    Vec3 gripLinearVelocity{}, gripAngularVelocity{};
+    bool gripVelocityValid = false;
+    // The interaction profile the runtime is using for this hand (which physical controller is held).
+    enum class Profile : std::uint8_t { unknown, simple, touch, index, vive };
+    Profile profile = Profile::unknown;
 };
 
 struct HandState {
