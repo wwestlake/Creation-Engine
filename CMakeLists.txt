@@ -1536,6 +1536,16 @@ juce_generate_juce_header(CreationEngineServer)
 target_sources(CreationEngineServer PRIVATE
     Source/Render/Vegetation.cpp
     Server/Source/Main.cpp
+    Source/Character/MorphCatalogue.cpp
+    Source/Character/MorphCatalogueIo.cpp
+    Source/Character/MorphCatalogueBody.cpp
+    Source/Character/ProxyGarment.cpp
+    Source/Character/ClothingFit.cpp
+    Source/Render/Scene/Mesh.cpp
+    Source/Render/GL/Buffer.cpp
+    Source/Render/GL/VertexArray.cpp
+    Source/Render/GL/Retirement.cpp
+    Source/Render/GL/InstanceRing.cpp
     Source/Character/ServerCharacters.cpp
     Server/Source/GameplayProcess.cpp
     ${creation_engine_gameplay_sources}
