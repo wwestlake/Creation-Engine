@@ -1585,7 +1585,7 @@ if(WIN32)
     set_target_properties(CreationEnginePlayer PROPERTIES OUTPUT_NAME DjehutiGamePlayer)
     juce_generate_juce_header(CreationEnginePlayer)
     get_target_property(player_sources CreationEngineEditor SOURCES)
-    list(FILTER player_sources INCLUDE REGEX "^Source/(Assets|Audio|Animation|Character|Cinematics|Environment|Frust|GameUi|Gameplay|Input|Interaction|Items|Physics|Plugins|Render|Runtime|Scene|VR|Water)/")
+    list(FILTER player_sources INCLUDE REGEX "^Source/(Assets|Audio|Animation|Character|Cinematics|Economy|Environment|Frust|GameUi|Gameplay|Input|Interaction|Items|Physics|Plugins|Render|Runtime|Scene|VR|Water)/")
     list(REMOVE_ITEM player_sources
         Source/GameUi/GameUiDesigner.cpp
         Source/Audio/AudioCatalog.cpp
