@@ -7,6 +7,7 @@
 #include "VegetationWorld.h"
 #include "Physics/PhysicsWorld.h"
 #include "Runtime/RuntimeWorldRunner.h"
+#include "Economy/TokenLedger.h"
 #include "Items/Equipment.h"
 #include "Scene/ObjectDefinitions.h"
 #include "Scene/SceneWriteMode.h"
@@ -141,6 +142,13 @@ public:
     [[nodiscard]] items::ItemWorld& Items() noexcept { return items_; }
     [[nodiscard]] const items::ItemWorld& Items() const noexcept { return items_; }
     bool SetContainerAccess(const juce::String& player, const juce::String& container, bool open);
+    // The authoritative integer token ledger and the game's currencies (docs/TOKEN_LEDGER.md). Persisted with each
+    // checkpoint; each player is sent the accounts they own and those opened for them. Clients never change it: the
+    // game's server rules do, through engine_ledger_*.
+    [[nodiscard]] economy::TokenLedger& Ledger() noexcept { return ledger_; }
+    [[nodiscard]] const economy::TokenLedger& Ledger() const noexcept { return ledger_; }
+    [[nodiscard]] economy::CurrencyBook& Currencies() noexcept { return currencies_; }
+    bool SetLedgerAccess(const juce::String& player, const juce::String& account, bool open);
     // Equipment and item requests (docs/EQUIPMENT.md): the in-process player's request, applied next tick like a remote
     // player's, and the result of its last one.
     bool SubmitLocalItemRequest(const items::ItemRequest& request);
@@ -210,6 +218,8 @@ private:
         std::vector<ItemRequestEntry> itemRequests;
         std::int64_t itemSequence = 0;
         Message itemResult;
+        // Ledger replication: the revision of each account last sent.
+        std::map<std::string, std::uint64_t> sentAccounts;
     };
     // Vegetation: identity, state (rows "engine.vegetation.<entity>"), replication and the bounded collision pool.
     struct VegetationSource {
@@ -256,6 +266,13 @@ private:
     bool equipmentDirty_ = true;
     std::map<juce::String, std::set<juce::String>> openContainers_; // player -> containers opened for them
     items::ItemWorld items_;
+    // Ledger persistence (rows "engine.ledger.meta" and "engine.ledger.s.<shard>" beside the keyed arrays) and replication.
+    void RestoreLedger();
+    void StoreLedger();
+    void PublishLedger();
+    economy::TokenLedger ledger_;
+    economy::CurrencyBook currencies_;
+    std::map<juce::String, std::set<std::string>> openAccounts_; // player -> accounts opened for them
 
     void Event(const Transport::Event& event);
     void Receive(ConnectionId id, Client& client, Lane lane, const Message& message);

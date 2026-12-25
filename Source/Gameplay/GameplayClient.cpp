@@ -205,6 +205,10 @@ void GameplayClient::Receive(Lane lane, const Message& message)
             if (!ReceiveItems(message)) Reject("Malformed items message.");
             return;
         }
+        if (type == "ledger" && (state_ == State::synchronizing || state_ == State::active)) {
+            if (!ReceiveLedger(message)) Reject("Malformed ledger message.");
+            return;
+        }
         Reject("Unexpected reliable gameplay message.");
         return;
     }
@@ -554,6 +558,23 @@ bool GameplayClient::ReceiveItems(const Message& message)
     }
     items_.TakeDirty();
     ++itemsRevision_;
+    return true;
+}
+
+bool GameplayClient::ReceiveLedger(const Message& message)
+{
+    if (!ExactFields(message, {"type", "accounts", "removed"})) return false;
+    const auto* accounts = Get(message, "accounts").getArray();
+    const auto* removed = Get(message, "removed").getArray();
+    if (!accounts || !removed || accounts->size() > 4096 || removed->size() > 4096) return false;
+    juce::String error;
+    for (const auto& account : *removed) ledger_.RemoveAccount(account.toString().toStdString());
+    for (const auto& entry : *accounts) {
+        const auto id = Get(entry, "id").toString().toStdString();
+        if (!economy::TokenLedger::ValidId(id) || !ledger_.ApplyAccountDocument(id, Get(entry, "doc"), error)) return false;
+    }
+    (void)ledger_.TakeDirty();
+    ++ledgerRevision_;
     return true;
 }
 } // namespace ce::gameplay

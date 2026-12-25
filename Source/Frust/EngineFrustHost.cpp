@@ -214,6 +214,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     registerSteamFunctions();
     registerEventFunctions();
     registerItemFunctions();
+    registerLedgerFunctions();
     registerNavigationFunctions();
     {
         std::size_t count = 0;
@@ -3583,6 +3584,200 @@ const char* EngineFrustHost::ReturnCallbackText(std::string text)
 const char* EngineFrustHost::itemLastError()
 {
     return CallbackScope::current ? CallbackScope::current->keyedIds.emplace_back(lastItemError).c_str() : "";
+}
+
+// ---- engine_ledger_* / engine_currency_*: the integer token ledger (docs/TOKEN_LEDGER.md) -------------------------------
+
+namespace
+{
+thread_local std::string lastLedgerError;
+thread_local bool lastLedgerReplayed = false;
+std::int64_t LedgerCode(economy::Result result)
+{
+    lastLedgerError = economy::ResultName(result);
+    return static_cast<std::int64_t>(result); // 0 is ok
+}
+std::int64_t LedgerCode(const economy::Outcome& outcome)
+{
+    lastLedgerReplayed = outcome.replayed;
+    return LedgerCode(outcome.result);
+}
+economy::TokenLedger* Ledger(EngineFrustHost* host)
+{
+    return host == nullptr ? nullptr : host->LedgerBinding().ledger;
+}
+const economy::Currency* FindCurrency(EngineFrustHost* host, const char* name)
+{
+    if (host == nullptr || host->LedgerBinding().currencies == nullptr || name == nullptr) return nullptr;
+    return host->LedgerBinding().currencies->Find(name);
+}
+} // namespace
+
+static const char* ReturnText(const juce::String& text);
+
+#define CE_LEDGER(fail) \
+    auto* const ledger = Ledger(callbackHost()); \
+    if (ledger == nullptr) { lastLedgerError = "no ledger here"; return fail; }
+
+void EngineFrustHost::registerLedgerFunctions()
+{
+    runtime.registerHostFunction("engine_ledger_open", Traced<&EngineFrustHost::ledgerOpen>::Register("engine_ledger_open"));
+    runtime.registerHostFunction("engine_ledger_close", Traced<&EngineFrustHost::ledgerClose>::Register("engine_ledger_close"));
+    runtime.registerHostFunction("engine_ledger_freeze", Traced<&EngineFrustHost::ledgerFreeze>::Register("engine_ledger_freeze"));
+    runtime.registerHostFunction("engine_ledger_exists", reinterpret_cast<void*>(&EngineFrustHost::ledgerExists));
+    runtime.registerHostFunction("engine_ledger_balance", reinterpret_cast<void*>(&EngineFrustHost::ledgerBalance));
+    runtime.registerHostFunction("engine_ledger_owner", reinterpret_cast<void*>(&EngineFrustHost::ledgerOwner));
+    runtime.registerHostFunction("engine_ledger_accounts_of", reinterpret_cast<void*>(&EngineFrustHost::ledgerAccountsOf));
+    runtime.registerHostFunction("engine_ledger_transfer", Traced<&EngineFrustHost::ledgerTransfer>::Register("engine_ledger_transfer"));
+    runtime.registerHostFunction("engine_ledger_transfer_json", Traced<&EngineFrustHost::ledgerTransferJson>::Register("engine_ledger_transfer_json"));
+    runtime.registerHostFunction("engine_ledger_mint", Traced<&EngineFrustHost::ledgerMint>::Register("engine_ledger_mint"));
+    runtime.registerHostFunction("engine_ledger_burn", Traced<&EngineFrustHost::ledgerBurn>::Register("engine_ledger_burn"));
+    runtime.registerHostFunction("engine_ledger_replayed", reinterpret_cast<void*>(&EngineFrustHost::ledgerReplayed));
+    runtime.registerHostFunction("engine_ledger_minted", reinterpret_cast<void*>(&EngineFrustHost::ledgerMinted));
+    runtime.registerHostFunction("engine_ledger_burned", reinterpret_cast<void*>(&EngineFrustHost::ledgerBurned));
+    runtime.registerHostFunction("engine_ledger_supply", reinterpret_cast<void*>(&EngineFrustHost::ledgerSupply));
+    runtime.registerHostFunction("engine_ledger_audit", reinterpret_cast<void*>(&EngineFrustHost::ledgerAudit));
+    runtime.registerHostFunction("engine_ledger_consistent", reinterpret_cast<void*>(&EngineFrustHost::ledgerConsistent));
+    runtime.registerHostFunction("engine_ledger_journal", reinterpret_cast<void*>(&EngineFrustHost::ledgerJournal));
+    runtime.registerHostFunction("engine_ledger_access", Traced<&EngineFrustHost::ledgerAccess>::Register("engine_ledger_access"));
+    runtime.registerHostFunction("engine_ledger_last_error", reinterpret_cast<void*>(&EngineFrustHost::ledgerLastError));
+    runtime.registerHostFunction("engine_currency_define", Traced<&EngineFrustHost::currencyDefine>::Register("engine_currency_define"));
+    runtime.registerHostFunction("engine_currency_format", reinterpret_cast<void*>(&EngineFrustHost::currencyFormat));
+    runtime.registerHostFunction("engine_currency_format_decimal", reinterpret_cast<void*>(&EngineFrustHost::currencyFormatDecimal));
+    runtime.registerHostFunction("engine_currency_parse", reinterpret_cast<void*>(&EngineFrustHost::currencyParse));
+    runtime.registerHostFunction("engine_currency_parse_decimal", reinterpret_cast<void*>(&EngineFrustHost::currencyParseDecimal));
+    runtime.registerHostFunction("engine_currency_break", reinterpret_cast<void*>(&EngineFrustHost::currencyBreak));
+}
+
+std::int64_t EngineFrustHost::ledgerOpen(const char* account, const char* owner)
+{
+    CE_LEDGER(-1)
+    return LedgerCode(ledger->Open(account ? account : "", owner ? owner : ""));
+}
+std::int64_t EngineFrustHost::ledgerClose(const char* account)
+{
+    CE_LEDGER(-1)
+    return LedgerCode(ledger->Close(account ? account : ""));
+}
+std::int64_t EngineFrustHost::ledgerFreeze(const char* account, bool frozen)
+{
+    CE_LEDGER(-1)
+    return LedgerCode(ledger->SetFrozen(account ? account : "", frozen));
+}
+bool EngineFrustHost::ledgerExists(const char* account)
+{
+    CE_LEDGER(false)
+    return ledger->Exists(account ? account : "");
+}
+std::int64_t EngineFrustHost::ledgerBalance(const char* account)
+{
+    CE_LEDGER(-1)
+    return ledger->BalanceOr(account ? account : "", -1);
+}
+const char* EngineFrustHost::ledgerOwner(const char* account)
+{
+    CE_LEDGER("")
+    return ReturnText(juce::String(ledger->Owner(account ? account : "")));
+}
+const char* EngineFrustHost::ledgerAccountsOf(const char* owner)
+{
+    CE_LEDGER("[]")
+    juce::Array<juce::var> list;
+    for (const auto& id : ledger->AccountsOf(owner ? owner : "")) list.add(juce::String(id));
+    return ReturnText(juce::JSON::toString(juce::var(list), true));
+}
+std::int64_t EngineFrustHost::ledgerTransfer(const char* from, const char* to, std::int64_t amount, const char* transaction, const char* reason)
+{
+    CE_LEDGER(-1)
+    return LedgerCode(ledger->Transfer(from ? from : "", to ? to : "", amount, transaction ? transaction : "", reason ? reason : ""));
+}
+std::int64_t EngineFrustHost::ledgerTransferJson(const char* legsJson, const char* transaction, const char* reason)
+{
+    CE_LEDGER(-1)
+    const auto parsed = juce::JSON::parse(Utf8(legsJson));
+    const auto* array = parsed.getArray();
+    if (array == nullptr) return LedgerCode(economy::Result::limit);
+    std::vector<economy::Leg> legs;
+    for (const auto& entry : *array) {
+        const auto amount = entry.getProperty("amount", {});
+        if (!amount.isInt() && !amount.isInt64()) return LedgerCode(economy::Result::invalidAmount);
+        legs.push_back({entry.getProperty("from", {}).toString().toStdString(), entry.getProperty("to", {}).toString().toStdString(),
+                        static_cast<economy::Tokens>(static_cast<juce::int64>(amount))});
+    }
+    return LedgerCode(ledger->TransferMany(legs, transaction ? transaction : "", reason ? reason : ""));
+}
+std::int64_t EngineFrustHost::ledgerMint(const char* to, std::int64_t amount, const char* transaction, const char* reason)
+{
+    CE_LEDGER(-1)
+    return LedgerCode(ledger->Mint(to ? to : "", amount, transaction ? transaction : "", reason ? reason : ""));
+}
+std::int64_t EngineFrustHost::ledgerBurn(const char* from, std::int64_t amount, const char* transaction, const char* reason)
+{
+    CE_LEDGER(-1)
+    return LedgerCode(ledger->Burn(from ? from : "", amount, transaction ? transaction : "", reason ? reason : ""));
+}
+bool EngineFrustHost::ledgerReplayed() { return lastLedgerReplayed; }
+std::int64_t EngineFrustHost::ledgerMinted() { CE_LEDGER(-1) return ledger->Minted(); }
+std::int64_t EngineFrustHost::ledgerBurned() { CE_LEDGER(-1) return ledger->Burned(); }
+std::int64_t EngineFrustHost::ledgerSupply() { CE_LEDGER(-1) return ledger->Supply(); }
+bool EngineFrustHost::ledgerAudit() { CE_LEDGER(false) return ledger->Audit(); }
+bool EngineFrustHost::ledgerConsistent() { CE_LEDGER(false) return ledger->Consistent(); }
+const char* EngineFrustHost::ledgerJournal(std::int64_t count)
+{
+    CE_LEDGER("[]")
+    return ReturnText(juce::JSON::toString(economy::TokenLedger::JournalJson(ledger->Recent(static_cast<std::size_t>(std::clamp<std::int64_t>(count, 0, 1024)))), true));
+}
+bool EngineFrustHost::ledgerAccess(const char* player, const char* account, bool open)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || !host->LedgerBinding().access) { lastLedgerError = "no ledger here"; return false; }
+    return host->LedgerBinding().access(player ? player : "", account ? account : "", open);
+}
+const char* EngineFrustHost::ledgerLastError()
+{
+    return CallbackScope::current ? CallbackScope::current->keyedIds.emplace_back(lastLedgerError).c_str() : "";
+}
+bool EngineFrustHost::currencyDefine(const char* json)
+{
+    auto* host = callbackHost();
+    if (host == nullptr || host->LedgerBinding().currencies == nullptr) { lastLedgerError = "no ledger here"; return false; }
+    juce::String error;
+    const bool ok = host->LedgerBinding().currencies->Define(juce::JSON::parse(Utf8(json)), error);
+    lastLedgerError = ok ? "ok" : error.toStdString();
+    return ok;
+}
+const char* EngineFrustHost::currencyFormat(const char* currency, std::int64_t tokens)
+{
+    const auto* found = FindCurrency(callbackHost(), currency);
+    juce::String text;
+    return found != nullptr && found->Format(tokens, text) ? ReturnText(text) : "";
+}
+const char* EngineFrustHost::currencyFormatDecimal(const char* currency, std::int64_t tokens)
+{
+    const auto* found = FindCurrency(callbackHost(), currency);
+    juce::String text;
+    return found != nullptr && found->FormatDecimal(tokens, text) ? ReturnText(text) : "";
+}
+std::int64_t EngineFrustHost::currencyParse(const char* currency, const char* text)
+{
+    const auto* found = FindCurrency(callbackHost(), currency);
+    economy::Tokens value = 0;
+    return found != nullptr && found->ParseText(Utf8(text), value) ? value : -1;
+}
+std::int64_t EngineFrustHost::currencyParseDecimal(const char* currency, const char* text)
+{
+    const auto* found = FindCurrency(callbackHost(), currency);
+    economy::Tokens value = 0;
+    return found != nullptr && found->ParseDecimal(Utf8(text), value) ? value : -1;
+}
+const char* EngineFrustHost::currencyBreak(const char* currency, std::int64_t tokens)
+{
+    const auto* found = FindCurrency(callbackHost(), currency);
+    std::vector<std::pair<std::string, economy::Tokens>> parts;
+    if (found == nullptr || !found->Break(tokens, parts)) return "";
+    auto* object = new juce::DynamicObject();
+    for (const auto& [name, count] : parts) object->setProperty(juce::Identifier(juce::String(name)), static_cast<juce::int64>(count));
+    return ReturnText(juce::JSON::toString(juce::var(object), true));
 }
 
 static const char* ReturnText(const juce::String& text)
