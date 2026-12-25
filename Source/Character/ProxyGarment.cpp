@@ -1,7 +1,9 @@
 #include "Character/ProxyGarment.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <map>
 
 namespace ce::character
 {
@@ -26,6 +28,25 @@ void RecomputeNormals(std::vector<Vertex>& vertices, const std::vector<unsigned 
         vertices[i].normal[0] = x / length;
         vertices[i].normal[1] = y / length;
         vertices[i].normal[2] = z / length;
+    }
+}
+
+void RecomputeNormalsWelded(std::vector<Vertex>& vertices, const std::vector<unsigned int>& indices)
+{
+    RecomputeNormals(vertices, indices);
+    std::map<std::array<long long, 3>, std::array<float, 3>> sums;
+    const auto cell = [](const Vertex& v) {
+        return std::array<long long, 3>{ std::llround(v.position[0] * 1e5), std::llround(v.position[1] * 1e5), std::llround(v.position[2] * 1e5) };
+    };
+    for (const auto& vertex : vertices) {
+        auto& sum = sums[cell(vertex)];
+        for (int k = 0; k < 3; ++k) sum[k] += vertex.normal[k];
+    }
+    for (auto& vertex : vertices) {
+        const auto& sum = sums[cell(vertex)];
+        const float length = std::sqrt(sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2]);
+        if (length < 1e-12f) continue;
+        for (int k = 0; k < 3; ++k) vertex.normal[k] = sum[k] / length;
     }
 }
 

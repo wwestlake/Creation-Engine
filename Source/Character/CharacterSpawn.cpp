@@ -131,14 +131,19 @@ bool BuildGarmentParts(engine::World& world, const scene::AssetCatalog& catalog,
             const float metresPerUnit = std::sqrt(basis.mat[0] * basis.mat[0] + basis.mat[1] * basis.mat[1] + basis.mat[2] * basis.mat[2]);
             std::vector<Vertex> vertices;
             std::vector<unsigned int> indices;
-            if (layer.proxy.isObject()) {
+            const auto proxyDocument = layer.proxy.isString() ? FindProxyGarment(registry, layer.proxy.toString().toStdString()) : layer.proxy;
+            if (layer.proxy.isString() && !proxyDocument.isObject()) {
+                log("Garment " + item + ": proxy \"" + layer.proxy.toString() + "\" is not loaded");
+                continue;
+            }
+            if (proxyDocument.isObject()) {
                 // A clothing proxy: bound to the body vertices, fitted to the body as drawn (morphed on the CPU or not).
                 ProxyGarmentDocument document;
                 juce::String problem;
                 const auto* morphedBody = registry.try_get<const MorphCatalogueBody>(source);
                 const auto restCpu = morphedBody != nullptr && morphedBody->original != nullptr ? morphedBody->original->Cpu() : cpu;
                 if (restCpu == nullptr) { ready = false; continue; }
-                if (!ParseProxyGarment(layer.proxy, document, problem)
+                if (!ParseProxyGarment(proxyDocument, document, problem)
                     || !BuildProxyGarmentSurface(document, restCpu->vertices, cpu->vertices, layer.uvScale, vertices, indices, problem)) {
                     log("Garment " + item + ": " + problem);
                     continue;

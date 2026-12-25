@@ -40,6 +40,17 @@ const float kRest[12] = { 0, 0, 0, 1, 0, 0, 0, 0, 2, 1, 0, 2 };
 int main()
 {
     MorphCatalogue catalogue;
+    {
+        // A seam: two vertices at one position (different authored normals) on two triangles facing +z and +x.
+        std::vector<ce::Vertex> seam(6);
+        const float pos[6][3] = { {0,0,0}, {1,0,0}, {0,1,0}, {0,0,0}, {0,1,0}, {0,0,1} };
+        for (int i = 0; i < 6; ++i) for (int k = 0; k < 3; ++k) { seam[i].position[k] = pos[i][k]; seam[i].normal[k] = 0.0f; }
+        ce::character::RecomputeNormalsWelded(seam, { 0, 1, 2, 3, 4, 5 });
+        float dot = 0.0f;
+        for (int k = 0; k < 3; ++k) dot += seam[0].normal[k] * seam[3].normal[k];
+        Check(dot > 0.999f, "seam duplicates share one normal", dot);
+        Check(std::fabs(seam[0].normal[2]) > 0.5f && std::fabs(seam[0].normal[0]) > 0.5f, "seam normal blends both faces", seam[0].normal[2]);
+    }
     Check(catalogue.AddTarget({ "taller", { 2, 3 }, { 0, 0, 0.5f, 0, 0, 0.5f } }), "target added");
     Check(catalogue.AddTarget({ "shorter", { 2, 3 }, { 0, 0, -0.5f, 0, 0, -0.5f } }), "second target added");
     Check(catalogue.AddTarget({ "wider", { 1, 3 }, { 0.25f, 0, 0, 0.25f, 0, 0 } }), "third target added");
