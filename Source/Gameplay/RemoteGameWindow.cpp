@@ -152,7 +152,50 @@ private:
             [this]{return client_.Inspect();},[this]{return gameUi_.inspect();},
             [this](const auto& command){return gameUi_.inject(command);},
             [this]{return gameplayVr_.inspect();},
-            [this](const auto& command){return gameplayVr_.inject(command);}};
+            [this](const auto& command){return gameplayVr_.inject(command);},
+            // Client commands for a joined (remote) game, so a development run can act as a second player against a
+            // dedicated server: inspect the connection and submit gameplay requests the way a panel button does.
+            [](const auto&){return developer::Object({{"opened",false}});},
+            []{return false;},
+            [this](const auto& arguments){
+                developer::Value result=client_.Inspect();
+                developer::Put(result,"connected",client_.ConnectionState()==GameplayClient::State::active);
+                developer::Put(result,"tick",static_cast<juce::int64>(client_.Tick()));
+                developer::Put(result,"gameUi",gameUi_.inspectSummary());
+                (void) arguments;
+                return result;
+            },
+            [this](const auto& command){return injectRequest(command);},
+            []{return developer::Object();}};
+    }
+
+    // Development automation (the Developer API only exists in a development run): {"request": {"action", "target",
+    // "arguments": JSON array as text}} is submitted as this player, on the path a game panel's button takes.
+    bool injectRequest(const developer::Value& command)
+    {
+        if (client_.ConnectionState()!=GameplayClient::State::active) return false;
+        if (command.hasProperty("actions")) {
+            // Held input actions (name -> 0..1000), as the editor's game client takes them: {"actions": {"EquipSlot3": 1000}} holds
+            // the action until a later command replaces the set (an empty object releases it).
+            std::unordered_map<juce::String,int> held;
+            if (const auto* actions=command.getProperty("actions",{}).getDynamicObject())
+                for (const auto& [name,value]: actions->getProperties())
+                    held[name.toString()]=juce::jlimit(0,1000,static_cast<int>(value));
+            input_.SetInjectedActions(std::move(held));
+        }
+        if (!command.hasProperty("request")) return true;
+        const auto request=command.getProperty("request",{});
+        const auto action=request.getProperty("action",{}).toString();
+        const auto target=request.getProperty("target",{}).toString();
+        if (action.isEmpty()) return false;
+        gameplay::Arguments decoded;
+        const auto arguments=juce::JSON::parse(request.getProperty("arguments",{}).toString());
+        if (!arguments.isVoid()) {
+            auto parsed=gameplay::DecodeArguments(arguments,{});
+            if (!parsed) return false;
+            decoded=std::move(*parsed);
+        }
+        return client_.Request(action,target,decoded);
     }
     void timerCallback() override
     {

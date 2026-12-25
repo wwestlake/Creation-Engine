@@ -36,7 +36,7 @@ bool GameplayClient::ReceiveSpatial(const Message& message)
             if (have == cells_.end() || SpatialCellHashText(SpatialCellHash(have->second)) != *hash) {
                 spatialAssembly_.reset();
                 cells_.clear();
-                RequestSynchronization();
+                RequestSynchronization("kept cell missing or changed");
                 return true;
             }
             kept.emplace(*region, have->second);

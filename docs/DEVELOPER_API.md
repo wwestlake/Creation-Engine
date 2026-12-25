@@ -272,3 +272,16 @@ python -B tests/DeveloperApiIntegration.py --editor build/CreationEngineEditor_a
 ~~~
 
 The HTTP transport uses cpp-httplib v0.67.0 under the MIT license. CMake pins the source archive checksum. The adapter and CLI have no Python package dependencies. [cpp-httplib source and license](https://github.com/yhirose/cpp-httplib/tree/v0.67.0).
+
+## Packaged multiplayer clients and non-Debug development runtimes
+
+A packaged player that joins a dedicated server (`DjehutiGamePlayer.exe --join …`) serves the same Developer API as the editor's game
+client when it is a development runtime and its package has `diagnostics` on. `game.client.inspect` reports the connection state,
+the tick, the replicated application state (including this player's private values) and `resultSeq`/`resultOk` (the last request
+result). `game.client.input` takes `actions` (held input actions such as `EquipSlot3`, replaced by each call, an empty object
+releases them) and `request` (`{action, target, arguments}`), so a two-player test can drive a real client without a screen.
+
+Debug runtimes are development runtimes. A Release player or server is one only when it is built with
+`-DCREATION_ENGINE_DEVELOPMENT_RUNTIME=ON` (for automated multiplayer and performance tests that cannot run at Debug speed); a package
+with `diagnostics` on is then accepted by that build and refused, as before, by the shipped Release templates. Never ship a build made
+with the option on.
