@@ -3,6 +3,7 @@
 #include "Gameplay/WorldSession.h"
 #include "PresentationState.h"
 #include "SystemMenu.h"
+#include "Character/TrackedBody.h"
 
 namespace ce { class ViewportComponent; }
 namespace ce::gameui { class Session; }
@@ -29,6 +30,13 @@ public:
     void recenter() { rig_.recenter(); }
     void setEyeAhead(float metres) { rig_.setEyeAhead(metres); }
     [[nodiscard]] const engine::vr::Tracking& tracking() const noexcept { return controls_.tracking; }
+    // The tracking the player's own body is posed from: tracking() with glitch jumps and short losses held (docs/PLAYER_BODY.md §5).
+    [[nodiscard]] const engine::vr::Tracking& bodyTracking() const noexcept { return bodyTracking_; }
+    // Physical-height calibration for the body: the player's standing eye height from the configured height.
+    [[nodiscard]] character::BodyCalibration bodyCalibration(float feetY, float avatarEye) const noexcept
+    {
+        return { std::max(0.5f, rig_.settings().height - 0.1f), avatarEye, feetY };
+    }
     [[nodiscard]] bool isDisplayed() const noexcept { return display_; }
     // An immersive-only game with no headset to be found lets the desktop controls drive the player instead of ignoring them.
     void setDesktopFallback(bool on) noexcept { desktopFallback_ = on; }
@@ -67,6 +75,8 @@ private:
     Preferences preferences_;
     GameplayFrame frame_;
     engine::vr::Controls controls_;
+    engine::vr::Tracking bodyTracking_;
+    character::TrackingGuard guard_;
     engine::vr::FrameState fixture_;
     std::array<PointerHint,2> pointers_;
     juce::var receipt_;

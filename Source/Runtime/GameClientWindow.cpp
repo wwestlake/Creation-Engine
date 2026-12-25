@@ -930,9 +930,10 @@ void GameClientContent::updatePlayerCamera()
                 if (!eyes || !game_.vr.firstPersonBody) {
                     body.active = false;
                     body.hideHead = false;
-                } else if (vrRunning && gameplayVr_.tracking().headValid) {
-                    character::PoseBodyFromTracking(body, gameplayVr_.tracking(), {}, eye.ahead, eyeUpScaled, true,
-                                                    gameplayVr_.handCurls());
+                } else if (vrRunning && gameplayVr_.bodyTracking().headValid) {
+                    const auto calibration = gameplayVr_.bodyCalibration(feet.y, eye.height);
+                    character::PoseBodyFromTracking(body, gameplayVr_.bodyTracking(), {}, eye.ahead, eyeUpScaled, true,
+                                                    gameplayVr_.handCurls(), &calibration);
                 } else {
                     const auto camFwd = viewport_.CameraForward();
                     const auto levelRaw = juce::Vector3D<float>{ camFwd.x, 0.0f, camFwd.z };

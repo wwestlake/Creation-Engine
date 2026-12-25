@@ -1004,6 +1004,13 @@ target_link_libraries(CreationEngineTrackingProtocolSmoke PRIVATE
 )
 add_test(NAME creation_engine_tracking_protocol_smoke COMMAND CreationEngineTrackingProtocolSmoke)
 
+add_executable(CreationEngineMorphCatalogueSmoke
+    tests/MorphCatalogueSmoke.cpp
+    Source/Character/MorphCatalogue.cpp
+    Source/Character/ClothingFit.cpp
+)
+target_include_directories(CreationEngineMorphCatalogueSmoke PRIVATE Source)
+add_test(NAME creation_engine_morph_catalogue_smoke COMMAND CreationEngineMorphCatalogueSmoke)
 add_executable(CreationEngineBodyArmsSmoke
     tests/BodyArmsSmoke.cpp
     Source/Animation/AnimationRig.cpp
