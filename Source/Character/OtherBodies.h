@@ -38,7 +38,8 @@ inline void PoseOtherBodies(entt::registry& registry, entt::entity own, const st
         if (CharacterEye(registry, entity, eyeUp, eyeAhead, eye))
             if (const auto* inst = registry.try_get<scene::CharacterInstanceRef>(entity))
                 up = eyeUp * std::clamp(static_cast<float>(inst->state.getWithDefault("bodyHeightScale", 1.0)), kMinimumBodyHeightScale, 1.25f);
-        PoseBodyFromTracking(registry.get_or_emplace<scene::BodyPose>(entity), *found->second, transform->position, eye.ahead, up, false);
+        PoseBodyFromTracking(registry.get_or_emplace<scene::BodyPose>(entity), *found->second, transform->position, eye.ahead, up, false,
+                              found->second->curl);
     }
 }
 } // namespace ce::character

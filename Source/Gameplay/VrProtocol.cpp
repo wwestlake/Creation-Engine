@@ -1,4 +1,6 @@
 #include "VrProtocol.h"
+#include <algorithm>
+#include <cmath>
 
 namespace ce::gameplay
 {
@@ -33,6 +35,24 @@ bool Unpack(const Message& value,std::optional<engine::vr::Pose>& output)
     output=pose;
     return true;
 }
+// Finger curl { trigger, grip }, 0..1, in hundredths: a hand's fingers need no more precision than that.
+Message PackCurl(const std::array<float,2>& curl)
+{
+    juce::Array<Message> values;
+    for (const auto v : curl) values.add(static_cast<double>(std::round(std::clamp(v,0.0f,1.0f)*100.0f)/100.0f));
+    return Message(values);
+}
+bool UnpackCurl(const Message& value,std::array<float,2>& output)
+{
+    const auto* fields=value.getArray();
+    if (!fields || fields->size()!=2) return false;
+    for (int i=0;i<2;++i) {
+        const auto decoded=Number((*fields)[i],1.0);
+        if (!decoded || *decoded<0.0) return false;
+        output[static_cast<std::size_t>(i)]=static_cast<float>(*decoded);
+    }
+    return true;
+}
 Message PackMotion(const std::optional<engine::vr::Motion>& motion)
 {
     juce::Array<Message> values;
@@ -63,17 +83,19 @@ Message EncodeTracking(const engine::vr::Tracking& source)
     return Object({{"head",Pack(source.headValid ? std::optional(source.head) : std::nullopt)},
         {"leftAim",Pack(source.aim[0])},{"rightAim",Pack(source.aim[1])},
         {"leftGrip",Pack(source.grip[0])},{"rightGrip",Pack(source.grip[1])},
-        {"leftMotion",PackMotion(source.motion[0])},{"rightMotion",PackMotion(source.motion[1])}});
+        {"leftMotion",PackMotion(source.motion[0])},{"rightMotion",PackMotion(source.motion[1])},
+        {"leftCurl",PackCurl(source.curl[0])},{"rightCurl",PackCurl(source.curl[1])}});
 }
 bool DecodeTracking(const Message& message,engine::vr::Tracking& target)
 {
-    if (!ExactFields(message,{"head","leftAim","rightAim","leftGrip","rightGrip","leftMotion","rightMotion"})) return false;
+    if (!ExactFields(message,{"head","leftAim","rightAim","leftGrip","rightGrip","leftMotion","rightMotion","leftCurl","rightCurl"})) return false;
     engine::vr::Tracking output;
     std::optional<engine::vr::Pose> head;
     if (!Unpack(Get(message,"head"),head) || !Unpack(Get(message,"leftAim"),output.aim[0])
         || !Unpack(Get(message,"rightAim"),output.aim[1]) || !Unpack(Get(message,"leftGrip"),output.grip[0])
         || !Unpack(Get(message,"rightGrip"),output.grip[1]) || !UnpackMotion(Get(message,"leftMotion"),output.motion[0])
-        || !UnpackMotion(Get(message,"rightMotion"),output.motion[1])) return false;
+        || !UnpackMotion(Get(message,"rightMotion"),output.motion[1])
+        || !UnpackCurl(Get(message,"leftCurl"),output.curl[0]) || !UnpackCurl(Get(message,"rightCurl"),output.curl[1])) return false;
     if (head) {
         output.headValid=true;
         output.head=*head;

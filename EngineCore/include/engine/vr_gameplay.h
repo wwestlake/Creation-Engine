@@ -174,6 +174,7 @@ struct Tracking {
     Pose head;
     std::array<std::optional<Pose>,2> aim, grip;
     std::array<std::optional<Motion>,2> motion;   // grip velocity, for throwing
+    std::array<std::array<float,2>,2> curl{};     // per hand { trigger, grip } 0..1, finger curl for the body's hands (replicated)
 };
 struct Origin { Vec3 position{}; float yaw{}; };
 
