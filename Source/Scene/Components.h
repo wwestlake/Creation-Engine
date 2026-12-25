@@ -443,6 +443,7 @@ struct CharacterBodyApplied {
     juce::String bodyAssetId;
     juce::String garments;   // the "garments" state the garment parts were built from
     juce::String garmentProblem;   // why the last fitting left a garment out (shown by game.client.inspect)
+    juce::String morphProfile;     // the "morphProfile" state the body parts were morphed with (Character/MorphCatalogueBody.h)
 };
 
 // Runtime-only, on a body part built from a worn garment (docs/EQUIPMENT.md, "Worn garments"): the item definition it

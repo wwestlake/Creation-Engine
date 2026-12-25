@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Character/HumanMorph.h"
+#include "Character/MorphCatalogue.h"
 #include "Scene/Components.h"
 
 #include <array>
@@ -124,6 +125,24 @@ inline bool SetCharacterHumanMorphs(entt::registry& registry, entt::entity root,
     return true;
 }
 
+// A morph catalogue profile (Character/MorphCatalogue.h): "id=value,id=value", saved and replicated with the root. The text
+// is validated here (ids, finite values, entry and length limits) so a peer can only send what ParseProfileText accepts;
+// the catalogue itself decides each value's range when the body is built. Empty clears it.
+inline bool SetCharacterMorphProfile(entt::registry& registry, entt::entity root, const juce::String& profile)
+{
+    auto* instance = appearance_detail::SpawnedInstance(registry, root);
+    if (instance == nullptr) return false;
+    if (profile.isNotEmpty()) {
+        MorphProfile parsed;
+        if (!ParseProfileText(profile.toStdString(), parsed)) return false;
+    }
+    if (instance->state.getWithDefault("morphProfile", "").toString() == profile) return true;
+    if (profile.isEmpty()) instance->state.remove("morphProfile");
+    else instance->state.set("morphProfile", profile);
+    appearance_detail::Bump(*instance);
+    return true;
+}
+
 // The garments a character wears (docs/EQUIPMENT.md, "Worn garments"): a JSON array of {"item", "layers"} written by the
 // authority from the worn items' definitions, saved and replicated with the root; every viewer builds them on the body it
 // draws. Empty: none. Equipment owns it, so ClearCharacterAppearance leaves it.
@@ -142,7 +161,7 @@ inline bool ClearCharacterAppearance(entt::registry& registry, entt::entity root
 {
     auto* instance = appearance_detail::SpawnedInstance(registry, root);
     if (instance == nullptr) return false;
-    for (const char* key : { "bodyAssetId", "bodyHeightScale", "bodyWidthScale", "partHide", "partTint", "humanMorphs" }) instance->state.remove(key);
+    for (const char* key : { "bodyAssetId", "bodyHeightScale", "bodyWidthScale", "partHide", "partTint", "humanMorphs", "morphProfile" }) instance->state.remove(key);
     appearance_detail::Bump(*instance);
     return true;
 }

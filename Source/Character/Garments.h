@@ -30,6 +30,9 @@ struct GarmentLayer {
     float offset = 0.004f;
     float uvScale = 1.0f;
     juce::String material;
+    // A clothing proxy document (MorphCatalogueIo.h): the layer is then bound to `source` by the proxy, not cut from it, and
+    // names no joints.
+    juce::var proxy;
 };
 
 // Reads one layer; false (with a sentence) for a layer that names no source or no joints, or has values out of range.

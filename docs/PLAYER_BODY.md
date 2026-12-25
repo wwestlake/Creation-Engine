@@ -93,3 +93,15 @@ After crouch, lean and look, `ApplyBodyPose` solves each active hand (joints by 
 
 `Character/ClothingFit.h`: a garment vertex is bound to three body vertices (barycentric weights) plus an offset scaled per axis by the morphed/rest body size, so the garment follows the morphed body and keeps its standoff from the skin. `ValidateProxy` and `FitProxy` count and skip bad bindings. Not yet connected to garment assets (no proxy loader) or to skinning.
 - Verified by `CreationEngineMorphCatalogueSmoke`, including a bounded-memory run (200000 morph, cache and fit cycles).
+
+## 4c. Catalogue and proxy garment integration
+
+**Viewport mesh decision.** A body part matched by a catalogue (`part` pattern vs the node name) draws a CPU-morphed copy of its rest mesh: positions from `MorphCatalogue::Apply`, normals recomputed, staged as an ordinary `Mesh` (same route garments use). No shader or renderer change. The rest mesh is kept in the runtime `MorphCatalogueBody` for exact restore; morphed position arrays are cached by profile+part in a bounded `MorphMeshCache` (16 entries). The 9 legacy sliders keep their shader path; a part with a catalogue profile is not also given the shader morph.
+
+**State.** Replicated appearance key `morphProfile` = `id=value,id=value` (validated by `ParseProfileText`: ids of letters/digits/`_.-` up to 64 chars, finite values, max 256 entries, 8192 chars). Set with `SetCharacterMorphProfile`. Catalogues are installed with `InstallMorphCatalogue` and parsed from JSON by `ParseMorphCatalogue` (`part`, `targets`, `modifiers`, `landmarks`).
+
+**Skeleton.** Joints follow catalogue `landmarks` (mean of listed vertices); joints without one inherit the parent's delta. Applied through `AdaptSkeletonToMeshDeltas`.
+
+**Garments.** A garment layer may carry an inline `proxy` object (`body`, `vertices[{position,normal,uv,bind,weights,offset}]`, `indices`, optional `scale`). It is fitted with `ClothingFit` against the morphed body and skinned by blending bone weights of the three bound body vertices (top 4), so it deforms with the adapted skeleton. A profile change rebuilds garments.
+
+**Limits.** Only a part's first mesh surface is morphed (multi-section parts are not). No VFS/game-data loader or scripting ABI yet; catalogues/proxies are installed from C++.

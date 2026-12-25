@@ -1,5 +1,7 @@
 #include "Character/HumanMorph.h"
 #include "Character/HumanMorphSkeleton.h"
+#include "Character/MorphCatalogueBody.h"
+#include "Character/ProxyGarment.h"
 #include "Character/CharacterSpawn.h"
 
 #include "Animation/AnimationRig.h"
@@ -129,7 +131,19 @@ bool BuildGarmentParts(engine::World& world, const scene::AssetCatalog& catalog,
             const float metresPerUnit = std::sqrt(basis.mat[0] * basis.mat[0] + basis.mat[1] * basis.mat[1] + basis.mat[2] * basis.mat[2]);
             std::vector<Vertex> vertices;
             std::vector<unsigned int> indices;
-            if (!BuildGarmentSurface(cpu->vertices, cpu->indices, joints, layer, metresPerUnit > 1e-6f ? 1.0f / metresPerUnit : 1.0f,
+            if (layer.proxy.isObject()) {
+                // A clothing proxy: bound to the body vertices, fitted to the body as drawn (morphed on the CPU or not).
+                ProxyGarmentDocument document;
+                juce::String problem;
+                const auto* morphedBody = registry.try_get<const MorphCatalogueBody>(source);
+                const auto restCpu = morphedBody != nullptr && morphedBody->original != nullptr ? morphedBody->original->Cpu() : cpu;
+                if (restCpu == nullptr) { ready = false; continue; }
+                if (!ParseProxyGarment(layer.proxy, document, problem)
+                    || !BuildProxyGarmentSurface(document, restCpu->vertices, cpu->vertices, layer.uvScale, vertices, indices, problem)) {
+                    log("Garment " + item + ": " + problem);
+                    continue;
+                }
+            } else if (!BuildGarmentSurface(cpu->vertices, cpu->indices, joints, layer, metresPerUnit > 1e-6f ? 1.0f / metresPerUnit : 1.0f,
                                      vertices, indices)) {
                 log("Garment " + item + ": layer " + juce::String(static_cast<int>(n)) + " covers nothing of " + layer.source);
                 continue;
@@ -494,9 +508,28 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
                 if (BodyParts(registry, root).empty()) continue;
             }
         }
-        bool garmentsReady = true;
+        // A morph catalogue profile reshapes each body part's mesh (Character/MorphCatalogueBody.h) before any garment is cut from it.
+        const auto profileText = registry.get<const scene::CharacterInstanceRef>(root).state.getWithDefault("morphProfile", "").toString();
+        MorphProfile morphProfile;
+        bool catalogueActive = !profileText.isEmpty() && registry.ctx().contains<MorphCatalogueContext>()
+                               && ParseProfileText(profileText.toStdString(), morphProfile);
+        std::map<std::string, juce::Vector3D<float>> landmarkDelta;
+        bool morphReady = true;
+        bool anyMorphed = false;
+        for (const auto part : BodyParts(registry, root)) {
+            if (registry.all_of<scene::CharacterGarmentPart>(part)) continue;
+            if (!catalogueActive) { RestorePartMesh(registry, part); continue; }
+            const auto node = registry.get<const scene::CharacterBodyPart>(part).node;
+            switch (MorphPart(registry, part, node, morphProfile, landmarkDelta)) {
+                case MorphPartResult::applied: anyMorphed = true; break;
+                case MorphPartResult::notReady: morphReady = false; break;
+                case MorphPartResult::notApplicable: RestorePartMesh(registry, part); break;
+            }
+        }
+        catalogueActive = catalogueActive && anyMorphed;
+        bool garmentsReady = morphReady;
         if (const auto garments = registry.get<const scene::CharacterInstanceRef>(root).state.getWithDefault("garments", "").toString();
-            garments != applied.garments) {
+            morphReady && (garments != applied.garments || (applied.morphProfile != profileText && garments.isNotEmpty()))) {
             applied.garmentProblem.clear();
             garmentsReady = BuildGarmentParts(world, catalog, root, garments, [&](const juce::String& problem) {
                 log(problem);
@@ -504,6 +537,7 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
             });
             if (garmentsReady) applied.garments = garments;
         }
+        if (morphReady) applied.morphProfile = profileText;
         const auto& current = registry.get<const scene::CharacterInstanceRef>(root);
         const float height = juce::jlimit(ce::character::kMinimumBodyHeightScale, 1.25f, static_cast<float>(current.state.getWithDefault("bodyHeightScale", 1.0)));
         const float width = juce::jlimit(0.8f, 1.25f, static_cast<float>(current.state.getWithDefault("bodyWidthScale", 1.0)));
@@ -522,7 +556,13 @@ void RefreshCharacterBodies(engine::World& world, const scene::AssetCatalog& cat
             const auto local = scene::ToModelMatrix(registry.get<const scene::Transform>(part));
             // The part draws as root * local * basis; scaling in root space is root * scale * local * basis.
             registry.get<scene::ImportedModelSpace>(part).basis = AffineInverse(local) * scale * local * info.basis;
-            if (const auto* rest = registry.try_get<const HumanMorphBasis>(part); rest && morphValues.size() == 9) {
+            if (catalogueActive) {
+                // The mesh is already reshaped (and garments are cut from it): the joints follow the landmarks, never the shader.
+                registry.remove<HumanMorph>(part);
+                if (const auto* rest = registry.try_get<const HumanMorphRestSkeleton>(part); rest && registry.all_of<scene::Skeleton>(part))
+                    adaptedJoints += AdaptSkeletonToMeshDeltas(rest->original, JointDeltasFromLandmarks(rest->original, landmarkDelta),
+                                                               registry.get<scene::Skeleton>(part));
+            } else if (const auto* rest = registry.try_get<const HumanMorphBasis>(part); rest && morphValues.size() == 9) {
                 const auto value = [&](int index) { return morphValues[index].getFloatValue(); };
                 const auto centred = [&](int index) { return juce::jlimit(-1.0f, 1.0f, (value(index) - 50.0f) / 50.0f); };
                 HumanMorph morph;

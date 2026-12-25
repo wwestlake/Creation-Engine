@@ -28,4 +28,9 @@ struct HumanMorphRestSkeleton
 // the morphed mesh; animation translations are offset by the change in rest length (Joint::animatedTranslationOffset).
 // Returns how many joints moved by more than a tenth of a millimetre.
 int AdaptSkeletonToHumanMorph(const scene::Skeleton& original, const HumanMorph& morph, scene::Skeleton& adapted);
+
+// The same adaptation for any body shape: meshDelta[j] is how far joint j's bind position moves in mesh bind space (one
+// entry per joint of `original`). Returns how many joints moved by more than a tenth of a millimetre; 0 and `adapted` =
+// `original` when the sizes disagree.
+int AdaptSkeletonToMeshDeltas(const scene::Skeleton& original, const std::vector<juce::Vector3D<float>>& meshDelta, scene::Skeleton& adapted);
 } // namespace ce::character

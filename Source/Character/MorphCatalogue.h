@@ -55,6 +55,14 @@ public:
     // False for an empty or duplicate id, a range that is not minimum <= neutral <= maximum, or an unknown target id.
     bool AddModifier(MorphModifier modifier);
 
+    // Which body part this catalogue's targets index: a part whose node name contains this text (case ignored) is morphed
+    // with it. Empty: the catalogue matches no part.
+    void SetPart(std::string part) { part_ = std::move(part); }
+    [[nodiscard]] const std::string& Part() const noexcept { return part_; }
+    // Joints that follow this part's morphed vertices. False for an empty joint name or a landmark with no vertices.
+    bool AddLandmark(MorphLandmark landmark);
+    [[nodiscard]] const std::vector<MorphLandmark>& Landmarks() const noexcept { return landmarks_; }
+
     [[nodiscard]] std::size_t TargetCount() const noexcept { return targets_.size(); }
     [[nodiscard]] std::size_t ModifierCount() const noexcept { return modifiers_.size(); }
     [[nodiscard]] const MorphModifier* FindModifier(const std::string& id) const;
@@ -76,8 +84,16 @@ public:
 private:
     std::vector<MorphTarget> targets_;
     std::vector<MorphModifier> modifiers_;
+    std::vector<MorphLandmark> landmarks_;
+    std::string part_;
     std::map<std::string, std::size_t> targetByName_, modifierByName_;
 };
+
+// A profile as replicated text: "id=value,id=value" with ids of letters, digits and "_.-" (at most 64 characters), finite
+// values, at most MorphCatalogue::kMaximumProfileEntries entries and 8192 characters. False (and `profile` unchanged)
+// for anything else. Format writes the same text in id order.
+bool ParseProfileText(const std::string& text, MorphProfile& profile);
+[[nodiscard]] std::string FormatProfileText(const MorphProfile& profile);
 
 // Morphed meshes by profile key, bounded: the least recently used entry goes when `capacity` entries are held, so a
 // session that cycles through many appearances holds at most capacity meshes.
