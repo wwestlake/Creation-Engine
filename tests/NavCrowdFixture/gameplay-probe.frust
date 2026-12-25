@@ -1,0 +1,73 @@
+// Crowd steering probe: 24 agents start on a 400 m floor, walk to targets on the opposite side and arrive; agents are removed and
+// re-added in waves so the crowd's memory stays bounded. Also calls engine_text_lookup (no string table here: it answers "").
+manifest "{\"name\":\"gameplay-probe\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
+
+extern fn engine_nav_stream_config(tile: f64, max_tiles: i64) -> bool;
+extern fn engine_nav_stream(x: f64, y: f64, z: f64, radius: f64, max_new: i64) -> i64;
+extern fn engine_nav_crowd_config(max_agents: i64, max_radius: f64) -> bool;
+extern fn engine_nav_crowd_add(x: f64, y: f64, z: f64, radius: f64, speed: f64) -> i64;
+extern fn engine_nav_crowd_remove(agent: i64) -> bool;
+extern fn engine_nav_crowd_target(agent: i64, x: f64, y: f64, z: f64) -> bool;
+extern fn engine_nav_crowd_step(seconds: f64) -> i64;
+extern fn engine_nav_crowd_arrived(agent: i64) -> bool;
+extern fn engine_nav_crowd_pos(agent: i64, axis: i64) -> f64;
+extern fn engine_nav_crowd_active() -> i64;
+extern fn engine_text_lookup(key: String, language: String) -> String;
+extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
+extern fn engine_gameplay_read_int(key: String) -> i64;
+extern fn engine_gameplay_write_int(key: String, value: i64) -> bool;
+
+pub fn on_world_started(tick: i64) -> i64 = {
+    engine_nav_stream_config(32.0, 64);
+    engine_gameplay_publish_int("c_text_len", text_length(engine_text_lookup("missing.key", "")));
+    tick
+}
+
+// Wave w (a multiple of 300 ticks): remove old agents, add 24 along x = -20 .. +20 at z = -30, target the mirrored row at z = +30.
+pub fn on_tick(tick: i64) -> i64 = {
+    if (tick % 400 == 1) {
+        engine_nav_stream(0.0, 0.0, 0.0, 70.0, 64);
+        if (engine_gameplay_read_int("c_made") == 0) { engine_gameplay_publish_int("c_config", if (engine_nav_crowd_config(32, 1.0)) { 1 } else { 0 }); 0 } else { 0 };
+        let base = engine_gameplay_read_int("c_base");
+        let mut i = 0;
+        // remove the previous wave (ids base .. base+23 were handed out by the crowd; ids are recycled)
+        while (i < 24) { engine_nav_crowd_remove(i); i = i + 1; };
+        i = 0;
+        let mut ok = 0;
+        while (i < 24) {
+            let x = (i as f64) * 1.7 - 20.0;
+            let id = engine_nav_crowd_add(x, 0.0, -30.0, 0.4, 6.0);
+            if (id >= 0) { if (engine_nav_crowd_target(id, 0.0 - x, 0.0, 30.0)) { ok = ok + 1; 0 } else { 0 }; 0 } else { 0 };
+            i = i + 1;
+        };
+        engine_gameplay_write_int("c_made", engine_gameplay_read_int("c_made") + ok);
+        engine_gameplay_write_int("c_waves", engine_gameplay_read_int("c_waves") + 1);
+        0
+    } else { 0 };
+    engine_nav_crowd_step(0.05);
+    if (tick % 400 == 390) {
+        let mut i = 0;
+        let mut arrived = 0;
+        let mut minsep = 1000000;
+        while (i < 24) {
+            if (engine_nav_crowd_arrived(i)) { arrived = arrived + 1; 0 } else { 0 };
+            let mut j = i + 1;
+            while (j < 24) {
+                let dx = engine_nav_crowd_pos(i, 0) - engine_nav_crowd_pos(j, 0);
+                let dz = engine_nav_crowd_pos(i, 2) - engine_nav_crowd_pos(j, 2);
+                let d = ((dx * dx + dz * dz) * 1000.0) as i64;
+                if (d < minsep) { minsep = d; 0 } else { 0 };
+                j = j + 1;
+            };
+            i = i + 1;
+        };
+        engine_gameplay_publish_int("c_arrived", arrived);
+        engine_gameplay_publish_int("c_minsep_sq_milli", minsep);
+        engine_gameplay_publish_int("c_active", engine_nav_crowd_active());
+        0
+    } else { 0 };
+    engine_gameplay_publish_int("c_made_pub", engine_gameplay_read_int("c_made"));
+    engine_gameplay_publish_int("c_waves_pub", engine_gameplay_read_int("c_waves"));
+    engine_gameplay_publish_int("c_ticks", tick);
+    tick
+}

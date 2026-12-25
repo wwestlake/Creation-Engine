@@ -311,6 +311,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("pod_set_variable_string", reinterpret_cast<void*>(&EngineFrustHost::podSetVariableString));
     runtime.registerHostFunction("engine_asset_exists", reinterpret_cast<void*>(&EngineFrustHost::assetExists));
     runtime.registerHostFunction("engine_content_text", reinterpret_cast<void*>(&EngineFrustHost::contentText));
+    runtime.registerHostFunction("engine_text_lookup", reinterpret_cast<void*>(&EngineFrustHost::textLookup));
     runtime.registerHostFunction("engine_anim_set_active_clip", Traced<&EngineFrustHost::animSetActiveClip>::Register("engine_anim_set_active_clip"));
     runtime.registerHostFunction("engine_anim_crossfade_to", Traced<&EngineFrustHost::animCrossfadeTo>::Register("engine_anim_crossfade_to"));
     runtime.registerHostFunction("engine_anim_set_playback_speed_permille", reinterpret_cast<void*>(&EngineFrustHost::animSetPlaybackSpeedPerMille));
@@ -1161,6 +1162,11 @@ void EngineFrustHost::setContentTextProvider(std::function<bool(const std::strin
     contentTextProvider = std::move(provider);
 }
 
+void EngineFrustHost::setTextLookupProvider(std::function<bool(const std::string&, const std::string&, std::string&)> provider)
+{
+    textLookupProvider = std::move(provider);
+}
+
 bool EngineFrustHost::RefreshComboEventNodes(const std::vector<std::string>& comboNames, std::string& error)
 {
     return nodeLibraries_.ReplaceLibrary(node_system::BuildInputComboEventLibrary(comboNames), &error);
@@ -1560,6 +1566,36 @@ void EngineFrustHost::registerNavigationFunctions()
         return host != nullptr ? host->navigation_.Invalidate({ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) }, static_cast<float>(radius)) : 0;
     });
     add("engine_nav_tile_count", +[]() -> std::int64_t { auto* host = callbackHost(); return host != nullptr ? host->navigation_.ResidentTiles() : 0; });
+    add("engine_nav_crowd_config", +[](std::int64_t maxAgents, double maxRadius) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->navigation_.CrowdConfigure(static_cast<int>(std::clamp<std::int64_t>(maxAgents, 1, 512)), static_cast<float>(maxRadius));
+    });
+    add("engine_nav_crowd_add", +[](double x, double y, double z, double radius, double speed) -> std::int64_t {
+        auto* host = callbackHost();
+        return host != nullptr ? host->navigation_.CrowdAdd({ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) },
+                                                            static_cast<float>(radius), static_cast<float>(radius) * 4.0f, static_cast<float>(speed), static_cast<float>(speed) * 4.0f) : -1;
+    });
+    add("engine_nav_crowd_remove", +[](std::int64_t agent) -> bool { auto* host = callbackHost(); return host != nullptr && host->navigation_.CrowdRemove(static_cast<int>(agent)); });
+    add("engine_nav_crowd_target", +[](std::int64_t agent, double x, double y, double z) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->navigation_.CrowdTarget(static_cast<int>(agent), { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) });
+    });
+    add("engine_nav_crowd_stop", +[](std::int64_t agent) -> bool { auto* host = callbackHost(); return host != nullptr && host->navigation_.CrowdStop(static_cast<int>(agent)); });
+    add("engine_nav_crowd_step", +[](double seconds) -> std::int64_t { auto* host = callbackHost(); return host != nullptr ? host->navigation_.CrowdUpdate(static_cast<float>(seconds)) : 0; });
+    add("engine_nav_crowd_active", +[]() -> std::int64_t { auto* host = callbackHost(); return host != nullptr ? host->navigation_.CrowdActive() : 0; });
+    add("engine_nav_crowd_arrived", +[](std::int64_t agent) -> bool { auto* host = callbackHost(); if (host == nullptr) return false; const auto s = host->navigation_.CrowdAgentAt(static_cast<int>(agent)); return s.valid && s.arrived; });
+    add("engine_nav_crowd_pos", +[](std::int64_t agent, std::int64_t axis) -> double {
+        auto* host = callbackHost();
+        if (host == nullptr) return 0.0;
+        const auto s = host->navigation_.CrowdAgentAt(static_cast<int>(agent));
+        return !s.valid ? 0.0 : axis == 0 ? s.position.x : axis == 1 ? s.position.y : axis == 2 ? s.position.z : 0.0;
+    });
+    add("engine_nav_crowd_vel", +[](std::int64_t agent, std::int64_t axis) -> double {
+        auto* host = callbackHost();
+        if (host == nullptr) return 0.0;
+        const auto s = host->navigation_.CrowdAgentAt(static_cast<int>(agent));
+        return !s.valid ? 0.0 : axis == 0 ? s.velocity.x : axis == 1 ? s.velocity.y : axis == 2 ? s.velocity.z : 0.0;
+    });
     add("engine_nav_ready", +[]() -> bool { auto* host = callbackHost(); return host != nullptr && host->navigation_.Ready(); });
     add("engine_nav_find_path", +[](double sx, double sy, double sz, double ex, double ey, double ez) -> std::int64_t {
         auto* host = callbackHost();
@@ -2592,6 +2628,14 @@ const char* EngineFrustHost::contentText(const char* name)
     auto* const host = callbackHost();
     std::string text;
     if (host == nullptr || !host->contentTextProvider || name == nullptr || !host->contentTextProvider(name, text)) return "";
+    return ReturnCallbackText(std::move(text));
+}
+
+const char* EngineFrustHost::textLookup(const char* key, const char* language)
+{
+    auto* const host = callbackHost();
+    std::string text;
+    if (host == nullptr || !host->textLookupProvider || key == nullptr || !host->textLookupProvider(key, language != nullptr ? language : "", text)) return "";
     return ReturnCallbackText(std::move(text));
 }
 

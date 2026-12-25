@@ -19,6 +19,7 @@
 #include "Runtime/GameDataRuntime.h"
 #include "Hosting/LocalServerHost.h"
 #include "Content/ContentLayers.h"
+#include "Diagnostics/Unattended.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -141,6 +142,7 @@ int main(int argc, char* argv[]) {
     juce::Logger::setCurrentLogger(consoleLogger);
 
     const juce::ArgumentList args(argc, argv);
+    if (args.containsOption("--unattended")) ce::diagnostics::SetUnattended(true); // headless server never opens dialogs; marks fatal errors for automated runs
     // --log-file: a detached, hosted server has no console. Send standard output and error to the host's log.
     if (const auto logPath = GameplayOption(args, "--log-file"); logPath.isNotEmpty()) {
         const auto log = juce::File::getCurrentWorkingDirectory().getChildFile(logPath);
