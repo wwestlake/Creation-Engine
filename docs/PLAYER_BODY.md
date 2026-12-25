@@ -56,7 +56,7 @@ Human morph values travel in the same character-instance state as body ID, scale
 - Clearing the morphs restores the original rig exactly. The hair crop never moves the skeleton.
 - The adaptation runs on every client and the server from the replicated morph values; no geometry is sent.
 - Developer API `game.state` with `appearance` lists `adaptedSkeletonParts` and `headHeightMeters`.
-- Verified by `CreationEngineHumanMorphSkeletonSmoke`.
+- Verified by `CreationEngineHumanMorphSkeletonSmoke`, which also checks that 200000 re-adaptations leave the process working set flat (under 8 MB growth).
 - `engine_character_part_names(entity: i64) -> String` (`;`-separated mesh node names)
 
 ## 5. Tracked Arms & Hands (VR)
@@ -65,7 +65,7 @@ In VR the body's own arms reach for the controllers. `scene::BodyHand` (two per 
 
 - `BodyHandFromGrip`: OpenXR grip pose, `-Z` along the closed fist, `+X` out of the left palm and into the right one. The wrist sits 8 cm behind the grip centre and 2 cm toward the back of the hand (`kGripToWristLeft`, mirrored for the right hand). A controller with no grip pose falls back to its aim pose.
 - `PoseBodyFromTracking`: head, look, facing and both hands from one `engine::vr::Tracking`, with an offset for tracking relative to a player's feet. The local player's VR body uses it with live trigger/grip (`GameplayVr::handCurls`).
-- `PoseOtherBodies`: other players' bodies follow their replicated tracking (`replicateTracking`), head drawn. On a peer it reads the `vr_players` rows (`GameplayClient::ObservedVrPlayers`); on the host it reads `WorldSession::RemoteTracking`. A body with no fresh row stops following. Finger curl is not replicated yet (the tracking message has no button values), so remote hands stay open.
+- `PoseOtherBodies`: other players' bodies follow their replicated tracking (`replicateTracking`), head drawn. On a peer it reads the `vr_players` rows (`GameplayClient::ObservedVrPlayers`); on the host it reads `WorldSession::RemoteTracking`. A body with no fresh row stops following. Finger curl (`Tracking::curl`, `{ trigger, grip }` per hand, 0..1) rides in the tracking message as hundredths (`leftCurl` / `rightCurl`; out-of-range values are clamped on send and refused on receive), so remote hands close like the owner's. Verified by `CreationEngineTrackingProtocolSmoke`.
 
 After crouch, lean and look, `ApplyBodyPose` solves each active hand (joints by the humanoid names with `_l` / `_r`):
 

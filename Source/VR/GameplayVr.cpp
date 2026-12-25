@@ -182,6 +182,11 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
         }
         if (relative.grip[i]) relative.grip[i]=v::Relative(*relative.grip[i],anchor);
     }
+    for (std::size_t i=0;i<2;++i) {
+        const auto& controller=i==0 ? frame_.tracking.leftController : frame_.tracking.rightController;
+        if (controller.connected && controls_.active)
+            relative.curl[i]={std::clamp(controller.trigger,0.0f,1.0f),std::clamp(controller.squeeze,0.0f,1.0f)};
+    }
     if (hooks.tracking) hooks.tracking(relative);
     juce::String cue;
     for (int hand=0;hand<2;++hand) {

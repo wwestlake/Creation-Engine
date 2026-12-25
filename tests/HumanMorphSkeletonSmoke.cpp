@@ -7,11 +7,25 @@
 
 #include <cmath>
 #include <cstdio>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <psapi.h>
+#pragma comment(lib, "psapi.lib")
+#endif
 
 using namespace ce;
 
 namespace
 {
+size_t WorkingSetBytes()
+{
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS counters{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) return counters.WorkingSetSize;
+#endif
+    return 0;
+}
 int failures = 0;
 void Check(bool ok, const char* what, double value = 0.0)
 {
@@ -171,6 +185,17 @@ int main()
         for (std::size_t j = 0; j < original.joints.size(); ++j)
             worst = std::max(worst, MaxDifference(cleared.joints[j].inverseBindMatrix, original.joints[j].inverseBindMatrix));
         Check(worst < 1e-6f, "neutral morph restores the original rig", worst);
+    }
+
+    // Bounded memory: re-adapting the skeleton (every morph change, every spawn) must not grow the process.
+    {
+        scene::Skeleton scratch;
+        for (int i = 0; i < 2000; ++i) character::AdaptSkeletonToHumanMorph(original, Morph(float(i % 7) / 7.0f, 0.5f, 1.0f, 0.1f), scratch);
+        const auto before = WorkingSetBytes();
+        for (int i = 0; i < 200000; ++i) character::AdaptSkeletonToHumanMorph(original, Morph(float(i % 11) / 11.0f, 0.3f, float(i % 5) / 5.0f, 0.1f), scratch);
+        const auto after = WorkingSetBytes();
+        const double growthMb = (double(after) - double(before)) / (1024.0 * 1024.0);
+        Check(before == 0 || growthMb < 8.0, "200000 skeleton adaptations grow the working set by under 8 MB", growthMb);
     }
 
     std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILURES");

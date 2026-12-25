@@ -990,6 +990,20 @@ target_link_libraries(CreationEngineHumanMorphSkeletonSmoke PRIVATE
 )
 add_test(NAME creation_engine_human_morph_skeleton_smoke COMMAND CreationEngineHumanMorphSkeletonSmoke)
 
+add_executable(CreationEngineTrackingProtocolSmoke
+    tests/TrackingProtocolSmoke.cpp
+    Source/Gameplay/VrProtocol.cpp
+    Source/Gameplay/GameplayProtocol.cpp
+)
+target_include_directories(CreationEngineTrackingProtocolSmoke PRIVATE Source)
+target_link_libraries(CreationEngineTrackingProtocolSmoke PRIVATE
+    engine_core
+    ZLIB::ZLIB
+    juce::juce_core
+    juce::juce_cryptography
+)
+add_test(NAME creation_engine_tracking_protocol_smoke COMMAND CreationEngineTrackingProtocolSmoke)
+
 add_executable(CreationEngineBodyArmsSmoke
     tests/BodyArmsSmoke.cpp
     Source/Animation/AnimationRig.cpp
