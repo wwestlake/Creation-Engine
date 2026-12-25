@@ -200,11 +200,22 @@ def remote(server_exe, editor, root):
 
         time.sleep(.25)
         body = pose(alice.state(), "shared")
+        for _ in range(40):                                   # let the released body come to rest before reaching for it
+            time.sleep(.1)
+            settled = pose(alice.state(), "shared")
+            if max(abs(settled[i]-body[i]) for i in range(3)) < .002:
+                break
+            body = settled
         anchor = pose(alice.state(), entity)
         near_hand = aimed(*(body[i]-anchor[i] for i in range(3)))
         away = aimed(0, .9, 0, yaw=90)
         alice.sample(right=away, rightGrip=near_hand, rightGrab=True)
-        close_grab = receipt(alice, "grab", released["seq"])
+        try:
+            close_grab = receipt(alice, "grab", released["seq"])
+        except AssertionError:
+            print("DEBUG body", body, "anchor", anchor, "vrResult", alice.state().get("vrResult"), "released", released)
+            print("DEBUG inspect", json.dumps(get_vr(alice.api)["actions"][1:])[:1500])
+            raise
         assert close_grab["ok"] and close_grab["target"] == "shared", close_grab
         alice.sample(right=away, rightGrip=near_hand)
         released = receipt(alice, "release", close_grab["seq"])
