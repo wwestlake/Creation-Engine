@@ -77,3 +77,19 @@ After crouch, lean and look, `ApplyBodyPose` solves each active hand (joints by 
 - `armsSolved` counts the hands reached. While it is non-zero the local viewer's stand-in gloves (`ViewportComponent::SetBodyHands`) are not drawn. A rig without the arm joints solves nothing and keeps the gloves.
 - Developer API `game.state` lists `bodyPose.armsSolved` and `leftHand` / `rightHand` (`active`, `reachError`, `trigger`, `grip`).
 - Verified by `CreationEngineBodyArmsSmoke` on a Y-up and a Z-up rig.
+
+## 6. Body calibration, tracking guard and remote smoothing (VR)
+
+- **Physical-height calibration** (`BodyCalibration`, `Character/TrackedBody.h`): the body's head target follows the player's crouch in proportion. With the player's standing eye height `standingEye` (from the VR rig's configured height minus 0.1 m) and the avatar's eye height `avatarEye`, a player at half the standing height puts the avatar at half its own; a rise above standing lifts the body by the same amount. The headset pose is never moved; only the body's target changes. Without a calibration the body follows the tracked eyes unchanged.
+- **Tracking guard** (`TrackingGuard`, owned by `GameplayVr`, read through `GameplayVr::bodyTracking()`): a head or hand that jumps further than 20 / 40 m/s allows in one frame, or reports a non-finite pose, keeps its last good pose; a head that stays lost for more than 0.5 s drops the body (the desktop body takes over). Interaction (`tracking()`) is unaffected.
+- **Remote smoothing** (`SmoothTracking`, `RemoteTrackingState` on each remote body): replicated samples are eased in (time constant 60 ms; orientations by shortest-path normalized lerp; a move over 3 m snaps) instead of stepping the body at the replication rate.
+- Verified by `CreationEngineBodyArmsSmoke`.
+
+## 4a. Morph catalogue (data-driven body controls)
+
+`Character/MorphCatalogue.h`: any number of named modifiers, each with a range, a neutral value and a `positive` and a `negative` sparse vertex-delta target. A profile (modifier id to value) is normalized (unknown ids dropped, values clamped, at most 256 entries), keyed (`ProfileKey`: catalogue identity plus the non-neutral values, for caches and replicated appearance), and applied to a rest mesh on the CPU. `MorphLandmark` gives joints positions from rest-mesh vertices so the skeleton adaptation of §4 can follow any catalogue body. `MorphMeshCache` keeps at most N morphed meshes. Not yet connected to the renderer or to the saved character state: the shader path above still serves the fixed built-in sliders.
+
+## 4b. Clothing proxy fitting
+
+`Character/ClothingFit.h`: a garment vertex is bound to three body vertices (barycentric weights) plus an offset scaled per axis by the morphed/rest body size, so the garment follows the morphed body and keeps its standoff from the skin. `ValidateProxy` and `FitProxy` count and skip bad bindings. Not yet connected to garment assets (no proxy loader) or to skinning.
+- Verified by `CreationEngineMorphCatalogueSmoke`, including a bounded-memory run (200000 morph, cache and fit cycles).

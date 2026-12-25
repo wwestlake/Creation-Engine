@@ -241,6 +241,79 @@ int main()
         Check(std::abs(body.head.y - 1.55f) < 1e-5f && std::abs(body.head.z - 0.1f) < 1e-5f, "head joint sits behind and below the eyes", body.head.z);
     }
 
+    // EMB-2: physical-height calibration of the body's head target.
+    {
+        character::BodyCalibration none;
+        Check(none.BodyEyeY(1.4f) == 1.4f, "uncalibrated body follows the tracked eyes unchanged", 1.4f);
+        const character::BodyCalibration tall{ 1.6f, 1.9f, 0.0f };
+        Check(std::abs(tall.BodyEyeY(1.6f) - 1.9f) < 1e-5f, "standing player puts a taller avatar at its own eye height", tall.BodyEyeY(1.6f));
+        Check(std::abs(tall.BodyEyeY(0.8f) - 0.95f) < 1e-5f, "a player halfway down puts the avatar halfway down", tall.BodyEyeY(0.8f));
+        Check(std::abs(tall.BodyEyeY(1.7f) - 2.0f) < 1e-5f, "rising on tiptoe lifts the body by the same amount", tall.BodyEyeY(1.7f));
+        Check(tall.BodyEyeY(-0.5f) >= 0.0f, "below the floor never sinks the body", tall.BodyEyeY(-0.5f));
+        engine::vr::Tracking tracking;
+        tracking.headValid = true;
+        tracking.head.position = { 0.0f, 1.6f, 0.0f };
+        scene::BodyPose body;
+        character::PoseBodyFromTracking(body, tracking, {}, 0.0f, 0.1f, false, {}, &tall);
+        Check(std::abs(body.head.y - 1.8f) < 1e-5f, "pose uses the calibrated eye height", body.head.y);
+    }
+
+    // EMB-3: remote tracking is eased in, not stepped.
+    {
+        namespace v = engine::vr;
+        v::Tracking a, b;
+        a.headValid = b.headValid = true;
+        a.head.position = { 0, 1.6f, 0 };
+        b.head.position = { 1.0f, 1.6f, 0 };
+        b.curl[0] = { 1.0f, 0.5f };
+        const auto half = character::SmoothTracking(a, b, 0.5f);
+        Check(std::abs(half.head.position.x - 0.5f) < 1e-5f && std::abs(half.curl[0][0] - 0.5f) < 1e-5f, "smoothing blends position and curl", half.head.position.x);
+        auto far = b;
+        far.head.position = { 10.0f, 1.6f, 0 };
+        Check(character::SmoothTracking(a, far, 0.1f).head.position.x == 10.0f, "a teleport snaps instead of gliding", 10.0);
+        auto turned = b;
+        turned.head.orientation = { 0.0f, 0.7071068f, 0.0f, 0.7071068f };
+        const auto q = character::SmoothTracking(a, turned, 0.5f).head.orientation;
+        Check(std::abs(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w - 1.0f) < 1e-4f && q.y > 0.3f && q.y < 0.5f, "orientation blend stays a unit rotation", q.y);
+        auto flipped = a;
+        flipped.head.orientation = { 0, 0, 0, -1 };
+        const auto r = character::SmoothTracking(flipped, a, 0.5f).head.orientation;
+        Check(std::abs(std::abs(r.w) - 1.0f) < 1e-4f, "opposite-sign quaternions take the short path", r.w);
+        v::Tracking s = a;
+        for (int i = 0; i < 200000; ++i) { b.head.position.x = float(i % 7); s = character::SmoothTracking(s, b, 0.3f); }
+        Check(std::isfinite(s.head.position.x), "smoothing stays finite over 200000 samples", s.head.position.x);
+    }
+
+    // EMB-2: tracking guard.
+    {
+        namespace v = engine::vr;
+        character::TrackingGuard guard;
+        v::Tracking good;
+        good.headValid = true;
+        good.head.position = { 0.0f, 1.6f, 0.0f };
+        good.grip[0] = v::Pose{ { -0.3f, 1.2f, -0.3f }, { 0, 0, 0, 1 } };
+        auto out = guard.Filter(good, 0.011f);
+        Check(out.headValid && out.grip[0].has_value(), "good tracking passes", 0.0);
+        auto jumped = good;
+        jumped.head.position = { 5.0f, 1.6f, 0.0f };
+        out = guard.Filter(jumped, 0.011f);
+        Check(out.headValid && std::abs(out.head.position.x) < 1e-6f, "a 5 m head jump in one frame is held at the last good pose", out.head.position.x);
+        auto nan = good;
+        nan.grip[0]->position.x = std::nanf("");
+        out = guard.Filter(nan, 0.011f);
+        Check(out.grip[0] && std::abs(out.grip[0]->position.x + 0.3f) < 1e-6f, "a non-finite hand pose is replaced by the last good one", out.grip[0]->position.x);
+        v::Tracking lost;
+        int heldFrames = 0;
+        for (int i = 0; i < 100 && guard.Filter(lost, 0.011f).headValid; ++i) ++heldFrames;
+        Check(heldFrames > 0 && heldFrames < 100, "lost tracking is held briefly, then the body is dropped", heldFrames);
+        out = guard.Filter(good, 0.011f);
+        Check(out.headValid, "tracking that returns after a long loss is accepted", 0.0);
+        // Bounded memory: the guard keeps no history.
+        const auto before = sizeof(guard);
+        for (int i = 0; i < 200000; ++i) { good.head.position.y = 1.6f + 0.0001f * float(i % 50); (void)guard.Filter(good, 0.011f); }
+        Check(sizeof(guard) == before, "guard state is fixed-size", double(before));
+    }
+
     std::printf("%s: %d failure(s)\n", failures == 0 ? "OK" : "FAILED", failures);
     return failures == 0 ? 0 : 1;
 }

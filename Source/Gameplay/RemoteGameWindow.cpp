@@ -419,9 +419,10 @@ private:
                     if (!eyes || !vrSettings_.firstPersonBody) {
                         body.active = false;
                         body.hideHead = false;
-                    } else if (vrRunning && gameplayVr_.tracking().headValid) {
-                        character::PoseBodyFromTracking(body, gameplayVr_.tracking(), {}, ownEye.ahead, ownEyeUp, true,
-                                                        gameplayVr_.handCurls());
+                    } else if (vrRunning && gameplayVr_.bodyTracking().headValid) {
+                        const auto calibration = gameplayVr_.bodyCalibration(feet.y, ownEye.height);
+                        character::PoseBodyFromTracking(body, gameplayVr_.bodyTracking(), {}, ownEye.ahead, ownEyeUp, true,
+                                                        gameplayVr_.handCurls(), &calibration);
                     } else {
                         const auto levelRaw = juce::Vector3D<float>{ forward.x, 0.0f, forward.z };
                         const auto level = levelRaw.length() > 1.0e-4f ? levelRaw.normalised() : juce::Vector3D<float>{ 0.0f, 0.0f, -1.0f };

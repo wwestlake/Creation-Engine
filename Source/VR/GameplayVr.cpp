@@ -148,6 +148,7 @@ void GameplayVr::stop()
     start({},false,false);
     fixture_={};
     frame_={};
+    bodyTracking_={};
     controls_={};
     pointers_={};
     receipt_=var{};
@@ -158,7 +159,7 @@ void GameplayVr::stop()
 
 std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,const Hooks& hooks)
 {
-    if (!requested_) return {};
+    if (!requested_) { bodyTracking_={}; return {}; }
     const auto begin=Clock::now();
     frame_=viewport_.GameplayVRFrame();
     const auto wasDisplayed=display_;
@@ -168,6 +169,7 @@ std::optional<gameplay::Input> GameplayVr::update(engine::Vec3 anchor,float yaw,
     const auto period=lastUpdate_==Clock::time_point{} ? 1.0f/30.0f : std::chrono::duration<float>(begin-lastUpdate_).count();
     lastUpdate_=begin;
     controls_=rig_.update(frame_.tracking,anchor,yaw,std::clamp(period,0.001f,0.1f));
+    bodyTracking_=guard_.Filter(controls_.tracking,std::clamp(period,0.001f,0.1f));
     ui_.surface().immersive(controls_.tracking,{anchor,controls_.origin.yaw},display_ && controls_.active);
     pointers_={};
     if (controls_.menuPressed && display_) toggleSystemMenu(anchor);
