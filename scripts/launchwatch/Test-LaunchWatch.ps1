@@ -8,7 +8,7 @@
   (a missing-dependency style failure) with and without --unattended.
 #>
 [CmdletBinding()]
-param([string] $WorkDir = (Join-Path (Get-Location) 'launchwatch-selftest'), [string] $RealPlayer = '')
+param([string] $WorkDir = (Join-Path (Get-Location) 'launchwatch-selftest'), [string] $RealPlayer = '', [switch] $ShowWindows)
 $ErrorActionPreference = 'Stop'
 $watch = Join-Path $PSScriptRoot 'Invoke-LaunchWatch.ps1'
 New-Item -ItemType Directory -Force $WorkDir | Out-Null
@@ -49,9 +49,11 @@ $cases = @(
 )
 if ($RealPlayer) {
   # Run in place (the exe needs its DLLs). With no package manifest beside it the player cannot start.
-  $cases += @{ name = 'real-dialog';     exe = $RealPlayer; args = @();               extra = @{ TimeoutSec = 40 }; expect = 10 }
+  $cases += @{ name = 'real-dialog';     exe = $RealPlayer; args = @();               extra = @{ TimeoutSec = 40 }; expect = 10; allow = $true }
   $cases += @{ name = 'real-unattended'; exe = $RealPlayer; args = @('--unattended'); extra = @{ TimeoutSec = 40 }; expect = 12 }
 }
+# Window-producing cases flash real windows on the screen, so they run only with -ShowWindows.
+if (-not $ShowWindows) { $cases = @($cases | Where-Object { $_.name -in 'ok','exit3','marker','real-unattended' }) }
 $failed = 0
 foreach ($c in $cases) {
   $out = Join-Path $WorkDir $c.name
@@ -60,6 +62,7 @@ foreach ($c in $cases) {
   $extra = $c.extra
   $cmd = "& '$watch' -Exe '$exe' -OutDir '$out'"
   if ($c.args.Count) { $cmd += " -Arguments " + (($c.args | ForEach-Object { "'$_'" }) -join ',') }
+  if ($c.allow) { $cmd += ' -AllowDialogs' }
   foreach ($k in $extra.Keys) { $cmd += " -$k '" + $extra[$k] + "'" }
   $cmd += '; exit $LASTEXITCODE'
   $log = & powershell -NoProfile -Command $cmd 2>&1 | Out-String
