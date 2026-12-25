@@ -31,6 +31,7 @@ param(
     # Title regex that marks an error dialog.
     [string] $ErrorTitlePattern = '(?i)error|could not|cannot|can''t|failed|fatal|corrupt|missing|exception|crash|not responding|unable',
     [string] $OutDir,
+    [switch] $AllowDialogs,
     [int] $PollMs = 500
 )
 $ErrorActionPreference = 'Stop'
@@ -103,6 +104,9 @@ function Get-UiaText([long] $handle) {
     } catch { return '' }
 }
 
+# Djehuti apps always run with --unattended so a startup error is a log line and an exit code, never a dialog on someone's screen.
+# -AllowDialogs turns that off (only for deliberately testing the dialog itself).
+if (-not $AllowDialogs -and (Split-Path $Exe -Leaf) -match '^(Djehuti|CreationEngine)' -and $Arguments -notcontains '--unattended') { $Arguments = @('--unattended') + $Arguments }
 $stdout = Join-Path $OutDir 'stdout.log'; $stderr = Join-Path $OutDir 'stderr.log'
 $startArgs = @{ FilePath = $Exe; PassThru = $true; RedirectStandardOutput = $stdout; RedirectStandardError = $stderr }
 if ($Arguments.Count) { $startArgs.ArgumentList = $Arguments }

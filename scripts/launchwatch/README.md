@@ -49,3 +49,7 @@ not touch the mouse or keyboard.
 Builds a stub exe and checks every result above, including the real failure: a "Could not start game / Missing or corrupt
 runtime dependency DjehutiGamePlayer.exe" box. A window flashes up briefly during the dialog and hung cases. Add
 `-RealPlayer <CreationEnginePlayer.exe>` to also run the real player with no package, with `--unattended`.
+
+## No windows on anyone's screen
+
+For Djehuti/CreationEngine exes the watcher adds `--unattended` itself (pass `-AllowDialogs` to test the dialog on purpose). The self-test runs only window-free cases unless you pass `-ShowWindows`.
