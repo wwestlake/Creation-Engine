@@ -334,6 +334,7 @@ private:
     void TerrainRegionLoaded(const juce::ValueTree& document);
     bool PersistTerrainEdits();
     void UpdateSpatial(bool waitForPreparation = false);
+    void DispatchRegion(const char* event, Region region);
     // A player's position in the frame they simulate in (for physics), and in absolute coordinates (for regions and interest).
     std::optional<engine::Vec3> PlayerAnchor(const juce::String& id) const;
     std::optional<engine::DVec3> PlayerAbsolute(const juce::String& id) const;

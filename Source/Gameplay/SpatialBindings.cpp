@@ -296,6 +296,12 @@ std::optional<engine::Vec3> WorldSession::PlayerAnchor(const juce::String& id) c
     return {};
 }
 
+void WorldSession::DispatchRegion(const char* event, Region region)
+{
+    const Arguments arguments{Argument::Integer(region.x), Argument::Integer(region.y), Argument::Integer(region.z)};
+    Dispatch(event, {}, {}, {}, {}, &arguments);
+}
+
 void WorldSession::UpdateSpatial(bool waitForPreparation)
 {
     if (!spatial_) return;
@@ -319,7 +325,11 @@ void WorldSession::UpdateSpatial(bool waitForPreparation)
             const auto tick = static_cast<std::int64_t>(world_.CurrentTick());
             frust_.gameplayEvent(entity, "on_region_unloaded", tick);
             frust_.notifyObjectDestroyed(static_cast<entt::entity>(entity), tick);
-        }
+        },
+        // Region-level wake-up and sleep: on_region_awake / on_region_asleep run once per region with its cell (x, y, z) as
+        // integer arguments 0..2 (engine_gameplay_arg_int), whether or not the region holds any entity.
+        [this](Region region) { DispatchRegion("on_region_awake", region); },
+        [this](Region region) { DispatchRegion("on_region_asleep", region); }
     }, waitForPreparation);
     if (std::exchange(addedRuntimeEntities_, false) && !runner_.PrepareAddedEntities()) error_ = runner_.LastError();
     draft_.reset();

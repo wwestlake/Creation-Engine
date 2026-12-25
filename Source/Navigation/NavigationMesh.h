@@ -81,6 +81,18 @@ public:
     [[nodiscard]] int ResidentTiles() const;
     [[nodiscard]] bool Streamed() const;
 
+    // --- Crowd steering (Detour crowd): agents that follow the mesh to a target while avoiding each other. One crowd per mesh.
+    // Create it after the mesh exists; rebuilding or clearing the mesh drops the crowd. Agent ids are small integers (-1: none).
+    struct CrowdAgentState { bool valid = false, arrived = false; engine::Vec3 position{}, velocity{}; };
+    bool CrowdConfigure(int maxAgents, float maxAgentRadius);
+    int CrowdAdd(engine::Vec3 position, float radius, float height, float maxSpeed, float maxAcceleration);
+    bool CrowdRemove(int agent);
+    bool CrowdTarget(int agent, engine::Vec3 target);   // snapped to the mesh; false when the agent or target is off the mesh
+    bool CrowdStop(int agent);
+    int CrowdUpdate(float seconds);                      // advances every agent; returns how many are active
+    [[nodiscard]] CrowdAgentState CrowdAgentAt(int agent) const;
+    [[nodiscard]] int CrowdActive() const;
+
     [[nodiscard]] BuildReport LastBuild() const;
     [[nodiscard]] std::uint64_t Queries() const;
     [[nodiscard]] juce::var Describe() const;

@@ -3,11 +3,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <limits>
 #include <map>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Math/Quat.h>
 #include <Jolt/Math/Vec3.h>
+#include <recastnavigation/DetourCrowd.h>
 #include <recastnavigation/DetourNavMesh.h>
 #include <recastnavigation/DetourNavMeshBuilder.h>
 #include <recastnavigation/DetourNavMeshQuery.h>
@@ -150,10 +152,13 @@ struct NavigationMesh::Impl {
     int maxTiles = 64;
     std::uint64_t clock = 0;
     std::map<std::pair<int, int>, TileState> tiles;
+    dtCrowd* crowd = nullptr;
+    std::vector<float> crowdTargets;   // per agent: the requested target (x, y, z), NaN when none
     Impl() { filter.setIncludeFlags(kWalkable); filter.setExcludeFlags(0); }
     ~Impl() { Release(); }
     void Release()
     {
+        dtFreeCrowd(crowd); crowd = nullptr; crowdTargets.clear();
         dtFreeNavMeshQuery(query); query = nullptr;
         dtFreeNavMesh(mesh); mesh = nullptr;
         tiled = false;
@@ -353,6 +358,110 @@ bool NavigationMesh::Nearest(engine::Vec3 point, float reach, engine::Vec3& resu
     return true;
 }
 
+
+// --- Crowd steering -----------------------------------------------------------------------------------------------------------------
+
+bool NavigationMesh::CrowdConfigure(int maxAgents, float maxAgentRadius)
+{
+    std::lock_guard lock(mutex_);
+    if (impl_->mesh == nullptr) return false;
+    dtFreeCrowd(impl_->crowd);
+    impl_->crowd = nullptr;
+    impl_->crowdTargets.clear();
+    maxAgents = std::clamp(maxAgents, 1, 512);
+    auto* crowd = dtAllocCrowd();
+    if (crowd == nullptr || !crowd->init(maxAgents, std::clamp(maxAgentRadius, 0.1f, 4.0f), impl_->mesh)) { dtFreeCrowd(crowd); return false; }
+    impl_->crowd = crowd;
+    impl_->crowdTargets.assign(static_cast<std::size_t>(maxAgents) * 3, std::numeric_limits<float>::quiet_NaN());
+    return true;
+}
+
+int NavigationMesh::CrowdAdd(engine::Vec3 position, float radius, float height, float maxSpeed, float maxAcceleration)
+{
+    std::lock_guard lock(mutex_);
+    if (impl_->crowd == nullptr) return -1;
+    dtCrowdAgentParams params{};
+    params.radius = std::clamp(radius, 0.05f, 4.0f);
+    params.height = std::clamp(height, 0.2f, 10.0f);
+    params.maxSpeed = std::clamp(maxSpeed, 0.1f, 50.0f);
+    params.maxAcceleration = std::clamp(maxAcceleration, 0.1f, 200.0f);
+    params.collisionQueryRange = params.radius * 8.0f;
+    params.pathOptimizationRange = params.radius * 30.0f;
+    params.separationWeight = 2.0f;
+    params.updateFlags = DT_CROWD_ANTICIPATE_TURNS | DT_CROWD_OPTIMIZE_VIS | DT_CROWD_OPTIMIZE_TOPO | DT_CROWD_OBSTACLE_AVOIDANCE | DT_CROWD_SEPARATION;
+    params.obstacleAvoidanceType = 3;
+    const float at[3] = { position.x, position.y, position.z };
+    const int id = impl_->crowd->addAgent(at, &params);
+    if (id >= 0) for (int axis = 0; axis < 3; ++axis) impl_->crowdTargets[static_cast<std::size_t>(id) * 3 + axis] = std::numeric_limits<float>::quiet_NaN();
+    return id;
+}
+
+bool NavigationMesh::CrowdRemove(int agent)
+{
+    std::lock_guard lock(mutex_);
+    if (impl_->crowd == nullptr || agent < 0 || agent >= impl_->crowd->getAgentCount() || !impl_->crowd->getAgent(agent)->active) return false;
+    impl_->crowd->removeAgent(agent);
+    return true;
+}
+
+bool NavigationMesh::CrowdTarget(int agent, engine::Vec3 target)
+{
+    std::lock_guard lock(mutex_);
+    if (impl_->crowd == nullptr || impl_->query == nullptr || agent < 0 || agent >= impl_->crowd->getAgentCount() || !impl_->crowd->getAgent(agent)->active) return false;
+    const float extents[3] = { 2.0f, 4.0f, 2.0f }, at[3] = { target.x, target.y, target.z };
+    dtPolyRef ref = 0;
+    float nearest[3];
+    if (dtStatusFailed(impl_->query->findNearestPoly(at, extents, &impl_->filter, &ref, nearest)) || ref == 0) return false;
+    if (!impl_->crowd->requestMoveTarget(agent, ref, nearest)) return false;
+    for (int axis = 0; axis < 3; ++axis) impl_->crowdTargets[static_cast<std::size_t>(agent) * 3 + axis] = nearest[axis];
+    return true;
+}
+
+bool NavigationMesh::CrowdStop(int agent)
+{
+    std::lock_guard lock(mutex_);
+    if (impl_->crowd == nullptr || agent < 0 || agent >= impl_->crowd->getAgentCount() || !impl_->crowd->getAgent(agent)->active) return false;
+    for (int axis = 0; axis < 3; ++axis) impl_->crowdTargets[static_cast<std::size_t>(agent) * 3 + axis] = std::numeric_limits<float>::quiet_NaN();
+    return impl_->crowd->resetMoveTarget(agent);
+}
+
+int NavigationMesh::CrowdUpdate(float seconds)
+{
+    std::lock_guard lock(mutex_);
+    if (impl_->crowd == nullptr) return 0;
+    impl_->crowd->update(std::clamp(seconds, 0.0f, 0.5f), nullptr);
+    int active = 0;
+    for (int i = 0; i < impl_->crowd->getAgentCount(); ++i) active += impl_->crowd->getAgent(i)->active ? 1 : 0;
+    return active;
+}
+
+NavigationMesh::CrowdAgentState NavigationMesh::CrowdAgentAt(int agent) const
+{
+    std::lock_guard lock(mutex_);
+    CrowdAgentState state;
+    if (impl_->crowd == nullptr || agent < 0 || agent >= impl_->crowd->getAgentCount()) return state;
+    const auto* a = impl_->crowd->getAgent(agent);
+    if (a == nullptr || !a->active) return state;
+    state.valid = true;
+    state.position = { a->npos[0], a->npos[1], a->npos[2] };
+    state.velocity = { a->vel[0], a->vel[1], a->vel[2] };
+    const float* target = &impl_->crowdTargets[static_cast<std::size_t>(agent) * 3];
+    if (std::isnan(target[0])) state.arrived = true;
+    else {
+        const float dx = a->npos[0] - target[0], dz = a->npos[2] - target[2];
+        state.arrived = dx * dx + dz * dz <= 0.5f * 0.5f && std::fabs(a->npos[1] - target[1]) < 2.0f;
+    }
+    return state;
+}
+
+int NavigationMesh::CrowdActive() const
+{
+    std::lock_guard lock(mutex_);
+    if (impl_->crowd == nullptr) return 0;
+    int n = 0;
+    for (int i = 0; i < impl_->crowd->getAgentCount(); ++i) n += impl_->crowd->getAgent(i)->active ? 1 : 0;
+    return n;
+}
 
 // --- Streamed tiles ---------------------------------------------------------------------------------------------------------------
 

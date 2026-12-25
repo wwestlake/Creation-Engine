@@ -143,6 +143,20 @@ RuntimeWorldRunner::RuntimeWorldRunner(engine::World& world, physics::PhysicsWor
     frust_.setContentTextProvider([this](const std::string& name, std::string& text) {
         return source_.readContent && source_.readContent(name, text);
     });
+    // The game string table, read once on first use from content (localization/strings.json). A missing table or key answers false.
+    frust_.setTextLookupProvider([this](const std::string& key, const std::string& language, std::string& text) {
+        if (!stringTableLoaded_) {
+            stringTableLoaded_ = true;
+            std::string raw;
+            juce::String error;
+            if (source_.readContent && source_.readContent(localization::StringTable::entryPath, raw)) {
+                if (!stringTable_.Parse(juce::String::fromUTF8(raw.c_str()), error)) stringTable_ = {};
+            }
+        }
+        if (stringTable_.strings.find(juce::String(key)) == stringTable_.strings.end()) return false;
+        text = stringTable_.Text(juce::String(key), language.empty() ? stringTable_.defaultLanguage : juce::String(language)).toStdString();
+        return true;
+    });
 }
 
 RuntimeWorldRunner::~RuntimeWorldRunner()
@@ -153,6 +167,7 @@ RuntimeWorldRunner::~RuntimeWorldRunner()
     frust_.setSceneTransitionRequestHandler({});
     frust_.setAssetExistsProvider({});
     frust_.setContentTextProvider({});
+    frust_.setTextLookupProvider({});
 }
 
 bool RuntimeWorldRunner::Start(RuntimeGameSource source, project::SceneDocumentInfo scene, juce::ValueTree state,

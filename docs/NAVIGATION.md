@@ -31,6 +31,10 @@ It is built by `engine_nav_build`, or by the first path query when no mesh exist
 The last path belongs to the script callback that asked for it. A path has at most 256 corners and crosses at most 512
 polygons. Game plugins declare these functions as capabilities like any other `engine_nav_` server function.
 
+## Crowd steering
+
+`engine_nav_crowd_config(max_agents, max_radius)` creates a Detour crowd on the current mesh (rebuilding the mesh drops it). `engine_nav_crowd_add(x,y,z,radius,speed)` returns an agent id (-1 when full), `engine_nav_crowd_target(id,x,y,z)` sends it to the nearest mesh point, `engine_nav_crowd_stop`, `engine_nav_crowd_remove`. Call `engine_nav_crowd_step(seconds)` once per tick; read `engine_nav_crowd_pos(id,axis)`, `engine_nav_crowd_vel(id,axis)`, `engine_nav_crowd_arrived(id)` and `engine_nav_crowd_active()`. Agents avoid each other and slide along the mesh; applying the positions to entities is the plugin's job. Test: `creation_engine_navigation_crowd` (24 agents, repeated waves, bounded memory).
+
 ## Streamed tiles (large worlds)
 
 One mesh cannot cover a planet: the single tile is limited to 2048 by 2048 cells. Streamed mode cuts the world into square tiles
@@ -55,5 +59,4 @@ triangles, grid, cell size, build time, data size, query count and the last buil
 
 ## Not built yet
 
-Off-mesh links (jumps, ladders), area costs, dynamic obstacles, crowd steering
-(DetourCrowd is installed), a navigation view in the editor, and pathfinding on a game client.
+Off-mesh links (jumps, ladders), area costs, dynamic obstacles, a navigation view in the editor, and pathfinding on a game client.

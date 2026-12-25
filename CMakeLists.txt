@@ -1560,6 +1560,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Frust/PodCatalog.cpp
     Source/Frust/PodCompiler.cpp
     Source/Runtime/RuntimeWorldRunner.cpp
+    Source/GameUi/Localization.cpp
     Source/Runtime/RuntimeDeveloperInspection.cpp
     Source/Input/InputActionSystem.cpp
     Source/Input/InputBindingDocumentStore.cpp
@@ -1819,6 +1820,10 @@ if(Python3_Interpreter_FOUND)
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/NavStreamIntegration.py"
             --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
     set_tests_properties(creation_engine_navigation_streaming PROPERTIES TIMEOUT 450 RUN_SERIAL TRUE)
+    add_test(NAME creation_engine_navigation_crowd
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/NavCrowdIntegration.py"
+            --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+    set_tests_properties(creation_engine_navigation_crowd PROPERTIES TIMEOUT 450 RUN_SERIAL TRUE)
 
     add_test(NAME creation_engine_spatial_streaming
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
@@ -1968,7 +1973,7 @@ endforeach()
 foreach(navigation_target CreationEngineEditor CreationEngineServer CreationEnginePlayer CreationEngineFrustPluginSmoke
         CreationEngineSteamEntitlementSmoke CreationEngineObjectBehaviorSmoke)
     if(TARGET ${navigation_target})
-        target_link_libraries(${navigation_target} PRIVATE RecastNavigation::Recast RecastNavigation::Detour)
+        target_link_libraries(${navigation_target} PRIVATE RecastNavigation::Recast RecastNavigation::Detour RecastNavigation::DetourCrowd)
     endif()
 endforeach()
 

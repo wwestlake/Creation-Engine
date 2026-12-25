@@ -8,6 +8,7 @@
 #include "Plugins/GamePlugins.h"
 #include "Project/EngineGameDocument.h"
 #include "Content/ContentLayers.h"
+#include "GameUi/Localization.h"
 #include "Diagnostics/Profiler.h"
 
 namespace ce::assets { struct GameResources; }
@@ -138,6 +139,8 @@ public:
     [[nodiscard]] juce::var DescribeTrace(int limit, const std::string& function = {}, std::int64_t entity = -1) const;
 
 private:
+    localization::StringTable stringTable_;   // engine_text_lookup: loaded lazily from content localization/strings.json
+    bool stringTableLoaded_ = false;
     // Records which nodes of a graph Pod call each host function, for the graph trace.
     void NoteGraphNodes(const std::string& id, const frust::PodEntry& entry);
     bool LoadBehaviors();

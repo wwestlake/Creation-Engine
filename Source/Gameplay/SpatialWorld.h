@@ -59,6 +59,9 @@ public:
         std::function<juce::ValueTree()> snapshot;
         std::function<void(const juce::ValueTree&)> added;
         std::function<void(std::int64_t)> removing;
+        // A region became resident / stopped being resident (once per region, after its entities came or went).
+        std::function<void(Region)> regionLoaded;
+        std::function<void(Region)> regionUnloaded;
     };
 
     SpatialWorld(engine::World& world, physics::PhysicsWorld& physics, engine::ZoneManager& zones, const GameplayStore& store, SpatialSettings settings);

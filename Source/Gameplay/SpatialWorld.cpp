@@ -394,6 +394,7 @@ void SpatialWorld::Activate(Region region, const juce::ValueTree& document, Cloc
     ++loads_;
     loadMicros_ += Micros(time);
     if (hooks.added) hooks.added(prepared);
+    if (hooks.regionLoaded) hooks.regionLoaded(region);
 }
 
 void SpatialWorld::Unload(const RegionSet& scope, const Hooks& hooks)
@@ -437,6 +438,7 @@ void SpatialWorld::Unload(const RegionSet& scope, const Hooks& hooks)
     unloads_ += scope.size();
     unloadMicros_ += Micros(time);
     ++generation_;
+    if (hooks.regionUnloaded) for (const auto region : scope) hooks.regionUnloaded(region);
 }
 
 void SpatialWorld::Update(const std::vector<engine::DVec3>& anchors, const Hooks& hooks, bool waitForPreparation)
