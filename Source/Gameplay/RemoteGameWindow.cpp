@@ -643,6 +643,7 @@ std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& a
     // Developer testing: --simulate-latency MS delays what the server sends, --no-prediction shows the server's poses only,
     // --commands FILE drives movement from a file ({"x": -1000..1000, "z": ..., "jump": bool}).
     client.simulatedLatencyMs = std::clamp(Option(arguments, "--simulate-latency").getIntValue(), 0, 1000);
+    client.connectTimeoutMs = std::clamp(Option(arguments, "--connect-timeout").getIntValue(), 0, 600000);
     auto content = std::make_unique<Content>(std::move(client),std::move(projectSession),std::move(suite),game,output,
             arguments.containsOption("--ui-fixture")
                 && juce::SystemStats::getEnvironmentVariable("DJEHUTI_DEV_GAME_UI_FIXTURE",{})=="1",
