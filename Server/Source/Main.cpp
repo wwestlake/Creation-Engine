@@ -173,13 +173,13 @@ int main(int argc, char* argv[]) {
             return 2;
         }
         dataDirectory=deploy::ResolveDataDirectory(*package,GameplayOption(args,"--data-dir"),packageError);
-        if (dataDirectory==juce::File{}) { std::cerr << "[server] " << packageError << std::endl; return 2; }
+        if (dataDirectory==juce::File{}) { std::cerr << "[FATAL-UNATTENDED] [server] " << packageError << std::endl; return 2; }
         // Content layers: the server distribution's layers/, the data directory's layers/ and --layer-dir (a hosting client
         // passes its players' mods folder); --layers a,b|none sets the order.
         juce::Array<juce::File> extra;
         if (const auto dir=GameplayOption(args,"--layer-dir"); dir.isNotEmpty()) extra.add(juce::File::getCurrentWorkingDirectory().getChildFile(dir));
         package=deploy::WithLayers(std::move(package),dataDirectory,GameplayOption(args,"--layers"),packageError,extra);
-        if (!package) { std::cerr << "[server] " << packageError << std::endl; return 2; }
+        if (!package) { std::cerr << "[FATAL-UNATTENDED] [server] " << packageError << std::endl; return 2; }
         std::cout << "[server] " << package->layerSummary << std::endl;
     } else if (args.containsOption("--join")) return RunGameplayClientProbe(args);
     InstallGameplaySignalHandlers();
@@ -281,12 +281,12 @@ int main(int argc, char* argv[]) {
                 gameStore=juce::File::getCurrentWorkingDirectory().getChildFile(storePath).getChildFile("gamedata").getFullPathName();
             } else if (config.projectId.isNotEmpty()) {
                 projectId=config.projectId;
-                if (!OpenProjectResources(config,resources,game,gameStore,loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+                if (!OpenProjectResources(config,resources,game,gameStore,loadError)) { std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2; }
             }
             if (resources) {
                 gameData=ce::runtime::OpenGameData(std::make_shared<ce::runtime::ResourcesGameDataVfs>(resources),projectId,game,
                                                    gameStore,provider,false,loadError);
-                if (!gameData) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+                if (!gameData) { std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2; }
                 storage.gameData=gameData.runtime;
                 frustHost.setDataBridge(gameData.bridge);
             }
@@ -309,7 +309,7 @@ int main(int argc, char* argv[]) {
             }
         }
         store = std::make_unique<ce::gameplay::GameplayStore>(std::move(storage));
-        if (!store->Open(loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+        if (!store->Open(loadError)) { std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2; }
         ce::gameplay::SessionPolicy policy;
         const auto capacity = GameplayOption(args, "--max-players");
         if (capacity.isNotEmpty()) {
@@ -343,11 +343,11 @@ int main(int argc, char* argv[]) {
             ce::assets::GameResources base;
             ce::project::GameDocumentInfo game;
             juce::String unusedStore;
-            if (!OpenProjectResources(config,base,game,unusedStore,loadError)) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+            if (!OpenProjectResources(config,base,game,unusedStore,loadError)) { std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2; }
             gameSpatial = {game.spatial.regionSize, game.spatial.streamRadius, game.spatial.neighborhood};
             const auto stack=ce::content::ProjectStack(base,game,config.layers);
             std::cout << "[server] " << stack.Summary() << std::endl;
-            if (!stack.ok()) { std::cerr << "[server] " << stack.Error() << std::endl; return 2; }
+            if (!stack.ok()) { std::cerr << "[FATAL-UNATTENDED] [server] " << stack.Error() << std::endl; return 2; }
             policy.game=ce::gameplay::AuthoredCompatibility(config.projectId,game.id,stack.content,stack.identities);
         }
         const ce::gameplay::SpatialConfigStrings profileSpatial = package
@@ -371,7 +371,7 @@ int main(int argc, char* argv[]) {
                 return 2;
             }
             policy.authenticate=ce::gameplay::DevelopmentIdentities(configFile,loadError);
-            if (!policy.authenticate) { std::cerr << "[server] " << loadError << std::endl; return 2; }
+            if (!policy.authenticate) { std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2; }
         }
         policy.spawnCharacters = [&world] {
             ce::character::SpawnServerPlayerRoots(world, [](const juce::String& m) { juce::Logger::writeToLog("[server] " + m); });

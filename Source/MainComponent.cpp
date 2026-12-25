@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "Diagnostics/Unattended.h"
 #include "Diagnostics/RenderDiagnostics.h"
 #include "DeveloperApi/ProjectFileCommands.h"
 #include "Content/ContentLayers.h"
@@ -103,7 +104,7 @@ constexpr DockPanelMenuEntry kDockPanelMenuEntries[] = {
 
 void showOperationError(const juce::String& title, const juce::String& detail)
 {
-    juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, title, detail);
+    ce::diagnostics::Alert(juce::MessageBoxIconType::WarningIcon, title, detail);
 }
 
 class NonOwningPanelHost final : public juce::Component
@@ -1720,7 +1721,7 @@ void MainComponent::SetPlaying(bool playing) {
         }
         if (!ready) {
             SetPlaybackStatus("Cannot start Play: " + error);
-            if (showPlayErrors_) juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+            if (showPlayErrors_) ce::diagnostics::Alert(juce::MessageBoxIconType::WarningIcon,
                 "Cannot Start Play", "Play cannot start.\n\n" + error + "\n\nFix the scene setup, then press Play again.");
             return;
         }
@@ -1751,7 +1752,7 @@ void MainComponent::timerCallback() {
             } else if (++startupProjectRetryAttempts_ >= 5) {
                 startupProjectRetryPending_ = false;
                 FinishStartupProgress("Project setup needs attention.");
-                juce::AlertWindow::showMessageBoxAsync(
+                ce::diagnostics::Alert(
                     juce::MessageBoxIconType::WarningIcon,
                     "Project Setup Failed",
                     "Djehuti Engine could not open a suite project after the VFS service became available.\n\n" + projectError);
@@ -1906,7 +1907,7 @@ void MainComponent::createNewProject()
         juce::String err;
         if (! creation::assets::ProjectWorkspaceService::createProject(options->suiteSettings_, creation::assets::SuiteAppDomain::engine, name, "1.0.0", "1.0.0", options->projectSession_, err))
         {
-            juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, "Project Error", err);
+            ce::diagnostics::Alert(juce::MessageBoxIconType::WarningIcon, "Project Error", err);
             return;
         }
 
@@ -2258,7 +2259,7 @@ void MainComponent::CreateBuiltIn(ce::scene::BuiltInKind kind)
 {
     if (activeScene_.id.isEmpty())
     {
-        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,
+        ce::diagnostics::Alert(juce::MessageBoxIconType::WarningIcon,
                                                "No Scene Open", "Open a Scene before adding a built-in.");
         return;
     }
