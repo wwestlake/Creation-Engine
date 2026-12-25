@@ -92,6 +92,9 @@ int main()
     // Unknown functions belong to no side.
     Expect(!SideMayUse(Side::server, "engine_made_up") && !SideMayUse(Side::client, "engine_gameplay_write_int") && SideMayUse(Side::server, "engine_gameplay_write_int"),
            "capability sets");
+    Expect(SideMayUse(Side::server, "engine_ledger_transfer") && SideMayUse(Side::server, "engine_ledger_balance") && SideMayUse(Side::server, "engine_currency_format")
+               && !SideMayUse(Side::client, "engine_ledger_balance"),
+           "server plugins may use the token ledger and currency formatting; clients may not");
     // JSON queries are for any plugin; session parameters are read by the server.
     Expect(SideMayUse(Side::server, "engine_json_number") && SideMayUse(Side::client, "engine_json_text")
                && SideMayUse(Side::server, "engine_session_parameter") && !SideMayUse(Side::client, "engine_session_parameter"),
