@@ -5,7 +5,7 @@
 
 namespace ce::deployment
 {
-#if JUCE_DEBUG
+#if JUCE_DEBUG || defined(CE_DEVELOPMENT_RUNTIME)
 inline constexpr bool developmentRuntime=true;
 #else
 inline constexpr bool developmentRuntime=false;

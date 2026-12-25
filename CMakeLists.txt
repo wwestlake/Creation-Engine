@@ -120,6 +120,9 @@ add_subdirectory("${JUCE_DIR}" juce)
 # JUCE's bundled zlib: otherwise a static library's juce_core.obj is loaded to resolve `deflate` and collides with the program's
 # own juce_core.obj at link (LNK2005/LNK1169, seen in the Release build). Applies to every target created below this line.
 add_compile_definitions(JUCE_INCLUDE_ZLIB_CODE=0)
+# A non-Debug player that still honours the Developer API when the exported profile enables diagnostics (automated multiplayer and
+# performance tests that cannot run at Debug speed). Off for shipped templates.
+option(CREATION_ENGINE_DEVELOPMENT_RUNTIME "Build the standalone player with the development runtime outside Debug" OFF)
 include_directories(SYSTEM "${ZLIB_INCLUDE_DIR}")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/CMakeLists.txt")
     add_subdirectory(third_party/entt)
@@ -364,7 +367,8 @@ add_library(engine_deployment_common STATIC
     Source/Deployment/Package.cpp
     Source/Content/ContentLayers.cpp)
 target_include_directories(engine_deployment_common PUBLIC Source)
-target_compile_definitions(engine_deployment_common PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_compile_definitions(engine_deployment_common PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0
+    $<$<BOOL:${CREATION_ENGINE_DEVELOPMENT_RUNTIME}>:CE_DEVELOPMENT_RUNTIME=1>)
 target_link_libraries(engine_deployment_common PRIVATE engine_core creation_suite_asset_system ZLIB::ZLIB juce::juce_core juce::juce_cryptography)
 
 # Named material graphs as project assets (docs/MATERIAL_GRAPH_ASSETS.md). No GL: the editor, the Player and the headless
@@ -1608,6 +1612,7 @@ if(WIN32)
     target_include_directories(CreationEnginePlayer PRIVATE Source third_party)
     target_compile_definitions(CreationEnginePlayer PRIVATE
         CE_STANDALONE_RUNTIME=1 CE_HAS_OPENXR=${CREATION_ENGINE_HAS_OPENXR}
+        $<$<BOOL:${CREATION_ENGINE_DEVELOPMENT_RUNTIME}>:CE_DEVELOPMENT_RUNTIME=1>
         JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_OPENGL3=1 JUCE_INCLUDE_ZLIB_CODE=0
         JUCE_APPLICATION_NAME_STRING="DjehutiGamePlayer"
         JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:CreationEnginePlayer,JUCE_VERSION>")

@@ -58,7 +58,7 @@ public:
     const Message& ItemResult() const { return itemResult_; }
     Message ObservedVrPlayers() const;
     bool RetryLastRequest();
-    void Resynchronize() { RequestSynchronization(); }
+    void Resynchronize() { RequestSynchronization("requested by the game"); }
     [[nodiscard]] State ConnectionState() const noexcept { return state_; }
     [[nodiscard]] const juce::String& Reason() const noexcept { return reason_; }
     [[nodiscard]] const juce::String& Entity() const noexcept { return entity_; }
@@ -101,7 +101,7 @@ private:
     bool ReceiveSpatial(const Message& message);
     bool Update(const Message& message);
     bool ReadApplication(const Message& message);
-    void RequestSynchronization();
+    void RequestSynchronization(const char* reason);
     bool Send(Lane lane, const Message& message);
     bool SendRequest(const juce::String& name, const juce::String& target, const Message& arguments);
     void Reject(const juce::String& reason);

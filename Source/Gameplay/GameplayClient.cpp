@@ -92,10 +92,10 @@ void GameplayClient::Pump()
         Reject("The server did not complete admission and synchronization.");
     if (spatialAssembly_ && now >= spatialAssembly_->deadline) {
         spatialAssembly_.reset();
-        RequestSynchronization();
+        RequestSynchronization("spatial assembly deadline");
     }
     if (state_ == State::active && !spatialAssembly_ && now - lastFrame_ >= std::chrono::seconds(2))
-        RequestSynchronization();
+        RequestSynchronization("no frame for 2 s");
     transport_->Flush();
 }
 
@@ -230,7 +230,7 @@ void GameplayClient::Receive(Lane lane, const Message& message)
         return;
     }
     if (type == "frame" && state_ == State::active && !Update(message))
-        RequestSynchronization();
+        RequestSynchronization("frame update refused");
 }
 
 bool GameplayClient::Synchronize(const Message& message, std::size_t limit)
@@ -404,11 +404,12 @@ bool GameplayClient::ReadApplication(const Message& value)
     return true;
 }
 
-void GameplayClient::RequestSynchronization()
+void GameplayClient::RequestSynchronization(const char* reason)
 {
     const auto now = Clock::now();
     if (now - lastResync_ < std::chrono::seconds(2)) return;
     lastResync_ = now;
+    juce::Logger::writeToLog(juce::String("[net] requesting a full synchronization: ") + reason);
     Send(Lane::control, Object({{"type", "resync"}}));
 }
 

@@ -60,7 +60,11 @@ bool Validate(const Profile& p,juce::String& error)
         return fail("Unknown export target.");
     if (p.architecture!="x64" || (p.configuration!="Debug" && p.configuration!="Release"))
         return fail("Select Windows x64 with a Debug or Release runtime.");
+#if !(JUCE_DEBUG || defined(CE_DEVELOPMENT_RUNTIME))
+    // Only a development runtime (Debug, or a build with CREATION_ENGINE_DEVELOPMENT_RUNTIME) can honour diagnostics, so a shipped
+    // Release runtime refuses a package that asks for them.
     if (p.diagnostics && p.configuration=="Release") return fail("Developer diagnostics require a Debug export.");
+#endif
     if (!juce::StringArray{"memory","sqlite","rocksdb"}.contains(p.provider)) return fail("Unknown persistence provider.");
     if (!juce::StringArray{"quiet","info","debug"}.contains(p.logging)) return fail("Unknown logging level.");
     if (p.port.isEmpty() || !p.port.containsOnly("0123456789") || p.port.getLargeIntValue()<1 || p.port.getLargeIntValue()>65535)
