@@ -63,6 +63,24 @@ public:
     // The nearest point on the mesh within `reach` metres horizontally (4 vertically), if any.
     [[nodiscard]] bool Nearest(engine::Vec3 point, float reach, engine::Vec3& result) const;
 
+    // --- Streamed (tiled) mode, for worlds too large for one tile. The world is cut into square tiles of `tileSize` metres; only
+    // tiles near a centre are resident, at most `maxTiles` (least recently used go first). Tiles are built from the world's
+    // static collision on demand. Switching to streamed mode drops a mesh built by BuildFromWorld.
+    struct StreamReport {
+        bool ok = false;
+        juce::String error;
+        int built = 0, empty = 0, removed = 0, resident = 0, failed = 0;
+        double milliseconds = 0.0;
+    };
+    // Sets tile size (8..128 m) and the resident cap (1..256). Applies to the next stream; drops resident tiles if it changes.
+    bool ConfigureStreaming(float tileSize, int maxTiles);
+    // Makes the tiles within `radius` metres of `centre` resident (nearest first, at most `maxNewTiles` built per call).
+    StreamReport StreamAround(engine::World& world, engine::Vec3 centre, float radius, const AgentSettings& settings, int maxNewTiles);
+    // Drops resident tiles touching the sphere (collision there changed); the next stream rebuilds them. Returns how many.
+    int Invalidate(engine::Vec3 centre, float radius);
+    [[nodiscard]] int ResidentTiles() const;
+    [[nodiscard]] bool Streamed() const;
+
     [[nodiscard]] BuildReport LastBuild() const;
     [[nodiscard]] std::uint64_t Queries() const;
     [[nodiscard]] juce::var Describe() const;

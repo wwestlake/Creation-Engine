@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <map>
 
 #include <Jolt/Jolt.h>
 #include <Jolt/Math/Quat.h>
@@ -58,42 +59,13 @@ void AddPrism(Soup& soup, const JPH::Vec3& centre, const JPH::Quat& rotation, fl
         soup.Out(base, base + i, base + i + 1, centre);                           // bottom
     }
 }
-}
 
-struct NavigationMesh::Impl {
-    dtNavMesh* mesh = nullptr;
-    dtNavMeshQuery* query = nullptr;
-    dtQueryFilter filter;
-    BuildReport last;
-    juce::String lastError;
-    std::uint64_t queries = 0;
-    Impl() { filter.setIncludeFlags(kWalkable); filter.setExcludeFlags(0); }
-    ~Impl() { Release(); }
-    void Release()
-    {
-        dtFreeNavMeshQuery(query); query = nullptr;
-        dtFreeNavMesh(mesh); mesh = nullptr;
-    }
-};
-
-NavigationMesh::NavigationMesh() : impl_(std::make_unique<Impl>()) {}
-NavigationMesh::~NavigationMesh() = default;
-
-void NavigationMesh::Clear()
-{
-    std::lock_guard lock(mutex_);
-    impl_->Release();
-    impl_->last = {};
-}
-
-bool NavigationMesh::Ready() const { std::lock_guard lock(mutex_); return impl_->query != nullptr; }
-BuildReport NavigationMesh::LastBuild() const { std::lock_guard lock(mutex_); return impl_->last; }
-std::uint64_t NavigationMesh::Queries() const { std::lock_guard lock(mutex_); return impl_->queries; }
-
-BuildReport NavigationMesh::BuildFromWorld(engine::World& world, const AgentSettings& settings)
+// The world's static, non-sensor colliders as a triangle soup. `region` (minX, minY, minZ, maxX, maxY, maxZ in metres, only X and Z
+// are used) keeps just the colliders that can reach it; null keeps everything.
+Soup CollectSoup(engine::World& world, const float* region, int& entities)
 {
     Soup soup;
-    int entities = 0;
+    entities = 0;
     {
         std::lock_guard lock(world.RegistryMutex());
         auto& registry = world.Registry();
@@ -107,11 +79,28 @@ BuildReport NavigationMesh::BuildFromWorld(engine::World& world, const AgentSett
             const JPH::Vec3 centre(transform.position.x, transform.position.y, transform.position.z);
             const auto rotation = JPH::Quat::sEulerAngles(JPH::Vec3(transform.eulerRotationRadians.x, transform.eulerRotationRadians.y,
                                                                     transform.eulerRotationRadians.z));
+            // Streaming: skip what cannot touch the region. Primitives by a bounding radius around their centre.
+            if (region != nullptr && !registry.all_of<scene::GeneratedCollider>(entity)) {
+                const float reach = collider.shape == physics::ColliderShapeKind::Box
+                    ? std::sqrt(collider.halfExtentX * collider.halfExtentX + collider.halfExtentY * collider.halfExtentY + collider.halfExtentZ * collider.halfExtentZ)
+                    : collider.radius + collider.halfHeight;
+                if (centre.GetX() + reach < region[0] || centre.GetX() - reach > region[3] || centre.GetZ() + reach < region[2]
+                    || centre.GetZ() - reach > region[5]) continue;
+            }
             if (const auto* generated = registry.try_get<scene::GeneratedCollider>(entity)) {
                 if (generated->data == nullptr || generated->kind != scene::GeneratedCollisionKind::staticTriangles) continue;
                 const int base = soup.Count();
-                for (const auto& vertex : generated->data->vertices)
-                    soup.Add(centre + rotation * JPH::Vec3(vertex.position[0], vertex.position[1], vertex.position[2]));
+                float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f };
+                for (const auto& vertex : generated->data->vertices) {
+                    const auto world = centre + rotation * JPH::Vec3(vertex.position[0], vertex.position[1], vertex.position[2]);
+                    soup.Add(world);
+                    lo[0] = std::min(lo[0], world.GetX()); hi[0] = std::max(hi[0], world.GetX());
+                    lo[1] = std::min(lo[1], world.GetZ()); hi[1] = std::max(hi[1], world.GetZ());
+                }
+                if (region != nullptr && (hi[0] < region[0] || lo[0] > region[3] || hi[1] < region[2] || lo[1] > region[5])) {
+                    soup.vertices.resize(static_cast<std::size_t>(base) * 3);   // does not reach the region: not part of it
+                    continue;
+                }
                 const auto& source = generated->data->vertices;
                 const auto& indices = generated->data->indices;
                 for (std::size_t i = 0; i + 2 < indices.size(); i += 3) {
@@ -143,6 +132,53 @@ BuildReport NavigationMesh::BuildFromWorld(engine::World& world, const AgentSett
             ++entities;
         }
     }
+    return soup;
+}
+}
+
+struct NavigationMesh::Impl {
+    dtNavMesh* mesh = nullptr;
+    dtNavMeshQuery* query = nullptr;
+    dtQueryFilter filter;
+    BuildReport last;
+    juce::String lastError;
+    std::uint64_t queries = 0;
+    // Streamed mode: tiles keyed by (x, y) in tile units; ref 0 marks a tile that was built and has nothing walkable.
+    struct TileState { dtTileRef ref = 0; std::uint64_t used = 0; };
+    bool tiled = false;
+    float tileSize = 32.0f;
+    int maxTiles = 64;
+    std::uint64_t clock = 0;
+    std::map<std::pair<int, int>, TileState> tiles;
+    Impl() { filter.setIncludeFlags(kWalkable); filter.setExcludeFlags(0); }
+    ~Impl() { Release(); }
+    void Release()
+    {
+        dtFreeNavMeshQuery(query); query = nullptr;
+        dtFreeNavMesh(mesh); mesh = nullptr;
+        tiled = false;
+        tiles.clear();
+    }
+};
+
+NavigationMesh::NavigationMesh() : impl_(std::make_unique<Impl>()) {}
+NavigationMesh::~NavigationMesh() = default;
+
+void NavigationMesh::Clear()
+{
+    std::lock_guard lock(mutex_);
+    impl_->Release();
+    impl_->last = {};
+}
+
+bool NavigationMesh::Ready() const { std::lock_guard lock(mutex_); return impl_->query != nullptr; }
+BuildReport NavigationMesh::LastBuild() const { std::lock_guard lock(mutex_); return impl_->last; }
+std::uint64_t NavigationMesh::Queries() const { std::lock_guard lock(mutex_); return impl_->queries; }
+
+BuildReport NavigationMesh::BuildFromWorld(engine::World& world, const AgentSettings& settings)
+{
+    int entities = 0;
+    Soup soup = CollectSoup(world, nullptr, entities);
     auto report = Build(soup.vertices, soup.triangles, settings);
     report.sourceEntities = entities;
     std::lock_guard lock(mutex_);
@@ -317,12 +353,254 @@ bool NavigationMesh::Nearest(engine::Vec3 point, float reach, engine::Vec3& resu
     return true;
 }
 
+
+// --- Streamed tiles ---------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+// Builds one tile's data from the shared triangle soup. Empty `data` with `empty` set: nothing walkable there.
+struct TileBuild { unsigned char* data = nullptr; int size = 0; bool empty = false; bool failed = false; juce::String error; int polygons = 0; };
+
+TileBuild BuildTile(const Soup& soup, int tx, int ty, float tileSize, const AgentSettings& settings)
+{
+    TileBuild out;
+    rcConfig config{};
+    config.cs = std::max(settings.cellSize, 0.05f);
+    config.cs = std::max(config.cs, tileSize / 400.0f);   // at most ~400 cells per tile side
+    config.ch = std::max(settings.cellHeight, 0.02f);
+    config.walkableSlopeAngle = std::clamp(settings.maxSlopeDegrees, 0.0f, 89.0f);
+    config.walkableHeight = static_cast<int>(std::ceil(settings.height / config.ch));
+    config.walkableClimb = static_cast<int>(std::floor(settings.maxClimb / config.ch));
+    config.walkableRadius = static_cast<int>(std::ceil(settings.radius / config.cs));
+    config.maxEdgeLen = static_cast<int>(12.0f / config.cs);
+    config.maxSimplificationError = 1.3f;
+    config.minRegionArea = 8 * 8;
+    config.mergeRegionArea = 20 * 20;
+    config.maxVertsPerPoly = 6;
+    config.detailSampleDist = config.cs * 6.0f;
+    config.detailSampleMaxError = config.ch;
+    config.tileSize = static_cast<int>(std::ceil(tileSize / config.cs));
+    config.borderSize = config.walkableRadius + 3;
+    config.width = config.tileSize + config.borderSize * 2;
+    config.height = config.width;
+    float lowY = 1e30f, highY = -1e30f;
+    for (std::size_t i = 1; i < soup.vertices.size(); i += 3) { lowY = std::min(lowY, soup.vertices[i]); highY = std::max(highY, soup.vertices[i]); }
+    if (!(lowY < highY)) { lowY -= 1.0f; highY += 1.0f; }
+    const float border = static_cast<float>(config.borderSize) * config.cs;
+    config.bmin[0] = static_cast<float>(tx) * tileSize - border; config.bmax[0] = static_cast<float>(tx + 1) * tileSize + border;
+    config.bmin[2] = static_cast<float>(ty) * tileSize - border; config.bmax[2] = static_cast<float>(ty + 1) * tileSize + border;
+    config.bmin[1] = lowY - 1.0f; config.bmax[1] = highY + 1.0f;
+    // Only the triangles that touch this tile's box.
+    std::vector<int> mine;
+    for (std::size_t t = 0; t + 2 < soup.triangles.size(); t += 3) {
+        float lo[2] = { 1e30f, 1e30f }, hi[2] = { -1e30f, -1e30f };
+        for (int k = 0; k < 3; ++k) {
+            const float x = soup.vertices[static_cast<std::size_t>(soup.triangles[t + k]) * 3], z = soup.vertices[static_cast<std::size_t>(soup.triangles[t + k]) * 3 + 2];
+            lo[0] = std::min(lo[0], x); hi[0] = std::max(hi[0], x); lo[1] = std::min(lo[1], z); hi[1] = std::max(hi[1], z);
+        }
+        if (hi[0] < config.bmin[0] || lo[0] > config.bmax[0] || hi[1] < config.bmin[2] || lo[1] > config.bmax[2]) continue;
+        mine.insert(mine.end(), { soup.triangles[t], soup.triangles[t + 1], soup.triangles[t + 2] });
+    }
+    if (mine.empty()) { out.empty = true; return out; }
+    const int vertexCount = static_cast<int>(soup.vertices.size() / 3), triangleCount = static_cast<int>(mine.size() / 3);
+    const auto fail = [&](const char* why) { out.failed = true; out.error = why; return out; };
+    rcContext context(false);
+    struct Owned {
+        rcHeightfield* solid = rcAllocHeightfield();
+        rcCompactHeightfield* compact = rcAllocCompactHeightfield();
+        rcContourSet* contours = rcAllocContourSet();
+        rcPolyMesh* polygons = rcAllocPolyMesh();
+        rcPolyMeshDetail* detail = rcAllocPolyMeshDetail();
+        ~Owned() { rcFreeHeightField(solid); rcFreeCompactHeightfield(compact); rcFreeContourSet(contours); rcFreePolyMesh(polygons); rcFreePolyMeshDetail(detail); }
+    } owned;
+    if (!rcCreateHeightfield(&context, *owned.solid, config.width, config.height, config.bmin, config.bmax, config.cs, config.ch)) return fail("heightfield");
+    std::vector<unsigned char> areas(static_cast<std::size_t>(triangleCount), 0);
+    rcMarkWalkableTriangles(&context, config.walkableSlopeAngle, soup.vertices.data(), vertexCount, mine.data(), triangleCount, areas.data());
+    if (!rcRasterizeTriangles(&context, soup.vertices.data(), vertexCount, mine.data(), areas.data(), triangleCount, *owned.solid, config.walkableClimb)) return fail("rasterize");
+    rcFilterLowHangingWalkableObstacles(&context, config.walkableClimb, *owned.solid);
+    rcFilterLedgeSpans(&context, config.walkableHeight, config.walkableClimb, *owned.solid);
+    rcFilterWalkableLowHeightSpans(&context, config.walkableHeight, *owned.solid);
+    if (!rcBuildCompactHeightfield(&context, config.walkableHeight, config.walkableClimb, *owned.solid, *owned.compact)) return fail("compact");
+    if (!rcErodeWalkableArea(&context, config.walkableRadius, *owned.compact)) return fail("erode");
+    if (!rcBuildDistanceField(&context, *owned.compact)) return fail("distance field");
+    if (!rcBuildRegions(&context, *owned.compact, config.borderSize, config.minRegionArea, config.mergeRegionArea)) return fail("regions");
+    if (!rcBuildContours(&context, *owned.compact, config.maxSimplificationError, config.maxEdgeLen, *owned.contours)) return fail("contours");
+    if (owned.contours->nconts == 0) { out.empty = true; return out; }
+    if (!rcBuildPolyMesh(&context, *owned.contours, config.maxVertsPerPoly, *owned.polygons)) return fail("polygons");
+    if (!rcBuildPolyMeshDetail(&context, *owned.polygons, *owned.compact, config.detailSampleDist, config.detailSampleMaxError, *owned.detail)) return fail("detail");
+    if (owned.polygons->npolys == 0) { out.empty = true; return out; }
+    if (owned.polygons->nverts >= 0xffff) return fail("too many vertices");
+    for (int i = 0; i < owned.polygons->npolys; ++i) {
+        if (owned.polygons->areas[i] == RC_WALKABLE_AREA) owned.polygons->areas[i] = 0;
+        owned.polygons->flags[i] = kWalkable;
+    }
+    dtNavMeshCreateParams params{};
+    params.verts = owned.polygons->verts; params.vertCount = owned.polygons->nverts;
+    params.polys = owned.polygons->polys; params.polyAreas = owned.polygons->areas; params.polyFlags = owned.polygons->flags;
+    params.polyCount = owned.polygons->npolys; params.nvp = owned.polygons->nvp;
+    params.detailMeshes = owned.detail->meshes; params.detailVerts = owned.detail->verts; params.detailVertsCount = owned.detail->nverts;
+    params.detailTris = owned.detail->tris; params.detailTriCount = owned.detail->ntris;
+    params.walkableHeight = settings.height; params.walkableRadius = settings.radius; params.walkableClimb = settings.maxClimb;
+    params.tileX = tx; params.tileY = ty; params.tileLayer = 0;
+    rcVcopy(params.bmin, owned.polygons->bmin); rcVcopy(params.bmax, owned.polygons->bmax);
+    params.cs = config.cs; params.ch = config.ch; params.buildBvTree = true;
+    if (!dtCreateNavMeshData(&params, &out.data, &out.size)) return fail("tile data");
+    out.polygons = owned.polygons->npolys;
+    return out;
+}
+}
+
+bool NavigationMesh::ConfigureStreaming(float tileSize, int maxTiles)
+{
+    if (!(tileSize >= 8.0f && tileSize <= 128.0f) || maxTiles < 1 || maxTiles > 256) return false;
+    std::lock_guard lock(mutex_);
+    if (impl_->tiled && (impl_->tileSize != tileSize || impl_->maxTiles != maxTiles)) impl_->Release();
+    impl_->tileSize = tileSize; impl_->maxTiles = maxTiles;
+    return true;
+}
+
+bool NavigationMesh::Streamed() const { std::lock_guard lock(mutex_); return impl_->tiled; }
+
+int NavigationMesh::ResidentTiles() const
+{
+    std::lock_guard lock(mutex_);
+    int count = 0;
+    for (const auto& [key, tile] : impl_->tiles) if (tile.ref != 0) ++count;
+    return count;
+}
+
+int NavigationMesh::Invalidate(engine::Vec3 centre, float radius)
+{
+    std::lock_guard lock(mutex_);
+    if (!impl_->tiled) return 0;
+    int removed = 0;
+    for (auto it = impl_->tiles.begin(); it != impl_->tiles.end();) {
+        const float x0 = static_cast<float>(it->first.first) * impl_->tileSize, z0 = static_cast<float>(it->first.second) * impl_->tileSize;
+        const float dx = std::max({ x0 - centre.x, 0.0f, centre.x - (x0 + impl_->tileSize) });
+        const float dz = std::max({ z0 - centre.z, 0.0f, centre.z - (z0 + impl_->tileSize) });
+        if (dx * dx + dz * dz <= radius * radius) {
+            if (it->second.ref != 0) { impl_->mesh->removeTile(it->second.ref, nullptr, nullptr); ++removed; }
+            it = impl_->tiles.erase(it);
+        } else ++it;
+    }
+    return removed;
+}
+
+NavigationMesh::StreamReport NavigationMesh::StreamAround(engine::World& world, engine::Vec3 centre, float radius, const AgentSettings& settings, int maxNewTiles)
+{
+    const auto started = std::chrono::steady_clock::now();
+    StreamReport report;
+    float tileSize;
+    int maxTiles;
+    {
+        std::lock_guard lock(mutex_);
+        tileSize = impl_->tileSize; maxTiles = impl_->maxTiles;
+    }
+    radius = std::clamp(radius, 1.0f, 2000.0f);
+    // Tiles whose square comes within `radius` of the centre, nearest first, never more than the resident cap.
+    struct Want { int x, y; float distance; };
+    std::vector<Want> wanted;
+    const int x0 = static_cast<int>(std::floor((centre.x - radius) / tileSize)), x1 = static_cast<int>(std::floor((centre.x + radius) / tileSize));
+    const int y0 = static_cast<int>(std::floor((centre.z - radius) / tileSize)), y1 = static_cast<int>(std::floor((centre.z + radius) / tileSize));
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            const float tx0 = static_cast<float>(x) * tileSize, tz0 = static_cast<float>(y) * tileSize;
+            const float dx = std::max({ tx0 - centre.x, 0.0f, centre.x - (tx0 + tileSize) });
+            const float dz = std::max({ tz0 - centre.z, 0.0f, centre.z - (tz0 + tileSize) });
+            const float d = std::sqrt(dx * dx + dz * dz);
+            if (d <= radius) wanted.push_back({ x, y, d });
+        }
+    std::sort(wanted.begin(), wanted.end(), [](const Want& a, const Want& b) { return a.distance < b.distance; });
+    if (static_cast<int>(wanted.size()) > maxTiles) wanted.resize(static_cast<std::size_t>(maxTiles));
+    std::vector<Want> missing;
+    {
+        std::lock_guard lock(mutex_);
+        if (!impl_->tiled) {
+            impl_->Release();
+            dtNavMeshParams params{};
+            params.orig[0] = params.orig[1] = params.orig[2] = 0.0f;
+            params.tileWidth = tileSize; params.tileHeight = tileSize;
+            params.maxTiles = maxTiles; params.maxPolys = 16384;
+            impl_->mesh = dtAllocNavMesh();
+            if (impl_->mesh == nullptr || dtStatusFailed(impl_->mesh->init(&params))) { impl_->Release(); report.error = "Could not create the tiled navigation mesh."; return report; }
+            impl_->query = dtAllocNavMeshQuery();
+            if (impl_->query == nullptr || dtStatusFailed(impl_->query->init(impl_->mesh, 4096))) { impl_->Release(); report.error = "Could not initialise navigation queries."; return report; }
+            impl_->tiled = true;
+        }
+        for (const auto& want : wanted) {
+            auto found = impl_->tiles.find({ want.x, want.y });
+            if (found != impl_->tiles.end()) found->second.used = ++impl_->clock;
+            else missing.push_back(want);
+        }
+    }
+    if (static_cast<int>(missing.size()) > std::max(maxNewTiles, 0)) missing.resize(static_cast<std::size_t>(std::max(maxNewTiles, 0)));
+    if (!missing.empty()) {
+        float region[6] = { 1e30f, 0.0f, 1e30f, -1e30f, 0.0f, -1e30f };
+        const float margin = static_cast<float>(settings.radius) + 2.0f;
+        for (const auto& want : missing) {
+            region[0] = std::min(region[0], static_cast<float>(want.x) * tileSize - margin); region[3] = std::max(region[3], static_cast<float>(want.x + 1) * tileSize + margin);
+            region[2] = std::min(region[2], static_cast<float>(want.y) * tileSize - margin); region[5] = std::max(region[5], static_cast<float>(want.y + 1) * tileSize + margin);
+        }
+        int entities = 0;
+        const Soup soup = CollectSoup(world, region, entities);
+        for (const auto& want : missing) {
+            auto built = BuildTile(soup, want.x, want.y, tileSize, settings);
+            std::lock_guard lock(mutex_);
+            if (built.failed) { ++report.failed; report.error = built.error; dtFree(built.data); continue; }
+            Impl::TileState state; state.used = ++impl_->clock;
+            if (built.empty || built.data == nullptr) { ++report.empty; }
+            else {
+                // Make room first: the least recently used resident tile goes (never one just wanted this call).
+                int resident = 0;
+                for (const auto& [key, tile] : impl_->tiles) if (tile.ref != 0) ++resident;
+                while (resident >= impl_->maxTiles) {
+                    auto oldest = impl_->tiles.end();
+                    for (auto it = impl_->tiles.begin(); it != impl_->tiles.end(); ++it)
+                        if (it->second.ref != 0 && (oldest == impl_->tiles.end() || it->second.used < oldest->second.used)) oldest = it;
+                    if (oldest == impl_->tiles.end()) break;
+                    impl_->mesh->removeTile(oldest->second.ref, nullptr, nullptr);
+                    impl_->tiles.erase(oldest);
+                    ++report.removed; --resident;
+                }
+                dtTileRef ref = 0;
+                if (dtStatusFailed(impl_->mesh->addTile(built.data, built.size, DT_TILE_FREE_DATA, 0, &ref))) { dtFree(built.data); ++report.failed; report.error = "addTile"; continue; }
+                state.ref = ref; ++report.built;
+            }
+            impl_->tiles[{ want.x, want.y }] = state;
+        }
+    }
+    std::lock_guard lock(mutex_);
+    // Forget the oldest "nothing walkable" markers so the map stays bounded.
+    const std::size_t markerLimit = static_cast<std::size_t>(impl_->maxTiles) * 16;
+    while (impl_->tiles.size() > markerLimit) {
+        auto oldest = impl_->tiles.end();
+        for (auto it = impl_->tiles.begin(); it != impl_->tiles.end(); ++it)
+            if (it->second.ref == 0 && (oldest == impl_->tiles.end() || it->second.used < oldest->second.used)) oldest = it;
+        if (oldest == impl_->tiles.end()) break;
+        impl_->tiles.erase(oldest);
+    }
+    for (const auto& [key, tile] : impl_->tiles) if (tile.ref != 0) ++report.resident;
+    report.ok = report.failed == 0;
+    report.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    impl_->last.ok = true;
+    impl_->last.polygons = 0;
+    return report;
+}
+
 juce::var NavigationMesh::Describe() const
 {
     std::lock_guard lock(mutex_);
     const auto& last = impl_->last;
     auto* result = new juce::DynamicObject();
     result->setProperty("ready", impl_->query != nullptr);
+    result->setProperty("streamed", impl_->tiled);
+    if (impl_->tiled) {
+        int resident = 0;
+        for (const auto& [key, tile] : impl_->tiles) if (tile.ref != 0) ++resident;
+        result->setProperty("residentTiles", resident);
+        result->setProperty("tileSize", impl_->tileSize);
+        result->setProperty("maxTiles", impl_->maxTiles);
+    }
     result->setProperty("polygons", last.polygons);
     result->setProperty("vertices", last.vertices);
     result->setProperty("sourceEntities", last.sourceEntities);

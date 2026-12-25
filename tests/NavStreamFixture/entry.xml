@@ -1,0 +1,13 @@
+<CreationEngineScene>
+  <Entities>
+    <Entity id="1" instanceId="nav-host" name="Nav Host">
+      <Transform posY="0.5" posX="-190" />
+      <Behaviors><Behavior podId="gameplay-probe" /></Behaviors>
+    </Entity>
+    <Entity id="2" instanceId="ground" name="Floor">
+      <Transform posY="-0.5" />
+      <RigidBody motionType="0" />
+      <Collider shape="0" halfExtentX="200" halfExtentY="0.5" halfExtentZ="200" />
+    </Entity>
+  </Entities>
+</CreationEngineScene>

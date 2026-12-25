@@ -1540,6 +1540,24 @@ void EngineFrustHost::registerNavigationFunctions()
         host->navigationAgent_.maxSlopeDegrees = static_cast<float>(maxSlopeDegrees);
         return true;   // used by the next engine_nav_build
     });
+    // Streamed navigation for worlds too large for one mesh (docs/NAVIGATION.md "Streamed tiles").
+    add("engine_nav_stream_config", +[](double tileSize, std::int64_t maxTiles) -> bool {
+        auto* host = callbackHost();
+        return host != nullptr && host->navigation_.ConfigureStreaming(static_cast<float>(tileSize), static_cast<int>(std::clamp<std::int64_t>(maxTiles, -1, 100000)));
+    });
+    add("engine_nav_stream", +[](double x, double y, double z, double radius, std::int64_t maxNew) -> std::int64_t {
+        auto* host = callbackHost();
+        if (host == nullptr) return -1;
+        const auto report = host->navigation_.StreamAround(host->world, { static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) },
+                                                           static_cast<float>(radius), host->navigationAgent_, static_cast<int>(std::clamp<std::int64_t>(maxNew, 0, 64)));
+        if (!report.ok && report.error.isNotEmpty()) juce::Logger::writeToLog("Navigation stream failed: " + report.error);
+        return report.ok ? report.built : -1;
+    });
+    add("engine_nav_invalidate", +[](double x, double y, double z, double radius) -> std::int64_t {
+        auto* host = callbackHost();
+        return host != nullptr ? host->navigation_.Invalidate({ static_cast<float>(x), static_cast<float>(y), static_cast<float>(z) }, static_cast<float>(radius)) : 0;
+    });
+    add("engine_nav_tile_count", +[]() -> std::int64_t { auto* host = callbackHost(); return host != nullptr ? host->navigation_.ResidentTiles() : 0; });
     add("engine_nav_ready", +[]() -> bool { auto* host = callbackHost(); return host != nullptr && host->navigation_.Ready(); });
     add("engine_nav_find_path", +[](double sx, double sy, double sz, double ex, double ey, double ez) -> std::int64_t {
         auto* host = callbackHost();

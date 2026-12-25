@@ -1,0 +1,49 @@
+// Streamed navigation probe: a centre sweeps back and forth over a 400 m floor while tiles stream (cap 12), paths are asked inside
+// the resident area, and the resident count is published as a high-water mark.
+manifest "{\"name\":\"gameplay-probe\",\"version\":\"1.0.0\",\"intendedApplications\":[\"creation-engine\"]}";
+
+extern fn engine_nav_stream_config(tile: f64, max_tiles: i64) -> bool;
+extern fn engine_nav_stream(x: f64, y: f64, z: f64, radius: f64, max_new: i64) -> i64;
+extern fn engine_nav_invalidate(x: f64, y: f64, z: f64, radius: f64) -> i64;
+extern fn engine_nav_tile_count() -> i64;
+extern fn engine_nav_find_path(sx: f64, sy: f64, sz: f64, ex: f64, ey: f64, ez: f64) -> i64;
+extern fn engine_nav_path_complete() -> bool;
+extern fn engine_gameplay_publish_int(key: String, value: i64) -> bool;
+extern fn engine_gameplay_read_int(key: String) -> i64;
+extern fn engine_gameplay_write_int(key: String, value: i64) -> bool;
+
+// Triangle wave over [-180, 180], 4 m per 10 ticks.
+fn centre_x(tick: i64) -> f64 = {
+    let phase = (tick / 10 * 4) % 720;
+    if (phase < 360) { (phase as f64) - 180.0 } else { 540.0 - (phase as f64) }
+}
+
+pub fn on_world_started(tick: i64) -> i64 = {
+    engine_gameplay_publish_int("n_config", if (engine_nav_stream_config(32.0, 12)) { 1 } else { 0 });
+    tick
+}
+
+pub fn on_tick(tick: i64) -> i64 = {
+    if (tick % 10 != 0) { return tick; };
+    let cx = centre_x(tick);
+    let built = engine_nav_stream(cx, 0.0, 0.0, 50.0, 4);
+    if (built < 0) { engine_gameplay_write_int("n_fail", engine_gameplay_read_int("n_fail") + 1); 0 } else {
+        engine_gameplay_write_int("n_built", engine_gameplay_read_int("n_built") + built); 0
+    };
+    let resident = engine_nav_tile_count();
+    if (resident > engine_gameplay_read_int("n_peak")) { engine_gameplay_write_int("n_peak", resident); 0 } else { 0 };
+    // A path inside the resident area, once the tiles around the centre exist (a few streams in).
+    if (tick % 50 == 0) {
+        let corners = engine_nav_find_path(cx - 4.0, 0.0, 0.0, cx + 4.0, 0.0, 0.0);
+        if (corners >= 2) { engine_gameplay_write_int("n_paths", engine_gameplay_read_int("n_paths") + 1); 0 } else { 0 };
+        0
+    } else { 0 };
+    // Invalidate once around the centre; the next stream rebuilds those tiles.
+    if (tick == 200) { engine_gameplay_publish_int("n_invalidated", engine_nav_invalidate(cx, 0.0, 0.0, 10.0)); 0 } else { 0 };
+    engine_gameplay_publish_int("n_built_total", engine_gameplay_read_int("n_built"));
+    engine_gameplay_publish_int("n_peak_pub", engine_gameplay_read_int("n_peak"));
+    engine_gameplay_publish_int("n_paths_pub", engine_gameplay_read_int("n_paths"));
+    engine_gameplay_publish_int("n_fail_pub", engine_gameplay_read_int("n_fail"));
+    engine_gameplay_publish_int("n_ticks", tick);
+    tick
+}

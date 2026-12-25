@@ -1801,6 +1801,11 @@ if(Python3_Interpreter_FOUND)
             --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
     set_tests_properties(creation_engine_authoritative_gameplay PROPERTIES TIMEOUT 450 RUN_SERIAL TRUE)
 
+    add_test(NAME creation_engine_navigation_streaming
+        COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/NavStreamIntegration.py"
+            --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")
+    set_tests_properties(creation_engine_navigation_streaming PROPERTIES TIMEOUT 450 RUN_SERIAL TRUE)
+
     add_test(NAME creation_engine_spatial_streaming
         COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/SpatialIntegration.py"
             --server "$<TARGET_FILE:CreationEngineServer>" --work "${CMAKE_CURRENT_BINARY_DIR}/developer-api-tests")

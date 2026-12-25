@@ -31,6 +31,23 @@ It is built by `engine_nav_build`, or by the first path query when no mesh exist
 The last path belongs to the script callback that asked for it. A path has at most 256 corners and crosses at most 512
 polygons. Game plugins declare these functions as capabilities like any other `engine_nav_` server function.
 
+## Streamed tiles (large worlds)
+
+One mesh cannot cover a planet: the single tile is limited to 2048 by 2048 cells. Streamed mode cuts the world into square tiles
+(default 32 m) and keeps only the tiles near where the game is working, at most a resident cap (default 64, up to 256), the least
+recently used going first. Tiles are built from the static collision that can reach them (terrain chunks included) when asked.
+Paths cross tile borders. Memory is bounded by the cap; a tile with nothing walkable is remembered (bounded) so it is not retried.
+
+| Function | Signature | Purpose |
+|---|---|---|
+| `engine_nav_stream_config` | `(tile_size: f64, max_tiles: i64) -> bool` | Tile size 8..128 m, resident cap 1..256. Changing either drops the resident tiles. |
+| `engine_nav_stream` | `(x, y, z, radius: f64, max_new: i64) -> i64` | Makes the tiles within `radius` of the point resident, nearest first, building at most `max_new` (0..64) this call. Returns the tiles built, -1 on failure. Switches the world to streamed mode (drops a mesh from `engine_nav_build`). Call it from a hook every second or so with the centre of the NPCs or players. |
+| `engine_nav_invalidate` | `(x, y, z, radius: f64) -> i64` | Drops resident tiles within `radius` (collision changed: a dug tunnel, a placed wall); the next stream rebuilds them. Returns how many. |
+| `engine_nav_tile_count` | `() -> i64` | Resident tiles. |
+
+`engine_nav_find_path` and `engine_nav_nearest` work unchanged; a point on a tile that is not resident has no path, so stream before
+asking. Diagnostics report `streamed`, `residentTiles`, `tileSize`, `maxTiles`.
+
 ## Diagnostics
 
 `game.client.inspect` and `runtime.inspect` report `diagnostics.navigation`: ready, polygons, vertices, source entities and
@@ -38,5 +55,5 @@ triangles, grid, cell size, build time, data size, query count and the last buil
 
 ## Not built yet
 
-Off-mesh links (jumps, ladders), area costs, tiled and streamed meshes for large worlds, dynamic obstacles, crowd steering
+Off-mesh links (jumps, ladders), area costs, dynamic obstacles, crowd steering
 (DetourCrowd is installed), a navigation view in the editor, and pathfinding on a game client.
