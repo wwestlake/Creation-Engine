@@ -2,6 +2,8 @@
 // profiles and caches, landmark joints, and garments re-evaluated from the morphed body.
 #include "Character/ClothingFit.h"
 #include "Character/MorphCatalogue.h"
+#include "Character/MorphCatalogueIo.h"
+#include "Character/ProxyGarment.h"
 
 #include <cmath>
 #include <cstdio>
@@ -138,6 +140,64 @@ int main()
     size_t bad = 0;
     FitProxy(broken, kRest, kRest, 4, &bad);
     Check(ValidateProxy(broken, 4) == 2 && bad == 2, "bad bindings are counted and skipped", double(bad));
+
+    // Replicated profile text.
+    {
+        MorphProfile parsed;
+        Check(ParseProfileText("height=0.75,width=0.2", parsed) && parsed.values.size() == 2 && std::abs(parsed.values["height"] - 0.75f) < 1e-6f, "profile text parses");
+        Check(FormatProfileText(parsed) == "height=0.75,width=0.2", "profile text round-trips", 0.0);
+        MorphProfile untouched;
+        untouched.values["keep"] = 1.0f;
+        Check(!ParseProfileText("height=abc", untouched) && !ParseProfileText("bad id=1", untouched) && !ParseProfileText("height=nan", untouched)
+                  && !ParseProfileText(std::string(9000, 'a'), untouched) && untouched.values.size() == 1, "malformed profile text is refused and changes nothing");
+        std::string many;
+        for (int i = 0; i < 300; ++i) many += "m" + std::to_string(i) + "=1,";
+        Check(!ParseProfileText(many, untouched), "more than 256 entries are refused");
+    }
+
+    // Catalogue and proxy documents.
+    {
+        const auto json = juce::JSON::parse(R"({"part":"body","targets":[{"id":"taller","index":[2,3],"delta":[0,0,0.5,0,0,0.5]}],
+            "modifiers":[{"id":"height","min":0,"neutral":0.5,"max":1,"positive":"taller"}],
+            "landmarks":[{"joint":"head","vertices":[2,3]}]})");
+        MorphCatalogue loaded;
+        juce::String error;
+        Check(ParseMorphCatalogue(json, loaded, error) && loaded.Part() == "body" && loaded.TargetCount() == 1 && loaded.Landmarks().size() == 1, "catalogue document parses");
+        MorphCatalogue refused;
+        Check(!ParseMorphCatalogue(juce::JSON::parse(R"({"part":"body","targets":[{"id":"t","index":[1,2],"delta":[0]}],"modifiers":[]})"), refused, error) && error.isNotEmpty(), "catalogue with a short delta array is refused", 0.0);
+        Check(!ParseMorphCatalogue(juce::JSON::parse(R"({"targets":[],"modifiers":[]})"), refused, error), "catalogue without a part is refused");
+        Check(!ParseMorphCatalogue(juce::JSON::parse(R"({"part":"body","targets":[{"id":"t","index":[-1],"delta":[0,0,0]}],"modifiers":[]})"), refused, error), "negative vertex index is refused");
+
+        // A garment of two triangles' worth of cloth bound to body vertices 2 and 3, standing off by 0.1 in -y.
+        const auto proxyJson = juce::JSON::parse(R"({"body":"body","vertices":[
+            {"bind":[2,3,0],"weights":[0.5,0.5,0],"offset":[0,-0.1,0],"uv":[0,0]},
+            {"bind":[2,3,0],"weights":[1,0,0],"offset":[0,-0.1,0],"uv":[1,0]},
+            {"bind":[0,2,3],"weights":[1,0,0],"offset":[0,-0.1,0],"uv":[0,1]}],"indices":[0,1,2]})");
+        ProxyGarmentDocument document;
+        Check(ParseProxyGarment(proxyJson, document, error) && document.proxy.vertices.size() == 3 && document.indices.size() == 3, "proxy garment document parses");
+        Check(!ParseProxyGarment(juce::JSON::parse(R"({"body":"body","vertices":[{"bind":[0,1,2],"weights":[1,0,0]}],"indices":[0,1,5]})"), document, error), "proxy index beyond the vertices is refused");
+        Check(!ParseProxyGarment(juce::JSON::parse(R"({"vertices":[],"indices":[]})"), document, error), "proxy without a body is refused");
+
+        ParseProxyGarment(proxyJson, document, error);
+        std::vector<ce::Vertex> body(4);
+        for (int i = 0; i < 4; ++i) {
+            for (int k = 0; k < 3; ++k) body[std::size_t(i)].position[k] = kRest[i * 3 + k];
+            body[std::size_t(i)].boneIndices[0] = float(i < 2 ? 1 : 2);
+            body[std::size_t(i)].boneWeights[0] = 1.0f;
+        }
+        std::vector<ce::Vertex> grown = body;
+        grown[2].position[2] = 2.5f;
+        grown[3].position[2] = 2.5f;
+        std::vector<ce::Vertex> cloth;
+        std::vector<unsigned int> clothIndices;
+        Check(BuildProxyGarmentSurface(document, body, grown, 2.0f, cloth, clothIndices, error) && cloth.size() == 3 && clothIndices.size() == 3, "proxy garment is built on the body");
+        Check(std::abs(cloth[0].position[2] - 2.5f) < 1e-6f && std::abs(cloth[0].position[1] + 0.1f) < 1e-6f, "garment follows the morphed body with its standoff", cloth[0].position[2]);
+        Check(std::abs(cloth[1].uv[0] - 2.0f) < 1e-6f, "uvScale multiplies the garment UVs", cloth[1].uv[0]);
+        Check(cloth[0].boneIndices[0] == 2.0f && std::abs(cloth[0].boneWeights[0] - 1.0f) < 1e-6f, "bone weights come from the bound body vertices", cloth[0].boneIndices[0]);
+        Check(std::abs(std::sqrt(cloth[0].normal[0] * cloth[0].normal[0] + cloth[0].normal[1] * cloth[0].normal[1] + cloth[0].normal[2] * cloth[0].normal[2]) - 1.0f) < 1e-4f, "garment normals are recomputed", 0.0);
+        std::vector<ce::Vertex> short_body(2);
+        Check(!BuildProxyGarmentSurface(document, short_body, short_body, 1.0f, cloth, clothIndices, error), "a proxy that does not fit the body is refused");
+    }
 
     // Bounded memory: many appearances through a bounded cache and many fits do not grow the process.
     {

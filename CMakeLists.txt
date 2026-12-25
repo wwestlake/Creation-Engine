@@ -630,6 +630,16 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Character/CharacterSpawn.cpp
     Source/Character/HumanMorphSkeleton.h
     Source/Character/HumanMorphSkeleton.cpp
+    Source/Character/MorphCatalogue.h
+    Source/Character/MorphCatalogue.cpp
+    Source/Character/MorphCatalogueIo.h
+    Source/Character/MorphCatalogueIo.cpp
+    Source/Character/MorphCatalogueBody.h
+    Source/Character/MorphCatalogueBody.cpp
+    Source/Character/ClothingFit.h
+    Source/Character/ClothingFit.cpp
+    Source/Character/ProxyGarment.h
+    Source/Character/ProxyGarment.cpp
     Source/Character/BodySockets.h
     Source/Character/BodySockets.cpp
     Source/Character/Garments.h
@@ -1007,9 +1017,13 @@ add_test(NAME creation_engine_tracking_protocol_smoke COMMAND CreationEngineTrac
 add_executable(CreationEngineMorphCatalogueSmoke
     tests/MorphCatalogueSmoke.cpp
     Source/Character/MorphCatalogue.cpp
+    Source/Character/MorphCatalogueIo.cpp
+    Source/Character/ProxyGarment.cpp
     Source/Character/ClothingFit.cpp
 )
 target_include_directories(CreationEngineMorphCatalogueSmoke PRIVATE Source)
+target_compile_definitions(CreationEngineMorphCatalogueSmoke PRIVATE JUCE_USE_CURL=0 JUCE_INCLUDE_ZLIB_CODE=0)
+target_link_libraries(CreationEngineMorphCatalogueSmoke PRIVATE ZLIB::ZLIB juce::juce_core juce::juce_recommended_config_flags)
 add_test(NAME creation_engine_morph_catalogue_smoke COMMAND CreationEngineMorphCatalogueSmoke)
 add_executable(CreationEngineBodyArmsSmoke
     tests/BodyArmsSmoke.cpp

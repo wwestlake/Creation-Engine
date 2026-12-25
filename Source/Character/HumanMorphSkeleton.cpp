@@ -97,15 +97,26 @@ int AdaptSkeletonToHumanMorph(const scene::Skeleton& original, const HumanMorph&
     const auto count = original.joints.size();
     if (count == 0 || bodyShape.basis[0] <= 0.0f) return 0;
 
+    std::vector<juce::Vector3D<float>> meshDelta(count);
+    for (std::size_t j = 0; j < count; ++j) {
+        const auto bindInMesh = Apply(Inverse(original.joints[j].inverseBindMatrix), {});
+        meshDelta[j] = MorphHumanPoint(bodyShape, bindInMesh) - bindInMesh;
+    }
+    return AdaptSkeletonToMeshDeltas(original, meshDelta, adapted);
+}
+
+int AdaptSkeletonToMeshDeltas(const scene::Skeleton& original, const std::vector<juce::Vector3D<float>>& meshDelta, scene::Skeleton& adapted)
+{
+    adapted = original;
+    const auto count = original.joints.size();
+    if (count == 0 || meshDelta.size() != count) return 0;
     const auto model = animation::JointModelMatrices(original, animation::BindPose(original));
     if (model.size() != count) return 0;
-    // Per joint: the move in mesh bind space and in skeleton (model) space.
-    std::vector<juce::Vector3D<float>> meshDelta(count), modelDelta(count);
+    // Per joint: the move in skeleton (model) space.
+    std::vector<juce::Vector3D<float>> modelDelta(count);
     int moved = 0;
     for (std::size_t j = 0; j < count; ++j) {
         const auto& joint = original.joints[j];
-        const auto bindInMesh = Apply(Inverse(joint.inverseBindMatrix), {});
-        meshDelta[j] = MorphHumanPoint(bodyShape, bindInMesh) - bindInMesh;
         // Bind skinning matrix: mesh space to model space for this joint.
         const auto skin = model[j] * joint.inverseBindMatrix;
         modelDelta[j] = ApplyLinear(skin, meshDelta[j]);

@@ -1,7 +1,10 @@
 #include "Character/MorphCatalogue.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 namespace ce::character
@@ -42,6 +45,13 @@ bool MorphCatalogue::AddModifier(MorphModifier modifier)
     return true;
 }
 
+bool MorphCatalogue::AddLandmark(MorphLandmark landmark)
+{
+    if (landmark.joint.empty() || landmark.vertices.empty() || landmarks_.size() >= 1024) return false;
+    landmarks_.push_back(std::move(landmark));
+    return true;
+}
+
 const MorphModifier* MorphCatalogue::FindModifier(const std::string& id) const
 {
     const auto found = modifierByName_.find(id);
@@ -55,6 +65,11 @@ std::uint64_t MorphCatalogue::Identity() const
         MixString(h, t.id);
         Mix(h, t.index.data(), t.index.size() * sizeof(std::uint32_t));
         Mix(h, t.delta.data(), t.delta.size() * sizeof(float));
+    }
+    MixString(h, part_);
+    for (const auto& l : landmarks_) {
+        MixString(h, l.joint);
+        Mix(h, l.vertices.data(), l.vertices.size() * sizeof(std::uint32_t));
     }
     for (const auto& m : modifiers_) {
         MixString(h, m.id); MixFloat(h, m.minimum); MixFloat(h, m.neutral); MixFloat(h, m.maximum);
@@ -130,6 +145,45 @@ bool MorphCatalogue::LandmarkPosition(const MorphLandmark& landmark, const float
     if (used == 0) return false;
     for (int k = 0; k < 3; ++k) out[k] = static_cast<float>(sum[k] / double(used));
     return true;
+}
+
+bool ParseProfileText(const std::string& text, MorphProfile& profile)
+{
+    if (text.size() > 8192) return false;
+    MorphProfile parsed;
+    std::size_t at = 0;
+    while (at < text.size()) {
+        auto end = text.find(',', at);
+        if (end == std::string::npos) end = text.size();
+        const auto entry = text.substr(at, end - at);
+        at = end + 1;
+        if (entry.empty()) continue;
+        const auto eq = entry.find('=');
+        if (eq == std::string::npos || eq == 0 || eq > 64) return false;
+        const auto id = entry.substr(0, eq);
+        for (const char c : id)
+            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '.' || c == '-')) return false;
+        char* tail = nullptr;
+        const auto value = std::strtof(entry.c_str() + eq + 1, &tail);
+        if (tail == entry.c_str() + eq + 1 || *tail != '\0' || !std::isfinite(value)) return false;
+        if (parsed.values.size() >= MorphCatalogue::kMaximumProfileEntries) return false;
+        parsed.values[id] = value;
+    }
+    profile = std::move(parsed);
+    return true;
+}
+
+std::string FormatProfileText(const MorphProfile& profile)
+{
+    std::string out;
+    char buffer[48];
+    for (const auto& [id, value] : profile.values) {
+        std::snprintf(buffer, sizeof buffer, "=%.5g", static_cast<double>(value));
+        if (!out.empty()) out += ',';
+        out += id;
+        out += buffer;
+    }
+    return out;
 }
 
 const std::vector<float>* MorphMeshCache::Find(std::uint64_t key)
