@@ -55,7 +55,7 @@ bool ParseGarmentLayer(const juce::var& json, GarmentLayer& layer, juce::String&
     layer.uvScale = number("uvScale", 1.0f);
     layer.material = json.getProperty("material", {}).toString().trim();
     layer.proxy = json.getProperty("proxy", {});
-    if (layer.source.isEmpty() || (layer.joints.isEmpty() && !layer.proxy.isObject())) { error = "a garment layer names its source part and joints"; return false; }
+    if (layer.source.isEmpty() || (layer.joints.isEmpty() && !layer.proxy.isObject() && !layer.proxy.isString())) { error = "a garment layer names its source part and joints"; return false; }
     if (!(layer.minWeight > 0.0f && layer.minWeight <= 1.0f)) { error = "garment minWeight is above 0 and at most 1"; return false; }
     if (!(layer.offset >= 0.0f && layer.offset <= 0.1f)) { error = "garment offset is 0 to 0.1 m"; return false; }
     if (!(layer.uvScale > 0.0f && layer.uvScale <= 1000.0f)) { error = "garment uvScale is above 0 and at most 1000"; return false; }

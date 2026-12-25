@@ -11,6 +11,9 @@
 namespace ce::character
 {
 // Area-weighted vertex normals for indexed triangles.
+// Like RecomputeNormals, then averages the normal over vertices that share a position (the duplicates a UV or hard-edge seam
+// makes), so a seam does not show a lighting step after a morph. Position match is within 1e-5.
+void RecomputeNormalsWelded(std::vector<Vertex>& vertices, const std::vector<unsigned int>& indices);
 void RecomputeNormals(std::vector<Vertex>& vertices, const std::vector<unsigned int>& indices);
 
 // Builds the garment's vertices and indices on a body. `rest` and `morphed` are the body's vertices (rest = as authored,

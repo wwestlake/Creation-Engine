@@ -3,6 +3,8 @@
 #include "Items/Equipment.h"
 #include "Animation/AnimationRig.h"
 #include "Character/CharacterAppearance.h"
+#include "Character/MorphCatalogueBody.h"
+#include "Character/MorphCatalogueIo.h"
 #include "Scene/ParticleControl.h"
 #include "Frust/HostBuffers.h"
 #include "Frust/SteamBridge.h"
@@ -1916,6 +1918,37 @@ void EngineFrustHost::registerEventFunctions()
         if (host == nullptr || entityId < 0) return false;
         std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
         return character::ClearCharacterAppearance(host->world.Registry(), static_cast<entt::entity>(entityId));
+    });
+    // Morph catalogue (docs/PLAYER_BODY.md 4a/4c): profile text is "id=value,id=value" (validated, small); catalogues and proxy
+    // garments are game content documents loaded by name before they are used.
+    add("engine_character_set_morph_profile", +[](std::int64_t entityId, const char* profile) -> bool {
+        auto* host = callbackHost();
+        if (host == nullptr || entityId < 0 || profile == nullptr) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        return character::SetCharacterMorphProfile(host->world.Registry(), static_cast<entt::entity>(entityId), juce::String::fromUTF8(profile));
+    });
+    add("engine_content_load_morph_catalogue", +[](const char* name) -> bool {
+        auto* host = callbackHost();
+        std::string text;
+        if (host == nullptr || !host->contentTextProvider || name == nullptr || !host->contentTextProvider(name, text) || text.size() > 4u * 1024 * 1024) return false;
+        juce::var document;
+        if (!juce::JSON::parse(juce::String::fromUTF8(text.c_str()), document).wasOk()) return false;
+        auto catalogue = std::make_shared<character::MorphCatalogue>();
+        juce::String error;
+        if (!character::ParseMorphCatalogue(document, *catalogue, error)) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        return character::InstallMorphCatalogue(host->world.Registry(), std::move(catalogue));
+    });
+    add("engine_content_load_proxy_garment", +[](const char* name) -> bool {
+        auto* host = callbackHost();
+        std::string text;
+        if (host == nullptr || !host->contentTextProvider || name == nullptr || !host->contentTextProvider(name, text) || text.size() > 4u * 1024 * 1024) return false;
+        juce::var document;
+        character::ProxyGarmentDocument parsed;
+        juce::String error;
+        if (!juce::JSON::parse(juce::String::fromUTF8(text.c_str()), document).wasOk() || !character::ParseProxyGarment(document, parsed, error)) return false;
+        std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        return character::InstallProxyGarment(host->world.Registry(), name, document);
     });
     add("engine_character_part_names", +[](std::int64_t entityId) -> const char* {
         auto* host = callbackHost();
