@@ -1432,8 +1432,8 @@ void EngineFrustHost::registerDataFunctions()
         return host != nullptr ? host->data_.get() : nullptr;
     };
     static const auto text = [](const std::string& value) -> const char* {
-        if (CallbackScope::current == nullptr) return "";
-        return (CallbackScope::current->dataText = value).c_str();
+        // Each returned string stays valid until the callback returns (they used to share one buffer, so a second call overwrote the first).
+        return EngineFrustHost::ReturnCallbackText(value);
     };
     static const auto str = [](const char* value) { return std::string(value != nullptr ? value : ""); };
     using S = const char*;
@@ -1490,8 +1490,8 @@ void EngineFrustHost::registerSteamFunctions()
         return host != nullptr ? host->steam_.get() : nullptr;
     };
     static const auto text = [](const std::string& value) -> const char* {
-        if (CallbackScope::current == nullptr) return "";
-        return (CallbackScope::current->dataText = value).c_str();
+        // Each returned string stays valid until the callback returns (they used to share one buffer, so a second call overwrote the first).
+        return EngineFrustHost::ReturnCallbackText(value);
     };
     static const auto str = [](const char* value) { return std::string(value != nullptr ? value : ""); };
     using S = const char*;
