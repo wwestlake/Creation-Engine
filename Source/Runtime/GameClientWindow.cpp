@@ -1,4 +1,5 @@
 #include "Scene/GameplayReferenceGrid.h"
+#include "Runtime/ProjectWorldSave.h"
 #include "Character/HumanMorph.h"
 #include "GameClientWindow.h"
 #include "Diagnostics/StartupStatus.h"
@@ -411,6 +412,21 @@ bool GameClientContent::Start(developer::Source requested)
                 if (provider!="memory" && !deployment::CheckWorldVersion(*deployment_.package,store,worldId,launchError_)) return false;
                 storePath=store.getFullPathName();
             }
+            // "project": the world is saved in its VFS project; SQLite only holds the working copy.
+            if (!profile && provider=="project") {
+                const auto base=storePath.isNotEmpty() ? juce::File(storePath)
+                    : creation::suite::getCacheDirectory(suiteSettings_).getChildFile("EngineWorlds");
+                worldSaveRoot_="engine/saves/"+game_.id+"/"+worldId;
+                worldSaveDirectory_=base.getChildFile(worldId);
+                if (!RestoreProjectWorld(projectSession_,worldSaveRoot_,worldSaveDirectory_,launchError_)) {
+                    worldSaveRoot_.clear();
+                    ShowSceneStatus();
+                    return false;
+                }
+                provider="sqlite";
+                storePath=worldSaveDirectory_.getFullPathName();
+                worldUnsaved_=true;
+            }
             gameplay::StoreSettings storage{std::move(worldId),provider,std::move(storePath),30};
             if (sharedGameData_) {
                 // The editor owns the host; this world only attaches its runtime databases to it.
@@ -634,6 +650,12 @@ bool GameClientContent::Stop()
     vrStarted_ = false;
     gameUi_.clear();
     phase_ = developer::Phase::stopped;
+    // The stopped world has committed its last checkpoint, so its files are still and can be put in the project.
+    if (worldUnsaved_ && worldSaveRoot_.isNotEmpty()) {
+        juce::String error;
+        if (SaveProjectWorld(projectSession_, worldSaveRoot_, worldSaveDirectory_, error)) worldUnsaved_ = false;
+        else juce::Logger::writeToLog("The world was not saved in the project: " + error);
+    }
     return true;
 }
 
