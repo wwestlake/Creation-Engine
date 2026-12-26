@@ -113,6 +113,9 @@ private:
     GameDataRuntime gameData_;
     std::unique_ptr<gameplay::GameplayStore> gameplayStore_;
     std::unique_ptr<gameplay::WorldSession> authority_;
+    juce::String worldSaveRoot_;        // the project entries of a "project"-saved local world; empty otherwise
+    juce::File worldSaveDirectory_;     // its SQLite working copy
+    bool worldUnsaved_ = false;
     // The game's client and shared plugins: the same host a remote client runs (Plugins/ClientPresentation), here against the
     // local authority's world.
     gameplay::ClientPresentation presentation_{world_};
