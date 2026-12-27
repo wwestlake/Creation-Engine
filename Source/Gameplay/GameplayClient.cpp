@@ -53,7 +53,12 @@ bool GameplayClient::Connect(juce::String& error)
     requestAccepted_ = false;
     state_ = State::connecting;
     juce::Logger::writeToLog("[net] connecting to " + settings_.address + ":" + juce::String(settings_.port) + " as " + settings_.player);
-    connectDeadline_ = Clock::now() + std::chrono::seconds(7);
+#ifdef NDEBUG
+    constexpr int kDefaultConnectTimeoutMs = 7000;
+#else
+    constexpr int kDefaultConnectTimeoutMs = 60000;
+#endif
+    connectDeadline_ = Clock::now() + std::chrono::milliseconds(settings_.connectTimeoutMs > 0 ? settings_.connectTimeoutMs : kDefaultConnectTimeoutMs);
     return true;
 }
 

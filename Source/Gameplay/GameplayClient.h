@@ -16,6 +16,9 @@ struct ClientSettings {
     // Developer testing only: hold every message from the server this long before handling it, to see the client (and its
     // prediction) under network delay on one machine. 0 handles messages as they arrive.
     int simulatedLatencyMs = 0;
+    // How long to wait for admission and synchronization before giving up, in milliseconds. 0 selects the default: 7 s, and 60 s in a
+    // Debug build, whose slow scene assembly otherwise misses the deadline. Set from the command line with --connect-timeout MS.
+    int connectTimeoutMs = 0;
 };
 
 // Client prediction with smooth correction (docs/AUTHORITATIVE_GAMEPLAY.md, "Client prediction"). The server stays
