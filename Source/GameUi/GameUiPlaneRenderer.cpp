@@ -60,6 +60,12 @@ void PlaneRenderer::draw(juce::OpenGLContext& context,const Camera& camera,const
             texture.source=panel.image;
         }
         const auto& plane=panel.plane;
+        if (panel.screen) {   // already in clip space, over the finished frame
+            const juce::Matrix3D<float> identity;
+            shader_->setUniformMat4("view",identity.mat,1,GL_FALSE);
+            shader_->setUniformMat4("projection",identity.mat,1,GL_FALSE);
+            glDisable(GL_DEPTH_TEST);
+        }
         const auto top=static_cast<float>(panel.image.getHeight())/texture.texture.getHeight();
         const auto right=static_cast<float>(panel.image.getWidth())/texture.texture.getWidth();
         std::array<float,20> points{};
@@ -75,6 +81,11 @@ void PlaneRenderer::draw(juce::OpenGLContext& context,const Camera& camera,const
         texture.texture.bind();
         glBufferData(GL_ARRAY_BUFFER,sizeof(points),points.data(),GL_STREAM_DRAW);
         glDrawArrays(GL_TRIANGLE_STRIP,0,4);
+        if (panel.screen) {
+            shader_->setUniformMat4("view",camera.ViewMatrix().mat,1,GL_FALSE);
+            shader_->setUniformMat4("projection",camera.ProjectionMatrix().mat,1,GL_FALSE);
+            glEnable(GL_DEPTH_TEST);
+        }
     }
     std::erase_if(textures_,[&](const auto& item){return !used.contains(item.first);});
     glBindTexture(GL_TEXTURE_2D,0);
