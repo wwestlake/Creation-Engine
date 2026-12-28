@@ -1917,6 +1917,20 @@ void EngineFrustHost::registerEventFunctions()
         auto* host = callbackHost();
         if (host == nullptr || entityId < 0 || assetId == nullptr) return false;
         std::lock_guard<std::mutex> lock(host->world.RegistryMutex());
+        // A character placed in a scene with no definition (a pooled body) has nothing drawn until a script dresses it. Treat it as
+        // a spawned character from then on, or the setter refuses it and no body is ever built. The slot keeps it across a restore.
+        auto& registry = host->world.Registry();
+        const auto root = static_cast<entt::entity>(entityId);
+        if (registry.valid(root)) {
+            if (auto* instance = registry.try_get<scene::CharacterInstanceRef>(root);
+                instance != nullptr && instance->definitionAssetId.isEmpty()
+                && !static_cast<bool>(instance->state.getWithDefault(character::kRuntimeSpawned, false))) {
+                const auto slot = "placed." + juce::Uuid().toString();
+                instance->state.set("playerSlotId", slot);
+                instance->state.set(character::kRuntimeSpawned, true);
+                registry.emplace_or_replace<scene::RuntimeSpawnedCharacter>(root, scene::RuntimeSpawnedCharacter{ slot });
+            }
+        }
         return character::SetCharacterBody(host->world.Registry(), static_cast<entt::entity>(entityId), juce::String::fromUTF8(assetId));
     });
     add("engine_character_set_scale", +[](std::int64_t entityId, double height, double width) -> bool {

@@ -11,6 +11,7 @@ struct WorldPanel {
     String id;
     Plane plane;
     juce::Image image;
+    bool screen=false;   // the desktop screen/HUD overlay: plane is in clip space and drawn over everything
 };
 struct Ray { Vec3 origin, direction; };
 
@@ -90,5 +91,7 @@ private:
     bool keyboardShift_{}, keyboardSymbols_{}, keyboardRefresh_{};
     String vrCue_, rasterCue_;
     juce::Image cueRaster_;
+    juce::Image screenRaster_;
+    String screenRasterKey_;
 };
 }

@@ -702,6 +702,16 @@ void GameClientContent::paint(juce::Graphics& g)
 
 void GameClientContent::timerCallback()
 {
+    // A simulation frame that outlasts the timer interval (Debug builds, heavy worlds) leaves the next timer message always
+    // due, and Windows never gets to the window's input and paint messages ("Not Responding"). Give up one turn for them.
+    if (frameOverran_ && viewport_.GameplayVRFrame().state != engine::vr::SessionState::running) {
+        frameOverran_ = false;
+        return;
+    }
+    const auto frameStart = std::chrono::steady_clock::now();
+    const juce::ScopeGuard frameTimer{[this, frameStart] {
+        frameOverran_ = std::chrono::steady_clock::now() - frameStart > std::chrono::milliseconds(getTimerInterval());
+    }};
     if (startPending_ && viewport_.IsGlReady() && prepareScripts()) {
         startPending_ = false;
         reportLoading(0.5f);
@@ -1377,23 +1387,8 @@ juce::var GameClientContent::Capture()
     folder.createDirectory();
     const auto file = folder.getChildFile("client-" + juce::String(clientNumber_) + "-"
         + juce::Time::getCurrentTime().formatted("%Y%m%d-%H%M%S") + "-" + juce::String(juce::Time::getMillisecondCounter() % 1000) + ".png");
-    // What the player sees: the drawn frame with the game's screen and HUD interfaces (a separate component over the
-    // viewport) laid over it. World panels are already in the frame.
-    // Both images are software images: the frame arrives off the message thread, where native (GPU) images cannot be drawn.
-    juce::Image overlay;
-    if (auto& surface = gameUi_.surface(); surface.isVisible() && surface.getWidth() > 0 && surface.getHeight() > 0) {
-        overlay = juce::Image(juce::Image::ARGB, surface.getWidth(), surface.getHeight(), true, juce::SoftwareImageType());
-        juce::Graphics g(overlay);
-        surface.paintEntireComponent(g, true);
-    }
-    viewport_.CaptureFrame([file, overlay](juce::Image image) {
-        if (overlay.isValid() && image.isValid()) {
-            juce::Image composed(juce::Image::ARGB, image.getWidth(), image.getHeight(), true, juce::SoftwareImageType());
-            juce::Graphics g(composed);
-            g.drawImageAt(image, 0, 0);
-            g.drawImage(overlay, composed.getBounds().toFloat(), juce::RectanglePlacement::stretchToFit);
-            image = composed;
-        }
+    // The drawn frame holds everything the player sees, screen and HUD interfaces included.
+    viewport_.CaptureFrame([file](juce::Image image) {
         const auto partial = file.withFileExtension(".partial");
         {
             juce::FileOutputStream stream(partial);

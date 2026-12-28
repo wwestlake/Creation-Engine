@@ -512,6 +512,24 @@ std::vector<WorldPanel> Surface::worldPanels()
         result.push_back({"engine-vr-interaction-cue",plane,cueRaster_});
     }
     std::erase_if(worldRaster_,[&](const auto& item){return !used.contains(item.first);});
+    // Screen and HUD interfaces on the desktop. This component lies beneath the viewport's native OpenGL window, so what it
+    // paints is never seen; the renderer draws the same picture over the frame instead.
+    if (!immersive_ && getWidth()>0 && getHeight()>0) {
+        String key;
+        for (const auto* item : runtime_.ordered())
+            if (item->interface().mode!="world" && item->shown()) key<<item->id()<<':'<<String(static_cast<juce::int64>(item->paintRevision()))<<';';
+        if (key.isNotEmpty()) {
+            key<<getWidth()<<'x'<<getHeight();
+            if (key!=screenRasterKey_) {
+                juce::Image image(juce::Image::ARGB,getWidth(),getHeight(),true,juce::SoftwareImageType());
+                juce::Graphics g(image);
+                paintEntireComponent(g,true);
+                screenRaster_=image;
+                screenRasterKey_=key;
+            }
+            result.push_back({"engine-screen-overlay",{{-1,1,0},{2,0,0},{0,-2,0}},screenRaster_,true});
+        }
+    }
     return result;
 }
 void Surface::paint(juce::Graphics& g)
