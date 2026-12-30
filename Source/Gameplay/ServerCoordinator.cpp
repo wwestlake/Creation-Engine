@@ -1,4 +1,5 @@
 #include "Gameplay/ServerCoordinator.h"
+#include "Runtime/ScriptCacheLocation.h"
 
 namespace ce::gameplay
 {
@@ -57,12 +58,24 @@ ServerCoordinator::~ServerCoordinator() = default;
 bool ServerCoordinator::Start(juce::String& error)
 {
     if (const auto made = config_.directory.createDirectory(); made.failed()) { error = made.getErrorMessage(); return false; }
+    // One compiled-script cache for every world this server launches (the children inherit it), so only the first world a
+    // server ever starts pays for compiling the game's scripts.
+    runtime::UseScriptCache(config_.directory.getChildFile("script-cache"));
     const auto accessFile = config_.directory.getChildFile("access.json");
     if (!access_->Load(accessFile, error)) return false;
     if (!accessFile.existsAsFile() && !access_->Save(error)) return false;
-    authenticate_ = DevelopmentIdentities(config_.directory.getChildFile("credentials.json"), error, access_);
-    if (!authenticate_) return false;
+    if (!Reauthenticate(error)) return false;
     if (!LoadLimits(error) || !LoadWorlds(error)) return false;
+    if (config_.lobbyScene.isNotEmpty()) {
+        World hall;
+        hall.id = lobbyHallId;
+        hall.name = "Server lobby";
+        hall.capacity = maximumConnections;
+        hall.autostart = true;
+        hall.hall = true;
+        hall.host = std::make_unique<hosting::LocalServerHost>(WorldDirectory(hall.id).getChildFile("run"));
+        worlds_.insert_or_assign(hall.id, std::move(hall));
+    }
     transport_ = std::make_unique<Transport>();
     if (!transport_->Listen(config_.bind, config_.port, maximumConnections, error)) return false;
     for (auto& [id, world] : worlds_) {
@@ -138,7 +151,7 @@ bool ServerCoordinator::SaveWorld(const World& world, juce::String& error) const
 int ServerCoordinator::ActiveWorlds() const
 {
     int count = 0;
-    for (const auto& [id, world] : worlds_) count += world.host->Status().live() ? 1 : 0;
+    for (const auto& [id, world] : worlds_) count += !world.hall && world.host->Status().live() ? 1 : 0;
     return count;
 }
 
@@ -162,7 +175,7 @@ int ServerCoordinator::FreeWorldPort() const
 bool ServerCoordinator::StartWorld(World& world, juce::String& error)
 {
     if (world.host->Status().live()) return true;
-    if (ActiveWorlds() >= maxActiveWorlds_) {
+    if (!world.hall && ActiveWorlds() >= maxActiveWorlds_) {
         error = "The server is already running its limit of " + juce::String(maxActiveWorlds_) + " worlds.";
         return false;
     }
@@ -191,10 +204,16 @@ bool ServerCoordinator::StartWorld(World& world, juce::String& error)
         config.sessionParameters = parameters;
     }
     config.extraArguments = config_.worldArguments;
+    if (world.hall) {
+        const int scene = config.extraArguments.indexOf("--scene");
+        if (scene >= 0) config.extraArguments.removeRange(scene, 2);
+        config.extraArguments.addArray({"--scene", config_.lobbyScene});
+    }
     config.extraArguments.addArray({"--store", WorldDirectory(world.id).getChildFile("store").getFullPathName(),
                                     "--access", config_.directory.getChildFile("access.json").getFullPathName(),
                                     "--tickets", key.getFullPathName(), "--unattended"});
     world.emptySinceMs = 0;
+    world.retryMs = NowMs(); // when this start began, however it was asked for
     if (!world.host->Launch(config, error)) return false;
     juce::Logger::writeToLog("[coordinator] starting world " + world.id + " (" + world.name + ") on port " + juce::String(port));
     return true;
@@ -206,6 +225,10 @@ Message ServerCoordinator::Describe(const World& world, bool configuration) cons
     auto value = Object({{"id", world.id}, {"name", world.name}, {"description", world.description},
                          {"capacity", world.capacity}, {"state", hosting::ToString(status.state)},
                          {"players", status.live() ? status.players : 0}});
+    if (status.state == hosting::ServerState::starting) {
+        Put(value, "stage", status.stage);
+        Put(value, "seconds", static_cast<int>(juce::jmax<std::int64_t>(0, NowMs() - status.startedAtMs) / 1000));
+    }
     if (configuration) {
         Put(value, "autostart", world.autostart);
         if (!world.generation.isVoid()) Put(value, "generation", world.generation);
@@ -224,8 +247,10 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
     };
     const auto text = [&arguments](const char* key) { return arguments[key].toString(); };
     const auto find = [&]() -> World* {
-        const auto found = worlds_.find(text("world"));
-        if (found != worlds_.end()) return &found->second;
+        const bool lobby = text("world") == "lobby";
+        const auto found = worlds_.find(lobby ? juce::String(lobbyHallId) : text("world"));
+        // The lobby world is the server's own: it can be entered and restarted, never reconfigured or removed.
+        if (found != worlds_.end() && (!found->second.hall || operation == "enter" || operation == "restart")) return &found->second;
         error = "This server has no such world.";
         return nullptr;
     };
@@ -233,8 +258,11 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
 
     if (operation == "worlds") {
         juce::Array<juce::var> list;
-        for (const auto& [id, world] : worlds_) list.add(Describe(world, builds || (who.permissions & permissionAdmin) != 0));
-        return Object({{"worlds", list}});
+        bool hall = false;
+        for (const auto& [id, world] : worlds_)
+            if (world.hall) hall = true;
+            else list.add(Describe(world, builds || (who.permissions & permissionAdmin) != 0));
+        return Object({{"worlds", list}, {"lobby", hall}});
     }
     if (operation == "enter") {
         auto* world = find();
@@ -247,8 +275,17 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
                            {"ticket", WorldTicket(key, who.playerId, who.permissions)}});
         }
         if (status.state == hosting::ServerState::stopping) return Object({{"state", "stopping"}});
-        if (!status.live() && !StartWorld(*world, error)) return {};
-        return Object({{"state", "starting"}});
+        if (status.state == hosting::ServerState::failed && world->retryMs > NowMs() - 30000) {
+            error = "That world failed to start. " + status.error;
+            return {};
+        }
+        if (!status.live()) {
+            if (!StartWorld(*world, error)) return {};
+            world->retryMs = NowMs();
+        }
+        const auto now = world->host->Status();
+        return Object({{"state", "starting"}, {"stage", now.stage},
+                       {"seconds", static_cast<int>(juce::jmax<std::int64_t>(0, NowMs() - world->retryMs) / 1000)}});
     }
     if (operation == "create") {
         if (!may(permissionArchitect)) return {};
@@ -259,7 +296,7 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
         world.host = std::make_unique<hosting::LocalServerHost>(WorldDirectory(world.id).getChildFile("run"));
         const auto id = world.id;
         const auto& added = worlds_.emplace(id, std::move(world)).first->second;
-        juce::Logger::writeToLog("[coordinator] " + who.playerId + " created world " + id);
+        Audit(who.playerId, "create world", id);
         return Describe(added, true);
     }
     if (operation == "update") {
@@ -273,6 +310,7 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
         if (!Apply(changed, arguments, error) || !SaveWorld(changed, error)) return {};
         world->name = changed.name; world->description = changed.description; world->capacity = changed.capacity;
         world->autostart = changed.autostart; world->generation = changed.generation; world->gameplay = changed.gameplay;
+        Audit(who.playerId, "configure world", world->id);
         return Describe(*world, true); // capacity and settings apply from the world's next start
     }
     if (operation == "start" || operation == "stop" || operation == "restart") {
@@ -281,7 +319,7 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
         if (!world) return {};
         if (operation != "start" && !world->host->Stop(stopGraceMs, error)) return {};
         if (operation != "stop" && !StartWorld(*world, error)) return {};
-        juce::Logger::writeToLog("[coordinator] " + who.playerId + ": " + operation + " " + world->id);
+        Audit(who.playerId, operation + " world", world->id);
         return Describe(*world, true);
     }
     if (operation == "backup" || operation == "delete") {
@@ -294,6 +332,7 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
             const auto target = config_.directory.getChildFile("backups").getChildFile(world->id).getChildFile(stamp);
             target.getParentDirectory().createDirectory();
             if (!WorldDirectory(world->id).copyDirectoryTo(target)) { error = "The backup could not be written."; return {}; }
+            Audit(who.playerId, "back up world", world->id);
             return Object({{"backup", stamp}});
         }
         const auto target = config_.directory.getChildFile("removed").getChildFile(world->id + "-" + stamp);
@@ -301,7 +340,7 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
         const auto id = world->id;
         if (!WorldDirectory(id).moveFileTo(target)) { error = "The world's files could not be moved aside."; return {}; }
         worlds_.erase(id);
-        juce::Logger::writeToLog("[coordinator] " + who.playerId + " removed world " + id);
+        Audit(who.playerId, "remove world", id);
         return Object({{"removed", id}});
     }
     if (operation == "server") {
@@ -318,6 +357,7 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
         if (!access_->Set(settings, error) || !access_->Save(error)) return {};
         maxActiveWorlds_ = active; idleStopMinutes_ = idle;
         if (!SaveLimits(error)) return {};
+        Audit(who.playerId, "change server settings", settings.name);
         return Object({{"name", settings.name}, {"join", ServerAccess::ToString(settings.join)}, {"announce", settings.announce},
                        {"maxActiveWorlds", maxActiveWorlds_}, {"idleStopMinutes", idleStopMinutes_}});
     }
@@ -327,7 +367,7 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
         if (!Identifier(player) || player == who.playerId) { error = "Name another player."; return {}; }
         access_->Ban(player, operation == "ban");
         if (!access_->Save(error)) return {};
-        juce::Logger::writeToLog("[coordinator] " + who.playerId + ": " + operation + " " + player);
+        Audit(who.playerId, operation, player);
         if (operation == "ban")
             for (const auto& [connection, client] : clients_)
                 if (client.identity.playerId == player) Deny(connection, "banned");
@@ -335,8 +375,7 @@ Message ServerCoordinator::Perform(const Identity& who, const juce::String& oper
         for (const auto& name : access_->Get().banned) banned.add(name);
         return Object({{"banned", banned}});
     }
-    error = "Unknown lobby operation.";
-    return {};
+    return Administer(who, operation, arguments, error);
 }
 
 void ServerCoordinator::Send(ConnectionId connection, const Message& message)
@@ -402,6 +441,12 @@ void ServerCoordinator::Watch()
     lastWatchMs_ = now;
     for (auto& [id, world] : worlds_) {
         const auto status = world.host->Status();
+        // The lobby stays up: restart it if it has gone, but not in a tight loop.
+        if (world.hall && !status.live() && now - world.retryMs > 60000) {
+            world.retryMs = now;
+            juce::String problem;
+            if (!StartWorld(world, problem)) juce::Logger::writeToLog("[coordinator] lobby: " + problem);
+        }
         if (status.state != hosting::ServerState::running || status.players > 0 || world.autostart || idleStopMinutes_ == 0) {
             world.emptySinceMs = 0;
             continue;
@@ -438,11 +483,11 @@ void ServerCoordinator::Stop(int graceMs)
 void ServerCoordinator::Totals(int& players, int& capacity, int& worlds) const
 {
     players = capacity = 0;
-    worlds = static_cast<int>(worlds_.size());
+    worlds = 0;
     for (const auto& [id, world] : worlds_) {
+        if (!world.hall) { ++worlds; capacity += world.capacity; }
         const auto status = world.host->Status();
         players += status.live() ? status.players : 0;
-        capacity += world.capacity;
     }
 }
 } // namespace ce::gameplay

@@ -31,6 +31,9 @@
 namespace ce::runtime
 {
 
+// Compiles every plugin of a game into the script cache.
+static bool CompileGamePlugins(const RuntimeGameSource& source, juce::String& error);
+
 bool PrepareGameClientScripts(const juce::String& projectId, const juce::String& gameId, juce::String& error)
 {
     const auto settings = creation::suite::SuiteSettingsStore{}.load(error);
@@ -41,7 +44,16 @@ bool PrepareGameClientScripts(const juce::String& projectId, const juce::String&
     const auto game = std::find_if(games.begin(), games.end(), [&](const auto& candidate) { return candidate.id == gameId; });
     if (game == games.end()) { error = "Could not find the game to prepare its scripts."; return false; }
 
-    const auto source = FromProject(std::move(session), *game);
+    return CompileGamePlugins(FromProject(std::move(session), *game), error);
+}
+
+bool PreparePackageScripts(const deployment::Package& package, juce::String& error)
+{
+    return CompileGamePlugins(FromResources(package.resources, package.game), error);
+}
+
+static bool CompileGamePlugins(const RuntimeGameSource& source, juce::String& error)
+{
     if (source.contentError.isNotEmpty()) { error = source.contentError; return false; }
     if (!source.readPlugins) return true;
     plugins::Catalog catalog;
@@ -234,7 +246,7 @@ void GameClientContent::reportLoading(float progress)
 bool GameClientContent::prepareScripts()
 {
     const auto cache = juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE", "1").toLowerCase();
-    if (deployment_ || !projectSession_.isValid() ||
+    if ((!deployment_ && !projectSession_.isValid()) ||
         cache.startsWithChar('0') || cache.startsWithChar('f') ||
         juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE_DIR", {}).isEmpty())
         return true;
@@ -242,8 +254,12 @@ bool GameClientContent::prepareScripts()
         scriptCompilerReport_ = std::make_unique<juce::TemporaryFile>(".txt");
         scriptCompiler_ = std::make_unique<juce::ChildProcess>();
         const auto exe = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getFullPathName();
-        if (!scriptCompiler_->start({exe, "--prepare-game-scripts", projectSession_.getProjectId(),
-                                     game_.id, scriptCompilerReport_->getFile().getFullPathName()}, 0)) {
+        const auto report = scriptCompilerReport_->getFile().getFullPathName();
+        // The Player compiles its own package; the editor names the project and game. The child inherits the cache folder.
+        const juce::StringArray command = deployment_
+            ? juce::StringArray{exe, "--prepare-game-scripts", report, "--data-dir", deployment_.data.getFullPathName()}
+            : juce::StringArray{exe, "--prepare-game-scripts", projectSession_.getProjectId(), game_.id, report};
+        if (!scriptCompiler_->start(command, 0)) {
             launchError_ = "Could not start the game script compiler.";
             return true;
         }

@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <memory>
 #include "ClientLaunch.h"
+#include "Runtime/ScriptCacheLocation.h"
 #include "Audio/AudioPreviewPlayer.h"
 #include "Diagnostics/Unattended.h"
 #include "DeveloperApi/DeveloperApi.h"
@@ -135,9 +136,21 @@ private:
             }
             if (name=="audio.stop") { audio_.Stop(); Put(response,"ok",true); return response; }
             if (name=="server.launch" || name=="server.status" || name=="server.stop" || name=="server.accounts") return HostServer(name,argument);
+            if (name=="server.host" || name=="server.unhost") return HostCoordinator(name,argument);
             if (name.startsWith("data.")) return ApplicationData(name,argument);
             if (gameplay::MultiplayerClient::Handles(name)) {
-                if (!multiplayer_) multiplayer_=std::make_unique<gameplay::MultiplayerClient>(launch_.data.getChildFile("servers.json"));
+                if (!multiplayer_) {
+                    multiplayer_=std::make_unique<gameplay::MultiplayerClient>(launch_.data.getChildFile("servers.json"));
+                    // A world the player asked for is ready: join it. Deferred, because the call that led here may belong
+                    // to the window being replaced.
+                    multiplayer_->onEnter=[owner=juce::Component::SafePointer<PlayerWindow>(this)](const gameplay::MultiplayerClient::Entry& entry) {
+                        auto request=Object();
+                        Put(request,"host",entry.host); Put(request,"port",entry.port); Put(request,"world",entry.world);
+                        Put(request,"player",entry.player); Put(request,"credential",entry.ticket);
+                        if (owner) Put(request,"vr",owner->launch_.package->profile.vr());
+                        juce::MessageManager::callAsync([owner,request] { if (owner) owner->EnterRemote(request); });
+                    };
+                }
                 return multiplayer_->Call(name,argument);
             }
             if (name=="audio.play") { Put(response,"ok",PlayAudio(ReadString(argument,"resource"))); return response; }
@@ -291,6 +304,65 @@ private:
         return respond(true,host.Status());
     }
 
+    // Hosting a server with a lobby and any number of worlds (Gameplay/ServerCoordinator.h) on this computer:
+    //   server.host   {name, player, password, port, lobbyScene} -> {ok, secret}   the player becomes the server's owner
+    //   server.unhost {}
+    // The server directory is hosted-servers/coordinator under the game's data; its worlds persist there between runs.
+    juce::var HostCoordinator(const String& name,const juce::var& argument)
+    {
+        auto response=Object();
+        const auto fail=[&](const String& message) { Put(response,"ok",false); Put(response,"error",message); return response; };
+        const auto directory=launch_.data.getChildFile("hosted-servers").getChildFile("coordinator");
+        hosting::LocalServerHost host(directory.getChildFile("host"));
+        String error;
+        if (name=="server.unhost") {
+            Put(response,"ok",host.Status().live() && host.RequestStop(error));
+            return response;
+        }
+        const auto player=ReadString(argument,"player"), password=ReadString(argument,"password"), title=ReadString(argument,"name");
+        const auto port=ReadString(argument,"port").getIntValue();
+        if (!Token(player,64) || password.isEmpty() || password.length()>128 || title.isEmpty() || title.length()>64 || port<1 || port>65000)
+            return fail("Give a server name, a player name, a password and a port.");
+        if (!directory.createDirectory()) return fail("The server's folder could not be created.");
+        // The host's own account, with every permission. Its secret stays on this computer.
+        const auto credentials=directory.getChildFile("credentials.json");
+        auto accounts=juce::JSON::parse(credentials.loadFileAsString());
+        if (!accounts.getDynamicObject()) accounts=Object();
+        auto account=Get(accounts,player.toRawUTF8());
+        if (!account.getDynamicObject()) {
+            account=Object();
+            Put(account,"secret",NewGameplaySecret()); Put(account,"move",true); Put(account,"request",true);
+            Put(account,"roles",juce::Array<juce::var>{juce::var("owner")});
+            Put(accounts,player.toRawUTF8(),account);
+            if (!credentials.replaceWithText(juce::JSON::toString(accounts,false))) return fail("The account could not be saved.");
+        }
+        Put(response,"secret",ReadString(account,"secret"));
+        if (host.Status().live()) { Put(response,"ok",true); return response; }
+        auto access=Object();
+        Put(access,"name",title); Put(access,"join","password"); Put(access,"password",password);
+        Put(access,"banned",juce::Array<juce::var>{}); Put(access,"announce",true);
+        const auto accessFile=directory.getChildFile("access.json");
+        if (const auto saved=juce::JSON::parse(accessFile.loadFileAsString()); saved.getDynamicObject())
+            Put(access,"banned",Get(saved,"banned"));
+        if (!accessFile.replaceWithText(juce::JSON::toString(access,false))) return fail("The server settings could not be saved.");
+
+        hosting::LocalServerConfig config;
+        const auto distribution=Option(arguments_,"--server-package");
+        config.package=distribution.isNotEmpty() ? juce::File::getCurrentWorkingDirectory().getChildFile(distribution)
+                                                 : launch_.package->directory.getSiblingFile("server");
+        if (!config.package.isDirectory()) return fail("This game has no server distribution to host with.");
+        config.executable=config.package.getChildFile(hosting::ServerExecutableName());
+        config.world="coordinator";
+        config.coordinator=directory;
+        config.port=port;
+        config.bind="0.0.0.0"; // friends on the local network
+        config.trustedNetwork=true;
+        config.extraArguments.addArray({"--lobby-scene",ReadString(argument,"lobbyScene")});
+        if (!host.Launch(config,error)) return fail(error);
+        Put(response,"ok",true);
+        return response;
+    }
+
     // Saved servers, LAN search and the server lobby; it outlives worlds, so leaving one returns to the same lobby.
     std::unique_ptr<gameplay::MultiplayerClient> multiplayer_;
 
@@ -403,6 +475,7 @@ private:
             return;
         }
         if (!Leave()) return;
+        if (multiplayer_) multiplayer_->LeftWorld();
         class Menu final : public juce::Component {
         public:
             Menu() { addAndMakeVisible(ui.surface()); }
@@ -626,6 +699,15 @@ public:
                 log_=std::make_unique<juce::FileLogger>(logs.getChildFile("game.log"),title_,1024*1024);
                 juce::Logger::setCurrentLogger(log_.get());
             }
+        }
+        ce::runtime::UseScriptCache(data.getChildFile("script-cache")); // compiled scripts are kept between runs
+        // The child process a loading screen starts, so a first run's compile does not freeze the game's window.
+        if (const int option=args.indexOfOption("--prepare-game-scripts"); option>=0) {
+            const bool ok=option+1<args.size() && runtime::PreparePackageScripts(*package,error);
+            if (!ok && option+1<args.size()) juce::File(args[option+1].text).replaceWithText(error);
+            setApplicationReturnValue(ok ? 0 : 2);
+            quit();
+            return;
         }
         auto world=Option(args,"--world");
         if (world.isEmpty()) world=package->profile.world;

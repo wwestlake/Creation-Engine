@@ -46,18 +46,30 @@ A signed-in client asks for operations: `worlds`, `enter` (starts the world if n
 
 ## Multiplayer operations for game UI
 
-The Player answers these application calls (`app.<name>` from a game's UI):
+The Player answers these application calls (`app.<name>` from a game's UI script through `engine_ui_call`). The editor's game client does not. Each answer is published as UI state `app.<name>.<field>`, so a panel can bind to it.
 
 | Call | Argument | Answer |
 |---|---|---|
-| `servers.list`, `servers.save`, `servers.forget` | `address`, `port`, `name`, `favorite` | `servers`: favorites first, then most recent |
-| `lan.browse`, then `lan.found` | | `searching`, `servers` |
-| `lobby.connect` | `address`, `port`, `player`, `password` or `secret` | `state`; a successful sign-in is recorded as recent |
-| `lobby.status` | | `state`, `reason`, `server`, `architect`, `admin`, `moderator` |
+| `servers.list`, `servers.save`, `servers.forget` | `address`, `port`, `name`, `favorite`; no address saves the current server; forget by `index` | `servers` (each with `line`): favorites first, then most recent |
+| `lan.browse`, then `lan.found` | | `searching`, `message`, `servers` |
+| `lobby.connect` | `address` and `port`, or `from` (`lan`, `saved`) and `index`; `player`; `password` or `secret`; `enterLobby` | a successful sign-in is recorded as recent |
+| `lobby.status` | | `state`, `signedIn`, `inLobby`, `inWorld`, `message`, `server`, `roles`, `architect`, `admin`, `moderator`, and the `worlds`, `players`, `incidents`, `audit`, `plans` lists, each row with a `line` |
+| `lobby.join` | `world` (an id, or `lobby`) or `index` | waits while the world starts, showing its stage, then enters |
+| `lobby.cancel`, `lobby.leave` | | |
+| `lobby.act` | `operation`, its fields, and `worldIndex`, `playerIndex`, `incidentIndex` or `planIndex` to pick from the lists | the result appears in `message` and the lists |
 | `lobby.request`, then `lobby.reply` | `operation`, `arguments`; `id` | `id`; `done`, `ok`, `data`, `error` |
-| `lobby.leave` | | |
+| `server.host`, `server.unhost` | `name`, `player`, `password`, `port`, `lobbyScene` | hosts a coordinator from the game's server distribution; `secret` is the host's own account |
 
-To enter a world, request `enter`, repeat until its data says `ready`, then `connect` with that `port`, `world` and `ticket` as `credential`. The lobby connection stays open.
+In a string argument, `$state.<key>` is replaced by that UI state value and the call is refused while it is empty; `$state?.<key>` allows an empty value. A UI script's `on_ui_tick` runs about four times a second, which is where panels refresh these lists.
+
+## Administration, lobby world and startup
+
+- `--lobby-scene ID` gives the coordinator a lobby world: it starts with the server, all signed-in players share it, and `enter` with world `lobby` joins it. It does not count against the active world limit.
+- Roles belong to named accounts. The operation `account {player}` (admin) creates an account for a player, or a new key for one, and answers the key once; the player types it as the server password. `roles` then grants to that account.
+- Coordinator operations `report`, `players`, `incidents`, `resolve`, `audit`, `roles`, `plans`, `plan` and `unplan` manage complaints, roles and planning records. `architect`, `admin` and `moderator` are granted separately and checked on every request. Records are kept in the server directory (`incidents.json`, `plans.json`, `audit.log`).
+- Server scripts read a player's roles with `engine_player_permissions(player)`: 1 architect, 2 admin, 4 moderator.
+- A starting world reports its stage and elapsed seconds in the `enter` reply and logs `[startup]` lines.
+- Server and Player keep compiled FRust in a `script-cache` folder (beside a source project's executable, in the data directory for a package). Without it every start recompiles the game's scripts.
 
 ## Durable checkpoints
 

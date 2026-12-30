@@ -37,6 +37,8 @@ struct LocalServerStatus {
     int port = 0;
     juce::String world;
     int players = 0;
+    juce::StringArray playerNames;
+    juce::String stage;            // what a starting server is doing
     std::int64_t tick = 0;
     std::int64_t startedAtMs = 0;  // milliseconds since the Unix epoch
     std::int64_t updatedAtMs = 0;  // last heartbeat
@@ -72,6 +74,7 @@ struct LocalServerConfig {
     juce::File credentials;           // --credentials, operator identities; must be outside the distribution
     juce::StringArray extraArguments; // further launch parameters, passed through verbatim
     juce::var sessionParameters;      // game-defined starting parameters (a JSON object), or void; see engine_session_*
+    juce::File coordinator;           // a server directory: launch the coordinator (lobby and worlds) instead of one world
 };
 
 // The server's command line for this configuration and run directory, or empty with `error` set.
@@ -87,6 +90,8 @@ public:
     [[nodiscard]] bool enabled() const noexcept { return file_ != juce::File{}; }
     static constexpr int heartbeatMs = 1000;
     int players = 0; // reported with every write
+    juce::StringArray playerNames; // likewise
+    juce::String stage;            // likewise; cleared once running
 
 private:
     juce::File file_;

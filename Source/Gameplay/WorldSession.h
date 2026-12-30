@@ -139,6 +139,13 @@ public:
     [[nodiscard]] std::optional<engine::DVec3> InstancePosition(const juce::String& id) const { return PlayerAbsolute(id); }
     [[nodiscard]] int Port() const { return transport_.Port(); }
     [[nodiscard]] int Capacity() const noexcept { return policy_.capacity; }
+    [[nodiscard]] juce::StringArray ActivePlayerNames() const
+    {
+        juce::StringArray names;
+        for (const auto& [connection, client] : clients_)
+            if (client.identity.playerId.isNotEmpty()) names.add(client.identity.playerId);
+        return names;
+    }
     [[nodiscard]] int ActivePlayers() const
     {
         return static_cast<int>(std::count_if(clients_.begin(), clients_.end(), [](const auto& entry) { return entry.second.identity.playerId.isNotEmpty(); }));

@@ -1553,6 +1553,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Character/ServerCharacters.cpp
     Server/Source/GameplayProcess.cpp
     Source/Gameplay/ServerCoordinator.cpp
+    Source/Gameplay/ServerAdministration.cpp
     ${creation_engine_gameplay_sources}
     Source/Project/EngineGameDocument.h
     Source/Project/EngineGameDocument.cpp

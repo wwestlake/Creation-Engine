@@ -37,7 +37,10 @@ struct CoordinatorConfig {
     juce::String bind = "127.0.0.1";
     bool trustedNetwork = false;
     int port = 0;
+    juce::String lobbyScene;           // the scene of the shared 3D lobby world, or empty for a server without one
 };
+
+constexpr const char* lobbyHallId = "hall"; // the lobby's own world; players ask to enter "lobby"
 
 class ServerCoordinator final
 {
@@ -62,6 +65,8 @@ private:
         juce::String id, name, description;
         int capacity = 8;
         bool autostart = false;
+        bool hall = false;           // the shared lobby: always on, not counted, not listed
+        std::int64_t retryMs = 0;
         juce::var generation, gameplay; // game-defined; handed to the world's process as session parameters
         std::unique_ptr<hosting::LocalServerHost> host;
         std::int64_t emptySinceMs = 0;
@@ -89,6 +94,11 @@ private:
     void Send(ConnectionId connection, const Message& message);
     void Deny(ConnectionId connection, const juce::String& reason);
     void Watch();
+    // Player management (ServerAdministration.cpp): who is connected and where, complaints, roles and the audit record.
+    [[nodiscard]] juce::Array<juce::var> Players() const;
+    Message Administer(const Identity& who, const juce::String& operation, const Message& arguments, juce::String& error);
+    void Audit(const juce::String& who, const juce::String& action, const juce::String& subject) const;
+    bool Reauthenticate(juce::String& error);
 
     CoordinatorConfig config_;
     std::shared_ptr<ServerAccess> access_;

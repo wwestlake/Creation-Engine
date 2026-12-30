@@ -9,6 +9,7 @@
 #include "engine/world.h"
 #include "Project/EngineGameDocument.h"
 #include "Frust/EngineFrustHost.h"
+#include "Runtime/ScriptCacheLocation.h"
 #include "Physics/PhysicsWorld.h"
 #include "Runtime/RuntimeDeveloperInspection.h"
 #include "DeveloperApi/DeveloperApi.h"
@@ -127,8 +128,17 @@ struct HostedStatus {
     bool finished = false;
     void Publish(ce::hosting::ServerState state, std::int64_t tick, const juce::String& error = {})
     {
+        if (state != ce::hosting::ServerState::starting) writer.stage = {};
         writer.Publish(state, port, world, tick, error);
         finished = state == ce::hosting::ServerState::stopped || state == ce::hosting::ServerState::failed;
+    }
+    // One step of startup, for the status file (a waiting player sees it) and the log with seconds since the process began.
+    double began = juce::Time::getMillisecondCounterHiRes();
+    void Stage(const juce::String& text)
+    {
+        writer.stage = text;
+        writer.Publish(ce::hosting::ServerState::starting, port, world, 0);
+        std::cout << "[startup] " << juce::String((juce::Time::getMillisecondCounterHiRes() - began) / 1000.0, 1) << " s: " << text << std::endl;
     }
     ~HostedStatus()
     {
@@ -149,6 +159,7 @@ int RunCoordinator(const juce::ArgumentList& args)
     if (const auto bind = GameplayOption(args, "--bind"); bind.isNotEmpty()) config.bind = bind;
     config.trustedNetwork = args.containsOption("--trusted-network");
     config.port = GameplayOption(args, "--gameplay-port").getIntValue();
+    config.lobbyScene = GameplayOption(args, "--lobby-scene");
     if (config.port < 1 || config.port > 65535) { std::cerr << "[server] A coordinator needs --gameplay-port." << std::endl; return 2; }
     if (config.bind != "127.0.0.1" && !config.trustedNetwork) {
         std::cerr << "[server] A non-loopback bind requires --trusted-network. Use a trusted LAN or encrypted tunnel." << std::endl;
@@ -161,10 +172,16 @@ int RunCoordinator(const juce::ArgumentList& args)
     juce::String error;
     if (!coordinator.Start(error)) { std::cerr << "[FATAL-UNATTENDED] [coordinator] " << error << std::endl; return 2; }
     std::cout << "Server lobby UDP port " << coordinator.Port() << std::endl;
+    const auto statusPath = GameplayOption(args, "--status-file"); // a game hosting this server watches it
+    ce::hosting::ServerStatusWriter status(statusPath.isEmpty() ? juce::File{} : here.getChildFile(statusPath));
+    status.Publish(ce::hosting::ServerState::running, coordinator.Port(), "coordinator", 0);
     std::unique_ptr<ce::gameplay::lan::Responder> announcer;
     bool announceFailed = false;
     while (!GameplayStopping() && !(stopFile != juce::File{} && stopFile.existsAsFile())) {
         coordinator.Pump();
+        int capacity = 0, worlds = 0;
+        coordinator.Totals(status.players, capacity, worlds);
+        status.Heartbeat(coordinator.Port(), "coordinator", 0);
         // The announcement can be switched on and off from the lobby while the server runs.
         const bool announce = coordinator.Access().Get().announce;
         if (announce && !announcer && !announceFailed) {
@@ -195,6 +212,7 @@ int RunCoordinator(const juce::ArgumentList& args)
     }
     std::cout << "[coordinator] stopping its worlds" << std::endl;
     coordinator.Stop(60000);
+    status.Publish(ce::hosting::ServerState::stopped, 0, "coordinator", 0);
     return 0;
 }
 
@@ -295,6 +313,9 @@ int main(int argc, char* argv[]) {
         return 2;
     }
 
+    // Compiled scripts are kept between runs: beside a development server, in the data directory of an installed one.
+    ce::runtime::UseScriptCache((package ? dataDirectory : juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory())
+                                    .getChildFile("script-cache"));
     ce::engine::World world;
     ce::physics::PhysicsWorld physics;
     physics.AttachToWorld(world);
@@ -333,6 +354,7 @@ int main(int argc, char* argv[]) {
             storePath=directory.getFullPathName();
         }
         ce::gameplay::StoreSettings storage{worldId,provider,storePath,interval.isEmpty() ? 30 : interval.getIntValue()};
+        hosted.Stage("Reading the game");
         {
             // Game-defined databases: authored ones from the project or package, runtime ones in this world's checkpoint.
             ce::assets::GameResources resources;
@@ -392,9 +414,11 @@ int main(int argc, char* argv[]) {
                 }
             }
         }
+        hosted.Stage("Opening the world's save");
         store = std::make_unique<ce::gameplay::GameplayStore>(std::move(storage));
         if (!store->Open(loadError)) { std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2; }
         ce::gameplay::SessionPolicy policy;
+        hosted.Stage("Checking content");
         const auto capacity = GameplayOption(args, "--max-players");
         if (capacity.isNotEmpty()) {
             policy.capacity = capacity.getIntValue();
@@ -450,7 +474,7 @@ int main(int argc, char* argv[]) {
         }
         if (remote) {
             const auto configFile = juce::File::getCurrentWorkingDirectory().getChildFile(GameplayOption(args, "--credentials"));
-            if (package && (configFile==package->directory || configFile.isAChildOf(package->directory))) {
+            if (package && GameplayOption(args, "--tickets").isEmpty() && (configFile==package->directory || configFile.isAChildOf(package->directory))) {
                 std::cerr << "[server] Keep operator credentials outside the distribution." << std::endl;
                 return 2;
             }
@@ -496,6 +520,9 @@ int main(int argc, char* argv[]) {
         loadError.clear();
         if (package) {
             scene=*package->entry();
+            // --scene names another of the game's scenes: the coordinator's lobby world.
+            for (const auto& candidate : package->game.scenes)
+                if (config.sceneId.isNotEmpty() && candidate.id == config.sceneId) scene=candidate;
             auto game=package->game;
             game.vr=deploy::Presentation(package->profile,game.vr);
             source=ce::runtime::FromResources(package->resources,std::move(game));
@@ -524,6 +551,7 @@ int main(int argc, char* argv[]) {
     const auto stop = [&] { if (authority) return authority->Stop(); worldRuntime.Stop(); return true; };
 
     if (authority || !developerSettings.enabled || config.ticks >= 0) {
+        hosted.Stage("Loading the scene and game rules");
         if (!start(Source::authored)) {
             std::cerr << "[server] failed to start the runtime: " << loadError << std::endl;
             return 2;
@@ -547,7 +575,7 @@ int main(int argc, char* argv[]) {
             accessChecked = juce::Time::getMillisecondCounter();
             access->Reload();
         }
-        if (authority) { authority->Pump(); hosted.writer.players = authority->ActivePlayers(); }
+        if (authority) { authority->Pump(); hosted.writer.players = authority->ActivePlayers(); hosted.writer.playerNames = authority->ActivePlayerNames(); }
         if (announcer) announcer->Pump([&] {
             const auto settings = access->Get();
             ce::gameplay::lan::ServerInfo info;

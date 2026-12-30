@@ -145,6 +145,8 @@ private:
 };
 
 bool PrepareGameClientScripts(const juce::String& projectId, const juce::String& gameId, juce::String& error);
+// The same for an exported game: the Player's own package.
+bool PreparePackageScripts(const deployment::Package& package, juce::String& error);
 
 class GameClientWindow final : public juce::DocumentWindow
 {
