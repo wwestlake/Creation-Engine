@@ -18,6 +18,7 @@ struct ServerInfo {
     juce::String address; // filled by the browser from where the answer came
     juce::String name, world, version;
     int port = 0, players = 0, capacity = 0;
+    int worlds = 0; // a server lobby: how many worlds it offers (0 for a single world)
     bool password = false, open = false;
 };
 

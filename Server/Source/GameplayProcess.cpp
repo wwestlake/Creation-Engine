@@ -1,6 +1,7 @@
 #include "GameplayProcess.h"
 
 #include "Gameplay/GameplayClient.h"
+#include "Gameplay/LobbyClient.h"
 #include "Frust/PodCatalog.h"
 #include "Plugins/ClientPresentation.h"
 #include "Scene/EngineSceneSerializer.h"
@@ -223,6 +224,80 @@ void InstallGameplaySignalHandlers()
 }
 
 bool GameplayStopping() { return stopping != 0; }
+
+int RunLobbyClient(const juce::ArgumentList& arguments)
+{
+    using namespace gameplay;
+    LobbySettings settings;
+    settings.address = GameplayOption(arguments, "--lobby");
+    settings.port = GameplayOption(arguments, "--gameplay-port").getIntValue();
+    settings.player = GameplayOption(arguments, "--player");
+    settings.secret = juce::SystemStats::getEnvironmentVariable("DJEHUTI_GAMEPLAY_SECRET", {});
+    if (settings.secret.isEmpty())
+        settings.secret = JoinSecret(juce::SystemStats::getEnvironmentVariable("DJEHUTI_JOIN_PASSWORD", {}));
+    if (settings.address.isEmpty() || settings.port < 1 || settings.port > 65535 || !gameplay::Identifier(settings.player)) {
+        std::cerr << "Specify --lobby HOST --gameplay-port PORT --player PLAYER." << std::endl;
+        return 2;
+    }
+    const bool joinWorld = arguments.containsOption("--join-world");
+    auto operation = GameplayOption(arguments, "--operation");
+    if (operation.isEmpty()) operation = joinWorld ? "enter" : "worlds";
+    gameplay::Message request;
+    if (const auto file = ExplicitFile(arguments, "--arguments-file"); file != juce::File{})
+        request = juce::JSON::parse(file.loadFileAsString());
+    if (const auto world = GameplayOption(arguments, "--world"); world.isNotEmpty()) {
+        if (!request.isObject()) request = gameplay::Object();
+        gameplay::Put(request, "world", world);
+    }
+    const auto limit = GameplayOption(arguments, "--connect-timeout").getIntValue();
+    const auto deadline = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(limit > 0 ? limit : 600000);
+    InstallGameplaySignalHandlers();
+    LobbyClient lobby(settings);
+    juce::String error;
+    if (!lobby.Connect(error)) { std::cerr << error << std::endl; return 2; }
+    int pending = 0;
+    auto askAgain = juce::Time::getMillisecondCounter();
+    while (!GameplayStopping() && juce::Time::getMillisecondCounter() < deadline) {
+        lobby.Pump();
+        const auto state = lobby.ConnectionState();
+        if (state == LobbyClient::State::rejected || state == LobbyClient::State::disconnected) {
+            std::cerr << "[lobby] " << lobby.Reason() << std::endl;
+            return 2;
+        }
+        if (state == LobbyClient::State::ready && pending == 0 && juce::Time::getMillisecondCounter() >= askAgain)
+            pending = lobby.Request(operation, request);
+        if (const auto reply = pending != 0 ? lobby.TakeReply(pending) : gameplay::Message{}; reply.isObject()) {
+            const auto data = gameplay::Get(reply, "data");
+            // A world that is still loading is asked for again until it is ready.
+            if (static_cast<bool>(gameplay::Get(reply, "ok")) && operation == "enter" && gameplay::Get(data, "state").toString() != "ready") {
+                pending = 0;
+                askAgain = juce::Time::getMillisecondCounter() + 2000;
+            } else if (!static_cast<bool>(gameplay::Get(reply, "ok")) || !joinWorld) {
+                std::cout << juce::JSON::toString(reply, true) << std::endl;
+                return static_cast<bool>(gameplay::Get(reply, "ok")) ? 0 : 1;
+            } else {
+                const auto ticket = gameplay::Get(data, "ticket").toString();
+                juce::StringArray next{"--join", settings.address, "--gameplay-port", gameplay::Get(data, "port").toString(),
+                                       "--world", gameplay::Get(data, "world").toString(), "--player", settings.player};
+                for (const auto* option : {"--project", "--game", "--layers", "--commands", "--client-output"})
+                    if (const auto value = GameplayOption(arguments, option); value.isNotEmpty()) next.addArray({option, value});
+                if (const auto timeout = GameplayOption(arguments, "--join-timeout"); timeout.isNotEmpty())
+                    next.addArray({"--connect-timeout", timeout});
+#ifdef _WIN32
+                SetEnvironmentVariableA("DJEHUTI_GAMEPLAY_SECRET", ticket.toRawUTF8());
+#else
+                setenv("DJEHUTI_GAMEPLAY_SECRET", ticket.toRawUTF8(), 1);
+#endif
+                std::cout << "[lobby] entering " << gameplay::Get(data, "world").toString() << std::endl;
+                lobby.Disconnect();
+                return RunGameplayClientProbe(juce::ArgumentList("lobby", next));
+            }
+        }
+        juce::Thread::sleep(20);
+    }
+    std::cerr << "[lobby] The server did not answer in time." << std::endl;
+    return 2;
+}
 
 int RunGameplayClientProbe(const juce::ArgumentList& arguments)
 {

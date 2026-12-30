@@ -15,6 +15,16 @@ namespace ce::gameplay
 // The sign-in secret a client derives from a shared join password ("" for an open server).
 juce::String JoinSecret(const juce::String& password);
 
+// What a named account may administer. The three are independent; "owner" grants all of them.
+constexpr int permissionArchitect = 1; // create, configure and remove worlds
+constexpr int permissionAdmin = 2;     // server settings, starting and stopping worlds, backups
+constexpr int permissionModerator = 4; // remove and ban players
+constexpr int allPermissions = permissionArchitect | permissionAdmin | permissionModerator;
+
+// The secret that admits `player` with `permissions` to one run of one world. The coordinator hands it to a signed-in client;
+// the world's process, which holds the same key, accepts it. The key never leaves the server machine.
+juce::String WorldTicket(const juce::String& key, const juce::String& player, int permissions);
+
 class ServerAccess final
 {
 public:
@@ -31,6 +41,8 @@ public:
     // Reads `file` (absent: defaults) and remembers it for Save. False with `error` when it exists and is not valid.
     bool Load(const juce::File& file, juce::String& error);
     bool Save(juce::String& error) const;
+    // Reads the file again when another process has written it since (a ban made in the lobby reaching a running world).
+    void Reload();
 
     [[nodiscard]] Settings Get() const;
     // False when the settings are not usable (a password server without a password of 4 to 128 bytes).
@@ -45,5 +57,6 @@ private:
     mutable std::mutex mutex_;
     Settings settings_;
     juce::File file_;
+    juce::Time loaded_;
 };
 } // namespace ce::gameplay

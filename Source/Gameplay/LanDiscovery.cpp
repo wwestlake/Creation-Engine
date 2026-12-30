@@ -17,6 +17,7 @@ juce::String Encode(const ServerInfo& info)
     object->setProperty("port", info.port);
     object->setProperty("players", info.players);
     object->setProperty("capacity", info.capacity);
+    object->setProperty("worlds", info.worlds);
     object->setProperty("password", info.password);
     object->setProperty("open", info.open);
     return juce::JSON::toString(juce::var(object), true);
@@ -87,6 +88,7 @@ std::vector<ServerInfo> Browse(int timeoutMs)
         info.port = static_cast<int>(answer.getProperty("port", 0));
         info.players = static_cast<int>(answer.getProperty("players", 0));
         info.capacity = static_cast<int>(answer.getProperty("capacity", 0));
+        info.worlds = static_cast<int>(answer.getProperty("worlds", 0));
         info.password = static_cast<bool>(answer.getProperty("password", false));
         info.open = static_cast<bool>(answer.getProperty("open", false));
         if (info.port < 1 || info.port > 65535) continue;
