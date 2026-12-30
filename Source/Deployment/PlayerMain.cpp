@@ -9,6 +9,7 @@
 #include "Gameplay/RemoteGameWindow.h"
 #include "GameUi/GameUiSession.h"
 #include "Hosting/LocalServerHost.h"
+#include "Gameplay/MultiplayerClient.h"
 #include "Render/ViewportComponent.h"
 #include "Runtime/GameClientWindow.h"
 #include "Runtime/GameDataRuntime.h"
@@ -135,6 +136,10 @@ private:
             if (name=="audio.stop") { audio_.Stop(); Put(response,"ok",true); return response; }
             if (name=="server.launch" || name=="server.status" || name=="server.stop" || name=="server.accounts") return HostServer(name,argument);
             if (name.startsWith("data.")) return ApplicationData(name,argument);
+            if (gameplay::MultiplayerClient::Handles(name)) {
+                if (!multiplayer_) multiplayer_=std::make_unique<gameplay::MultiplayerClient>(launch_.data.getChildFile("servers.json"));
+                return multiplayer_->Call(name,argument);
+            }
             if (name=="audio.play") { Put(response,"ok",PlayAudio(ReadString(argument,"resource"))); return response; }
             const bool supported=name=="start-local" || name=="connect" || name=="menu" || name=="quit";
             Put(response,"ok",supported);
@@ -285,6 +290,9 @@ private:
         if (wait>0 && !host.WaitUntilRunning(juce::jmin(wait,60000),status,error)) return respond(false,status);
         return respond(true,host.Status());
     }
+
+    // Saved servers, LAN search and the server lobby; it outlives worlds, so leaving one returns to the same lobby.
+    std::unique_ptr<gameplay::MultiplayerClient> multiplayer_;
 
     // The game's data for this installation (GameData/GameDataHost.h), opened once on first use, before any world: authored
     // databases from the package, and the application-scope databases (player profiles, cross-save rosters, settings) under

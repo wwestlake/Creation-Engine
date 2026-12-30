@@ -16,4 +16,6 @@ bool GameplayStopping();
 int RunGameplayClientProbe(const juce::ArgumentList& arguments);
 // --lobby HOST: sign in to a server lobby, run one operation and print the reply; with --join-world, then enter that world.
 int RunLobbyClient(const juce::ArgumentList& arguments);
+// --multiplayer-calls FILE --book FILE: makes the game UI's multiplayer calls ([{name, argument, waitMs}]) and prints each answer.
+int RunMultiplayerCalls(const juce::ArgumentList& arguments);
 int RunLocalGameplayProbe(ce::gameplay::WorldSession& world, const juce::ArgumentList& arguments, int ticks);

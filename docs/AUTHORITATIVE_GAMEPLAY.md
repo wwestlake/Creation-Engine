@@ -44,6 +44,21 @@ A signed-in client asks for operations: `worlds`, `enter` (starts the world if n
 
 `--lobby <host> --gameplay-port N --player <name>` is the console client: `--operation`, `--arguments-file`, `--world`, and `--join-world` to enter.
 
+## Multiplayer operations for game UI
+
+The Player answers these application calls (`app.<name>` from a game's UI):
+
+| Call | Argument | Answer |
+|---|---|---|
+| `servers.list`, `servers.save`, `servers.forget` | `address`, `port`, `name`, `favorite` | `servers`: favorites first, then most recent |
+| `lan.browse`, then `lan.found` | | `searching`, `servers` |
+| `lobby.connect` | `address`, `port`, `player`, `password` or `secret` | `state`; a successful sign-in is recorded as recent |
+| `lobby.status` | | `state`, `reason`, `server`, `architect`, `admin`, `moderator` |
+| `lobby.request`, then `lobby.reply` | `operation`, `arguments`; `id` | `id`; `done`, `ok`, `data`, `error` |
+| `lobby.leave` | | |
+
+To enter a world, request `enter`, repeat until its data says `ready`, then `connect` with that `port`, `world` and `ticket` as `credential`. The lobby connection stays open.
+
 ## Durable checkpoints
 
 The engine opens the configured native provider and mounts the same session for read-only Developer API inspection. A single transaction commits the world head and tick, current scene payload, player-to-slot bindings, and application values. Scene payloads reuse the scene serializer and preserve dynamic rigid body linear and angular velocity. Each previously visited scene retains its last checkpoint. The runtime checkpoints before leaving a scene, periodically during play, after assigning a new persistent player, and during graceful shutdown. The interval defaults to 30 ticks and can be changed with `--checkpoint-ticks`. A process crash restores the last successful commit and can discard changes made after it. The SQLite provider uses FULL WAL synchronization and RocksDB uses synchronous WAL writes. The in-memory provider lasts for the lifetime of the local provider instance.

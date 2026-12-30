@@ -231,6 +231,7 @@ int main(int argc, char* argv[]) {
     }
     if (args.containsOption("--coordinator")) return RunCoordinator(args);
     if (args.containsOption("--lobby")) return RunLobbyClient(args);
+    if (args.containsOption("--multiplayer-calls")) return RunMultiplayerCalls(args);
     const auto statusPath = GameplayOption(args, "--status-file");
     HostedStatus hosted{ce::hosting::ServerStatusWriter(statusPath.isEmpty() ? juce::File{}
         : juce::File::getCurrentWorkingDirectory().getChildFile(statusPath))};
