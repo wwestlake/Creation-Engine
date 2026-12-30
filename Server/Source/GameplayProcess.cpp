@@ -2,6 +2,7 @@
 
 #include "Gameplay/GameplayClient.h"
 #include "Gameplay/LobbyClient.h"
+#include "Gameplay/MultiplayerClient.h"
 #include "Frust/PodCatalog.h"
 #include "Plugins/ClientPresentation.h"
 #include "Scene/EngineSceneSerializer.h"
@@ -297,6 +298,24 @@ int RunLobbyClient(const juce::ArgumentList& arguments)
     }
     std::cerr << "[lobby] The server did not answer in time." << std::endl;
     return 2;
+}
+
+int RunMultiplayerCalls(const juce::ArgumentList& arguments)
+{
+    const auto calls = juce::JSON::parse(ExplicitFile(arguments, "--multiplayer-calls").loadFileAsString());
+    const auto book = ExplicitFile(arguments, "--book");
+    if (!calls.isArray() || book == juce::File{}) {
+        std::cerr << "Specify --multiplayer-calls FILE (a JSON array) and --book FILE." << std::endl;
+        return 2;
+    }
+    gameplay::MultiplayerClient client(book);
+    for (const auto& call : *calls.getArray()) {
+        const auto name = call["name"].toString();
+        std::cout << name << " " << juce::JSON::toString(client.Call(name, call["argument"]), true) << std::endl;
+        const auto until = juce::Time::getMillisecondCounter() + static_cast<juce::uint32>(static_cast<int>(call["waitMs"]));
+        while (juce::Time::getMillisecondCounter() < until) { client.Pump(); juce::Thread::sleep(10); }
+    }
+    return 0;
 }
 
 int RunGameplayClientProbe(const juce::ArgumentList& arguments)
