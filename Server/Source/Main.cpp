@@ -14,6 +14,7 @@
 #include "DeveloperApi/DeveloperApi.h"
 #include "Gameplay/WorldSession.h"
 #include "Character/ServerCharacters.h"
+#include "Gameplay/LanDiscovery.h"
 #include "GameplayProcess.h"
 #include "Deployment/ClientLaunch.h"
 #include "Runtime/GameDataRuntime.h"
@@ -142,6 +143,18 @@ int main(int argc, char* argv[]) {
     juce::Logger::setCurrentLogger(consoleLogger);
 
     const juce::ArgumentList args(argc, argv);
+    if (args.containsOption("--browse")) {
+        juce::Array<juce::var> list;
+        for (const auto& server : ce::gameplay::lan::Browse(1500)) {
+            auto* item = new juce::DynamicObject();
+            item->setProperty("address", server.address); item->setProperty("port", server.port); item->setProperty("name", server.name);
+            item->setProperty("world", server.world); item->setProperty("players", server.players); item->setProperty("capacity", server.capacity);
+            item->setProperty("password", server.password); item->setProperty("open", server.open);
+            list.add(juce::var(item));
+        }
+        std::cout << juce::JSON::toString(juce::var(list), true) << std::endl;
+        return 0;
+    }
     if (args.containsOption("--unattended")) ce::diagnostics::SetUnattended(true); // headless server never opens dialogs; marks fatal errors for automated runs
     // --log-file: a detached, hosted server has no console. Send standard output and error to the host's log.
     if (const auto logPath = GameplayOption(args, "--log-file"); logPath.isNotEmpty()) {
@@ -236,6 +249,8 @@ int main(int argc, char* argv[]) {
     ce::runtime::GameDataRuntime gameData;
     std::unique_ptr<ce::gameplay::GameplayStore> store;
     std::unique_ptr<ce::gameplay::WorldSession> authority;
+    std::shared_ptr<ce::gameplay::ServerAccess> access; // who may join (--access); absent: named accounts only
+    std::unique_ptr<ce::gameplay::lan::Responder> announcer;
     if (worldId.isNotEmpty()) {
         auto provider=GameplayOption(args,"--provider");
         if (provider.isEmpty()) provider=package ? package->profile.provider : juce::String("memory");
@@ -372,7 +387,13 @@ int main(int argc, char* argv[]) {
                 std::cerr << "[server] Keep operator credentials outside the distribution." << std::endl;
                 return 2;
             }
-            policy.authenticate=ce::gameplay::DevelopmentIdentities(configFile,loadError);
+            if (const auto path = GameplayOption(args, "--access"); path.isNotEmpty()) {
+                access = std::make_shared<ce::gameplay::ServerAccess>();
+                if (!access->Load(juce::File::getCurrentWorkingDirectory().getChildFile(path), loadError)) {
+                    std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2;
+                }
+            }
+            policy.authenticate=ce::gameplay::DevelopmentIdentities(configFile,loadError,access);
             if (!policy.authenticate) { std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2; }
         }
         policy.spawnCharacters = [&world] {
@@ -440,6 +461,28 @@ int main(int argc, char* argv[]) {
     if (remote) std::cout << "Gameplay UDP port " << authority->Port() << std::endl;
     hosted.world = worldId;
     if (remote) hosted.port = authority->Port();
+    if (remote && access && access->Get().announce) {
+        announcer = std::make_unique<ce::gameplay::lan::Responder>();
+        juce::String problem;
+        if (!announcer->Start(problem)) { std::cerr << "[server] Not announced on the local network. " << problem << std::endl; announcer.reset(); }
+        else std::cout << "[server] Announcing on the local network." << std::endl;
+    }
+    const auto pumpNetwork = [&] {
+        if (authority) authority->Pump();
+        if (announcer) announcer->Pump([&] {
+            const auto settings = access->Get();
+            ce::gameplay::lan::ServerInfo info;
+            info.name = settings.name;
+            info.world = worldId;
+            info.version = JUCE_APPLICATION_VERSION_STRING;
+            info.port = authority->Port();
+            info.players = authority->ActivePlayers();
+            info.capacity = authority->Capacity();
+            info.password = settings.join == ce::gameplay::ServerAccess::Join::password;
+            info.open = settings.join == ce::gameplay::ServerAccess::Join::open;
+            return info;
+        });
+    };
     hosted.Publish(ce::hosting::ServerState::running, world.CurrentTick());
     // The final state a host sees: stopping while the world checkpoints, then stopped or failed.
     const auto finish = [&](bool stopped) {
@@ -464,7 +507,7 @@ int main(int argc, char* argv[]) {
         return finish(stopped);
     };
     if (config.ticks >= 0) {
-        for (int i = 0; i < config.ticks; ++i) { if (authority) authority->Pump(); tick(); }
+        for (int i = 0; i < config.ticks; ++i) { pumpNetwork(); tick(); }
         std::cout << "[server] completed " << world.CurrentTick() << " ticks" << std::endl;
         return stopHosted();
     }
@@ -519,7 +562,7 @@ int main(int argc, char* argv[]) {
             while (!stopping()) {
                 api.PumpOwner();
                 checkPatchFile();
-                if (authority) authority->Pump();
+                pumpNetwork();
                 if (phase == Phase::running) tick();
                 hosted.writer.Heartbeat(hosted.port, hosted.world, world.CurrentTick());
                 juce::Thread::sleep(tickIntervalMs);
@@ -538,7 +581,7 @@ int main(int argc, char* argv[]) {
     const auto startTime = juce::Time::getMillisecondCounterHiRes();
     while (!stopping()) {
         checkPatchFile();
-        if (authority) authority->Pump();
+        pumpNetwork();
         tick();
         if (world.CurrentTick() % static_cast<ce::engine::Tick>(config.tickRateHz * 10) == 0) {
             const auto uptimeSeconds = (juce::Time::getMillisecondCounterHiRes() - startTime) / 1000.0;

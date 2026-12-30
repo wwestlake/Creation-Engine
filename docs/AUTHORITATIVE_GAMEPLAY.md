@@ -24,6 +24,16 @@ The engine caps connections, inbound packet and queue sizes, packets handled per
 
 The development identity implementation uses keyed SHA-256 challenge proofs. Gameplay datagrams remain unencrypted. Remote development across untrusted networks requires an authenticated encrypted tunnel. The native identity callback is pluggable. Gameplay identity is separate from Developer API loopback credentials.
 
+## Server access
+
+`--access FILE` names a JSON file: `name`, `join` (`accounts`, `password` or `open`), `password` (4 to 128 characters), `announce` and `banned` (player names). Without it only the accounts in `--credentials` may join. With `password` or `open`, other names are admitted as plain players and the credentials file is optional. An account's name is reserved: it always needs that account's secret. An account may carry `role`: `player`, `admin` or `owner`.
+
+A client without an account sets `DJEHUTI_JOIN_PASSWORD` (empty for an open server). Guests are identified only by the name they give: anyone who knows the password can use another guest's name and resume that character, so give people who matter an account.
+
+## LAN discovery
+
+With `announce`, the server answers a UDP query on one of ports 47777 to 47784 with its name, world, game port, player count and whether it needs a password. `CreationEngineServer --browse` prints the servers found.
+
 ## Durable checkpoints
 
 The engine opens the configured native provider and mounts the same session for read-only Developer API inspection. A single transaction commits the world head and tick, current scene payload, player-to-slot bindings, and application values. Scene payloads reuse the scene serializer and preserve dynamic rigid body linear and angular velocity. Each previously visited scene retains its last checkpoint. The runtime checkpoints before leaving a scene, periodically during play, after assigning a new persistent player, and during graceful shutdown. The interval defaults to 30 ticks and can be changed with `--checkpoint-ticks`. A process crash restores the last successful commit and can discard changes made after it. The SQLite provider uses FULL WAL synchronization and RocksDB uses synchronous WAL writes. The in-memory provider lasts for the lifetime of the local provider instance.

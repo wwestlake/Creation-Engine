@@ -64,35 +64,56 @@ Slots FindSlots(engine::World& world)
 }
 } // namespace
 
-Authenticate DevelopmentIdentities(const juce::File& file, juce::String& error)
+Authenticate DevelopmentIdentities(const juce::File& file, juce::String& error, std::shared_ptr<ServerAccess> access)
 {
-    if (!file.existsAsFile() || file.getSize() > static_cast<juce::int64>(maximumPacketBytes)) {
+    struct Account { juce::String secret; Identity identity; };
+    std::map<juce::String, Account> accounts;
+    const bool shared = access != nullptr && access->Get().join != ServerAccess::Join::accounts;
+    if (!file.existsAsFile() && !shared) {
         error = "The development credentials file is missing or oversized.";
         return {};
     }
-    const auto document = Decode(file.loadFileAsString().toStdString());
-    if (!document) { error = "Invalid development credentials document."; return {}; }
-    struct Account { juce::String secret; Identity identity; };
-    std::map<juce::String, Account> accounts;
-    for (const auto& entry : document->getDynamicObject()->getProperties()) {
-        const auto name = entry.name.toString();
-        const auto secret = Text(Get(entry.value, "secret"), 128);
-        const auto move = Get(entry.value, "move"), request = Get(entry.value, "request");
-        if (!Identifier(name) || !ExactFields(entry.value, {"secret", "move", "request"})
-            || !secret || secret->getNumBytesAsUTF8() < 24 || !move.isBool() || !request.isBool()
-            || accounts.size() >= maximumPlayers) {
-            error = "Invalid development player configuration.";
+    if (file.existsAsFile()) {
+        if (file.getSize() > static_cast<juce::int64>(maximumPacketBytes)) {
+            error = "The development credentials file is missing or oversized.";
             return {};
         }
-        accounts.emplace(name, Account{*secret, {name, static_cast<bool>(move), static_cast<bool>(request)}});
+        const auto document = Decode(file.loadFileAsString().toStdString());
+        if (!document) { error = "Invalid development credentials document."; return {}; }
+        for (const auto& entry : document->getDynamicObject()->getProperties()) {
+            const auto name = entry.name.toString();
+            const auto secret = Text(Get(entry.value, "secret"), 128);
+            const auto move = Get(entry.value, "move"), request = Get(entry.value, "request");
+            const bool hasRole = ExactFields(entry.value, {"secret", "move", "request", "role"});
+            const auto role = hasRole ? Get(entry.value, "role").toString() : juce::String("player");
+            if (!Identifier(name) || !(hasRole || ExactFields(entry.value, {"secret", "move", "request"}))
+                || (role != "player" && role != "admin" && role != "owner")
+                || !secret || secret->getNumBytesAsUTF8() < 24 || !move.isBool() || !request.isBool()
+                || accounts.size() >= maximumPlayers) {
+                error = "Invalid development player configuration.";
+                return {};
+            }
+            accounts.emplace(name, Account{*secret, {name, static_cast<bool>(move), static_cast<bool>(request), role}});
+        }
+        if (accounts.empty() && !shared) { error = "No development players were configured."; return {}; }
     }
-    if (accounts.empty()) { error = "No development players were configured."; return {}; }
-    return [accounts = std::move(accounts)](const auto& challenge, const auto& world,
+    return [accounts = std::move(accounts), access = std::move(access)](const auto& challenge, const auto& world,
                                            const auto& claim, const auto& response) -> std::optional<Identity> {
+        if (access != nullptr && access->Banned(claim)) return {};
         const auto account = accounts.find(claim);
-        const auto secret = account == accounts.end() ? juce::String("unused-identity-verification-key") : account->second.secret;
+        auto secret = juce::String("unused-identity-verification-key");
+        bool known = account != accounts.end(); // an account's name is reserved: it always needs that account's secret
+        bool guest = false;
+        if (known) secret = account->second.secret;
+        else if (access != nullptr) {
+            const auto settings = access->Get();
+            guest = settings.join != ServerAccess::Join::accounts;
+            if (guest) secret = JoinSecret(settings.join == ServerAccess::Join::password ? settings.password : juce::String{});
+        }
         const bool verified = VerifyProof(MakeProof(secret, challenge, world, claim), response);
-        if (verified && account != accounts.end()) return account->second.identity;
+        if (!verified) return {};
+        if (known) return account->second.identity;
+        if (guest) return Identity{claim, true, true, "player"};
         return {};
     };
 }

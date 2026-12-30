@@ -1482,6 +1482,8 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/EquipmentAuthority.cpp
     Source/Gameplay/GameplayProtocol.cpp
     Source/Gameplay/GameplayTransport.cpp
+    Source/Gameplay/ServerAccess.cpp
+    Source/Gameplay/LanDiscovery.cpp
     Source/Gameplay/GameplayStore.cpp
     Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
