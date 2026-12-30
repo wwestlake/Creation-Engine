@@ -14,4 +14,6 @@ ce::runtime::RuntimeGameSource AuthoredGameplayFixture(const juce::File& root);
 void InstallGameplaySignalHandlers();
 bool GameplayStopping();
 int RunGameplayClientProbe(const juce::ArgumentList& arguments);
+// --lobby HOST: sign in to a server lobby, run one operation and print the reply; with --join-world, then enter that world.
+int RunLobbyClient(const juce::ArgumentList& arguments);
 int RunLocalGameplayProbe(ce::gameplay::WorldSession& world, const juce::ArgumentList& arguments, int ticks);

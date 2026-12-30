@@ -34,6 +34,16 @@ A client without an account sets `DJEHUTI_JOIN_PASSWORD` (empty for an open serv
 
 With `announce`, the server answers a UDP query on one of ports 47777 to 47784 with its name, world, game port, player count and whether it needs a password. `CreationEngineServer --browse` prints the servers found.
 
+## Server coordinator and worlds
+
+`CreationEngineServer --coordinator <server directory> --gameplay-port N --project <id> [--game <id>]` (or `--package`) runs one server with many worlds. The coordinator is the lobby clients connect to; every running world is its own server process, so one world's failure leaves the others running.
+
+The server directory holds `access.json` (who may join), `credentials.json` (named accounts, each with an optional `roles` list of `architect`, `admin`, `moderator` or `owner`), `server.json` (`maxActiveWorlds` 2, `idleStopMinutes` 10, `firstWorldPort`, `provider`), and `worlds/<id>/` (configuration, store, run files). Backups go to `backups/`; removed worlds are moved to `removed/`.
+
+A signed-in client asks for operations: `worlds`, `enter` (starts the world if needed, then answers with its port and a ticket), `create` and `update` and `delete` (architect), `start`, `stop` and `restart` (admin or architect), `backup` and `server` (admin), `ban` and `unban` (moderator). A world admits only ticket holders. Players never type a world's port; a later single gateway changes only the `enter` answer.
+
+`--lobby <host> --gameplay-port N --player <name>` is the console client: `--operation`, `--arguments-file`, `--world`, and `--join-world` to enter.
+
 ## Durable checkpoints
 
 The engine opens the configured native provider and mounts the same session for read-only Developer API inspection. A single transaction commits the world head and tick, current scene payload, player-to-slot bindings, and application values. Scene payloads reuse the scene serializer and preserve dynamic rigid body linear and angular velocity. Each previously visited scene retains its last checkpoint. The runtime checkpoints before leaving a scene, periodically during play, after assigning a new persistent player, and during graceful shutdown. The interval defaults to 30 ticks and can be changed with `--checkpoint-ticks`. A process crash restores the last successful commit and can discard changes made after it. The SQLite provider uses FULL WAL synchronization and RocksDB uses synchronous WAL writes. The in-memory provider lasts for the lifetime of the local provider instance.

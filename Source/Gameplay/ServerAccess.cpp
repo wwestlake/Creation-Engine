@@ -10,6 +10,19 @@ juce::String JoinSecret(const juce::String& password)
     return juce::SHA256(text.toRawUTF8(), text.getNumBytesAsUTF8()).toHexString();
 }
 
+juce::String WorldTicket(const juce::String& key, const juce::String& player, int permissions)
+{
+    const auto text = "djehuti-world-ticket-v1\n" + key + "\n" + player + "\n" + juce::String(permissions);
+    return juce::SHA256(text.toRawUTF8(), text.getNumBytesAsUTF8()).toHexString();
+}
+
+void ServerAccess::Reload()
+{
+    if (file_ == juce::File{} || !file_.existsAsFile() || file_.getLastModificationTime() == loaded_) return;
+    juce::String error;
+    if (!Load(file_, error)) juce::Logger::writeToLog("[server] " + error);
+}
+
 juce::String ServerAccess::ToString(Join join)
 {
     return join == Join::open ? "open" : join == Join::password ? "password" : "accounts";
@@ -28,6 +41,7 @@ bool ServerAccess::Load(const juce::File& file, juce::String& error)
 {
     file_ = file;
     if (!file.existsAsFile()) return true;
+    loaded_ = file.getLastModificationTime();
     const auto document = file.getSize() <= 64 * 1024 ? juce::JSON::parse(file.loadFileAsString()) : juce::var();
     if (!document.isObject()) { error = "The server access file is not a JSON object."; return false; }
     Settings settings;

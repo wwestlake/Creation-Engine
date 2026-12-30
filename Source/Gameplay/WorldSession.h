@@ -28,7 +28,7 @@ struct Identity {
     juce::String playerId;
     bool mayMove = true;
     bool mayRequest = true;
-    juce::String role = "player"; // player, admin or owner; only a named account can be more than a player
+    int permissions = 0; // permissionArchitect | permissionAdmin | permissionModerator; only a named account has any
 };
 
 // An authority consumes verified identities. The development provider below
@@ -38,6 +38,9 @@ using Authenticate = std::function<std::optional<Identity>(const juce::String& c
 // Named accounts from `file`. With `access`, players it bans are refused, and a server that admits by password or openly also
 // accepts names that have no account (docs/AUTHORITATIVE_GAMEPLAY.md, "Server access"); the file may then be absent.
 Authenticate DevelopmentIdentities(const juce::File& file, juce::String& error, std::shared_ptr<ServerAccess> access = {});
+
+// Players of one world run, admitted by the ticket the server coordinator gave them (ServerAccess.h, WorldTicket).
+Authenticate TicketIdentities(juce::String key, std::shared_ptr<ServerAccess> access);
 
 struct SessionPolicy {
     int capacity = 8;
@@ -54,6 +57,8 @@ struct SessionPolicy {
     std::function<void(std::int64_t entity, float velocityX, float velocityZ, float dt)> presentCharacter;
     float requestDistance = 8.0f;
     Authenticate authenticate;
+    // True removes a connected remote player.
+    std::function<bool(const juce::String& player)> banned;
     std::function<bool(const juce::String& player, const juce::String& entity)> relevant;
     std::function<bool(const juce::String& key, std::int64_t value)> persistentValue;
     SpatialSettings spatial;

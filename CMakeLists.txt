@@ -1484,6 +1484,7 @@ set(creation_engine_gameplay_sources
     Source/Gameplay/GameplayTransport.cpp
     Source/Gameplay/ServerAccess.cpp
     Source/Gameplay/LanDiscovery.cpp
+    Source/Gameplay/LobbyClient.cpp
     Source/Gameplay/GameplayStore.cpp
     Source/Runtime/GameDataRuntime.cpp
     Source/Gameplay/WorldSession.cpp
@@ -1550,6 +1551,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Render/GL/InstanceRing.cpp
     Source/Character/ServerCharacters.cpp
     Server/Source/GameplayProcess.cpp
+    Source/Gameplay/ServerCoordinator.cpp
     ${creation_engine_gameplay_sources}
     Source/Project/EngineGameDocument.h
     Source/Project/EngineGameDocument.cpp

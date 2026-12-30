@@ -15,6 +15,7 @@
 #include "Gameplay/WorldSession.h"
 #include "Character/ServerCharacters.h"
 #include "Gameplay/LanDiscovery.h"
+#include "Gameplay/ServerCoordinator.h"
 #include "GameplayProcess.h"
 #include "Deployment/ClientLaunch.h"
 #include "Runtime/GameDataRuntime.h"
@@ -135,6 +136,68 @@ struct HostedStatus {
     }
 };
 
+// --coordinator <server directory>: the lobby and the manager of this server's world processes (Gameplay/ServerCoordinator.h).
+int RunCoordinator(const juce::ArgumentList& args)
+{
+    ce::gameplay::CoordinatorConfig config;
+    const auto here = juce::File::getCurrentWorkingDirectory();
+    config.directory = here.getChildFile(GameplayOption(args, "--coordinator"));
+    config.executable = juce::File::getSpecialLocation(juce::File::currentExecutableFile);
+    if (const auto package = GameplayOption(args, "--package"); package.isNotEmpty()) config.package = here.getChildFile(package);
+    for (const auto* option : {"--project", "--game", "--scene", "--layers", "--tick-rate"})
+        if (const auto value = GameplayOption(args, option); value.isNotEmpty()) config.worldArguments.addArray({option, value});
+    if (const auto bind = GameplayOption(args, "--bind"); bind.isNotEmpty()) config.bind = bind;
+    config.trustedNetwork = args.containsOption("--trusted-network");
+    config.port = GameplayOption(args, "--gameplay-port").getIntValue();
+    if (config.port < 1 || config.port > 65535) { std::cerr << "[server] A coordinator needs --gameplay-port." << std::endl; return 2; }
+    if (config.bind != "127.0.0.1" && !config.trustedNetwork) {
+        std::cerr << "[server] A non-loopback bind requires --trusted-network. Use a trusted LAN or encrypted tunnel." << std::endl;
+        return 2;
+    }
+    const auto stopPath = GameplayOption(args, "--stop-file");
+    const auto stopFile = stopPath.isEmpty() ? juce::File{} : here.getChildFile(stopPath);
+    InstallGameplaySignalHandlers();
+    ce::gameplay::ServerCoordinator coordinator(std::move(config));
+    juce::String error;
+    if (!coordinator.Start(error)) { std::cerr << "[FATAL-UNATTENDED] [coordinator] " << error << std::endl; return 2; }
+    std::cout << "Server lobby UDP port " << coordinator.Port() << std::endl;
+    std::unique_ptr<ce::gameplay::lan::Responder> announcer;
+    bool announceFailed = false;
+    while (!GameplayStopping() && !(stopFile != juce::File{} && stopFile.existsAsFile())) {
+        coordinator.Pump();
+        // The announcement can be switched on and off from the lobby while the server runs.
+        const bool announce = coordinator.Access().Get().announce;
+        if (announce && !announcer && !announceFailed) {
+            announcer = std::make_unique<ce::gameplay::lan::Responder>();
+            juce::String problem;
+            if (!announcer->Start(problem)) {
+                std::cerr << "[coordinator] Not announced on the local network. " << problem << std::endl;
+                announcer.reset();
+                announceFailed = true;
+            }
+        } else if (!announce) {
+            announcer.reset();
+            announceFailed = false;
+        }
+        if (announcer) announcer->Pump([&] {
+            const auto settings = coordinator.Access().Get();
+            ce::gameplay::lan::ServerInfo info;
+            info.name = settings.name;
+            info.world = ce::gameplay::lobbyWorldName;
+            info.version = JUCE_APPLICATION_VERSION_STRING;
+            info.port = coordinator.Port();
+            coordinator.Totals(info.players, info.capacity, info.worlds);
+            info.password = settings.join == ce::gameplay::ServerAccess::Join::password;
+            info.open = settings.join == ce::gameplay::ServerAccess::Join::open;
+            return info;
+        });
+        juce::Thread::sleep(20);
+    }
+    std::cout << "[coordinator] stopping its worlds" << std::endl;
+    coordinator.Stop(60000);
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char* argv[]) {
@@ -150,6 +213,7 @@ int main(int argc, char* argv[]) {
             item->setProperty("address", server.address); item->setProperty("port", server.port); item->setProperty("name", server.name);
             item->setProperty("world", server.world); item->setProperty("players", server.players); item->setProperty("capacity", server.capacity);
             item->setProperty("password", server.password); item->setProperty("open", server.open);
+            item->setProperty("worlds", server.worlds);
             list.add(juce::var(item));
         }
         std::cout << juce::JSON::toString(juce::var(list), true) << std::endl;
@@ -165,6 +229,8 @@ int main(int argc, char* argv[]) {
             return 2;
         std::setvbuf(stdout, nullptr, _IOLBF, 4096);
     }
+    if (args.containsOption("--coordinator")) return RunCoordinator(args);
+    if (args.containsOption("--lobby")) return RunLobbyClient(args);
     const auto statusPath = GameplayOption(args, "--status-file");
     HostedStatus hosted{ce::hosting::ServerStatusWriter(statusPath.isEmpty() ? juce::File{}
         : juce::File::getCurrentWorkingDirectory().getChildFile(statusPath))};
@@ -393,7 +459,13 @@ int main(int argc, char* argv[]) {
                     std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2;
                 }
             }
-            policy.authenticate=ce::gameplay::DevelopmentIdentities(configFile,loadError,access);
+            // A world run by a server coordinator admits the players the lobby sent, by ticket.
+            if (const auto path = GameplayOption(args, "--tickets"); path.isNotEmpty()) {
+                const auto key = juce::File::getCurrentWorkingDirectory().getChildFile(path).loadFileAsString().trim();
+                if (key.length() < 32 || !access) { std::cerr << "[FATAL-UNATTENDED] [server] --tickets needs a key file and --access." << std::endl; return 2; }
+                policy.authenticate=ce::gameplay::TicketIdentities(key,access);
+            } else policy.authenticate=ce::gameplay::DevelopmentIdentities(configFile,loadError,access);
+            if (access) policy.banned=[access](const juce::String& player) { return access->Banned(player); };
             if (!policy.authenticate) { std::cerr << "[FATAL-UNATTENDED] [server] " << loadError << std::endl; return 2; }
         }
         policy.spawnCharacters = [&world] {
@@ -461,14 +533,20 @@ int main(int argc, char* argv[]) {
     if (remote) std::cout << "Gameplay UDP port " << authority->Port() << std::endl;
     hosted.world = worldId;
     if (remote) hosted.port = authority->Port();
-    if (remote && access && access->Get().announce) {
+    // A coordinator's worlds are reached through its lobby, so only the lobby announces itself.
+    if (remote && access && access->Get().announce && !args.containsOption("--tickets")) {
         announcer = std::make_unique<ce::gameplay::lan::Responder>();
         juce::String problem;
         if (!announcer->Start(problem)) { std::cerr << "[server] Not announced on the local network. " << problem << std::endl; announcer.reset(); }
         else std::cout << "[server] Announcing on the local network." << std::endl;
     }
+    auto accessChecked = juce::Time::getMillisecondCounter();
     const auto pumpNetwork = [&] {
-        if (authority) authority->Pump();
+        if (access && juce::Time::getMillisecondCounter() - accessChecked >= 1000) {
+            accessChecked = juce::Time::getMillisecondCounter();
+            access->Reload();
+        }
+        if (authority) { authority->Pump(); hosted.writer.players = authority->ActivePlayers(); }
         if (announcer) announcer->Pump([&] {
             const auto settings = access->Get();
             ce::gameplay::lan::ServerInfo info;

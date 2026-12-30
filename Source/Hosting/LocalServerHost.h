@@ -36,6 +36,7 @@ struct LocalServerStatus {
     int processId = 0;
     int port = 0;
     juce::String world;
+    int players = 0;
     std::int64_t tick = 0;
     std::int64_t startedAtMs = 0;  // milliseconds since the Unix epoch
     std::int64_t updatedAtMs = 0;  // last heartbeat
@@ -85,6 +86,7 @@ public:
     void Heartbeat(int port, const juce::String& world, std::int64_t tick);
     [[nodiscard]] bool enabled() const noexcept { return file_ != juce::File{}; }
     static constexpr int heartbeatMs = 1000;
+    int players = 0; // reported with every write
 
 private:
     juce::File file_;

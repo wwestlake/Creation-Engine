@@ -71,6 +71,7 @@ juce::var LocalServerStatus::ToVar() const
     Put(value, "pid", processId);
     Put(value, "port", port);
     Put(value, "world", world);
+    Put(value, "players", players);
     Put(value, "tick", static_cast<juce::int64>(tick));
     Put(value, "startedAt", static_cast<juce::int64>(startedAtMs));
     Put(value, "updatedAt", static_cast<juce::int64>(updatedAtMs));
@@ -142,6 +143,7 @@ void ServerStatusWriter::Publish(ServerState state, int port, const juce::String
     Put(value, "pid", process::CurrentProcessId());
     Put(value, "port", port);
     Put(value, "world", world);
+    Put(value, "players", players);
     Put(value, "tick", static_cast<juce::int64>(tick));
     Put(value, "startedAt", static_cast<juce::int64>(startedAtMs_));
     Put(value, "updatedAt", static_cast<juce::int64>(now));
@@ -165,6 +167,7 @@ bool ReadServerStatusFile(const juce::File& file, LocalServerStatus& status)
     status.processId = static_cast<int>(data["pid"]);
     status.port = static_cast<int>(data["port"]);
     status.world = data["world"].toString();
+    status.players = static_cast<int>(data["players"]);
     status.tick = static_cast<juce::int64>(data["tick"]);
     status.startedAtMs = static_cast<juce::int64>(data["startedAt"]);
     status.updatedAtMs = static_cast<juce::int64>(data["updatedAt"]);

@@ -84,16 +84,30 @@ Authenticate DevelopmentIdentities(const juce::File& file, juce::String& error, 
             const auto name = entry.name.toString();
             const auto secret = Text(Get(entry.value, "secret"), 128);
             const auto move = Get(entry.value, "move"), request = Get(entry.value, "request");
-            const bool hasRole = ExactFields(entry.value, {"secret", "move", "request", "role"});
-            const auto role = hasRole ? Get(entry.value, "role").toString() : juce::String("player");
-            if (!Identifier(name) || !(hasRole || ExactFields(entry.value, {"secret", "move", "request"}))
-                || (role != "player" && role != "admin" && role != "owner")
+            const bool hasRoles = ExactFields(entry.value, {"secret", "move", "request", "roles"});
+            int permissions = 0;
+            bool rolesValid = true;
+            if (hasRoles) {
+                const auto roles = Get(entry.value, "roles");
+                rolesValid = roles.isArray();
+                if (rolesValid)
+                    for (const auto& role : *roles.getArray()) {
+                        const auto text = role.toString();
+                        if (text == "architect") permissions |= permissionArchitect;
+                        else if (text == "admin") permissions |= permissionAdmin;
+                        else if (text == "moderator") permissions |= permissionModerator;
+                        else if (text == "owner") permissions |= allPermissions;
+                        else rolesValid = false;
+                    }
+            }
+            if (!Identifier(name) || !(hasRoles || ExactFields(entry.value, {"secret", "move", "request"}))
+                || !rolesValid
                 || !secret || secret->getNumBytesAsUTF8() < 24 || !move.isBool() || !request.isBool()
                 || accounts.size() >= maximumPlayers) {
                 error = "Invalid development player configuration.";
                 return {};
             }
-            accounts.emplace(name, Account{*secret, {name, static_cast<bool>(move), static_cast<bool>(request), role}});
+            accounts.emplace(name, Account{*secret, {name, static_cast<bool>(move), static_cast<bool>(request), permissions}});
         }
         if (accounts.empty() && !shared) { error = "No development players were configured."; return {}; }
     }
@@ -113,7 +127,19 @@ Authenticate DevelopmentIdentities(const juce::File& file, juce::String& error, 
         const bool verified = VerifyProof(MakeProof(secret, challenge, world, claim), response);
         if (!verified) return {};
         if (known) return account->second.identity;
-        if (guest) return Identity{claim, true, true, "player"};
+        if (guest) return Identity{claim, true, true, 0};
+        return {};
+    };
+}
+
+Authenticate TicketIdentities(juce::String key, std::shared_ptr<ServerAccess> access)
+{
+    return [key = std::move(key), access = std::move(access)](const auto& challenge, const auto& world,
+                                                             const auto& claim, const auto& response) -> std::optional<Identity> {
+        if (key.isEmpty() || (access != nullptr && access->Banned(claim))) return {};
+        for (int permissions = 0; permissions <= allPermissions; ++permissions)
+            if (VerifyProof(MakeProof(WorldTicket(key, claim, permissions), challenge, world, claim), response))
+                return Identity{claim, true, true, permissions};
         return {};
     };
 }
@@ -492,6 +518,10 @@ void WorldSession::Pump()
     for (auto& [id, client] : clients_)
         if (!client.closeRequested && client.identity.playerId.isEmpty() && now >= client.admissionDeadline)
             Deny(id, client, "admission_timeout");
+    if (policy_.banned)
+        for (auto& [id, client] : clients_)
+            if (!client.closeRequested && client.identity.playerId.isNotEmpty() && policy_.banned(client.identity.playerId))
+                Deny(id, client, "banned");
     if (runner_.IsPlaying()) Publish(true);
     transport_.Flush();
 }
