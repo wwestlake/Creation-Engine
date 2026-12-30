@@ -209,8 +209,25 @@ bool RuntimeWorldRunner::Start(RuntimeGameSource source, project::SceneDocumentI
             physics_.ResetTimeline();
     }
 
-    if (error_.isEmpty()) LoadMaterials();
-    if (error_.isEmpty() && LoadBehaviors() && LoadPlugins() && (!prepareHost || prepareHost(error_))) {
+    // Startup cost by step, so a slow world start can be traced to what costs it.
+    auto mark = juce::Time::getMillisecondCounterHiRes();
+    const auto lap = [&mark](const char* step) {
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        juce::Logger::writeToLog("[startup] " + juce::String(step) + " " + juce::String((now - mark) / 1000.0, 2) + " s");
+        mark = now;
+    };
+    lap("scene restored");
+    const auto load = [&] {
+        LoadMaterials(); lap("materials loaded");
+        if (!LoadBehaviors()) return false;
+        lap("behaviors loaded");
+        if (!LoadPlugins()) return false;
+        lap("plugins loaded");
+        const bool prepared = !prepareHost || prepareHost(error_);
+        lap("host prepared");
+        return prepared;
+    };
+    if (error_.isEmpty() && load()) {
         frust_.beginPlay(static_cast<std::int64_t>(initialTick));
         playing_ = true;
         return true;

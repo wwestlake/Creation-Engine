@@ -373,6 +373,7 @@ EngineFrustHost::EngineFrustHost(engine::World& worldToHost, bool isServerHost)
     runtime.registerHostFunction("engine_player_entity", reinterpret_cast<void*>(&EngineFrustHost::playerEntity));
     runtime.registerHostFunction("engine_player_online", reinterpret_cast<void*>(&EngineFrustHost::playerOnline));
     runtime.registerHostFunction("engine_player_place", Traced<&EngineFrustHost::playerPlace>::Register("engine_player_place"));
+    runtime.registerHostFunction("engine_player_permissions", reinterpret_cast<void*>(&EngineFrustHost::playerPermissions));
     runtime.registerHostFunction("engine_player_flag", Traced<&EngineFrustHost::playerFlag>::Register("engine_player_flag"));
     runtime.registerHostFunction("engine_player_suspicion", reinterpret_cast<void*>(&EngineFrustHost::playerSuspicion));
     runtime.registerHostFunction("engine_player_remove", Traced<&EngineFrustHost::playerRemove>::Register("engine_player_remove"));
@@ -3150,6 +3151,12 @@ std::int64_t EngineFrustHost::playerCount()
 {
     auto* const host = callbackHost();
     return host && host->players_.list ? static_cast<std::int64_t>(host->players_.list().size()) : 0;
+}
+
+std::int64_t EngineFrustHost::playerPermissions(const char* player)
+{
+    auto* const host = callbackHost();
+    return host && player && host->players_.permissions ? host->players_.permissions(player) : 0;
 }
 
 const char* EngineFrustHost::playerId(std::int64_t index)

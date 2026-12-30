@@ -234,6 +234,8 @@ public:
         std::function<bool(const std::string&, const std::string&, std::int64_t, const std::string&)> flag;
         std::function<std::int64_t(const std::string&)> suspicion;
         std::function<bool(const std::string&, const std::string&)> remove;
+        // A connected player's server permissions (1 architect, 2 administrator, 4 moderator); 0 when not connected.
+        std::function<std::int64_t(const std::string&)> permissions;
     };
     void setPlayerBindings(PlayerBindings bindings) { players_ = std::move(bindings); }
     void setObjectBindings(ObjectBindings bindings) { objects_ = std::move(bindings); }
@@ -783,6 +785,7 @@ private:
     static std::int64_t playerEntity(const char* player);
     static bool playerOnline(const char* player);
     static bool playerPlace(const char* player, double x, double y, double z);
+    static std::int64_t playerPermissions(const char* player);
     static bool playerFlag(const char* player, const char* kind, std::int64_t weight, const char* detail);
     static std::int64_t playerSuspicion(const char* player);
     static bool playerRemove(const char* player, const char* reason);

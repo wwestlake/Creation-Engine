@@ -72,6 +72,8 @@ juce::var LocalServerStatus::ToVar() const
     Put(value, "port", port);
     Put(value, "world", world);
     Put(value, "players", players);
+    if (!playerNames.isEmpty()) Put(value, "playerNames", playerNames.joinIntoString(","));
+    if (stage.isNotEmpty()) Put(value, "stage", stage);
     Put(value, "tick", static_cast<juce::int64>(tick));
     Put(value, "startedAt", static_cast<juce::int64>(startedAtMs));
     Put(value, "updatedAt", static_cast<juce::int64>(updatedAtMs));
@@ -113,7 +115,8 @@ juce::StringArray BuildServerArguments(const LocalServerConfig& config, const ju
     juce::StringArray arguments;
     if (config.package != juce::File{}) arguments.addArray({"--package", config.package.getFullPathName()});
     if (hasParameters) arguments.addArray({"--session-params", runDirectory.getChildFile(sessionParametersFileName).getFullPathName()});
-    arguments.addArray({"--world", config.world});
+    if (config.coordinator != juce::File{}) arguments.addArray({"--coordinator", config.coordinator.getFullPathName()});
+    else arguments.addArray({"--world", config.world});
     arguments.addArray({"--status-file", runDirectory.getChildFile(statusFileName).getFullPathName()});
     arguments.addArray({"--stop-file", runDirectory.getChildFile(stopFileName).getFullPathName()});
     arguments.addArray({"--log-file", runDirectory.getChildFile(logFileName).getFullPathName()});
@@ -144,6 +147,8 @@ void ServerStatusWriter::Publish(ServerState state, int port, const juce::String
     Put(value, "port", port);
     Put(value, "world", world);
     Put(value, "players", players);
+    if (!playerNames.isEmpty()) Put(value, "playerNames", playerNames.joinIntoString(",")); // names hold no commas
+    if (stage.isNotEmpty()) Put(value, "stage", stage);
     Put(value, "tick", static_cast<juce::int64>(tick));
     Put(value, "startedAt", static_cast<juce::int64>(startedAtMs_));
     Put(value, "updatedAt", static_cast<juce::int64>(now));
@@ -168,6 +173,9 @@ bool ReadServerStatusFile(const juce::File& file, LocalServerStatus& status)
     status.port = static_cast<int>(data["port"]);
     status.world = data["world"].toString();
     status.players = static_cast<int>(data["players"]);
+    status.playerNames = juce::StringArray::fromTokens(data["playerNames"].toString(), ",", "");
+    status.playerNames.removeEmptyStrings();
+    status.stage = data["stage"].toString();
     status.tick = static_cast<juce::int64>(data["tick"]);
     status.startedAtMs = static_cast<juce::int64>(data["startedAt"]);
     status.updatedAtMs = static_cast<juce::int64>(data["updatedAt"]);
@@ -229,7 +237,8 @@ LocalServerStatus LocalServerHost::Status() const
         if (!process::IsAlive(status.processId)) {
             status.state = ServerState::failed;
             status.error = "The server exited without reporting that it stopped. See " + LogFile().getFullPathName() + ".";
-        } else if (NowMs() - status.updatedAtMs > staleAfterMs) {
+        } else if (status.state != ServerState::starting && NowMs() - status.updatedAtMs > staleAfterMs) {
+            // A starting server cannot beat while it compiles the game's scripts; a live starting process is still starting.
             status.state = ServerState::unresponsive;
         }
         return status;

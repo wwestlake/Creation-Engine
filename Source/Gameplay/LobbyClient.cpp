@@ -62,6 +62,8 @@ void LobbyClient::Event(const Transport::Event& event)
     } else if (type == "welcome" && state_ == State::connecting) {
         permissions_ = static_cast<int>(Get(*message, "permissions"));
         state_ = State::ready;
+    } else if (type == "permissions" && state_ == State::ready) {
+        permissions_ = static_cast<int>(Get(*message, "permissions")); // changed by an administrator while signed in
     } else if (type == "reply" && replies_.size() < 64) {
         replies_[static_cast<int>(Get(*message, "id"))] = *message;
     }

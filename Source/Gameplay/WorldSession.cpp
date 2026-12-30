@@ -251,7 +251,12 @@ WorldSession::WorldSession(engine::World& world, physics::PhysicsWorld& physics,
         [this](const std::string& player) -> std::int64_t {
             return static_cast<std::int64_t>(std::lround(integrity_.Score(juce::String(player), Seconds())));
         },
-        [this](const std::string& player, const std::string& reason) { return RemovePlayer(juce::String(player), juce::String(reason)); }
+        [this](const std::string& player, const std::string& reason) { return RemovePlayer(juce::String(player), juce::String(reason)); },
+        [this](const std::string& player) -> std::int64_t {
+            for (const auto& [connection, client] : clients_)
+                if (client.identity.playerId == juce::String(player)) return client.identity.permissions;
+            return 0;
+        }
     });
     frust_.setItemBindings({&items_, [this](const std::string& player, const std::string& container, bool open) {
         return SetContainerAccess(juce::String::fromUTF8(player.c_str()), juce::String::fromUTF8(container.c_str()), open);

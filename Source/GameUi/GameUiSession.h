@@ -77,6 +77,7 @@ private:
     static const char* hostVr(const char* operation,const char* json);
     std::function<var(const String&,const var&)> vrBridge_;
     ApplicationBridge applicationBridge_;
+    juce::uint32 lastTick_=0;
     std::map<String,SystemHandler> systemHandlers_;
     static const char* returnString(String value);
 

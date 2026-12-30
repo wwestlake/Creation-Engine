@@ -30,6 +30,11 @@ var resolveStateTokens(const Runtime& runtime,const var& value,bool& ok,int dept
     if (depth>6) { ok=false; return {}; }
     if (value.isString()) {
         const auto token=value.toString();
+        // "$state?.name" is a field that may be left empty; "$state.name" must have something in it.
+        if (token.startsWith("$state?.")) {
+            const auto optional=runtime.value(token.substring(8));
+            return optional.isVoid() ? var(String()) : optional;
+        }
         if (!token.startsWith("$state.")) return value;
         const auto found=runtime.value(token.substring(7));
         if (found.isVoid() || (found.isString() && found.toString().isEmpty())) { ok=false; return {}; }
@@ -302,6 +307,11 @@ void Session::clear()
 }
 void Session::update()
 {
+    // A script that keeps something current (a server's list of worlds, say) exports on_ui_tick; it runs a few times a second.
+    if (const auto now=juce::Time::getMillisecondCounter(); now-lastTick_>=250) {
+        lastTick_=now;
+        call("on_ui_tick");
+    }
     surface_.update();
     if (viewport_) viewport_->PublishGameUi(surface_.worldPanels());
 }
