@@ -1,4 +1,5 @@
 #include "Exporter.h"
+#include "Runtime/ScriptPrecompile.h"
 #include "GameUi/GameUi.h"
 #include "Material/GpuTexture.h"
 #include "Material/MaterialAssets.h"
@@ -765,6 +766,11 @@ bool ExportGame(const ExportRequest& r,bool validateOnly,juce::var& result,Strin
             "Windows x64, Microsoft VC++ runtime and the appropriate GPU/OpenXR runtime are system prerequisites.\n";
         if (!target.getChildFile("LAUNCH.txt").replaceWithText(guide)) { error="Could not write launch instructions."; return false; }
         if (!Package::Open(target,error)) return false;
+        // Ship the scripts compiled, so a first start does not have to (Runtime/ScriptPrecompile.h).
+        progress("Compiling the game's scripts for the "+role+" distribution");
+        if (!runtime::RunScriptCompiler({"--package",target.getFullPathName(),
+                "--cache-dir",target.getChildFile("script-cache").getFullPathName()}))
+            progress("No optimised script compiler; the "+role+" will compile its scripts on first start");
         for (const auto& file : target.findChildFiles(juce::File::findFiles,true)) packageBytes+=file.getSize();
         return true;
     };

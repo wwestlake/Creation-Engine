@@ -10,6 +10,7 @@
 #include "Project/EngineGameDocument.h"
 #include "Frust/EngineFrustHost.h"
 #include "Runtime/ScriptCacheLocation.h"
+#include "Runtime/ScriptPrecompile.h"
 #include "Physics/PhysicsWorld.h"
 #include "Runtime/RuntimeDeveloperInspection.h"
 #include "DeveloperApi/DeveloperApi.h"
@@ -218,6 +219,46 @@ int RunCoordinator(const juce::ArgumentList& args)
 
 } // namespace
 
+int RunScriptPreparation(const juce::ArgumentList& args)
+{
+    const auto option = [&args](const char* name) {
+        const auto index = args.indexOfOption(name);
+        return index >= 0 && index + 1 < args.size() ? args[index + 1].text : juce::String{};
+    };
+    if (const auto cache = option("--cache-dir"); cache.isNotEmpty())
+        _putenv_s("FRUST_JIT_CACHE_DIR", // the named folder, whatever the caller's own cache is
+                  juce::File::getCurrentWorkingDirectory().getChildFile(cache).getFullPathName().toRawUTF8());
+    juce::String error;
+    ce::runtime::RuntimeGameSource source;
+    std::shared_ptr<const ce::deployment::Package> package;
+    ce::assets::GameResources resources;
+    ce::project::GameDocumentInfo game;
+    if (const auto folder = option("--package"); folder.isNotEmpty()) {
+        package = ce::deployment::Package::Open(juce::File::getCurrentWorkingDirectory().getChildFile(folder), error);
+        if (package) {
+            resources = package->resources;
+            game = package->game;
+            source = ce::runtime::FromResources(package->resources, package->game);
+        }
+    } else {
+        auto config = ParseArgs(args);
+        ce::project::SceneDocumentInfo entry;
+        if (config.projectId.isEmpty()) error = "Name a package (--package DIR) or a game (--project ID --game ID).";
+        else if (OpenAuthoredGame(config, source, entry, error)) {
+            game = source.game;
+            creation::assets::ProjectSession session;
+            const auto settings = creation::suite::SuiteSettingsStore{}.load(error);
+            if (creation::assets::ProjectWorkspaceService::openProject(settings, config.projectId, session, error))
+                resources = ce::assets::ProjectResources(session);
+        }
+    }
+    if (error.isNotEmpty() || !ce::runtime::CompileGameScripts(source, resources, game, error)) {
+        std::cerr << "[server] " << error << std::endl;
+        return 2;
+    }
+    return 0;
+}
+
 int main(int argc, char* argv[]) {
     juce::ScopedJuceInitialiser_GUI juceInit; // pulls in message loop/timer plumbing engine_core relies on.
     static auto* consoleLogger = new ConsoleLogger(); // lives to process exit so late shutdown logging stays valid
@@ -247,6 +288,9 @@ int main(int argc, char* argv[]) {
             return 2;
         std::setvbuf(stdout, nullptr, _IOLBF, 4096);
     }
+    // Fills the script cache for a game and exits. A Debug program has the Release build of this one do its compiling
+    // (Runtime/ScriptPrecompile.h); an export uses it to ship the scripts already compiled.
+    if (args.containsOption("--prepare-game-scripts")) return RunScriptPreparation(args);
     if (args.containsOption("--coordinator")) return RunCoordinator(args);
     if (args.containsOption("--lobby")) return RunLobbyClient(args);
     if (args.containsOption("--multiplayer-calls")) return RunMultiplayerCalls(args);
@@ -316,6 +360,14 @@ int main(int argc, char* argv[]) {
     // Compiled scripts are kept between runs: beside a development server, in the data directory of an installed one.
     ce::runtime::UseScriptCache((package ? dataDirectory : juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory())
                                     .getChildFile("script-cache"));
+    // A Debug server has its scripts compiled by the Release build first, and then only loads them.
+    if (package) ce::runtime::RunScriptCompiler({"--package", package->directory.getFullPathName()});
+    else if (config.projectId.isNotEmpty()) {
+        juce::StringArray game{"--project", config.projectId};
+        if (config.gameId.isNotEmpty()) game.addArray({"--game", config.gameId});
+        if (config.layers.isNotEmpty()) game.addArray({"--layers", config.layers});
+        ce::runtime::RunScriptCompiler(game);
+    }
     ce::engine::World world;
     ce::physics::PhysicsWorld physics;
     physics.AttachToWorld(world);

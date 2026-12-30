@@ -1,4 +1,13 @@
 #include "ExportProfile.h"
+#if JUCE_WINDOWS
+ #ifndef NOMINMAX
+  #define NOMINMAX
+ #endif
+ #include <windows.h>
+ #include <bcrypt.h>
+ #pragma comment(lib, "bcrypt.lib")
+#endif
+#include <vector>
 #include <juce_cryptography/juce_cryptography.h>
 #include <set>
 
@@ -40,13 +49,44 @@ bool PortablePath(const juce::String& value)
     return true;
 }
 bool Digest(const juce::String& v) { return v.length()==64 && v.containsOnly("0123456789abcdef"); }
-juce::String Hash(const juce::MemoryBlock& bytes) { return juce::SHA256(bytes).toHexString(); }
+namespace {
+// SHA-256 through Windows CNG. A package is over a gigabyte and every start verifies it; juce::SHA256 compiled in a
+// Debug build took 40 s for that, and the system's implementation is optimised whatever this program's build is.
+class Sha256 {
+public:
+    Sha256() {
+        if (BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &hash, nullptr, 0, nullptr, 0, 0) < 0) hash = nullptr;
+    }
+    ~Sha256() { if (hash) BCryptDestroyHash(hash); }
+    bool add(const void* data, size_t size) {
+        return hash && BCryptHashData(hash, static_cast<PUCHAR>(const_cast<void*>(data)), static_cast<ULONG>(size), 0) >= 0;
+    }
+    juce::String hex() {
+        unsigned char digest[32];
+        if (!hash || BCryptFinishHash(hash, digest, sizeof(digest), 0) < 0) return {};
+        return juce::String::toHexString(digest, sizeof(digest), 0);
+    }
+private:
+    BCRYPT_HASH_HANDLE hash{};
+};
+}
+juce::String Hash(const juce::MemoryBlock& bytes)
+{
+    Sha256 sha;
+    return bytes.getSize() == 0 || sha.add(bytes.getData(), bytes.getSize()) ? sha.hex() : juce::String{};
+}
 juce::String HashFile(const juce::File& path)
 {
     juce::FileInputStream stream(path);
     if (!stream.openedOk()) return {};
-    juce::BufferedInputStream buffered(stream, 256 * 1024);
-    return juce::SHA256(buffered).toHexString();
+    Sha256 sha;
+    std::vector<char> block(1024 * 1024);
+    for (;;) {
+        const auto count = stream.read(block.data(), static_cast<int>(block.size()));
+        if (count <= 0) break;
+        if (!sha.add(block.data(), static_cast<size_t>(count))) return {};
+    }
+    return stream.getStatus().wasOk() ? sha.hex() : juce::String{};
 }
 
 bool Validate(const Profile& p,juce::String& error)
