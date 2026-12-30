@@ -115,6 +115,9 @@ bool ReadClientOptions(const juce::ArgumentList& arguments, gameplay::ClientSett
     settings.world = GameplayOption(arguments, "--world");
     settings.player = GameplayOption(arguments, "--player");
     settings.secret = juce::SystemStats::getEnvironmentVariable("DJEHUTI_GAMEPLAY_SECRET", {});
+    // Without an account, the shared join password (or an open server's empty one) stands in (Gameplay/ServerAccess.h).
+    if (settings.secret.isEmpty())
+        settings.secret = gameplay::JoinSecret(juce::SystemStats::getEnvironmentVariable("DJEHUTI_JOIN_PASSWORD", {}));
     settings.simulatedLatencyMs = std::clamp(GameplayOption(arguments, "--simulate-latency").getIntValue(), 0, 1000);
     // A server installed from a game package admits only clients that name the same application, version and content build
     // (the Player reads them from its own package; the console client is told them).

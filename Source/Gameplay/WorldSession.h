@@ -2,6 +2,7 @@
 
 #include "GameplayStore.h"
 #include "Integrity.h"
+#include "ServerAccess.h"
 #include "GameplayTransport.h"
 #include "VrProtocol.h"
 #include "VegetationWorld.h"
@@ -27,13 +28,16 @@ struct Identity {
     juce::String playerId;
     bool mayMove = true;
     bool mayRequest = true;
+    juce::String role = "player"; // player, admin or owner; only a named account can be more than a player
 };
 
 // An authority consumes verified identities. The development provider below
 // verifies a challenge response using credentials provisioned by the operator.
 using Authenticate = std::function<std::optional<Identity>(const juce::String& challenge,
     const juce::String& world, const juce::String& claim, const juce::String& response)>;
-Authenticate DevelopmentIdentities(const juce::File& file, juce::String& error);
+// Named accounts from `file`. With `access`, players it bans are refused, and a server that admits by password or openly also
+// accepts names that have no account (docs/AUTHORITATIVE_GAMEPLAY.md, "Server access"); the file may then be absent.
+Authenticate DevelopmentIdentities(const juce::File& file, juce::String& error, std::shared_ptr<ServerAccess> access = {});
 
 struct SessionPolicy {
     int capacity = 8;
@@ -129,6 +133,11 @@ public:
     // Where an entity of this world is, by instance id, in the absolute frame.
     [[nodiscard]] std::optional<engine::DVec3> InstancePosition(const juce::String& id) const { return PlayerAbsolute(id); }
     [[nodiscard]] int Port() const { return transport_.Port(); }
+    [[nodiscard]] int Capacity() const noexcept { return policy_.capacity; }
+    [[nodiscard]] int ActivePlayers() const
+    {
+        return static_cast<int>(std::count_if(clients_.begin(), clients_.end(), [](const auto& entry) { return entry.second.identity.playerId.isNotEmpty(); }));
+    }
     [[nodiscard]] const juce::String& Error() const noexcept { return error_.isNotEmpty() ? error_ : spatialDiagnostic_; }
     [[nodiscard]] const juce::String& SpatialDiagnostic() const noexcept { return spatialDiagnostic_; }
     [[nodiscard]] Message Diagnostics() const;

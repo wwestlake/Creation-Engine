@@ -612,6 +612,7 @@ std::unique_ptr<juce::DocumentWindow> OpenRemoteGame(const juce::ArgumentList& a
     ClientSettings client{Option(arguments, "--join"), Option(arguments, "--gameplay-port").getIntValue(),
         Option(arguments, "--world"), Option(arguments, "--player"),
         juce::SystemStats::getEnvironmentVariable("DJEHUTI_GAMEPLAY_SECRET", {})};
+    if (client.secret.isEmpty()) client.secret = JoinSecret(juce::SystemStats::getEnvironmentVariable("DJEHUTI_JOIN_PASSWORD", {}));
     if (client.address.isEmpty() || !Identifier(client.world) || !Identifier(client.player)
         || client.port < 1 || client.port > 65535 || client.secret.getNumBytesAsUTF8() < 24) {
         error = "Specify --join HOST --gameplay-port PORT --world WORLD --player PLAYER and a gameplay credential.";
