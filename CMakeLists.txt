@@ -109,6 +109,18 @@ if(MSVC)
     add_compile_options(/FS)
 endif()
 
+# Debug builds are optimised: unoptimised, the frame and asset paths ran the game at less than half its Release rate. Symbols,
+# assertions and the debug runtime (so the ABI of the prebuilt debug libraries) stay. Turn this off to step through engine
+# code line by line. Set before any subdirectory so every library the Engine builds gets the same flags.
+option(CREATION_ENGINE_OPTIMIZED_DEBUG "Compile Debug builds with optimisation" ON)
+if(MSVC AND CREATION_ENGINE_OPTIMIZED_DEBUG)
+    foreach(language C CXX)
+        string(REPLACE "/Od" "/O2" CMAKE_${language}_FLAGS_DEBUG "${CMAKE_${language}_FLAGS_DEBUG}")
+        string(REPLACE "/Ob0" "/Ob2" CMAKE_${language}_FLAGS_DEBUG "${CMAKE_${language}_FLAGS_DEBUG}")
+        string(REGEX REPLACE "/RTC[1csu]+" "" CMAKE_${language}_FLAGS_DEBUG "${CMAKE_${language}_FLAGS_DEBUG}")
+    endforeach()
+endif()
+
 if(NOT DEFINED JUCE_DIR)
     message(FATAL_ERROR "Set JUCE_DIR to your JUCE root directory before configuring (same JUCE checkout Creation Station uses).")
 endif()
@@ -116,6 +128,12 @@ endif()
 enable_testing()
 
 add_subdirectory("${JUCE_DIR}" juce)
+# JUCE's recommended flags turn optimisation off again for Debug; keep the Engine's choice.
+if(MSVC AND CREATION_ENGINE_OPTIMIZED_DEBUG)
+    get_target_property(juce_config_options juce_recommended_config_flags INTERFACE_COMPILE_OPTIONS)
+    string(REPLACE ",/Od" ",/O2" juce_config_options "${juce_config_options}")
+    set_property(TARGET juce_recommended_config_flags PROPERTY INTERFACE_COMPILE_OPTIONS "${juce_config_options}")
+endif()
 # The engine links one external zlib (ZLIB::ZLIB). Every library that carries its own juce_core.obj must therefore NOT include
 # JUCE's bundled zlib: otherwise a static library's juce_core.obj is loaded to resolve `deflate` and collides with the program's
 # own juce_core.obj at link (LNK2005/LNK1169, seen in the Release build). Applies to every target created below this line.

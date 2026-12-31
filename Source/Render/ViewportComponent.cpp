@@ -1,4 +1,5 @@
 ﻿#include <thread>
+#include "Diagnostics/StartupCost.h"
 #include "Diagnostics/StartupStatus.h"
 #include "Render/ViewportComponent.h"
 #include "Render/GL/Retirement.h"
@@ -636,6 +637,7 @@ void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectS
 
     for (const auto& pack : packs)
     {
+        const diagnostics::StartupCost::Scope packCost("asset packs");
         juce::String error;
         if (packageResources_) {
             if (resolvedPackagePacks_.contains({pack.id,pack.version})) continue;
@@ -696,6 +698,7 @@ void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectS
     int groupNumber = 0;
     for (const auto& group : groups)
     {
+        const diagnostics::StartupCost::Scope modelCost("models (decode and upload)");
         diagnostics::StartupStatus::instance().setActivity("Loading model " + std::to_string(++groupNumber) + " of " + std::to_string(groups.size())
                                                            + ": " + group.id.toStdString());
         LoadedModel model;
@@ -751,6 +754,7 @@ void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectS
 
 void ViewportComponent::ResolveMaterialAssets(const assets::GameResources& resources)
 {
+    const diagnostics::StartupCost::Scope materialCost("material library");
     if (!resources) return;
     diagnostics::RenderDiagnostics::ScopedBlock diagBlock("ResolveMaterialAssets", 0.0);
     auto library = [&] {
