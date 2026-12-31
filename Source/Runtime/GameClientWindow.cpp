@@ -1,4 +1,5 @@
 #include "Scene/GameplayReferenceGrid.h"
+#include "Diagnostics/StartupCost.h"
 #include "Runtime/ProjectWorldSave.h"
 #include "Character/HumanMorph.h"
 #include "GameClientWindow.h"
@@ -660,6 +661,7 @@ bool GameClientContent::Stop()
 
 void GameClientContent::PrepareScene()
 {
+    const diagnostics::StartupCost::Scope startupCost("asset resolve and decode");
     if (deployment_ || projectSession_.isValid())
         viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
 }
@@ -755,6 +757,7 @@ void GameClientContent::timerCallback()
             + " p99 " + juce::String(frame.frameMsP99, 1) + " max " + juce::String(frame.frameMsMax, 1)
             + ", render cpu ms " + juce::String(frame.cpuMsAverage, 1) + ", simulation ms " + juce::String(tickMsAverage_.load(), 1)
             + ", memory MB " + juce::String(static_cast<double>(ReadProcessMemory().workingSetBytes) / 1048576.0, 0));
+        if (!startupCostLogged_) { startupCostLogged_ = true; juce::Logger::writeToLog("[startup] costs: " + diagnostics::StartupCost::Summary()); }
     }
 }
 

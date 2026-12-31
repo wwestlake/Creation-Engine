@@ -1,4 +1,6 @@
 #include "GameplayTransport.h"
+#include "Diagnostics/StartupCost.h"
+#include "Diagnostics/StartupCost.h"
 
 #include <enet/enet.h>
 #if defined(_WIN32)
@@ -12,6 +14,7 @@ namespace
 {
 bool Initialize()
 {
+    const diagnostics::StartupCost::Scope startupCost("network setup");
     struct Library {
         bool ok = enet_initialize() == 0;
         ~Library() { if (ok) enet_deinitialize(); }
@@ -53,6 +56,7 @@ Transport::~Transport() = default;
 
 bool Transport::Listen(const juce::String& address, int port, int peers, juce::String& error)
 {
+    const diagnostics::StartupCost::Scope startupCost("network listen");
     ENetAddress endpoint{};
     if (state_->host != nullptr || !Initialize() || peers < 1 || peers > maximumConnections
         || !Resolve(endpoint, address, port)) {
@@ -83,6 +87,7 @@ bool Transport::Listen(const juce::String& address, int port, int peers, juce::S
 
 bool Transport::Connect(const juce::String& address, int port, juce::String& error)
 {
+    const diagnostics::StartupCost::Scope startupCost("network connect");
     ENetAddress endpoint{};
     if (state_->host != nullptr || !Initialize() || port == 0 || address == "*" || !Resolve(endpoint, address, port)) {
         error = "Invalid gameplay destination.";
