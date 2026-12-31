@@ -11,13 +11,19 @@ namespace ce::runtime
 {
 inline void UseScriptCache(const juce::File& folder)
 {
-    if (juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE_DIR", {}).isNotEmpty() || folder == juce::File{}
-        || folder.createDirectory().failed())
-        return;
+    const auto chosen = juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE_DIR", {});
+    const auto cache = chosen.isNotEmpty() ? juce::File(chosen) : folder;
+    if (cache == juce::File{} || cache.createDirectory().failed()) return;
+    // An exported game ships its scripts already compiled, beside the program; they seed the writable cache.
+    const auto shipped = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("script-cache");
+    if (shipped != cache)
+        for (const auto& file : shipped.findChildFiles(juce::File::findFiles, false))
+            if (const auto copy = cache.getChildFile(file.getFileName()); !copy.existsAsFile()) file.copyFileTo(copy);
+    if (chosen.isNotEmpty()) return;
 #if JUCE_WINDOWS
-    _putenv_s("FRUST_JIT_CACHE_DIR", folder.getFullPathName().toRawUTF8());
+    _putenv_s("FRUST_JIT_CACHE_DIR", cache.getFullPathName().toRawUTF8());
 #else
-    setenv("FRUST_JIT_CACHE_DIR", folder.getFullPathName().toRawUTF8(), 0);
+    setenv("FRUST_JIT_CACHE_DIR", cache.getFullPathName().toRawUTF8(), 0);
 #endif
 }
 } // namespace ce::runtime

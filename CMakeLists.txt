@@ -617,6 +617,7 @@ target_sources(CreationEngineEditor PRIVATE
     Source/Runtime/PossessionService.cpp
     Source/Runtime/RuntimeWorldRunner.h
     Source/Runtime/RuntimeWorldRunner.cpp
+    Source/Runtime/ScriptPrecompile.cpp
     Source/Runtime/RuntimeDeveloperInspection.cpp
     Source/Character/CharacterDefinition.h
     Source/Character/CharacterDefinition.cpp
@@ -1576,6 +1577,7 @@ target_sources(CreationEngineServer PRIVATE
     Source/Frust/PodCatalog.cpp
     Source/Frust/PodCompiler.cpp
     Source/Runtime/RuntimeWorldRunner.cpp
+    Source/Runtime/ScriptPrecompile.cpp
     Source/GameUi/Localization.cpp
     Source/Runtime/RuntimeDeveloperInspection.cpp
     Source/Input/InputActionSystem.cpp
@@ -2002,3 +2004,14 @@ target_include_directories(CreationEngineLoadingScreenSmoke PRIVATE Source)
 target_link_libraries(CreationEngineLoadingScreenSmoke PRIVATE
     ZLIB::ZLIB juce::juce_core juce::juce_data_structures juce::juce_events juce::juce_graphics juce::juce_gui_basics
     juce::juce_recommended_config_flags)
+
+# Debug programs compile FRust with the Release server (cmake/ScriptCompiler.cmake): Debug LLVM is tens of times slower.
+add_custom_target(DjehutiScriptCompiler
+    COMMAND ${CMAKE_COMMAND} "-DCONFIG=$<CONFIG>" "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ScriptCompiler.cmake"
+    USES_TERMINAL VERBATIM)
+foreach(script_host CreationEngineEditor CreationEnginePlayer CreationEngineServer CreationEngineDistributionTemplates)
+    if(TARGET ${script_host})
+        add_dependencies(${script_host} DjehutiScriptCompiler)
+    endif()
+endforeach()

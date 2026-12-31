@@ -2,6 +2,7 @@
 #include "Runtime/ProjectWorldSave.h"
 #include "Character/HumanMorph.h"
 #include "GameClientWindow.h"
+#include "Runtime/ScriptPrecompile.h"
 #include "Diagnostics/StartupStatus.h"
 #include "Scene/ParticleControl.h"
 #include <creation/suite/SuiteStoragePaths.h>
@@ -31,11 +32,9 @@
 namespace ce::runtime
 {
 
-// Compiles every plugin of a game into the script cache.
-static bool CompileGamePlugins(const RuntimeGameSource& source, juce::String& error);
-
 bool PrepareGameClientScripts(const juce::String& projectId, const juce::String& gameId, juce::String& error)
 {
+    if (RunScriptCompiler({"--project", projectId, "--game", gameId})) return true;
     const auto settings = creation::suite::SuiteSettingsStore{}.load(error);
     creation::assets::ProjectSession session;
     if (!creation::assets::ProjectSession::open(settings, projectId, session, error)) return false;
@@ -44,37 +43,16 @@ bool PrepareGameClientScripts(const juce::String& projectId, const juce::String&
     const auto game = std::find_if(games.begin(), games.end(), [&](const auto& candidate) { return candidate.id == gameId; });
     if (game == games.end()) { error = "Could not find the game to prepare its scripts."; return false; }
 
-    return CompileGamePlugins(FromProject(std::move(session), *game), error);
+    const auto resources = assets::ProjectResources(session);
+    return CompileGameScripts(FromProject(std::move(session), *game), resources, *game, error);
 }
 
 bool PreparePackageScripts(const deployment::Package& package, juce::String& error)
 {
-    return CompileGamePlugins(FromResources(package.resources, package.game), error);
+    if (RunScriptCompiler({"--package", package.directory.getFullPathName()})) return true;
+    return CompileGameScripts(FromResources(package.resources, package.game), package.resources, package.game, error);
 }
 
-static bool CompileGamePlugins(const RuntimeGameSource& source, juce::String& error)
-{
-    if (source.contentError.isNotEmpty()) { error = source.contentError; return false; }
-    if (!source.readPlugins) return true;
-    plugins::Catalog catalog;
-    if (!source.readPlugins(catalog, error)) return false;
-    frust_plugin_host_set_application_identity("creation-engine");
-    const auto readSibling = [&source](const std::string& name, std::string& text) {
-        return source.readModule && source.readModule("plugins/" + name, text);
-    };
-    std::set<std::string> prepared;
-    for (bool server : {true, false}) {
-        for (const auto* plugin : catalog.LoadOrder(server)) {
-            if (!prepared.insert(plugin->name).second) continue;
-            std::string problem;
-            if (!frust::EngineFrustHost::cacheGamePlugin(plugin->name, plugin->source, readSibling, problem)) {
-                error = "Plugin " + juce::String(plugin->name) + ": " + juce::String(problem);
-                return false;
-            }
-        }
-    }
-    return true;
-}
 
 GameClientContent::GameClientContent(int clientNumber, juce::ValueTree sceneState,
                                      project::GameDocumentInfo game, project::SceneDocumentInfo scene,
@@ -246,6 +224,11 @@ void GameClientContent::reportLoading(float progress)
 bool GameClientContent::prepareScripts()
 {
     const auto cache = juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE", "1").toLowerCase();
+    // An exported game without content layers ships exactly the scripts its package needs, already compiled
+    // (ScriptCacheLocation seeds them): a helper process would only check the package a second time.
+    if (deployment_ && deployment_.package->layers.isEmpty() && FindScriptCompiler() == juce::File{}
+        && juce::File::getSpecialLocation(juce::File::currentExecutableFile).getSiblingFile("script-cache").isDirectory())
+        return true;
     if ((!deployment_ && !projectSession_.isValid()) ||
         cache.startsWithChar('0') || cache.startsWithChar('f') ||
         juce::SystemStats::getEnvironmentVariable("FRUST_JIT_CACHE_DIR", {}).isEmpty())
@@ -764,6 +747,15 @@ void GameClientContent::timerCallback()
     }
     viewport_.PublishFrameSnapshot();
     viewport_.repaint();
+    // A running game records its frame cost every 10 s, so a shipped build can be measured from its log.
+    if (const auto now = juce::Time::getMillisecondCounter(); phase_ == developer::Phase::running && now - lastPerfLog_ >= 10000) {
+        lastPerfLog_ = now;
+        const auto frame = viewport_.FrameTimes();
+        juce::Logger::writeToLog("[perf] fps " + juce::String(frame.fps, 1) + ", frame ms avg " + juce::String(frame.frameMsAverage, 1)
+            + " p99 " + juce::String(frame.frameMsP99, 1) + " max " + juce::String(frame.frameMsMax, 1)
+            + ", render cpu ms " + juce::String(frame.cpuMsAverage, 1) + ", simulation ms " + juce::String(tickMsAverage_.load(), 1)
+            + ", memory MB " + juce::String(static_cast<double>(ReadProcessMemory().workingSetBytes) / 1048576.0, 0));
+    }
 }
 
 void GameClientContent::Tick()
