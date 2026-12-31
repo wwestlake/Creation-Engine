@@ -747,6 +747,15 @@ void GameClientContent::timerCallback()
     }
     viewport_.PublishFrameSnapshot();
     viewport_.repaint();
+    // A running game records its frame cost every 10 s, so a shipped build can be measured from its log.
+    if (const auto now = juce::Time::getMillisecondCounter(); phase_ == developer::Phase::running && now - lastPerfLog_ >= 10000) {
+        lastPerfLog_ = now;
+        const auto frame = viewport_.FrameTimes();
+        juce::Logger::writeToLog("[perf] fps " + juce::String(frame.fps, 1) + ", frame ms avg " + juce::String(frame.frameMsAverage, 1)
+            + " p99 " + juce::String(frame.frameMsP99, 1) + " max " + juce::String(frame.frameMsMax, 1)
+            + ", render cpu ms " + juce::String(frame.cpuMsAverage, 1) + ", simulation ms " + juce::String(tickMsAverage_.load(), 1)
+            + ", memory MB " + juce::String(static_cast<double>(ReadProcessMemory().workingSetBytes) / 1048576.0, 0));
+    }
 }
 
 void GameClientContent::Tick()

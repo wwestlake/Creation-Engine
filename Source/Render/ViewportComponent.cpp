@@ -1886,6 +1886,11 @@ void ViewportComponent::PublishFrameSnapshot() {
     lastSnapshotTimeSeconds_ = nowSeconds;
 
     auto snapshot = std::make_shared<render::FrameSnapshot>();
+    // Sized from the last frame: growing this list moves every entry, and an entry's maps allocate when moved.
+    {
+        const std::lock_guard<std::mutex> previousLock(snapshotMutex_);
+        if (currentSnapshot_) snapshot->renderables.reserve(currentSnapshot_->renderables.size() + 32);
+    }
     {
         std::lock_guard lock(terrainDebugMutex_);
         snapshot->terrainDebug = terrainDebug_;

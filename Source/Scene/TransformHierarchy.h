@@ -1,7 +1,8 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cmath>
-#include <unordered_set>
 
 #include <entt/entt.hpp>
 #include <juce_opengl/juce_opengl.h>
@@ -42,11 +43,16 @@ inline juce::Vector3D<float> InverseTransformPoint(const juce::Matrix3D<float>& 
 inline juce::Matrix3D<float> WorldModelMatrix(const entt::registry& registry, entt::entity entity)
 {
     const juce::Matrix3D<float> identity;
-    std::unordered_set<entt::entity> visited;
+    // The parent chain is short and this runs for every drawn and simulated entity each frame, so the cycle guard is a
+    // fixed array: a heap-allocated set here dominated Debug frame time.
+    std::array<entt::entity, 64> visited;
+    std::size_t depth = 0;
 
     const auto resolve = [&](auto&& self, entt::entity current) -> juce::Matrix3D<float> {
-        if (current == entt::null || !registry.valid(current) || !visited.insert(current).second)
+        if (current == entt::null || !registry.valid(current) || depth == visited.size()
+            || std::find(visited.begin(), visited.begin() + depth, current) != visited.begin() + depth)
             return identity;
+        visited[depth++] = current;
 
         const auto* local = registry.try_get<const Transform>(current);
         const auto localMatrix = local != nullptr ? ToModelMatrix(*local) : identity;

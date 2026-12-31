@@ -1,3 +1,4 @@
+#include <set>
 #include "Character/BodySockets.h"
 
 #include <cmath>
@@ -126,9 +127,17 @@ std::map<entt::entity, juce::Matrix3D<float>> EquipmentPlacements(const entt::re
     std::map<entt::entity, juce::Matrix3D<float>> out;
     const auto view = registry.view<const physics::AttachedComponent, const scene::Transform>();
     if (view.begin() == view.end()) return out;
+    // Only the carriers of attached items are looked up, not an index of every entity rebuilt each frame.
     std::map<juce::String, entt::entity> byId;
+    std::set<juce::String> wanted;
+    for (auto entity : view) {
+        const auto& attached = view.get<const physics::AttachedComponent>(entity);
+        if (attached.item != 0 && !attached.socket.empty()) wanted.insert(juce::String(attached.parentInstanceId));
+    }
+    if (wanted.empty()) return out;
     const auto ids = registry.view<const scene::InstanceId>();
-    for (auto entity : ids) byId[ids.get<const scene::InstanceId>(entity).value] = entity;
+    for (auto entity : ids)
+        if (const auto& id = ids.get<const scene::InstanceId>(entity).value; wanted.count(id) != 0) byId[id] = entity;
     for (auto entity : view) {
         const auto& attached = view.get<const physics::AttachedComponent>(entity);
         if (attached.item == 0 || attached.socket.empty()) continue;
