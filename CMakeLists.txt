@@ -899,8 +899,24 @@ target_compile_definitions(CreationEngineMultiPluginRuntimeSmoke PRIVATE
 )
 add_test(NAME creation_engine_multi_plugin_runtime_smoke COMMAND CreationEngineMultiPluginRuntimeSmoke)
 
-add_executable(CreationEngineObjectBehaviorSmoke
+# A JUCE console app, so it has the generated JuceHeader.h that the engine sources it compiles include.
+juce_add_console_app(CreationEngineObjectBehaviorSmoke PRODUCT_NAME "CreationEngineObjectBehaviorSmoke")
+juce_generate_juce_header(CreationEngineObjectBehaviorSmoke)
+target_sources(CreationEngineObjectBehaviorSmoke PRIVATE
     tests/EngineObjectBehaviorSmoke.cpp
+    Source/Animation/AnimationRig.cpp
+    Source/Animation/ProceduralLocomotion.cpp
+    Source/Scene/AnimationSampler.cpp
+    Source/Character/MorphCatalogue.cpp
+    Source/Character/MorphCatalogueBody.cpp
+    Source/Character/MorphCatalogueIo.cpp
+    Source/Character/ProxyGarment.cpp
+    Source/Render/GL/Buffer.cpp
+    Source/Render/GL/VertexArray.cpp
+    Source/Render/Scene/Mesh.cpp
+    Source/Character/ClothingFit.cpp
+    Source/Render/GL/InstanceRing.cpp
+    Source/Render/GL/Retirement.cpp
     Source/Frust/EngineFrustHost.cpp
     Source/Items/ItemSystem.cpp
     Source/Economy/TokenLedger.cpp
@@ -918,6 +934,7 @@ add_executable(CreationEngineObjectBehaviorSmoke
 target_include_directories(CreationEngineObjectBehaviorSmoke PRIVATE Source)
 target_link_libraries(CreationEngineObjectBehaviorSmoke PRIVATE
     Jolt::Jolt
+    ZLIB::ZLIB
     engine_core
     node_system
     creation_suite_asset_system
@@ -932,6 +949,10 @@ target_compile_definitions(CreationEngineObjectBehaviorSmoke PRIVATE
     CE_ENGINE_OBJECT_BEHAVIOR_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/SetCurrentObjectX.frust"
 )
 add_test(NAME creation_engine_object_behavior_smoke COMMAND CreationEngineObjectBehaviorSmoke)
+if (WIN32)
+    creation_engine_stage_package_dlls(CreationEngineObjectBehaviorSmoke "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+    creation_engine_stage_package_dlls(CreationEngineObjectBehaviorSmoke "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+endif()
 
 add_executable(CreationEngineInputActionSystemSmoke
     tests/InputActionSystemSmoke.cpp
