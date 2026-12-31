@@ -1,11 +1,10 @@
 #pragma once
 
 #include <chrono>
+#include <cstdio>
 #include <map>
 #include <mutex>
 #include <string>
-
-#include <juce_core/juce_core.h>
 
 namespace ce::diagnostics
 {
@@ -36,13 +35,17 @@ public:
     }
 
     // "name 123.4 ms (7)" per name, comma separated.
-    static juce::String Summary()
+    static std::string Summary()
     {
         auto& table = Shared();
         const std::lock_guard lock(table.mutex);
-        juce::String text;
+        std::string text;
         for (const auto& [name, entry] : table.entries)
-            text << (text.isEmpty() ? "" : ", ") << name.c_str() << " " << juce::String(entry.milliseconds, 1) << " ms (" << entry.calls << ")";
+        {
+            char line[160];
+            std::snprintf(line, sizeof(line), "%s%s %.1f ms (%d)", text.empty() ? "" : ", ", name.c_str(), entry.milliseconds, entry.calls);
+            text += line;
+        }
         return text;
     }
 

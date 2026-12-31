@@ -1,6 +1,5 @@
 #include "GameplayTransport.h"
 #include "Diagnostics/StartupCost.h"
-#include "Diagnostics/StartupCost.h"
 
 #include <enet/enet.h>
 #if defined(_WIN32)
