@@ -31,3 +31,28 @@ A Debug build links the Debug LLVM. Compiling Strataforge's scripts with it took
 | Exported Player, second start to world | about 100 s | 18.8 s |
 | Package verification | 40 s | under 5 s |
 | Export | 290 s | 155 s |
+
+## Other measurements (30 December 2026)
+
+| Case | Result |
+|---|---|
+| Debug editor, launch to ready | 5 s |
+| Release exported Player, first / second start to world | 13.9 s / 9.1 s |
+| Multiplayer: first entry to a new world (world process start) | 8.1 s |
+| Multiplayer: later entries, and return to the lobby | 0.5 s |
+| Gameplay frame rate, exported Player, Debug | 33 fps before, 35 fps after |
+| Gameplay frame rate, exported Player, Release | 75 to 81 fps |
+
+The headless server creates no graphics context and loads no meshes or textures.
+
+The Player and editor log a `[perf]` line every 10 s while a game client runs (frame time, render CPU, simulation, memory).
+
+## Known remaining bottlenecks
+
+- **Debug frame rate.** Engine code is built without optimisation and with the MSVC checked iterators. The frame is
+  spread across the frame snapshot (about 65 ms), the simulation tick (45 ms), client presentation (20 ms) and the game
+  UI (11 ms); there is no single hot spot left. Optimising the engine's Debug build needs a full rebuild.
+- **Window stall on start.** Creating the game host and loading the cached script objects runs on the window thread:
+  3 to 5 s in Release, 6 to 7 s in Debug.
+- **Release script compilation** is single-threaded (about 6 s for Strataforge, once per script change).
+- `CreationEngineObjectBehaviorSmoke` does not compile (`JuceHeader.h` is not on its include path).
