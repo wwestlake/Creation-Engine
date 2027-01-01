@@ -32,6 +32,30 @@ bool Resolve(ENetAddress& address, const juce::String& host, int port)
     }
     return enet_address_set_host(&address, host.toRawUTF8()) == 0;
 }
+
+constexpr enet_uint32 reportedServiceGapMs = 500;
+
+// ENet drops a peer when the oldest unacknowledged packet is older than the maximum, or older than the minimum once its
+// retransmission timeout has backed off past limit times the original. On a fast link that second rule fires after about two
+// seconds, so it is taken out: a peer is kept for the whole allowance and no longer.
+void AllowSilence(ENetPeer* peer, enet_uint32 maximumMs) { enet_peer_timeout(peer, 1u << 20, maximumMs, maximumMs); }
+
+const char* Describe(enet_uint32 reason)
+{
+    switch (static_cast<CloseReason>(reason)) {
+        case CloseReason::leaving: return "leaving";
+        case CloseReason::worldClosing: return "world closing";
+        case CloseReason::denied: return "denied";
+        case CloseReason::clientRejected: return "client rejected the server";
+        default: return "unspecified";
+    }
+}
+
+// ENet resets a peer before it reports the disconnect, so what the link looked like is copied out before each service.
+struct Link {
+    enet_uint32 lastReceive = 0, oldestUnanswered = 0, roundTrip = 0, variance = 0, maximum = 0, minimum = 0, limit = 0;
+    std::size_t inFlight = 0;
+};
 } // namespace
 
 struct Transport::State {
@@ -39,6 +63,8 @@ struct Transport::State {
 
     ENetHost* host = nullptr;
     std::map<ENetPeer*, ConnectionId> connections;
+    std::map<ENetPeer*, Link> links;
+    enet_uint32 lastPump = 0, lastGap = 0, longestGap = 0;
     ConnectionId next = 1;
     Metrics metrics;
 
@@ -96,7 +122,7 @@ bool Transport::Connect(const juce::String& address, int port, juce::String& err
     if (state_->host != nullptr) {
         state_->Configure();
         if (auto* peer = enet_host_connect(state_->host, &endpoint, 2, 0); peer != nullptr) {
-            enet_peer_timeout(peer, 8, 1000, 6000);
+            AllowSilence(peer, defaultSilenceLimitMs);
             return true;
         }
     }
@@ -107,7 +133,17 @@ bool Transport::Connect(const juce::String& address, int port, juce::String& err
 void Transport::Pump(const Handler& handler)
 {
     if (state_->host == nullptr) return;
+    const auto started = enet_time_get();
+    state_->lastGap = state_->lastPump == 0 ? 0 : started - state_->lastPump;
+    state_->lastPump = started;
+    if (!state_->connections.empty() && state_->lastGap >= reportedServiceGapMs) {
+        state_->longestGap = juce::jmax(state_->longestGap, state_->lastGap);
+        juce::Logger::writeToLog("[net] transport was not serviced for " + juce::String(state_->lastGap) + " ms");
+    }
     for (int i = 0; i < maximumEventsPerPump; ++i) {
+        for (const auto& [peer, id] : state_->connections)
+            state_->links[peer] = {peer->lastReceiveTime, peer->earliestTimeout, peer->roundTripTime, peer->roundTripTimeVariance,
+                                   peer->timeoutMaximum, peer->timeoutMinimum, peer->timeoutLimit, peer->reliableDataInTransit};
         ENetEvent event{};
         if (enet_host_service(state_->host, &event, 0) <= 0) return;
         switch (event.type) {
@@ -115,7 +151,7 @@ void Transport::Pump(const Handler& handler)
                 const auto id = state_->next++;
                 state_->connections.insert_or_assign(event.peer, id);
                 enet_peer_ping_interval(event.peer, 500);
-                enet_peer_timeout(event.peer, 8, 1000, 6000);
+                AllowSilence(event.peer, defaultSilenceLimitMs);
                 handler({Event::Kind::connected, id, Lane::control, {}});
                 break;
             }
@@ -124,7 +160,20 @@ void Transport::Pump(const Handler& handler)
                 if (found != state_->connections.end()) {
                     const auto id = found->second;
                     state_->connections.erase(found);
-                    handler({Event::Kind::disconnected, id, Lane::control, {}});
+                    juce::String detail;
+                    if (event.data != 0) detail = "closed by the other end: " + juce::String(Describe(event.data));
+                    else {
+                        const auto link = state_->links[event.peer];
+                        const auto now = enet_time_get();
+                        detail = "timed out or disconnect acknowledged: silent " + juce::String(now - link.lastReceive)
+                            + " ms, unanswered " + juce::String(link.oldestUnanswered == 0 ? 0u : now - link.oldestUnanswered)
+                            + " ms, limit " + juce::String(link.maximum) + "/" + juce::String(link.minimum) + "x" + juce::String(link.limit)
+                            + ", round trip " + juce::String(link.roundTrip) + "+-" + juce::String(link.variance)
+                            + " ms, " + juce::String(static_cast<juce::int64>(link.inFlight)) + " bytes in flight, this end last serviced "
+                            + juce::String(state_->lastGap) + " ms before, longest gap " + juce::String(state_->longestGap) + " ms";
+                    }
+                    state_->links.erase(event.peer);
+                    handler({Event::Kind::disconnected, id, Lane::control, {}, detail});
                 }
                 break;
             }
@@ -168,14 +217,16 @@ bool Transport::Send(ConnectionId connection, Lane lane, std::string_view wire)
     return false;
 }
 
-void Transport::Disconnect(ConnectionId connection, bool drain)
+void Transport::Disconnect(ConnectionId connection, bool drain, CloseReason reason)
 {
     for (auto iter = state_->connections.begin(); iter != state_->connections.end(); ++iter) {
         if (iter->second != connection) continue;
+        const auto data = static_cast<enet_uint32>(reason);
+        juce::Logger::writeToLog("[net] closing connection " + juce::String(static_cast<juce::int64>(connection)) + ": " + Describe(data));
         if (drain) {
-            enet_peer_disconnect_later(iter->first, 0);
+            enet_peer_disconnect_later(iter->first, data);
         } else {
-            enet_peer_disconnect_now(iter->first, 0);
+            enet_peer_disconnect_now(iter->first, data);
             state_->connections.erase(iter);
         }
         return;
@@ -186,11 +237,9 @@ void Transport::SetSilenceLimit(ConnectionId connection, std::uint32_t maximumMs
 {
     for (const auto& [peer, id] : state_->connections)
         if (id == connection) {
-            // ENet drops a peer when the oldest unacknowledged packet is older than the maximum, or older than the minimum
-            // once its retransmission timeout has backed off past limit times the original. A long allowance must lift all
-            // three, or the backoff rule still drops a client after about a second of silence.
-            if (maximumMs > 6000) enet_peer_timeout(peer, 1u << 20, maximumMs, maximumMs);
-            else enet_peer_timeout(peer, 8, 1000, maximumMs);
+            AllowSilence(peer, maximumMs);
+            juce::Logger::writeToLog("[net] connection " + juce::String(static_cast<juce::int64>(connection))
+                + " silence limit " + juce::String(maximumMs) + " ms");
             return;
         }
 }

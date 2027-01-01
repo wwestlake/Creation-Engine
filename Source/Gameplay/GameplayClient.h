@@ -174,7 +174,7 @@ private:
     Clock::time_point shownAt_{};
     PredictionStats prediction_;
     // Simulated latency: messages from the server waiting to be handled.
-    struct Delayed { Clock::time_point due; Transport::Event::Kind kind; ConnectionId connection; Lane lane; std::string bytes; };
+    struct Delayed { Clock::time_point due; Transport::Event::Kind kind; ConnectionId connection; Lane lane; std::string bytes; juce::String detail; };
     std::deque<Delayed> delayed_;
 };
 } // namespace ce::gameplay

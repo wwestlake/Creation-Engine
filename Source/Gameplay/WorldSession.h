@@ -182,7 +182,7 @@ private:
     struct ItemRequestEntry { bool drop = false; items::ItemId item = 0; int quantity = 0; juce::String container, slot; int hand = -1; std::int64_t sequence = 0; };
     // How long a silent client is kept: the default, and across a full world resynchronization, which a client restores on
     // its message thread (a large scene takes seconds) without servicing the transport.
-    static constexpr std::uint32_t defaultSilenceLimitMs = 6000, loadSilenceLimitMs = 90000;
+    static constexpr std::uint32_t loadSilenceLimitMs = 90000;
 
     struct Client {
         juce::String challenge;

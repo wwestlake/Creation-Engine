@@ -68,7 +68,7 @@ void GameplayClient::Disconnect()
         if (state_ == State::active || state_ == State::synchronizing)
             Send(Lane::control, Object({{"type", "leave"}}));
         transport_->Flush();
-        transport_->Disconnect(connection_);
+        transport_->Disconnect(connection_, true, CloseReason::leaving);
         transport_->Flush();
     }
     transport_.reset();
@@ -84,12 +84,12 @@ void GameplayClient::Pump()
         const auto due = Clock::now() + std::chrono::milliseconds(settings_.simulatedLatencyMs);
         // The transport's bytes are only valid during its callback: a held message keeps its own copy.
         transport_->Pump([&](const auto& event) {
-            if (delayed_.size() < 4096) delayed_.push_back({due, event.kind, event.connection, event.lane, std::string(event.bytes)});
+            if (delayed_.size() < 4096) delayed_.push_back({due, event.kind, event.connection, event.lane, std::string(event.bytes), event.detail});
         });
         while (!delayed_.empty() && delayed_.front().due <= Clock::now()) {
             const auto held = std::move(delayed_.front());
             delayed_.pop_front();
-            Event(Transport::Event{held.kind, held.connection, held.lane, held.bytes});
+            Event(Transport::Event{held.kind, held.connection, held.lane, held.bytes, held.detail});
         }
     }
     const auto now = Clock::now();
@@ -109,7 +109,7 @@ void GameplayClient::Event(const Transport::Event& event)
     if (event.kind == Transport::Event::Kind::connected) { connection_ = event.connection; return; }
     if (event.kind == Transport::Event::Kind::disconnected) {
         connection_ = 0;
-        juce::Logger::writeToLog("[net] connection closed" + juce::String(state_ == State::rejected ? " after rejection" : ""));
+        juce::Logger::writeToLog("[net] connection closed" + juce::String(state_ == State::rejected ? " after rejection" : "") + "; " + event.detail);
         if (state_ != State::rejected) {
             state_ = State::disconnected;
             if (reason_.isEmpty()) reason_ = "The gameplay connection closed.";
@@ -497,7 +497,7 @@ void GameplayClient::Reject(const juce::String& reason)
     reason_ = reason;
     juce::Logger::writeToLog("[net] rejected or protocol error: " + reason);
     state_ = State::rejected;
-    if (transport_ && connection_ != 0) transport_->Disconnect(connection_);
+    if (transport_ && connection_ != 0) transport_->Disconnect(connection_, true, CloseReason::clientRejected);
 }
 
 Poses GameplayClient::InterpolatedPoses() const

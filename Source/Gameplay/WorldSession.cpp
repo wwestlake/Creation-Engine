@@ -478,7 +478,7 @@ bool WorldSession::Stop()
         (void)client;
         if (id != 0) {
             Send(id, Lane::control, Object({{"type", "closing"}}));
-            transport_.Disconnect(id);
+            transport_.Disconnect(id, true, CloseReason::worldClosing);
         }
     }
     transport_.Flush();
@@ -570,7 +570,8 @@ void WorldSession::Event(const Transport::Event& event)
     auto& client = found->second;
     if (event.kind == Transport::Event::Kind::disconnected) {
         juce::Logger::writeToLog("[net] connection " + juce::String(static_cast<juce::int64>(event.connection)) + " closed"
-            + (client.identity.playerId.isEmpty() ? juce::String(" (not admitted)") : " (player " + client.identity.playerId + ")"));
+            + (client.identity.playerId.isEmpty() ? juce::String(" (not admitted)") : " (player " + client.identity.playerId + ")")
+            + "; " + event.detail + "; " + (client.awaitingLoad ? "awaiting load" : "loaded"));
         Leave(client);
         clients_.erase(found);
         return;
@@ -701,7 +702,7 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
     if (type == "leave" && lane == Lane::control && ExactFields(message, {"type"})) {
         Leave(client);
         client.closeRequested = true;
-        transport_.Disconnect(id);
+        transport_.Disconnect(id, true, CloseReason::leaving);
         return;
     }
     Flag(client, "invalid_message", 25, type.substring(0, 32));
@@ -771,7 +772,7 @@ void WorldSession::Deny(ConnectionId id, Client& client, const char* reason)
     Leave(client);
     client.closeRequested = true;
     Send(id, Lane::control, Object({{"type", "rejected"}, {"reason", reason}}));
-    transport_.Disconnect(id);
+    transport_.Disconnect(id, true, CloseReason::denied);
 }
 
 bool WorldSession::Admit(Client& client, Identity identity, const std::function<void()>& admitted)
