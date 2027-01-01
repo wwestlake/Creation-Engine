@@ -1,6 +1,7 @@
 #include <JuceHeader.h>
 
 #include <cstdlib>
+#include <thread>
 
 #include "Diagnostics/JuceLoggerBridge.h"
 #include "Diagnostics/StartupStatus.h"
@@ -8,12 +9,37 @@
 #include "Diagnostics/UiWatchdog.h"
 #include "MainComponent.h"
 #include "Gameplay/RemoteGameWindow.h"
+#include "Project/EngineGameDocument.h"
 #include "GameUi/GameUiDesigner.h"
 #include "Deployment/ExportCommands.h"
 #include "Runtime/GameClientWindow.h"
 #include <creation/ui/CreationSuiteLogos.h>
 #include <creation/ui/SuiteCommonSpacePanel.h>
 #include <creation/services/SuiteVfsServiceClient.h>
+#include <creation/services/SuiteVfsJsonStore.h>
+
+namespace {
+// The first reads from a storage service that has only just started take seconds. Reading the last project once on a
+// worker, while the splash stays live, means the window thread's own opening of it does not wait for them. Nothing read
+// here is kept, and a failure is left for that opening to report.
+void WarmLastProject()
+{
+    juce::String error;
+    const auto last = creation::services::SuiteVfsJsonStore::loadJson("engine-settings.json", error)
+                          .getProperty("lastOpenedProjectId", {}).toString();
+    if (last.isEmpty()) return;
+    creation::suite::SuiteSettingsStore store;
+    const auto settings = store.load(error);
+    creation::assets::ProjectSession session;
+    if (!creation::assets::ProjectWorkspaceService::openProject(settings, last, session, error)) return;
+    ce::frust::PodCatalog pods;
+    pods.LoadAll(session, error);
+    ce::scene::ObjectDefinitionCatalog definitions;
+    definitions.LoadAll(session, error);
+    juce::Array<ce::project::GameDocumentInfo> games;
+    ce::project::EngineGameDocumentStore::loadGames(session, games, error);
+}
+}
 
 class CreationEngineApplication final : public juce::JUCEApplication {
 public:
@@ -105,17 +131,37 @@ public:
         splashWindow_ = std::make_unique<StartupSplashWindow>(getApplicationName());
         splashWindow_->report("Starting the Djehuti Suite storage service...", 0.02f);
         // The editor does not derive from SuiteJUCEApplication, so it makes the same shared startup check here: the
-        // storage service is found or started, and answers, before anything opens a project.
-        if (const auto service = creation::services::SuiteVfsServiceClient::checkService(); !service.ready) {
+        // storage service is found or started, and answers, before anything opens a project. Starting it can take
+        // seconds, so it happens off the window thread.
+        startupWorker_ = std::thread([this] {
+            serviceStatus_ = creation::services::SuiteVfsServiceClient::checkService();
+            if (serviceStatus_.ready) {
+                serviceChecked_ = true;   // the splash moves on to the next message
+                WarmLastProject();
+            }
+            startupWorkDone_ = true;
+        });
+        continueStartupWhenReady();
+    }
+
+    void continueStartupWhenReady() {
+        if (splashWindow_ == nullptr) return;
+        if (!startupWorkDone_) {
+            if (serviceChecked_) splashWindow_->report("Reading your project...", 0.03f);
+            juce::Timer::callAfterDelay(50, [this] { continueStartupWhenReady(); });
+            return;
+        }
+        startupWorker_.join();
+        if (!serviceStatus_.ready) {
             splashWindow_.reset();
-            ce::diagnostics::StartupStatus::instance().setFailed(service.problem.toStdString());
+            ce::diagnostics::StartupStatus::instance().setFailed(serviceStatus_.problem.toStdString());
             if (ce::diagnostics::IsUnattended()) {
-                setApplicationReturnValue(ce::diagnostics::ReportFatal(getApplicationName() + " cannot start", service.problem));
+                setApplicationReturnValue(ce::diagnostics::ReportFatal(getApplicationName() + " cannot start", serviceStatus_.problem));
                 quit();
                 return;
             }
             juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon, getApplicationName() + " cannot start",
-                service.problem, "Close", nullptr, juce::ModalCallbackFunction::create([this](int) { quit(); }));
+                serviceStatus_.problem, "Close", nullptr, juce::ModalCallbackFunction::create([this](int) { quit(); }));
             return;
         }
         splashWindow_->report("Preparing Djehuti Engine...", 0.04f);
@@ -133,6 +179,7 @@ public:
 
     void shutdown() override {
         juce::Logger::writeToLog("Djehuti Engine shutting down.");
+        if (startupWorker_.joinable()) startupWorker_.join();
         watchdog_ = nullptr;
         remoteWindow_ = nullptr;
         mainWindow_ = nullptr;
@@ -220,6 +267,9 @@ private:
     std::unique_ptr<juce::DocumentWindow> remoteWindow_;
     std::unique_ptr<MainWindow> mainWindow_;
     std::unique_ptr<StartupSplashWindow> splashWindow_;
+    std::thread startupWorker_;
+    std::atomic<bool> serviceChecked_{ false }, startupWorkDone_{ false };
+    creation::services::SuiteVfsServiceClient::ServiceStatus serviceStatus_;   // the worker's until startupWorkDone_
     ce::diagnostics::JuceLoggerBridge loggerBridge_;
     std::unique_ptr<ce::diagnostics::UiWatchdog> watchdog_;
 };
