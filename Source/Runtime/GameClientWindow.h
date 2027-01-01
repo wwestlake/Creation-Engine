@@ -73,6 +73,8 @@ public:
 private:
     void timerCallback() override;
     bool prepareScripts();
+    bool assetsPreloaded();
+    bool preloadRequested_ = false;
     void startVrPresentation();
     developer::RuntimeOperations RuntimeOperations();
     bool Start(developer::Source source);

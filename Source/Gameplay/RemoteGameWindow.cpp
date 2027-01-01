@@ -1,3 +1,4 @@
+#include "Diagnostics/StartupCost.h"
 #include "Character/HumanMorph.h"
 #include "RemoteGameWindow.h"
 #include "Character/CharacterSpawn.h"
@@ -202,7 +203,9 @@ private:
         if (connectPending_) {
             if (deployment_) {
                 if (!viewport_.IsGlReady()) return; // content resolution needs the OpenGL context
-                viewport_.ResolveProjectAssets(project_, suite_);
+                // Engine packs and materials load on the worker; connect once they are in, so the window keeps answering.
+                if (!std::exchange(assetsRequested_, true)) viewport_.ResolveProjectAssetsAsync(project_, suite_);
+                if (viewport_.AssetResolveBusy()) return;
             }
             connectPending_ = false;
             if (!client_.Connect(error_)) status_.setText(error_, juce::dontSendNotification);
@@ -299,6 +302,7 @@ private:
             if (packageError.isNotEmpty()) gameUi_.setPackageError(packageError);
             if (uiError.isNotEmpty()) juce::Logger::writeToLog(uiError);
             uiReady_=true;
+            juce::Logger::writeToLog("[startup] costs: " + juce::String(diagnostics::StartupCost::Summary()));
         }
 
         if (client_.Baseline() != installed_) {
@@ -572,6 +576,7 @@ private:
     deployment::ClientLaunch deployment_;
     bool demo_ = false, uiReady_ = false;
     bool connectPending_ = false;
+    bool assetsRequested_ = false;
     developer::RuntimeCommands developerCommands_{developerOperations()};
     std::unique_ptr<developer::DeveloperApi> developerApi_;
     std::int64_t installed_ = 0;
