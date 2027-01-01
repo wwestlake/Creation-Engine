@@ -35,8 +35,15 @@ int main(int argc, char** argv)
     const auto dumped = diag.DumpText("glsl/x.frag", "void main(){}");
     Expect(dumped.isNotEmpty() && juce::File(dumped).loadFileAsString() == "void main(){}", "a dump must be readable back");
 
-    // Read the log while this process still has it open: every line must be complete, valid JSON.
-    const auto lines = juce::StringArray::fromLines(diag.LogFile().loadFileAsString().trim());
+    // Read the log while this process still has it open: every line must be complete, valid JSON. Records are written by a
+    // thread of their own, so give it time to catch up.
+    juce::StringArray lines;
+    for (int attempt = 0; attempt < 250; ++attempt) {
+        const auto written = diag.LogFile().loadFileAsString();
+        lines = juce::StringArray::fromLines(written.trim());
+        if (lines.size() >= 2 && written.endsWithChar('\n')) break;
+        juce::Thread::sleep(20);
+    }
     Expect(lines.size() == 2, "expected exactly the test record and the slow block (the fast block is below its threshold)");
     for (const auto& line : lines) {
         const auto parsed = juce::JSON::parse(line);

@@ -31,6 +31,9 @@ extern "C" std::int64_t host_sum_array(const std::int64_t* a)
     return a == nullptr ? 0 : a[0] + a[1] + a[2] + a[3];
 }
 
+// The known-leak control hands its struct to the host so the optimiser cannot delete the allocation.
+extern "C" std::int64_t host_read_point(const std::int64_t* point) { return point == nullptr ? 0 : point[0]; }
+
 // The plugin's malloc/realloc/free are bound to these counting wrappers (host functions are defined ahead of the
 // process's own symbols), so `live` is exactly the number of FRust allocations not yet freed.
 std::int64_t live = 0;
@@ -38,6 +41,13 @@ std::int64_t allocations = 0;
 extern "C" void* counting_malloc(std::size_t size)
 {
     void* p = std::malloc(size);
+    if (p) { ++live; ++allocations; }
+    return p;
+}
+// The JIT optimiser folds "malloc then zero" into calloc, so calloc has to be counted too.
+extern "C" void* counting_calloc(std::size_t count, std::size_t size)
+{
+    void* p = std::calloc(count, size);
     if (p) { ++live; ++allocations; }
     return p;
 }
@@ -80,7 +90,9 @@ int main(int argc, char** argv)
     creation::frust::PluginRuntime runtime("creation-engine");
     runtime.registerHostFunction("host_sum", reinterpret_cast<void*>(&host_sum));
     runtime.registerHostFunction("host_sum_array", reinterpret_cast<void*>(&host_sum_array));
+    runtime.registerHostFunction("host_read_point", reinterpret_cast<void*>(&host_read_point));
     runtime.registerHostFunction("malloc", reinterpret_cast<void*>(&counting_malloc));
+    runtime.registerHostFunction("calloc", reinterpret_cast<void*>(&counting_calloc));
     runtime.registerHostFunction("realloc", reinterpret_cast<void*>(&counting_realloc));
     runtime.registerHostFunction("free", reinterpret_cast<void*>(&counting_free));
     std::string error;

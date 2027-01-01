@@ -20,6 +20,26 @@ namespace
 const juce::String ledgerRowPrefix = "engine.ledger.";
 const juce::String ledgerMetaKey = "engine.ledger.meta";
 const juce::String ledgerShardPrefix = "engine.ledger.s.";
+
+// The centre height for a capsule reaching `extent` above and below its centre: where it is, unless that overlaps solid
+// terrain (negative field values), in which case the first clear height above. Points outside the volume are left alone.
+double StandableHeight(const engine::TerrainVolume& terrain, engine::DVec3 centre, double extent)
+{
+    const auto& layout = terrain.GetLayout();
+    const auto samples = terrain.SampleCounts();
+    const auto span = [&](int axis) { return (samples[static_cast<std::size_t>(axis)] - 1) * static_cast<double>(layout.spacing); };
+    if (centre.x < layout.origin.x || centre.x > layout.origin.x + span(0) || centre.z < layout.origin.z || centre.z > layout.origin.z + span(2))
+        return centre.y;
+    const auto clear = [&](double y) {
+        for (const double offset : { -extent + 0.05, 0.0, extent })
+            if (terrain.Interpolated({ centre.x, y + offset, centre.z }) < 0.0f) return false;
+        return true;
+    };
+    if (clear(centre.y)) return centre.y;
+    for (double y = centre.y + 0.25; y <= layout.origin.y + span(1) + extent; y += 0.25)
+        if (clear(y)) return y + 0.1;
+    return centre.y;
+}
 constexpr auto admissionTimeout = std::chrono::seconds(4);
 constexpr auto idleInputTimeout = std::chrono::milliseconds(350);
 constexpr std::int64_t maximumSequence = std::numeric_limits<std::int32_t>::max();
@@ -624,18 +644,19 @@ void WorldSession::Receive(ConnectionId id, Client& client, Lane lane, const Mes
     if (ReadVrInput(id,client,lane,message)) return;
     if (ReadItemRequest(id,client,lane,message)) return;
 
-    if (type == "input" && lane == Lane::state && ExactFields(message, {"type", "seq", "x", "z", "jump"})) {
+    if (type == "input" && lane == Lane::state && ExactFields(message, {"type", "seq", "base", "x", "z", "jump"})) {
         const auto seq = Integer(Get(message, "seq"), 1, maximumSequence);
         const auto x = Integer(Get(message, "x"), -1000, 1000), z = Integer(Get(message, "z"), -1000, 1000);
         const auto jump = Get(message, "jump");
-        if (!seq || !x || !z || !jump.isBool() || !client.identity.mayMove) {
+        const auto base = Integer(Get(message, "base"), 0, std::numeric_limits<std::int64_t>::max() / 1024);
+        if (!seq || !base || !x || !z || !jump.isBool() || !client.identity.mayMove) {
             ++rejected_;
             Flag(client, client.identity.mayMove ? "input_invalid" : "input_not_permitted", 10);
             return;
         }
-        // Inputs already in flight when the world state was sent do not mean the client has finished restoring it; one that
-        // arrives a few seconds later does, because a client restoring state sends nothing.
-        if (client.awaitingLoad && Clock::now() - client.awaitingSince > std::chrono::seconds(4)) {
+        // A client restores a state before it next sends input, so an input naming the newest state it was sent shows it has
+        // loaded. Inputs already in flight when that state was sent name an older one.
+        if (client.awaitingLoad && *base >= client.loadBaseline) {
             client.awaitingLoad = false;
             transport_.SetSilenceLimit(id, defaultSilenceLimitMs);
             juce::Logger::writeToLog("[net] player " + client.identity.playerId + " finished loading the scene");
@@ -907,7 +928,10 @@ void WorldSession::CreateController(Client& client)
         // A controlled character anchors a zone: it is placed by absolute position, and its zone follows it as it moves.
         std::lock_guard lock(world_.RegistryMutex());
         auto& registry = world_.Registry();
-        const auto absolute = engine::ZoneManager::PositionOf(zones_, registry, handle);
+        auto absolute = engine::ZoneManager::PositionOf(zones_, registry, handle);
+        // Terrain edits can bury a spawn point or a saved position, and a capsule inside the ground can never move. Lift
+        // it to the first gap above with room to stand.
+        if (terrain_) absolute.y = StandableHeight(*terrain_, absolute, radius + halfHeight);
         if (!zones_.PlaceLocked(registry, handle, absolute)) return;
         registry.emplace_or_replace<engine::ZoneAnchor>(handle);
     }
@@ -1377,7 +1401,7 @@ void WorldSession::Tick(const runtime::RuntimeWorldRunner::Hooks& hooks)
         for (auto& [id, client] : clients_) {
             if (client.identity.playerId.isNotEmpty()) {
                 client.awaitingLoad = true;
-                client.awaitingSince = Clock::now();
+                client.loadBaseline = nextBaseline_;
                 transport_.SetSilenceLimit(id, loadSilenceLimitMs);
             }
             client.synchronize = true;

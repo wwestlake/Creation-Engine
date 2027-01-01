@@ -114,13 +114,30 @@ int main()
     expect(wrongWinding == 0, "triangles wind counter-clockwise seen from outside");
     expect(std::all_of(edgeUse.begin(), edgeUse.end(), [](const auto& e) { return e.second == 2; }), "the closed surface is watertight (every edge shared by two triangles)");
 
-    // Chunk seams: two half-size chunks produce exactly the triangles of the single large chunk, at identical positions.
-    ce::engine::FieldMesh whole, left, right;
-    expect(Mesh(Sphere, {16, 8, 8}, {0, 0, 0}, 1.0f, whole), "the whole chunk meshes");
+    // Chunk seams: each half closes onto the shared face plane (so its triangles differ from one large chunk's there), and the
+    // two must meet in it exactly: every edge of the joined surface has two triangles, one each way, except on the outer planes.
+    ce::engine::FieldMesh left, right;
     expect(Mesh(Sphere, {8, 8, 8}, {0, 0, 0}, 1.0f, left) && Mesh(Sphere, {8, 8, 8}, {8, 0, 0}, 1.0f, right), "the half chunks mesh");
     auto joined = Triangles(left);
     for (const auto& t : Triangles(right)) joined.insert(t);
-    expect(joined == Triangles(whole) && !joined.empty(), "adjacent chunks join without cracks or duplicates");
+    expect(!joined.empty() && joined.size() == Triangles(left).size() + Triangles(right).size(), "adjacent chunks emit no duplicate triangles");
+    std::map<std::pair<Key, Key>, int> directed;
+    for (const auto& [a, b, c] : joined) { ++directed[{a, b}]; ++directed[{b, c}]; ++directed[{c, a}]; }
+    const auto onOuterPlane = [](const Key& a, const Key& b) {
+        const auto both = [](long p, long q, long plane) { return p == plane && q == plane; };
+        return both(std::get<0>(a), std::get<0>(b), 0) || both(std::get<0>(a), std::get<0>(b), 16000)
+            || both(std::get<1>(a), std::get<1>(b), 0) || both(std::get<1>(a), std::get<1>(b), 8000)
+            || both(std::get<2>(a), std::get<2>(b), 0) || both(std::get<2>(a), std::get<2>(b), 8000);
+    };
+    int cracks = 0, overlaps = 0, seamEdges = 0;
+    for (const auto& [edge, count] : directed) {
+        if (count != 1) ++overlaps;
+        const auto reverse = directed.find({edge.second, edge.first});
+        if (reverse == directed.end()) { if (!onOuterPlane(edge.first, edge.second)) ++cracks; }
+        else if (std::get<0>(edge.first) == 8000 && std::get<0>(edge.second) == 8000) ++seamEdges;
+    }
+    expect(cracks == 0 && seamEdges > 0, "adjacent chunks join without cracks");
+    expect(overlaps == 0, "no edge of the joined surface is used twice the same way");
     double seamNormalDelta = 0.0;
     for (std::size_t l = 0; l < left.VertexCount(); ++l) for (std::size_t r = 0; r < right.VertexCount(); ++r) {
         if (Quantize(left, static_cast<std::uint32_t>(l)) != Quantize(right, static_cast<std::uint32_t>(r))) continue;

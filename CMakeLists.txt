@@ -1950,6 +1950,19 @@ foreach(engine_program CreationEngineEditor CreationEngineServer CreationEngineP
     endif()
 endforeach()
 
+# The asset and services smoke tests start a storage service of their own (IsolatedSuiteRoot), so it must be beside them.
+foreach(suite_test creation_suite_asset_system_smoke creation_suite_services_smoke)
+    if(TARGET ${suite_test} AND TARGET CreationSuiteVfsService)
+        add_custom_target(${suite_test}_storage_service
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:CreationSuiteVfsService>" "$<TARGET_FILE_DIR:${suite_test}>"
+            COMMAND cmd /c "if exist \"$<TARGET_FILE_DIR:CreationSuiteVfsService>\\z.dll\" copy /Y \"$<TARGET_FILE_DIR:CreationSuiteVfsService>\\z.dll\" \"$<TARGET_FILE_DIR:${suite_test}>\\\" >nul"
+            COMMAND cmd /c "if exist \"$<TARGET_FILE_DIR:CreationSuiteVfsService>\\zd.dll\" copy /Y \"$<TARGET_FILE_DIR:CreationSuiteVfsService>\\zd.dll\" \"$<TARGET_FILE_DIR:${suite_test}>\\\" >nul"
+            VERBATIM)
+        add_dependencies(${suite_test}_storage_service CreationSuiteVfsService)
+        add_dependencies(${suite_test} ${suite_test}_storage_service)
+    endif()
+endforeach()
+
 # --- Precompiled headers and Debug link speed (engine programs only) ------------------------------------------------------------
 # Source/EnginePch.h holds only stable headers (standard library + JUCE module headers). The pch files live in the build tree and
 # persist between normal incremental builds; they are rebuilt only if that header or a target's compile settings change.

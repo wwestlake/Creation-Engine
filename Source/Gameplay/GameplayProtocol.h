@@ -9,7 +9,7 @@
 
 namespace ce::gameplay
 {
-constexpr int protocolVersion = 1;
+constexpr int protocolVersion = 2;   // 2: input names the world state the client has loaded
 constexpr std::size_t maximumPacketBytes = 64 * 1024;
 constexpr std::size_t maximumPendingBytes = 512 * 1024;
 constexpr int maximumConnections = 32;

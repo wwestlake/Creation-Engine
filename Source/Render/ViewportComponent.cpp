@@ -3595,7 +3595,7 @@ void ViewportComponent::renderOpenGL() {
     }
     const auto drawUi=[&] {
         if (uiPanels) gameUiRenderer_.draw(openGLContext_,camera_,*uiPanels);
-        gameUiTextureCount_.store(gameUiRenderer_.size(),std::memory_order_relaxed);
+        gameUiTextureCount_.store(gameUiRenderer_.worldTextures(),std::memory_order_relaxed);
     };
     // The sky is drawn first, behind everything, from the view ray of each pixel.
     const auto drawSky = [&](const Camera& eyeCamera) {

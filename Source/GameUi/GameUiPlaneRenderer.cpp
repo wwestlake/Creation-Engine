@@ -55,6 +55,7 @@ void PlaneRenderer::draw(juce::OpenGLContext& context,const Camera& camera,const
         if (!panel.image.isValid()) continue;
         used.insert(panel.id);
         auto& texture=textures_[panel.id];
+        texture.screen=panel.screen;
         if (texture.source!=panel.image) {
             texture.texture.loadImage(panel.image);
             texture.source=panel.image;
