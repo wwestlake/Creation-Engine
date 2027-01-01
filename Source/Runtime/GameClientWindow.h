@@ -73,6 +73,8 @@ public:
 private:
     void timerCallback() override;
     bool prepareScripts();
+    bool assetsPreloaded();
+    bool preloadRequested_ = false;
     void startVrPresentation();
     developer::RuntimeOperations RuntimeOperations();
     bool Start(developer::Source source);
@@ -140,6 +142,7 @@ private:
     juce::var contentLayers_;   // the content layer report of the last start (docs/CONTENT_LAYERS.md)
     std::atomic<double> tickMsAverage_{0.0};
     juce::uint32 lastPerfLog_{};
+    bool startupCostLogged_ = false;
     bool frameOverran_ = false;   // the last timer frame took longer than the timer interval
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GameClientContent)

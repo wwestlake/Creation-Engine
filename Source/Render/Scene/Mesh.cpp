@@ -1,4 +1,5 @@
 #include "Render/Scene/Mesh.h"
+#include "Diagnostics/StartupCost.h"
 
 #include "Diagnostics/RenderDiagnostics.h"
 #include "Render/GL/InstanceRing.h"
@@ -29,6 +30,7 @@ Mesh::VertexInfo Mesh::Analyze(const std::vector<Vertex>& vertices) {
 
 void Mesh::Upload(const std::vector<Vertex>& vertices, const std::vector<GLuint>& indices, std::shared_ptr<gl::Buffer> sharedVertices,
                   const VertexInfo* known) {
+    const diagnostics::StartupCost::Scope startupCost("mesh upload");
     // Preserve legacy 0..7 identity mapping with zero overhead when no vertex addresses layer >= 8.
     // When a volumetric terrain mesh addresses layers in 8..63, build a compact 16-slot per-mesh palette
     // so material_host smoothly interpolates up to 16 active layers per chunk from a 64-layer Texture2DArray.
@@ -165,6 +167,7 @@ void Mesh::StageShared(std::shared_ptr<gl::Buffer> vertexBuffer, std::size_t ver
 }
 
 void Mesh::UploadStaged() {
+    const diagnostics::StartupCost::Scope startupCost("mesh upload");
     if (stagedShared_) {
         stagedShared_ = false;
         indexBuffer_.Upload(GL_ELEMENT_ARRAY_BUFFER, stagedIndices_.data(), stagedIndices_.size() * sizeof(GLuint));

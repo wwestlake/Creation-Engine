@@ -1,4 +1,5 @@
 #include "Scene/GameplayReferenceGrid.h"
+#include "Diagnostics/StartupCost.h"
 #include "Runtime/ProjectWorldSave.h"
 #include "Character/HumanMorph.h"
 #include "GameClientWindow.h"
@@ -660,8 +661,28 @@ bool GameClientContent::Stop()
 
 void GameClientContent::PrepareScene()
 {
+    const diagnostics::StartupCost::Scope startupCost("asset resolve and decode");
     if (deployment_ || projectSession_.isValid())
         viewport_.ResolveProjectAssets(projectSession_, suiteSettings_);
+}
+
+// The start waits for scripts, then for the start scene's assets to load on the viewport's worker, one timer turn at a
+// time, so the window keeps answering behind the loading screen. Start then finds them in the catalog.
+bool GameClientContent::assetsPreloaded()
+{
+    if (preloadRequested_) return !viewport_.AssetResolveBusy();
+    if (!prepareScripts()) return false;
+    preloadRequested_ = true;
+    if (launchError_.isNotEmpty() || (!deployment_ && !projectSession_.isValid())) return true;
+    reportLoading(0.4f);
+    const auto source = deployment_ ? FromResources(deployment_.package->resources, game_) : FromProject(projectSession_, game_);
+    auto scene = std::make_shared<engine::World>();
+    auto state = initialState_;
+    juce::String error;
+    if (!state.isValid() && (!source.readScene || !source.readScene(scene_, state, error))) return true;   // Start reports it
+    if (!project::EngineGameDocumentStore::restoreSceneState(*scene, scene_, state)) return true;
+    viewport_.PreloadSceneAssets(std::move(scene), projectSession_, suiteSettings_);
+    return false;
 }
 
 void GameClientContent::SpawnPlayerCharacters()
@@ -711,7 +732,7 @@ void GameClientContent::timerCallback()
     const juce::ScopeGuard frameTimer{[this, frameStart] {
         frameOverran_ = std::chrono::steady_clock::now() - frameStart > std::chrono::milliseconds(getTimerInterval());
     }};
-    if (startPending_ && viewport_.IsGlReady() && prepareScripts()) {
+    if (startPending_ && viewport_.IsGlReady() && assetsPreloaded()) {
         startPending_ = false;
         reportLoading(0.5f);
         if (launchError_.isNotEmpty() || !Launch()) {
@@ -755,6 +776,7 @@ void GameClientContent::timerCallback()
             + " p99 " + juce::String(frame.frameMsP99, 1) + " max " + juce::String(frame.frameMsMax, 1)
             + ", render cpu ms " + juce::String(frame.cpuMsAverage, 1) + ", simulation ms " + juce::String(tickMsAverage_.load(), 1)
             + ", memory MB " + juce::String(static_cast<double>(ReadProcessMemory().workingSetBytes) / 1048576.0, 0));
+        if (!startupCostLogged_) { startupCostLogged_ = true; juce::Logger::writeToLog("[startup] costs: " + juce::String(diagnostics::StartupCost::Summary())); }
     }
 }
 

@@ -1,4 +1,5 @@
 #include "Water/Water.h"
+#include "Diagnostics/StartupCost.h"
 #include "PhysicsWorld.h"
 #include "Scene/GeneratedGeometry.h"
 
@@ -506,6 +507,7 @@ struct PhysicsWorld::Impl final : public JPH::ContactListener
 
 PhysicsWorld::PhysicsWorld()
 {
+    const diagnostics::StartupCost::Scope startupCost("physics setup");
     // Jolt's type registry is process-wide. Each world owns all simulation state.
     static std::once_flag registration;
     std::call_once(registration, [] {
@@ -733,6 +735,7 @@ void PhysicsWorld::ReconcileRigidBodies(entt::registry& registry)
 
 void PhysicsWorld::SyncRaycastBodies(ce::engine::World& world)
 {
+    const diagnostics::StartupCost::Scope startupCost("physics bodies");
     const std::lock_guard lock(world.RegistryMutex());
     auto& registry = world.Registry();
     ReconcileRigidBodies(registry);

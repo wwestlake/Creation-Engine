@@ -1,4 +1,5 @@
 #include "Render/Shaders/ShaderComposer.h"
+#include "Diagnostics/StartupCost.h"
 
 #include "Diagnostics/RenderDiagnostics.h"
 
@@ -132,6 +133,7 @@ juce::OpenGLShaderProgram* ShaderComposer::GetProgram(const juce::OpenGLContext&
                                                         const juce::String& fragmentEntry,
                                                         const std::vector<juce::String>& defines,
                                                         const juce::String& materialSource) {
+    const diagnostics::StartupCost::Scope startupCost("shader programs");
     std::vector<juce::String> sortedDefines = defines;
     std::sort(sortedDefines.begin(), sortedDefines.end());
 

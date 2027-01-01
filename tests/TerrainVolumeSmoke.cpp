@@ -123,7 +123,7 @@ int main()
         expect(!v.Apply({TerrainBrushOp::raise, {10, 10, 10}, 1000.0, 1.0, 0}, affected, error), "an oversized radius is refused");
         expect(!v.Apply({TerrainBrushOp::raise, {10, 10, 10}, 4.0, 99.0, 0}, affected, error), "an oversized strength is refused");
         expect(!v.Apply({TerrainBrushOp::raise, {std::nan(""), 10, 10}, 4.0, 1.0, 0}, affected, error), "a non-finite position is refused");
-        expect(!v.Apply({TerrainBrushOp::paint, {10, 10, 10}, 4.0, 1.0, 9}, affected, error), "a material above 7 is refused");
+        expect(!v.Apply({TerrainBrushOp::paint, {10, 10, 10}, 4.0, 1.0, ce::engine::terrainMaximumMaterial + 1}, affected, error), "a material above the maximum is refused");
         expect(v.Serialize() == snapshot && v.DirtyCount() == 0, "refused edits change and dirty nothing");
         expect(v.Apply({TerrainBrushOp::raise, {-500, 10, 10}, 4.0, 1.0, 0}, affected, error) && affected.empty(), "a brush wholly outside the volume does nothing");
     }

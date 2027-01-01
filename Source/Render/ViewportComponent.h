@@ -418,6 +418,10 @@ public:
     void ResolveProjectAssetsAsync(const creation::assets::ProjectSession& session,
                                    const creation::suite::SuiteSettings& settings);
     [[nodiscard]] bool AssetResolveBusy() const;
+    // Loads on the worker what a scene that is not installed yet will need, so a host can show its loading screen and keep
+    // its window answering, then install the scene once AssetResolveBusy() is false. Needs IsGlReady().
+    void PreloadSceneAssets(std::shared_ptr<engine::World> scene, const creation::assets::ProjectSession& session,
+                            const creation::suite::SuiteSettings& settings);
 
     // Build-time shader preparation: links every program the installed materials need (skinned and static) so the persistent
     // binary cache holds them, then writes shader-cache/manifest.json. Returns what was prepared. Blocks on the GL thread.
@@ -604,12 +608,14 @@ private:
     // Particle emitter assets: textures by the emitter's reference, the references already tried (loaded or not, so a bad
     // one is not retried every frame), and the project the last resolve used, so an emitter edited to name a new asset can
     // have it loaded.
-    void resolveParticleAssets(const assets::GameResources& resources);
+    void resolveParticleAssets(const assets::GameResources& resources, engine::World& world);
     std::mutex particleAssetMutex_;
     std::map<juce::String, std::shared_ptr<gl::Texture2D>> particleTextures_;
     std::set<juce::String> particleAssetsTried_;
-    bool ScheduleProjectAssets(const creation::assets::ProjectSession& session, const creation::suite::SuiteSettings& settings);
-    void ResolveProjectAssetsNow(const creation::assets::ProjectSession& session, const creation::suite::SuiteSettings& settings);
+    bool ScheduleProjectAssets(const creation::assets::ProjectSession& session, const creation::suite::SuiteSettings& settings,
+                               std::shared_ptr<engine::World> scene = {});
+    void ResolveProjectAssetsNow(const creation::assets::ProjectSession& session, const creation::suite::SuiteSettings& settings,
+                                 engine::World& world);
     void AssetResolveLoop();
     mutable std::mutex assetResolveMutex_;
     std::condition_variable assetResolveCv_;
@@ -618,6 +624,8 @@ private:
     // session (manifest, write errors) while a resolve can run for tens of seconds, and nothing may wait for it.
     std::shared_ptr<const creation::assets::ProjectSession> assetResolveSession_;
     std::shared_ptr<const creation::suite::SuiteSettings> assetResolveSettings_;
+    std::shared_ptr<engine::World> assetResolveScene_;   // set for a preload; empty resolves the live world
+    bool packageMaterialsResolved_ = false;              // a package never changes, so its materials are installed once
     bool assetResolveQueued_ = false, assetResolveRunning_ = false, assetResolveStop_ = false;
     const creation::assets::ProjectSession* lastProjectSession_ = nullptr;
     const creation::suite::SuiteSettings* lastSuiteSettings_ = nullptr;

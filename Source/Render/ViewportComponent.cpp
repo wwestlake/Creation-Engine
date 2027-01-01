@@ -1,4 +1,5 @@
 ﻿#include <thread>
+#include "Diagnostics/StartupCost.h"
 #include "Diagnostics/StartupStatus.h"
 #include "Render/ViewportComponent.h"
 #include "Render/GL/Retirement.h"
@@ -448,6 +449,7 @@ void ViewportComponent::UsePackageAssets(assets::GameResources resources,juce::F
 {
     packageResources_=std::move(resources);
     packageCache_=std::move(cacheDirectory);
+    packageMaterialsResolved_=false;
 }
 
 void ViewportComponent::ResolveProjectAssets(const creation::assets::ProjectSession& session,
@@ -521,10 +523,14 @@ void ViewportComponent::AssetResolveLoop()
         if (assetResolveStop_) return;
         const auto session = assetResolveSession_;
         const auto settings = assetResolveSettings_;
+        const auto scene = std::exchange(assetResolveScene_, nullptr);
         assetResolveQueued_ = false;
         assetResolveRunning_ = true;
         lock.unlock();
-        try { ResolveProjectAssetsNow(*session, *settings); }
+        try {
+            const diagnostics::StartupCost::Scope loadCost("asset load (worker)");
+            ResolveProjectAssetsNow(*session, *settings, scene ? *scene : world_);
+        }
 
         catch (const std::exception& error) { diagnostics::EngineLog::Error("Render", juce::String("Asset resolve failed: ") + error.what()); }
         lock.lock();
@@ -534,9 +540,16 @@ void ViewportComponent::AssetResolveLoop()
     }
 }
 
-// Returns true when a worker job was queued (the caller may wait for it); false when the work was deferred or ran inline.
+void ViewportComponent::PreloadSceneAssets(std::shared_ptr<engine::World> scene, const creation::assets::ProjectSession& session,
+                                           const creation::suite::SuiteSettings& settings)
+{
+    ScheduleProjectAssets(session, settings, std::move(scene));
+}
+
+// Returns true when a worker job was queued (the caller may wait for it); false when the work was deferred.
 bool ViewportComponent::ScheduleProjectAssets(const creation::assets::ProjectSession& session,
-                                              const creation::suite::SuiteSettings& settings)
+                                              const creation::suite::SuiteSettings& settings,
+                                              std::shared_ptr<engine::World> scene)
 {
     // Project content is CPU data until Mesh::Upload runs under a current
     // OpenGL context. Startup can deserialize the last scene before JUCE
@@ -561,22 +574,21 @@ bool ViewportComponent::ScheduleProjectAssets(const creation::assets::ProjectSes
     if (!packageResources_) {
         lastProjectSession_ = &session;
         lastSuiteSettings_ = &settings;
-        {
-            const std::lock_guard<std::mutex> lock(assetResolveMutex_);
-            assetResolveSession_ = std::make_shared<const creation::assets::ProjectSession>(session);
-            assetResolveSettings_ = std::make_shared<const creation::suite::SuiteSettings>(settings);
-            assetResolveQueued_ = true;
-            if (!assetResolveThread_.joinable()) assetResolveThread_ = std::thread([this] { AssetResolveLoop(); });
-        }
-        assetResolveCv_.notify_all();
-        return true;
     }
-    ResolveProjectAssetsNow(session, settings);
-    return false;
+    {
+        const std::lock_guard<std::mutex> lock(assetResolveMutex_);
+        assetResolveSession_ = std::make_shared<const creation::assets::ProjectSession>(session);
+        assetResolveSettings_ = std::make_shared<const creation::suite::SuiteSettings>(settings);
+        assetResolveScene_ = std::move(scene);
+        assetResolveQueued_ = true;
+        if (!assetResolveThread_.joinable()) assetResolveThread_ = std::thread([this] { AssetResolveLoop(); });
+    }
+    assetResolveCv_.notify_all();
+    return true;
 }
 
 void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectSession& session,
-                                                const creation::suite::SuiteSettings& settings)
+                                                const creation::suite::SuiteSettings& settings, engine::World& world)
 {
     diagnostics::RenderDiagnostics::ScopedBlock diagBlock("ResolveProjectAssets", 0.0);
     // nodeIndex mirrors MeshAssetReference::nodeIndex -- -1 means "whole
@@ -589,8 +601,8 @@ void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectS
     std::vector<PendingPack> packs;
     if (packageResources_) packs.push_back({assets::EngineAssetPack::packId,assets::EngineAssetPack::version});
     {
-        const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
-        const auto references = world_.Registry().view<const scene::MeshAssetReference>();
+        const std::lock_guard<std::mutex> lock(world.RegistryMutex());
+        const auto references = world.Registry().view<const scene::MeshAssetReference>();
         for (const auto entity : references)
         {
             const auto& reference = references.get<const scene::MeshAssetReference>(entity);
@@ -614,7 +626,7 @@ void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectS
         }
         // Particle emitters' mesh models (RenderMode::mesh), named by asset id or version id, loaded like a placed model.
         const auto resources = packageResources_ ? packageResources_ : assets::ProjectResources(session);
-        for (auto [entity, emitter] : world_.Registry().view<const scene::ParticleEmitter>().each()) {
+        for (auto [entity, emitter] : world.Registry().view<const scene::ParticleEmitter>().each()) {
             if (emitter.mesh.isEmpty()) continue;
             {
                 const std::lock_guard<std::mutex> particleLock(particleAssetMutex_);
@@ -636,6 +648,7 @@ void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectS
 
     for (const auto& pack : packs)
     {
+        const diagnostics::StartupCost::Scope packCost("asset packs");
         juce::String error;
         if (packageResources_) {
             if (resolvedPackagePacks_.contains({pack.id,pack.version})) continue;
@@ -696,6 +709,7 @@ void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectS
     int groupNumber = 0;
     for (const auto& group : groups)
     {
+        const diagnostics::StartupCost::Scope modelCost("models (decode and upload)");
         diagnostics::StartupStatus::instance().setActivity("Loading model " + std::to_string(++groupNumber) + " of " + std::to_string(groups.size())
                                                            + ": " + group.id.toStdString());
         LoadedModel model;
@@ -740,8 +754,9 @@ void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectS
     }
 
     diagnostics::StartupStatus::instance().setActivity("Resolving materials and particle assets");
-    ResolveMaterialAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session));
-    resolveParticleAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session));
+    if (!packageResources_) ResolveMaterialAssets(assets::ProjectResources(session));
+    else if (!std::exchange(packageMaterialsResolved_, true)) ResolveMaterialAssets(packageResources_);
+    resolveParticleAssets(packageResources_ ? packageResources_ : assets::ProjectResources(session), world);
 
     // A scene load or project-asset resolution changes the set of meshes
     // available to the renderer. In edit mode snapshots are event-driven,
@@ -751,6 +766,7 @@ void ViewportComponent::ResolveProjectAssetsNow(const creation::assets::ProjectS
 
 void ViewportComponent::ResolveMaterialAssets(const assets::GameResources& resources)
 {
+    const diagnostics::StartupCost::Scope materialCost("material library");
     if (!resources) return;
     diagnostics::RenderDiagnostics::ScopedBlock diagBlock("ResolveMaterialAssets", 0.0);
     auto library = [&] {
@@ -793,15 +809,15 @@ void ViewportComponent::ResolveMaterialAssets(const assets::GameResources& resou
     materialDiagnostics_ = description;
 }
 
-void ViewportComponent::resolveParticleAssets(const assets::GameResources& resources)
+void ViewportComponent::resolveParticleAssets(const assets::GameResources& resources, engine::World& world)
 {
     if (!resources) return;
     std::set<juce::String> references;
     {
-        const std::lock_guard<std::mutex> lock(world_.RegistryMutex());
-        for (auto [entity, emitter] : world_.Registry().view<const scene::ParticleEmitter>().each())
+        const std::lock_guard<std::mutex> lock(world.RegistryMutex());
+        for (auto [entity, emitter] : world.Registry().view<const scene::ParticleEmitter>().each())
             if (emitter.texture.isNotEmpty()) references.insert(emitter.texture);
-        for (auto [entity, decal] : world_.Registry().view<const scene::Decal>().each())
+        for (auto [entity, decal] : world.Registry().view<const scene::Decal>().each())
             if (decal.texture.isNotEmpty()) references.insert(decal.texture);
     }
     for (const auto& reference : references) {
@@ -848,7 +864,7 @@ void ViewportComponent::resolvePendingProjectAssetsOnMessageThread()
         pendingProjectSession_ = nullptr;
         pendingSuiteSettings_ = nullptr;
     }
-    if (packaged) ResolveProjectAssets({},{});
+    if (packaged) ResolveProjectAssetsAsync({},{});
     else if (session && settings) ResolveProjectAssetsAsync(*session,*settings);   // the editor is responsive while models load
 }
 
@@ -1968,7 +1984,7 @@ void ViewportComponent::PublishFrameSnapshot() {
             juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
                 if (safe == nullptr) return;
                 safe->meshResolveQueued_ = false;
-                if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                if (safe->packageResources_) safe->ResolveProjectAssetsAsync({}, {});
                 else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssetsAsync(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
             });
         }
@@ -2262,7 +2278,7 @@ void ViewportComponent::PublishFrameSnapshot() {
             juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
                 if (safe == nullptr) return;
                 safe->particleResolveQueued_ = false;
-                if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                if (safe->packageResources_) safe->ResolveProjectAssetsAsync({}, {});
                 else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssetsAsync(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
             });
         }
@@ -2284,7 +2300,7 @@ void ViewportComponent::PublishFrameSnapshot() {
             juce::MessageManager::callAsync([safe = juce::Component::SafePointer<ViewportComponent>(this)] {
                 if (safe == nullptr) return;
                 safe->particleResolveQueued_ = false;
-                if (safe->packageResources_) safe->ResolveProjectAssets({}, {});
+                if (safe->packageResources_) safe->ResolveProjectAssetsAsync({}, {});
                 else if (safe->lastProjectSession_ && safe->lastSuiteSettings_) safe->ResolveProjectAssetsAsync(*safe->lastProjectSession_, *safe->lastSuiteSettings_);
             });
         }

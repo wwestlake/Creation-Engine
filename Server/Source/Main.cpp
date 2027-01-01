@@ -24,6 +24,7 @@
 #include "Hosting/LocalServerHost.h"
 #include "Content/ContentLayers.h"
 #include "Diagnostics/Unattended.h"
+#include "Diagnostics/StartupCost.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -612,6 +613,7 @@ int main(int argc, char* argv[]) {
 
     if (local) { hosted.finished = true; return RunLocalGameplayProbe(*authority, args, config.ticks); }
     if (remote) std::cout << "Gameplay UDP port " << authority->Port() << std::endl;
+    std::cout << "[startup] costs: " << ce::diagnostics::StartupCost::Summary() << std::endl;
     hosted.world = worldId;
     if (remote) hosted.port = authority->Port();
     // A coordinator's worlds are reached through its lobby, so only the lobby announces itself.

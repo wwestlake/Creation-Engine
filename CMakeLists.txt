@@ -109,6 +109,18 @@ if(MSVC)
     add_compile_options(/FS)
 endif()
 
+# Debug builds are optimised: unoptimised, the frame and asset paths ran the game at less than half its Release rate. Symbols,
+# assertions and the debug runtime (so the ABI of the prebuilt debug libraries) stay. Turn this off to step through engine
+# code line by line. Set before any subdirectory so every library the Engine builds gets the same flags.
+option(CREATION_ENGINE_OPTIMIZED_DEBUG "Compile Debug builds with optimisation" ON)
+if(MSVC AND CREATION_ENGINE_OPTIMIZED_DEBUG)
+    foreach(language C CXX)
+        string(REPLACE "/Od" "/O2" CMAKE_${language}_FLAGS_DEBUG "${CMAKE_${language}_FLAGS_DEBUG}")
+        string(REPLACE "/Ob0" "/Ob2" CMAKE_${language}_FLAGS_DEBUG "${CMAKE_${language}_FLAGS_DEBUG}")
+        string(REGEX REPLACE "/RTC[1csu]+" "" CMAKE_${language}_FLAGS_DEBUG "${CMAKE_${language}_FLAGS_DEBUG}")
+    endforeach()
+endif()
+
 if(NOT DEFINED JUCE_DIR)
     message(FATAL_ERROR "Set JUCE_DIR to your JUCE root directory before configuring (same JUCE checkout Creation Station uses).")
 endif()
@@ -116,6 +128,12 @@ endif()
 enable_testing()
 
 add_subdirectory("${JUCE_DIR}" juce)
+# JUCE's recommended flags turn optimisation off again for Debug; keep the Engine's choice.
+if(MSVC AND CREATION_ENGINE_OPTIMIZED_DEBUG)
+    get_target_property(juce_config_options juce_recommended_config_flags INTERFACE_COMPILE_OPTIONS)
+    string(REPLACE ",/Od" ",/O2" juce_config_options "${juce_config_options}")
+    set_property(TARGET juce_recommended_config_flags PROPERTY INTERFACE_COMPILE_OPTIONS "${juce_config_options}")
+endif()
 # The engine links one external zlib (ZLIB::ZLIB). Every library that carries its own juce_core.obj must therefore NOT include
 # JUCE's bundled zlib: otherwise a static library's juce_core.obj is loaded to resolve `deflate` and collides with the program's
 # own juce_core.obj at link (LNK2005/LNK1169, seen in the Release build). Applies to every target created below this line.
@@ -124,6 +142,8 @@ add_compile_definitions(JUCE_INCLUDE_ZLIB_CODE=0)
 # performance tests that cannot run at Debug speed). Off for shipped templates.
 option(CREATION_ENGINE_DEVELOPMENT_RUNTIME "Build the standalone player with the development runtime outside Debug" OFF)
 include_directories(SYSTEM "${ZLIB_INCLUDE_DIR}")
+# ...and so every program that links JUCE needs that external zlib, tests of the shared libraries included.
+link_libraries(debug "${ZLIB_LIBRARY_DEBUG}" optimized "${ZLIB_LIBRARY_RELEASE}")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/entt/CMakeLists.txt")
     add_subdirectory(third_party/entt)
 elseif(EXISTS "D:/000 Creation Engine/third_party/entt/CMakeLists.txt")
@@ -813,22 +833,61 @@ target_link_libraries(CreationEngineEditor PRIVATE
     juce::juce_recommended_warning_flags
 )
 
-add_executable(CreationEngineFrustPluginSmoke
-    tests/EngineFrustPluginSmoke.cpp
-    Source/Frust/EngineFrustHost.cpp
-    Source/Items/ItemSystem.cpp
-    Source/Economy/TokenLedger.cpp
-    Source/Items/Equipment.cpp
-    Source/Diagnostics/Profiler.cpp
-    Source/Navigation/NavigationMesh.cpp
-    Source/Scene/ParticleControl.cpp
-    Source/Input/InputActionSystem.cpp
-    Source/Input/InputBindingDocumentStore.cpp
-    Source/Assets/AssetPackStore.cpp
-    Source/Physics/PhysicsWorld.cpp
-    Source/Water/Water.cpp
-    Source/Scene/AnimatorControl.cpp
-)
+# A test that runs the Engine's script host: a JUCE console app (the host reaches JUCE headers through the character code) with
+# every source the host calls into.
+function(creation_engine_script_host_test target main)
+    juce_add_console_app(${target} PRODUCT_NAME "${target}")
+    juce_generate_juce_header(${target})
+    target_sources(${target} PRIVATE
+        ${main}
+        Source/Animation/AnimationRig.cpp
+        Source/Animation/ProceduralLocomotion.cpp
+        Source/Scene/AnimationSampler.cpp
+        Source/Character/MorphCatalogue.cpp
+        Source/Character/MorphCatalogueBody.cpp
+        Source/Character/MorphCatalogueIo.cpp
+        Source/Character/ProxyGarment.cpp
+        Source/Render/GL/Buffer.cpp
+        Source/Render/GL/VertexArray.cpp
+        Source/Render/Scene/Mesh.cpp
+        Source/Character/ClothingFit.cpp
+        Source/Render/GL/InstanceRing.cpp
+        Source/Render/GL/Retirement.cpp
+        Source/Frust/EngineFrustHost.cpp
+        Source/Items/ItemSystem.cpp
+        Source/Economy/TokenLedger.cpp
+        Source/Items/Equipment.cpp
+        Source/Diagnostics/Profiler.cpp
+        Source/Navigation/NavigationMesh.cpp
+        Source/Scene/ParticleControl.cpp
+        Source/Input/InputActionSystem.cpp
+        Source/Input/InputBindingDocumentStore.cpp
+        Source/Assets/AssetPackStore.cpp
+        Source/Physics/PhysicsWorld.cpp
+        Source/Water/Water.cpp
+        Source/Scene/AnimatorControl.cpp
+    )
+    target_include_directories(${target} PRIVATE Source)
+    target_link_libraries(${target} PRIVATE
+        Jolt::Jolt
+        ZLIB::ZLIB
+        engine_core
+        node_system
+        creation_suite_asset_system
+        creation_suite_frust_plugin_runtime
+        node_library_loader
+        juce::juce_core
+        juce::juce_graphics
+        juce::juce_gui_basics
+        juce::juce_opengl
+    )
+    if (WIN32)
+        creation_engine_stage_package_dlls(${target} "${ZLIB_LIBRARY_DEBUG}" "$<CONFIG:Debug>")
+        creation_engine_stage_package_dlls(${target} "${ZLIB_LIBRARY_RELEASE}" "$<NOT:$<CONFIG:Debug>>")
+    endif()
+endfunction()
+
+creation_engine_script_host_test(CreationEngineFrustPluginSmoke tests/EngineFrustPluginSmoke.cpp)
 
 if(MSVC)
     target_compile_options(CreationEngineEditor PRIVATE /MP1 /FS)
@@ -837,54 +896,13 @@ if(MSVC)
     # source change.
     target_link_options(CreationEngineEditor PRIVATE "$<$<CONFIG:Debug>:/INCREMENTAL>")
 endif()
-target_include_directories(CreationEngineFrustPluginSmoke PRIVATE Source)
-target_link_libraries(CreationEngineFrustPluginSmoke PRIVATE
-    Jolt::Jolt
-    engine_core
-    node_system
-    creation_suite_asset_system
-    creation_suite_frust_plugin_runtime
-    node_library_loader
-    juce::juce_core
-    juce::juce_gui_basics
-)
 target_compile_definitions(CreationEngineFrustPluginSmoke PRIVATE
     CE_ENGINE_LIFECYCLE_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/BuiltInPlugins/EngineLifecycle.frust"
 )
 add_test(NAME creation_engine_frust_plugin_smoke COMMAND CreationEngineFrustPluginSmoke)
 
-add_executable(CreationEngineSteamEntitlementSmoke
-    tests/SteamEntitlementSmoke.cpp
-    Source/Frust/EngineFrustHost.cpp
-    Source/Items/ItemSystem.cpp
-    Source/Economy/TokenLedger.cpp
-    Source/Items/Equipment.cpp
-    Source/Diagnostics/Profiler.cpp
-    Source/Navigation/NavigationMesh.cpp
-    Source/Scene/ParticleControl.cpp
-    Source/Input/InputActionSystem.cpp
-    Source/Input/InputBindingDocumentStore.cpp
-    Source/Assets/AssetPackStore.cpp
-    Source/Physics/PhysicsWorld.cpp
-    Source/Water/Water.cpp
-    Source/Animation/ProceduralLocomotion.cpp
-    Source/Scene/AnimationSampler.cpp
-    Source/Animation/AnimationRig.cpp
-    Source/Scene/AnimatorControl.cpp
-)
+creation_engine_script_host_test(CreationEngineSteamEntitlementSmoke tests/SteamEntitlementSmoke.cpp)
 
-target_include_directories(CreationEngineSteamEntitlementSmoke PRIVATE Source)
-target_link_libraries(CreationEngineSteamEntitlementSmoke PRIVATE
-    Jolt::Jolt
-    engine_core
-    node_system
-    creation_suite_asset_system
-    creation_suite_frust_plugin_runtime
-    node_library_loader
-    juce::juce_core
-    ZLIB::ZLIB
-    juce::juce_gui_basics
-)
 add_test(NAME creation_engine_steam_entitlement_smoke COMMAND CreationEngineSteamEntitlementSmoke "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/steam_entitlement_plugin.frust")
 
 add_executable(CreationEngineMultiPluginRuntimeSmoke
@@ -899,35 +917,8 @@ target_compile_definitions(CreationEngineMultiPluginRuntimeSmoke PRIVATE
 )
 add_test(NAME creation_engine_multi_plugin_runtime_smoke COMMAND CreationEngineMultiPluginRuntimeSmoke)
 
-add_executable(CreationEngineObjectBehaviorSmoke
-    tests/EngineObjectBehaviorSmoke.cpp
-    Source/Frust/EngineFrustHost.cpp
-    Source/Items/ItemSystem.cpp
-    Source/Economy/TokenLedger.cpp
-    Source/Items/Equipment.cpp
-    Source/Diagnostics/Profiler.cpp
-    Source/Navigation/NavigationMesh.cpp
-    Source/Scene/ParticleControl.cpp
-    Source/Input/InputActionSystem.cpp
-    Source/Input/InputBindingDocumentStore.cpp
-    Source/Assets/AssetPackStore.cpp
-    Source/Physics/PhysicsWorld.cpp
-    Source/Water/Water.cpp
-    Source/Scene/AnimatorControl.cpp
-)
-target_include_directories(CreationEngineObjectBehaviorSmoke PRIVATE Source)
-target_link_libraries(CreationEngineObjectBehaviorSmoke PRIVATE
-    Jolt::Jolt
-    engine_core
-    node_system
-    creation_suite_asset_system
-    creation_suite_frust_plugin_runtime
-    node_library_loader
-    juce::juce_core
-    juce::juce_graphics
-    juce::juce_gui_basics
-    juce::juce_opengl
-)
+# A JUCE console app, so it has the generated JuceHeader.h that the engine sources it compiles include.
+creation_engine_script_host_test(CreationEngineObjectBehaviorSmoke tests/EngineObjectBehaviorSmoke.cpp)
 target_compile_definitions(CreationEngineObjectBehaviorSmoke PRIVATE
     CE_ENGINE_OBJECT_BEHAVIOR_PLUGIN="${CMAKE_CURRENT_SOURCE_DIR}/tests/plugins/SetCurrentObjectX.frust"
 )

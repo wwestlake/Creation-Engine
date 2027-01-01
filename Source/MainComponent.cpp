@@ -465,16 +465,11 @@ MainComponent::MainComponent(StartupProgressCallback startupProgressCallback)
         FinishStartupProgress("Djehuti Engine is ready for developer automation.");
         return;
     }
+    // The project, game and scene open on the first timer turn (timerCallback), not inside this constructor, so the
+    // window answers and paints between building the workspace and loading the scene.
     ReportStartupProgress("Opening Suite project...", 0.78f);
-    juce::String projectError;
-    if (!ensureProjectSessionActive(projectError)) {
-        headerBar_.setStatusText("Project setup: " + projectError);
-        startupProjectRetryPending_ = true;
-        nextStartupProjectRetrySeconds_ = juce::Time::getMillisecondCounterHiRes() / 1000.0 + 0.75;
-        ReportStartupProgress("Waiting for Suite project service...", 0.82f);
-    } else {
-        ReportStartupProgress(projectSession_.isValid() ? "Preparing first viewport frame..." : "Waiting for project selection...", 0.94f);
-    }
+    startupProjectRetryPending_ = true;
+    nextStartupProjectRetrySeconds_ = 0.0;
 }
 
 MainComponent::~MainComponent() {
@@ -1187,6 +1182,8 @@ void MainComponent::EnsureMaterialsPanelOpen() {
 }
 
 void MainComponent::RunTerrainVerification(const juce::File& output) {
+    juce::String projectError;
+    ensureProjectSessionActive(projectError);   // these run before the first timer turn
     EnsureTerrainPanelOpen();
     terrainVerification_ = std::make_unique<ce::terrain::TerrainVerification>(ce::terrain::TerrainVerification::Context{
         terrainEditor_, terrainPanel_, viewport_, physicsWorld_, world_, output,
@@ -1199,6 +1196,8 @@ void MainComponent::RunTerrainVerification(const juce::File& output) {
 }
 
 void MainComponent::RunTerrainDemo(const juce::File& output) {
+    juce::String projectError;
+    ensureProjectSessionActive(projectError);   // these run before the first timer turn
     EnsureTerrainPanelOpen();
     terrainDemo_ = std::make_unique<ce::terrain::TerrainDemo>(ce::terrain::TerrainDemo::Context{
         terrainEditor_, terrainPanel_, viewport_, physicsWorld_, world_, output,
@@ -1744,12 +1743,14 @@ void MainComponent::timerCallback() {
         const double nowSeconds = juce::Time::getMillisecondCounterHiRes() / 1000.0;
         if (nowSeconds >= nextStartupProjectRetrySeconds_) {
             juce::String projectError;
-            ReportStartupProgress("Opening Suite project... attempt " + juce::String(startupProjectRetryAttempts_ + 2), 0.82f);
+            if (startupProjectRetryAttempts_ > 0)
+                ReportStartupProgress("Opening Suite project... attempt " + juce::String(startupProjectRetryAttempts_ + 1), 0.82f);
             if (ensureProjectSessionActive(projectError)) {
                 startupProjectRetryPending_ = false;
                 saveAppSettings();
                 ReportStartupProgress("Preparing first viewport frame...", 0.94f);
-            } else if (++startupProjectRetryAttempts_ >= 5) {
+            } else if (++startupProjectRetryAttempts_ >= 6) {
+                headerBar_.setStatusText("Project setup: " + projectError);
                 startupProjectRetryPending_ = false;
                 FinishStartupProgress("Project setup needs attention.");
                 ce::diagnostics::Alert(

@@ -1,4 +1,5 @@
 #include "Render/GL/Texture2D.h"
+#include "Diagnostics/StartupCost.h"
 #include "Render/GL/Retirement.h"
 #include "Diagnostics/RenderDiagnostics.h"
 
@@ -147,6 +148,7 @@ void Texture2D::CreateFromPixels(int width, int height, int channels, const std:
 
 void Texture2D::UploadCurrent(int width, int height, int channels, const std::uint8_t* pixels,
                                bool generateMipmaps) {
+    const diagnostics::StartupCost::Scope startupCost("texture upload");
     GLenum format = GL_RGB;
     switch (channels) {
         case 1:
@@ -217,6 +219,7 @@ void Texture2D::SetPixelsDeferred(int width, int height, int channels, std::vect
 }
 
 void Texture2D::UploadDeferred() const {
+    const diagnostics::StartupCost::Scope startupCost("texture upload");
     if (!deferred_ || !deferred_->waiting.load()) return;
     std::vector<std::uint8_t> pixels;
     int width = 0, height = 0, channels = 4;
@@ -235,6 +238,7 @@ void Texture2D::UploadDeferred() const {
 }
 
 void Texture2D::UploadCompressed(const CompressedLevels& levels) {
+    const diagnostics::StartupCost::Scope startupCost("texture upload");
     if (levels.levels.empty()) return;
     const auto format = static_cast<material::GpuTextureFormat>(levels.format);
     const bool native = format == material::GpuTextureFormat::bc4 || HasS3tc();
