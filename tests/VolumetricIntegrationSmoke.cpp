@@ -176,7 +176,7 @@ int main()
         gd.material = "SF_VolumetricTerrain";
         const int testIds[] = {1, 9, 12, 20, 21, 24, 33, 37, 50, 54, 63};
         for (int i = 0; i < 11; ++i) {
-            ce::Vertex v;
+            ce::Vertex v{};
             v.position[0] = static_cast<float>(i); v.position[1] = 0.0f; v.position[2] = (i % 2 == 0) ? 0.0f : 1.0f;
             v.normal[0] = 0.0f; v.normal[1] = 1.0f; v.normal[2] = 0.0f;
             v.materialIds[0] = static_cast<float>(testIds[i]);

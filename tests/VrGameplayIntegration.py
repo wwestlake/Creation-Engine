@@ -268,6 +268,7 @@ def remote(server_exe, editor, root):
         assert blocked.ready()["entity"] == old_bob
         poll(lambda: get_vr(blocked.api)["headTracked"], duration=15)
         blocked.sample(right=aimed(0,1.2,0,pitch=-55), rightPrimary=True)
+        poll(lambda: any(a["teleportAiming"] for a in get_vr(blocked.api)["actions"][1:]), duration=5)   # the press is seen
         blocked.sample(right=aimed(0,1.2,0,pitch=-55))
         denied = receipt(blocked, "teleport", 0)
         assert not denied["ok"], denied

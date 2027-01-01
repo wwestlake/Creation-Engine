@@ -421,7 +421,7 @@ void GameplayClient::RequestSynchronization(const char* reason)
 bool GameplayClient::Submit(Input input)
 {
     if (state_ != State::active || sequence_ >= std::numeric_limits<std::int32_t>::max()) return false;
-    if (!Send(Lane::state, Object({{"type", "input"}, {"seq", Wire(++sequence_)}, {"x", input.x}, {"z", input.z}, {"jump", input.jump}})))
+    if (!Send(Lane::state, Object({{"type", "input"}, {"seq", Wire(++sequence_)}, {"base", Wire(baseline_)}, {"x", input.x}, {"z", input.z}, {"jump", input.jump}})))
         return false;
     sentInputs_.push_back({sequence_, input, Clock::now()});
     while (sentInputs_.size() > maximumSentInputs) sentInputs_.pop_front();

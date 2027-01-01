@@ -38,7 +38,7 @@ public:
     static bool Enabled() { return detail::kRenderDiagEnabled; }
     static RenderDiagnostics& Instance() { static RenderDiagnostics instance; return instance; }
 
-    // Appends one JSON line {"t": ms since start, "wall", "thread", "cat", ...fields}. Thread-safe; flushed before returning.
+    // Appends one JSON line {"t": ms since start, "wall", "thread", "cat", ...fields}. Thread-safe; written and flushed by a writer thread.
     void Event(const char* category, DiagFields fields) {
         if (!Enabled()) return;
         auto* object = new juce::DynamicObject();

@@ -341,10 +341,10 @@ void WorldSession::Publish(bool initialOnly)
             const bool periodic = !(client.synchronize || client.baseline == 0 || structural || spatialChanged);
             if (!periodic && !client.awaitingLoad) {
                 client.awaitingLoad = true;
-                client.awaitingSince = std::chrono::steady_clock::now();
                 transport_.SetSilenceLimit(id, loadSilenceLimitMs);
             }
             const auto baseline = nextBaseline_++;
+            if (!periodic) client.loadBaseline = baseline;
             const auto controlled = relevant.contains(player.entityId) ? player.entityId : juce::String{};
             const bool started = spatial_ ? QueueSpatialBaseline(client, baseline, tick, controlled, visible, relevant, app, membership)
                 : Send(id, Lane::control, Object({{"type", "keyframe"},

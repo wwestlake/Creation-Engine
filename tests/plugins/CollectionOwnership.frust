@@ -1,10 +1,11 @@
-manifest "{\"name\":\"collection_ownership\",\"version\":\"0.1.0\",\"description\":\"Array and Vector ownership (FrustLang#47)\",\"entryPoints\":[],\"intendedApplications\":[\"creation-engine\"],\"requiredHostFunctions\":[{\"name\":\"host_sum\",\"description\":\"Sums a Vector<i64>.\"},{\"name\":\"host_sum_array\",\"description\":\"Sums an Array<i64, 4>.\"}]}";
+manifest "{\"name\":\"collection_ownership\",\"version\":\"0.1.0\",\"description\":\"Array and Vector ownership (FrustLang#47)\",\"entryPoints\":[],\"intendedApplications\":[\"creation-engine\"],\"requiredHostFunctions\":[{\"name\":\"host_sum\",\"description\":\"Sums a Vector<i64>.\"},{\"name\":\"host_sum_array\",\"description\":\"Sums an Array<i64, 4>.\"},{\"name\":\"host_read_point\",\"description\":\"Reads a Point.\"}]}";
 
 // Each function returns a hand-predicted value (noted beside it) and is run many times by
 // CollectionOwnershipSmoke, which checks the heap is back where it started. Collections are handed to
 // the host so the optimizer can't delete the allocations.
 extern fn host_sum(v: Vector<i64>) -> i64;
 extern fn host_sum_array(a: Array<i64, 4>) -> i64;
+extern fn host_read_point(p: Point) -> i64;
 
 struct Holder {
     data: Vector<i64>,
@@ -224,5 +225,5 @@ struct Point {
 // unfreed allocation per run here; this proves the leak check can fail
 pub fn known_leak() -> i64 = {
     let p = Point { x: 1 };
-    p.x
+    host_read_point(p)
 }

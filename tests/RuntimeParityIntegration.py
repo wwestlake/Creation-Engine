@@ -25,6 +25,13 @@ def paused_session(client):
     return paused
 
 
+def simulation_state(client):
+    """Everything inspect reports about the runtime. Process performance readings (memory, frame time) change on their own."""
+    state = inspect(client)
+    state["diagnostics"].pop("performance", None)
+    return state
+
+
 def at_tick(client, target):
     current = inspect(client)
     ticks = target - int(current["tick"])
@@ -120,10 +127,10 @@ def main():
             assert inspect(editor)["tick"] == "8" and inspect(editor)["diagnostics"]["sceneId"] == "entry"
             same_pose(server_next, check_next(editor))
 
-            editor_before = inspect(editor)
+            editor_before = simulation_state(editor)
             assert result(local, "runtime.resume")["state"] == "running"
             assert result(local, "runtime.stop")["tick"] == "0"
-            assert inspect(editor) == editor_before
+            assert simulation_state(editor) == editor_before
             restarted = paused_session(local)
             assert restarted["session"] != local_initial["session"]
             assert restarted["diagnostics"]["contextId"] == local_initial["diagnostics"]["contextId"]

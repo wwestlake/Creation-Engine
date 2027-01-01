@@ -188,8 +188,8 @@ private:
         juce::String challenge;
         engine::Vec3 loggedPosition{};
         bool positionLogged = false;
-        Clock::time_point awaitingSince{};
         bool awaitingLoad = false; // a scene change was sent: the client may be loading it with the transport unserviced
+        std::int64_t loadBaseline = 0; // the newest such state; an input naming it (or later) shows the client has loaded it
         Clock::time_point lastMoveLog{};
         Clock::time_point admissionDeadline{}, lastInput{}, lastBudgetReset{}, lastResync{};
         Identity identity;
