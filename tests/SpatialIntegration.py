@@ -332,7 +332,7 @@ def verify_terrain_edit(executable, root, provider):
 
             # Eight typed arguments: more than four, covering number, integer, text, an f32 array and a boolean.
             alice.request("terrain-marker", args=BRUSH)
-            applied = current(alice.player, lambda state: state["application"].get("edits") == 1)
+            applied = current(alice.player, lambda state: state.get("application", {}).get("edits") == 1)
             assert applied["application"]["solid_after"] < applied["application"]["solid_before"], applied["application"]
             settle(running, int(first["delivered"]) + 1)
             current(alice.player, lambda state: terrain_state(alice.player)["bytes"] != before_bytes)
@@ -356,7 +356,7 @@ def verify_terrain_edit(executable, root, provider):
             ]
             for index, args in enumerate(refusals, start=1):
                 alice.request("terrain-marker", args=args)
-                current(alice.player, lambda state, wanted=index: state["application"].get("refused") == wanted)
+                current(alice.player, lambda state, wanted=index: state.get("application", {}).get("refused") == wanted)
             assert triangles(running) == (edited_surface, edited_collider)
             assert alice.player.state()["application"]["edits"] == 1
             assert int(running.diagnostics()["rejected"]) == rejected_before
@@ -382,7 +382,7 @@ def verify_terrain_edit(executable, root, provider):
 
             # Fill part of it back in.
             alice.request("terrain-marker", args=[6.0, 6.0, 8.5, 2.0, 2, "fill", [1.0, 0.0, 0.0], True])
-            current(alice.player, lambda state: state["application"].get("edits") == 2)
+            current(alice.player, lambda state: state.get("application", {}).get("edits") == 2)
             settle(running, int(first["delivered"]) + 2)
             final_surface, final_collider = triangles(running)
             assert final_surface == final_collider and final_surface != edited_surface, (edited_surface, final_surface, final_collider)
@@ -404,7 +404,7 @@ def verify_terrain_edit(executable, root, provider):
                 before_bytes = terrain_state(alice.player)["bytes"]
                 delivered = int(running.diagnostics()["jobs"]["delivered"])
                 alice.request("terrain-marker", args=[5.0, 6.0, 4.0, 2.0, 1, "after-restart", [1.0, 1.0, 1.0], True])
-                after = current(alice.player, lambda state: state["application"].get("edits") == 3)
+                after = current(alice.player, lambda state: state.get("application", {}).get("edits") == 3)
                 # The stored field survived: the edit began from the field the last session ended with.
                 assert after["application"]["solid_before"] == solid_after, (after["application"], solid_after)
                 settle(running, delivered + 1)
@@ -415,6 +415,41 @@ def verify_terrain_edit(executable, root, provider):
         persisted = "persisted across a restart"
     print(f"{provider}: terrain edit with 8 typed arguments, {len(malformed)} malformed lists refused, "
           f"{before_surface} -> {edited_surface} -> {final_surface} triangles, collision rebuilt, {persisted}.", flush=True)
+
+
+def verify_hitch(executable, root):
+    """A joined client that stops servicing its connection for a few seconds, as one does while loading, is kept."""
+    if os.name != "nt":
+        return
+    root.mkdir()
+    password = secrets.token_hex(24)
+    accounts = root / "accounts.json"
+    accounts.write_text(json.dumps({"alice": {"secret": password, "move": True, "request": True}}), encoding="utf-8")
+    ntdll, kernel = ctypes.WinDLL("ntdll"), ctypes.WinDLL("kernel32")
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    ntdll.NtSuspendProcess.argtypes = ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    with server(executable, root, "hitch", "memory", accounts, 30, options=OPTIONS, fixture=FIXTURE) as running, ExitStack() as stack:
+        alice = Controlled(launch(stack, running, root, {"alice": password}, "alice", "hitch"))
+        alice.player.commands(x=300)
+        time.sleep(1.0)
+        alice.player.commands(x=0)
+        time.sleep(3.0)   # the long allowance made for loading has been withdrawn by now
+        handle = kernel.OpenProcess(0x0800, False, alice.player.process.pid)
+        assert handle
+        try:
+            assert ntdll.NtSuspendProcess(handle) == 0
+            time.sleep(4.0)
+        finally:
+            ntdll.NtResumeProcess(handle)
+            kernel.CloseHandle(handle)
+        time.sleep(2.0)
+        state = current(alice.player, lambda state: state.get("state") in ("active", "disconnected"))
+        assert state["state"] == "active", state["reason"]
+        # Moving afterwards proves the server still holds this connection, not only that the client has not yet noticed.
+        alice.walk(1, "middle-marker")
+        assert running.stop() == 0
+    print("A client silent for 4 s kept its connection.", flush=True)
 
 
 def verify_gpu(executable, editor, root):
@@ -461,9 +496,17 @@ def main():
         if args.editor:
             verify_gpu(args.server.resolve(), args.editor.resolve(), root / "viewport")
             return
-        for provider in args.provider or ("memory", "sqlite", "rocksdb"):
-            verify_local(args.server.resolve(), root / f"{provider}-local", provider)
-            verify_remote(args.server.resolve(), root / provider, provider)
+        try:
+            verify_hitch(args.server.resolve(), root / "hitch")
+            for provider in args.provider or ("memory", "sqlite", "rocksdb"):
+                verify_local(args.server.resolve(), root / f"{provider}-local", provider)
+                verify_remote(args.server.resolve(), root / provider, provider)
+        except BaseException:
+            # The directory is removed on the way out, so each client's side of a failure is printed now.
+            for log in sorted(root.rglob("client.log")):
+                lines = [line for line in log.read_text(errors="replace").splitlines() if "[net]" in line]
+                print(f"--- {log.parent.relative_to(root)}", *lines[-20:], sep="\n", flush=True)
+            raise
             verify_terrain_edit(args.server.resolve(), root / f"{provider}-edit", provider)
 
 
