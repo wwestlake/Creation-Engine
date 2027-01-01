@@ -28,6 +28,7 @@
 
 ## Known, not addressed here
 
-- The editor window can stall about 20 s when the storage service is cold (separate issue).
+- Editor start-up freeze with a cold storage service (#283): the service check and project reads now run off the window thread; longest freeze measured fell from 7.5 s to 2.8 s. The remaining 2.8 s is scene setup, which also happens warm.
+- `creation_engine_spatial_streaming` can intermittently lose a client connection under a full run; cause not established.
 - A terrain edit made on top of an already-joined player can still bury them.
 - The live suite storage root holds `Cache`, `Models` and `Scratch` folders, against the single-container plan.
