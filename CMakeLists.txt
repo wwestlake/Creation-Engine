@@ -1963,6 +1963,19 @@ foreach(suite_test creation_suite_asset_system_smoke creation_suite_services_smo
     endif()
 endforeach()
 
+# The storage tests must start from a plain command line (the large-file one is only ever run by hand), so zlib goes beside them.
+# They are declared in the Suite's directory, where a post-build step cannot be added from here.
+foreach(suite_test creation_suite_vfs_smoke creation_suite_vfs_largefile_smoke)
+    if(WIN32 AND TARGET ${suite_test})
+        add_custom_target(${suite_test}_zlib
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:${suite_test}>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${ZLIB_ROOT}/$<IF:$<CONFIG:Debug>,debug/bin/zd.dll,bin/z.dll>" "$<TARGET_FILE_DIR:${suite_test}>"
+            VERBATIM)
+        add_dependencies(${suite_test} ${suite_test}_zlib)
+    endif()
+endforeach()
+
 # --- Precompiled headers and Debug link speed (engine programs only) ------------------------------------------------------------
 # Source/EnginePch.h holds only stable headers (standard library + JUCE module headers). The pch files live in the build tree and
 # persist between normal incremental builds; they are rebuilt only if that header or a target's compile settings change.
